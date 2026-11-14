@@ -5916,7 +5916,10 @@ class ChatApp {
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data?.success === false) {
-            const errs = data?.validation_errors || data?.message || `HTTP ${resp.status}`;
+            // 422 unknown_references names what did not resolve in `missing`; other refusals use `error`.
+            const missing = Array.isArray(data?.missing) && data.missing.length ? `: ${data.missing.join(', ')}` : '';
+            const errs = data?.validation_errors || (data?.error ? data.error + missing : null)
+                || data?.message || `HTTP ${resp.status}`;
             throw new Error(Array.isArray(errs) ? errs.join('; ') : String(errs));
         }
         return data?.data?.id ?? data?.id;

@@ -2209,7 +2209,7 @@
          - On resumed sessions (no fresh-login flag) the splash hides
            immediately so the empty overlay never flashes.
          - On fresh logins the splash stays visible until StartupTasksRunner.
-           runAll() (in assets/js/startup-tasks.js?v=20261103-skillsfs-callers) finishes its tasks and
+           runAll() (in assets/js/startup-tasks.js?v=20261113-components-catalog) finishes its tasks and
            fades it out. The outer 10s setTimeout below is a safety net:
            if runAll never fires (stale-cached auth.js, network failure
            before authVerified, etc.) the user shouldn't be stuck on the
@@ -4372,7 +4372,7 @@
     <!-- Config and app scripts -->
     <!-- StartupTasksRunner must load before auth.js so window.startupTasks
          exists by the time checkAuth() succeeds and runAll() is invoked. -->
-    <script src="assets/js/startup-tasks.js?v=20261103-skillsfs-callers"></script>
+    <script src="assets/js/startup-tasks.js?v=20261113-components-catalog"></script>
     <script src="assets/js/account-store.js?v=20260529-account-store"></script>
     <script src="assets/js/auth.js?v=20260928-corporate-login"></script>
     <script src="assets/js/config.js?v=20261026-nokeys"></script>
@@ -4475,7 +4475,7 @@
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261107-prevspec"></script>
+    <script src="assets/js/chat.js?v=20261113-missing-refs"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');
