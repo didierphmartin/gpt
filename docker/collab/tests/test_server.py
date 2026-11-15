@@ -162,6 +162,80 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(5, self.app.rooms.rooms)
 
 
+class EditsTest(unittest.IsolatedAsyncioTestCase):
+    """Phase 2: ordered op batches and save coordination."""
+
+    async def asyncSetUp(self):
+        self.app = CollabServer(FakeBackend({1: {5}, 2: {5}, 3: {5}}), save_after=0.2)
+        self.srv = await asyncio.start_server(self.app.handle, "127.0.0.1", 0)
+        self.port = self.srv.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        self.srv.close()
+        await self.srv.wait_closed()
+
+    async def pair(self):
+        a = await join(self.port, "u1", "client-aaaa", "A")
+        await a.recv()
+        b = await join(self.port, "u2", "client-bbbb", "B")
+        await b.recv()
+        await a.recv()   # peer-join b
+        return a, b
+
+    async def test_batches_are_numbered_and_sent_to_everyone(self):
+        a, b = await self.pair()
+        op = {"op": "node.move", "id": "u-1", "x": 1, "y": 2}
+        await b.send({"t": "ops", "batch": "b1", "ops": [op]})
+        for c in (a, b):   # the sender gets its own batch back, with its number
+            self.assertEqual(await c.recv(), {"t": "ops", "seq": 1, "by": "client-bbbb", "batch": "b1", "ops": [op]})
+        await a.send({"t": "ops", "batch": "a1", "ops": [op]})
+        self.assertEqual((await b.recv())["seq"], 2)
+
+    async def test_invalid_batch_refused(self):
+        a, _ = await self.pair()
+        await a.send({"t": "ops", "batch": "x", "ops": [{"op": "drop.table"}]})
+        self.assertEqual(await a.recv(), {"t": "ops-refused", "batch": "x"})
+        await a.send({"t": "ops", "batch": "y", "ops": []})
+        self.assertEqual(await a.recv(), {"t": "ops-refused", "batch": "y"})
+
+    async def test_leader_asked_to_save_after_quiet_period(self):
+        a, b = await self.pair()
+        await b.send({"t": "ops", "batch": "b1", "ops": [{"op": "node.remove", "id": "u-1"}]})
+        await a.recv(); await b.recv()
+        self.assertEqual(await a.recv(timeout=1), {"t": "save-request", "seq": 1})   # a joined first
+        with self.assertRaises(asyncio.TimeoutError):
+            await b.recv(timeout=0.3)
+        await a.send({"t": "saved", "seq": 1})
+        for c in (a, b):
+            self.assertEqual(await c.recv(), {"t": "saved", "seq": 1, "by": "client-aaaa", "dirty": False})
+
+    async def test_newcomer_to_dirty_room_triggers_save(self):
+        a, b = await self.pair()
+        await a.send({"t": "ops", "batch": "a1", "ops": [{"op": "meta.update", "name": "x"}]})
+        await a.recv(); await b.recv()
+        c = await join(self.port, "u3", "client-cccc", "C")
+        welcome = await c.recv()
+        self.assertEqual((welcome["seq"], welcome["saved_seq"], welcome["dirty"]), (1, 0, True))
+        self.assertEqual((await a.recv())["t"], "peer-join")
+        self.assertEqual(await a.recv(), {"t": "save-request", "seq": 1})
+
+    async def test_leader_leaving_with_unsaved_edits_hands_over(self):
+        a, b = await self.pair()
+        await a.send({"t": "ops", "batch": "a1", "ops": [{"op": "edge.add", "from": "u-1"}]})
+        await a.recv(); await b.recv()
+        await a.conn.close()
+        self.assertEqual((await b.recv())["t"], "peer-leave")
+        self.assertEqual(await b.recv(), {"t": "save-request", "seq": 1})
+
+    async def test_partial_save_keeps_room_dirty(self):
+        a, b = await self.pair()
+        for n in (1, 2):
+            await a.send({"t": "ops", "batch": f"a{n}", "ops": [{"op": "node.move", "id": "u-1"}]})
+            await a.recv(); await b.recv()
+        await b.send({"t": "saved", "seq": 1})
+        self.assertEqual(await a.recv(), {"t": "saved", "seq": 1, "by": "client-bbbb", "dirty": True})
+
+
 class OriginTest(unittest.TestCase):
     def test_rules(self):
         self.assertTrue(origin_allowed("http://h:8080", "h:8080", set()))

@@ -8,6 +8,12 @@
  *
  * The editor calls WorkflowCollab.opened(editor) when a workflow is loaded and
  * WorkflowCollab.closed(editor) when the canvas is cleared.
+ *
+ * Phase 2 (SharedEdits below): every edit is sent as ops (workflow-collab-ops.js
+ * finds them by comparing the canvas with its last snapshot), numbered by the
+ * collab service and applied by everyone in the same order. The earliest
+ * person in the room saves when the service asks; nobody rebuilds the canvas
+ * after a save, the new database ids are remapped by node uid instead.
  */
 (function () {
     'use strict';
@@ -53,6 +59,345 @@
         return ((parts[0] || '?')[0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
     }
 
+
+    const TICK_DEBOUNCE_MS = 100;
+    const TICK_EVERY_MS = 1000;
+    const DRAG_TICK_MS = 100;
+
+    /** Drawflow helpers on the WorkflowEditor's own editor. */
+    function homeOf(editor) {
+        return editor && editor.editor && editor.editor.drawflow && editor.editor.drawflow.drawflow
+            && editor.editor.drawflow.drawflow.Home && editor.editor.drawflow.drawflow.Home.data || {};
+    }
+
+    function editorFields(editor) {
+        const out = {};
+        for (const f of window.WorkflowCollabOps.META_FIELDS) out[f] = editor[f];
+        return out;
+    }
+
+    class SharedEdits {
+        constructor(presence) {
+            this.p = presence;
+            this.editor = null;
+            this.active = false;          // false for ingestion workflows (presence only, spec §11 q4)
+            this.snap = null;
+            this.applying = false;
+            this.syncing = false;         // a newcomer catching up: waits for a save, then reloads
+            this.waitSave = false;
+            this.buffer = [];
+            this.appliedSeq = 0;
+            this.lastOwnSeq = 0;
+            this.saveStartSeq = 0;
+            this.batchNo = 0;
+            this.pending = new Map();     // op key -> number of my batches not yet numbered
+            this.batchKeys = new Map();   // my batch id -> its op keys
+            this.tickTimer = null;
+            this.lastDragTick = 0;
+            this.interval = null;
+            this._schedule = () => this._scheduleTick();
+            this._onDrag = (e) => {
+                if (!e.buttons) return;
+                const now = Date.now();
+                if (now - this.lastDragTick >= DRAG_TICK_MS) { this.lastDragTick = now; this.tick(); }
+            };
+        }
+
+        get ops() { return window.WorkflowCollabOps; }
+
+        start(editor) {
+            this.stop();
+            this.editor = editor;
+            this.active = !!this.ops && !(editor._isIngestionWorkflow && editor._isIngestionWorkflow());
+            if (!this.active) return;
+            this._ensureUids();
+            this.snap = this._take();
+            document.addEventListener('mouseup', this._schedule, true);
+            document.addEventListener('keyup', this._schedule, true);
+            document.addEventListener('change', this._schedule, true);
+            document.addEventListener('input', this._schedule, true);
+            document.addEventListener('click', this._schedule, true);
+            document.addEventListener('mousemove', this._onDrag, true);
+            if (editor.editor && !editor._collabEditsHooked) {
+                editor._collabEditsHooked = true;
+                for (const ev of ['nodeCreated', 'nodeRemoved', 'connectionCreated', 'connectionRemoved', 'nodeMoved', 'nodeDataChanged']) {
+                    editor.editor.on(ev, () => window.WorkflowCollab._edits()?._scheduleTick());
+                }
+            }
+            this.interval = setInterval(() => this.tick(), TICK_EVERY_MS);
+        }
+
+        stop() {
+            clearInterval(this.interval);
+            clearTimeout(this.tickTimer);
+            this.interval = this.tickTimer = null;
+            for (const ev of ['mouseup', 'keyup', 'change', 'input', 'click']) document.removeEventListener(ev, this._schedule, true);
+            document.removeEventListener('mousemove', this._onDrag, true);
+            this.active = false;
+            this.syncing = this.waitSave = false;
+            this.buffer = [];
+            this.pending.clear();
+            this.batchKeys.clear();
+            this.snap = null;
+        }
+
+        /** The canvas was rebuilt for the same workflow (a newcomer's catch-up reload). */
+        reopened() {
+            if (!this.active) return;
+            this._ensureUids();
+            this.snap = this._take();
+        }
+
+        // --- local edits -> ops ----------------------------------------------
+
+        _ensureUids() {
+            for (const n of Object.values(homeOf(this.editor))) {
+                if (n && n.data && !n.data.uid) n.data.uid = this.ops.newUid();
+            }
+        }
+
+        _take() {
+            return this.ops.snapshot(homeOf(this.editor), editorFields(this.editor));
+        }
+
+        _contentHtml(df) {
+            const el = document.getElementById('node-' + df);
+            const content = el && el.querySelector('.drawflow_content_node');
+            return content ? content.innerHTML : undefined;
+        }
+
+        _scheduleTick() {
+            if (!this.active) return;
+            clearTimeout(this.tickTimer);
+            this.tickTimer = setTimeout(() => this.tick(), TICK_DEBOUNCE_MS);
+        }
+
+        /** Send whatever changed on this canvas since the last snapshot. */
+        tick() {
+            if (!this.active || this.applying || this.syncing || !this.snap || !this.p.isOpen()) return;
+            this._ensureUids();
+            const next = this._take();
+            const ops = this.ops.diff(this.snap, next, (df) => this._contentHtml(df));
+            this.snap = next;
+            if (!ops.length) return;
+            const batch = this.p.client.slice(0, 8) + '-' + (++this.batchNo);
+            const keys = ops.map((o) => this.ops.opKey(o));
+            for (const k of keys) this.pending.set(k, (this.pending.get(k) || 0) + 1);
+            this.batchKeys.set(batch, keys);
+            this.p._send({ t: 'ops', batch, ops });
+            this.editor._workflowDirty = true;   // leaving the workflow saves it, as for any edit
+        }
+
+        // --- messages from the room --------------------------------------------
+
+        onWelcome(msg) {
+            const seen = this.appliedSeq;
+            this.appliedSeq = msg.seq || 0;
+            if (!this.active || !msg.seq) return;   // a fresh room: what we loaded is current
+            if (this.snap && seen === msg.seq) return;   // a reconnect that missed nothing
+            // Someone has edited since the room opened: what we loaded may be behind.
+            this.syncing = true;
+            this.buffer = [];
+            if (msg.dirty) this.waitSave = true;    // the leader has been asked to save
+            else this._catchUp(msg.saved_seq || 0);
+        }
+
+        async _catchUp(baseSeq) {
+            this.waitSave = false;
+            try {
+                await this.editor.loadWorkflow(this.p.workflowId, { quiet: true });
+            } catch (e) {
+                console.warn('[collab] catch-up reload failed', e);
+            }
+            const later = this.buffer.filter((m) => m.seq > baseSeq);
+            this.buffer = [];
+            this.syncing = false;
+            this._ensureUids();
+            for (const m of later) this._applyRemote(m);
+            this.snap = this._take();
+        }
+
+        onOps(msg) {
+            if (!this.active) return;
+            if (this.syncing) { this.buffer.push(msg); return; }
+            if (msg.by === this.p.client) {
+                // My own batch, numbered: already on my canvas.
+                for (const k of this.batchKeys.get(msg.batch) || []) {
+                    const n = (this.pending.get(k) || 1) - 1;
+                    if (n > 0) this.pending.set(k, n); else this.pending.delete(k);
+                }
+                this.batchKeys.delete(msg.batch);
+                this.appliedSeq = msg.seq;
+                this.lastOwnSeq = msg.seq;
+                return;
+            }
+            this.tick();   // send my own changes first, so they are not taken for the remote ones
+            this._applyRemote(msg);
+            this.snap = this._take();
+        }
+
+        _applyRemote(msg) {
+            // An edit of mine not yet numbered comes after this one everywhere, so
+            // it wins: skip the older remote op on the same thing. A removal is
+            // never skipped (an edit of a node removed before it is a no-op).
+            const ops = (msg.ops || []).filter((o) => o.op === 'node.remove' || !this.pending.has(this.ops.opKey(o)));
+            this.applying = true;
+            try {
+                for (const op of ops) {
+                    try { this._apply(op); } catch (e) { console.warn('[collab] op failed', op.op, e); }
+                }
+            } finally {
+                this.applying = false;
+            }
+            this.appliedSeq = Math.max(this.appliedSeq, msg.seq || 0);
+        }
+
+        _dfOf(uid) {
+            for (const [df, n] of Object.entries(homeOf(this.editor))) {
+                if (n && n.data && n.data.uid === uid) return df;
+            }
+            return null;
+        }
+
+        _apply(op) {
+            const ed = this.editor.editor;
+            const home = homeOf(this.editor);
+            switch (op.op) {
+                case 'node.add': {
+                    const have = this._dfOf(op.id);
+                    if (have) {   // already here (a catch-up replay): bring it up to date instead
+                        this._apply({ op: 'node.update', id: op.id, data: op.data, html: op.html });
+                        this._apply({ op: 'node.move', id: op.id, x: op.x, y: op.y });
+                        return;
+                    }
+                    ed.addNode(op.name, op.ins || 0, op.outs || 0, op.x || 0, op.y || 0, op.cls || '', { ...(op.data || {}), uid: op.id }, op.html || '');
+                    break;
+                }
+                case 'node.remove': {
+                    const df = this._dfOf(op.id);
+                    if (df) ed.removeNodeId('node-' + df);
+                    break;
+                }
+                case 'node.move': {
+                    const df = this._dfOf(op.id);
+                    if (!df) return;
+                    home[df].pos_x = op.x;
+                    home[df].pos_y = op.y;
+                    const el = document.getElementById('node-' + df);
+                    if (el) { el.style.left = op.x + 'px'; el.style.top = op.y + 'px'; }
+                    ed.updateConnectionNodes('node-' + df);
+                    break;
+                }
+                case 'node.update': {
+                    const df = this._dfOf(op.id);
+                    if (!df) return;
+                    const local = home[df].data || {};
+                    ed.updateNodeDataFromId(df, { ...(op.data || {}), uid: op.id, db_node_id: local.db_node_id });
+                    if (typeof op.html === 'string') {
+                        const content = document.querySelector('#node-' + df + ' .drawflow_content_node');
+                        if (content) content.innerHTML = op.html;
+                    }
+                    ed.updateConnectionNodes('node-' + df);
+                    break;
+                }
+                case 'node.ports': {
+                    const df = this._dfOf(op.id);
+                    if (!df) return;
+                    let have = Object.keys(home[df].outputs || {}).length;
+                    while (have < op.outs) { ed.addNodeOutput(df); have++; }
+                    while (have > op.outs) { ed.removeNodeOutput(df, 'output_' + have); have--; }
+                    break;
+                }
+                case 'edge.add': {
+                    const from = this._dfOf(op.from), to = this._dfOf(op.to);
+                    if (!from || !to || !home[from].outputs[op.fromPort] || !home[to].inputs[op.toPort]) return;
+                    const exists = (home[from].outputs[op.fromPort].connections || [])
+                        .some((c) => String(c.node) === String(to) && c.output === op.toPort);
+                    if (!exists) ed.addConnection(from, to, op.fromPort, op.toPort);
+                    break;
+                }
+                case 'edge.remove': {
+                    const from = this._dfOf(op.from), to = this._dfOf(op.to);
+                    if (from && to) ed.removeSingleConnection(from, to, op.fromPort, op.toPort);
+                    break;
+                }
+                case 'meta.update': {
+                    for (const [k, v] of Object.entries(op.fields || {})) {
+                        if (window.WorkflowCollabOps.META_FIELDS.includes(k)) this.editor[k] = v;
+                    }
+                    this.editor.updateWorkflowInfoBox && this.editor.updateWorkflowInfoBox();
+                    break;
+                }
+            }
+        }
+
+        // --- saving ---------------------------------------------------------
+
+        /** Called by the editor as a save begins: everything up to here is in it. */
+        saveStarting() {
+            if (!this.active || !this.p.isOpen()) return;
+            this.tick();
+            this.saveStartSeq = this.appliedSeq;
+        }
+
+        /** Called by the editor after a save, instead of rebuilding the canvas. */
+        afterSave() {
+            if (!this.active || !this.p.isOpen()) return false;
+            this.p._send({ t: 'saved', seq: this.saveStartSeq });
+            return true;
+        }
+
+        async onSaveRequest() {
+            if (!this.active || this.syncing) return;
+            const ed = this.editor;
+            ed._collabQuietSave = true;
+            ed._collabSaveError = null;
+            try {
+                await ed.saveWorkflow();
+            } finally {
+                ed._collabQuietSave = false;
+            }
+            if (ed._collabSaveError) this.p._send({ t: 'save-failed', error: ed._collabSaveError });
+        }
+
+        async onSaved(msg) {
+            if (!this.active) return;
+            if (this.syncing) {
+                if (this.waitSave) this._catchUp(msg.seq);
+                return;
+            }
+            if (msg.seq >= this.lastOwnSeq && !this.pending.size) this.editor._workflowDirty = false;
+            await this._remapDbIds();
+        }
+
+        /** Every save gives the nodes new database ids; find them by uid. */
+        async _remapDbIds() {
+            const ed = this.editor;
+            const base = (window.APP_CONFIG && window.APP_CONFIG.API_BASE_URL) || '/gpt/backend/api/v1';
+            let graph;
+            try {
+                const r = await fetch(`${base}/workflows/${this.p.workflowId}?_=${Date.now()}`, { headers: ed.getAuthHeaders() });
+                const j = await r.json();
+                graph = (j.data && j.data.graph) || j.graph;
+            } catch (e) {
+                console.warn('[collab] could not refresh node ids', e);
+                return;
+            }
+            if (!graph || !Array.isArray(graph.nodes)) return;
+            const home = homeOf(ed);
+            const map = {};
+            for (const n of graph.nodes) {
+                const uid = n.config && n.config.uid;
+                const df = uid && this._dfOf(uid);
+                if (!df) continue;
+                home[df].data.db_node_id = n.id;
+                map[n.id] = String(df);
+                if (home[df].name === 'start') map[1000000000 + Number(n.id)] = String(df);
+            }
+            ed.dbNodeToDrawflowMap = map;
+        }
+    }
+
     class Presence {
         constructor() {
             this.editor = null;
@@ -66,6 +411,7 @@
             this.lastCursor = 0;
             this.lastSelect = '';
             this.stopped = false;
+            this.edits = new SharedEdits(this);
             this._onMove = (e) => this._sendCursor(e);
             this._onLeave = () => {
                 clearTimeout(this.cursorTimer);
@@ -82,8 +428,9 @@
             if (!collabBase() || !editor || !editor.currentWorkflowId) return;
             const id = Number(editor.currentWorkflowId);
             if (this.editor === editor && this.workflowId === id && this.ws) {
-                // Same workflow re-rendered (the reload after a Save): the node
-                // elements are new, so paint the peers' selections again.
+                // Same workflow re-rendered (a reload after a Save outside a room, or a
+                // newcomer's catch-up): the node elements are new.
+                this.edits.reopened();
                 this._mountUi();
                 this._paintAllSelections();
                 return;
@@ -92,12 +439,14 @@
             this.editor = editor;
             this.workflowId = id;
             this.stopped = false;
+            this.edits.start(editor);
             this._mountUi();
             this._connect();
         }
 
         closed() {
             this.stopped = true;
+            this.edits.stop();
             clearTimeout(this.retryTimer);
             clearInterval(this.pingTimer);
             if (this.ws) { try { this.ws.close(1000); } catch (_) {} }
@@ -147,6 +496,10 @@
             };
         }
 
+        isOpen() {
+            return !!(this.ws && this.ws.readyState === 1);
+        }
+
         _send(msg) {
             if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(msg));
         }
@@ -157,6 +510,7 @@
                 case 'welcome':
                     this.retry = 0;
                     this.me = msg.you;
+                    this.edits.onWelcome(msg);
                     for (const p of msg.peers || []) this._addPeer(p);
                     this._renderAvatars();
                     this.lastSelect = '';
@@ -172,6 +526,18 @@
                     break;
                 case 'cursor':
                     this._moveCursor(msg.by, msg.x, msg.y);
+                    break;
+                case 'ops':
+                    this.edits.onOps(msg);
+                    break;
+                case 'saved':
+                    this.edits.onSaved(msg);
+                    break;
+                case 'save-request':
+                    this.edits.onSaveRequest();
+                    break;
+                case 'save-failed':
+                    console.warn('[collab] a save failed:', msg.error);
                     break;
                 case 'select': {
                     const p = this.peers.get(msg.by);
@@ -260,29 +626,16 @@
         }
 
         // --- selections -----------------------------------------------------
-        // Nodes are named by their database id (node.data.db_node_id), which is
-        // the same for everyone who loaded the workflow; Drawflow ids are not.
-        // A node added since the last save has no database id and is not shown.
-
-        /** Drawflow id -> database id, from the editor's own load map (code
-         *  nodes don't carry db_node_id in their data). Keys >= 1e9 are the
-         *  Start node's alias and are skipped. */
-        _dbIdsByDrawflow() {
-            const out = {};
-            const map = (this.editor && this.editor.dbNodeToDrawflowMap) || {};
-            for (const [db, df] of Object.entries(map)) {
-                if (Number(db) < 1e9) out[String(df)] = String(db);
-            }
-            return out;
-        }
+        // Nodes are named by their permanent uid (node.data.uid), the same for
+        // everyone; Drawflow and database ids change on every save.
 
         _localSelection() {
             if (!this.editor || !this.editor.container) return [];
-            const byDf = this._dbIdsByDrawflow();
+            const home = homeOf(this.editor);
             const ids = [];
             for (const el of this.editor.container.querySelectorAll('.drawflow-node.selected, .drawflow-node.multi-selected')) {
-                const db = byDf[el.id.replace(/^node-/, '')];
-                if (db) ids.push(db);
+                const n = home[el.id.replace(/^node-/, '')];
+                if (n && n.data && n.data.uid) ids.push(String(n.data.uid));
             }
             return [...new Set(ids)];
         }
@@ -295,9 +648,8 @@
             this._send({ t: 'select', nodes: sel });
         }
 
-        _nodeEl(dbId) {
-            const map = this.editor && this.editor.dbNodeToDrawflowMap;
-            const df = map && map[dbId];
+        _nodeEl(uid) {
+            const df = this.edits.editor === this.editor ? this.edits._dfOf(uid) : null;
             return df ? document.getElementById('node-' + df) : null;
         }
 
@@ -380,6 +732,10 @@
     window.WorkflowCollab = {
         opened: (editor) => presence.opened(editor),
         closed: (editor) => { if (!editor || presence.editor === editor) presence.closed(); },
+        saveStarting: (editor) => { if (presence.editor === editor) presence.edits.saveStarting(); },
+        handlesReload: (editor, id) => presence.editor === editor && Number(id) === presence.workflowId
+            && presence.edits.afterSave(),
+        _edits: () => presence.edits,
         _socketUrl: socketUrl,
         _initials: initials,
     };
