@@ -48,7 +48,13 @@
         }
     }
 
+    /** On the tunnel's guest page (collab-guest.js). */
+    function isGuest() {
+        return !!(window.APP_CONFIG && window.APP_CONFIG.GPT_EDITION === 'guest');
+    }
+
     function displayName() {
+        if (isGuest()) return String((window.CollabGuest && window.CollabGuest.name) || 'Guest').slice(0, 40);
         const u = (window.authManager && window.authManager.user) || {};
         const full = [u.first_name, u.last_name].filter(Boolean).join(' ');
         return (full || u.name || u.username || u.email || '').slice(0, 40);
@@ -217,16 +223,35 @@
             this.snap = this._take();
         }
 
+        /** The room did not number my batch (a guest while the host is away, or a field a guest may not set). */
+        onRefused(msg) {
+            this._settle(msg.batch);
+        }
+
+        _settle(batch) {
+            for (const k of this.batchKeys.get(batch) || []) {
+                const n = (this.pending.get(k) || 1) - 1;
+                if (n > 0) this.pending.set(k, n); else this.pending.delete(k);
+            }
+            this.batchKeys.delete(batch);
+        }
+
+        /** Only guests are left: what was not saved is gone, so show what the database has. */
+        onHostAway(msg) {
+            if (!this.active) return;
+            this.pending.clear();
+            this.batchKeys.clear();
+            this.syncing = true;
+            this.buffer = [];
+            this._catchUp(msg.seq || 0);
+        }
+
         onOps(msg) {
             if (!this.active) return;
             if (this.syncing) { this.buffer.push(msg); return; }
             if (msg.by === this.p.client) {
                 // My own batch, numbered: already on my canvas.
-                for (const k of this.batchKeys.get(msg.batch) || []) {
-                    const n = (this.pending.get(k) || 1) - 1;
-                    if (n > 0) this.pending.set(k, n); else this.pending.delete(k);
-                }
-                this.batchKeys.delete(msg.batch);
+                this._settle(msg.batch);
                 this.appliedSeq = msg.seq;
                 this.lastOwnSeq = msg.seq;
                 return;
@@ -292,7 +317,9 @@
                     const df = this._dfOf(op.id);
                     if (!df) return;
                     const local = home[df].data || {};
-                    ed.updateNodeDataFromId(df, { ...(op.data || {}), uid: op.id, db_node_id: local.db_node_id });
+                    // A guest's edit carries placeholders for what it was never sent; keep ours.
+                    const data = isGuest() ? (op.data || {}) : this.ops.restoreMasked(op.data || {}, local);
+                    ed.updateNodeDataFromId(df, { ...data, uid: op.id, db_node_id: local.db_node_id });
                     if (typeof op.html === 'string') {
                         const content = document.querySelector('#node-' + df + ' .drawflow_content_node');
                         if (content) content.innerHTML = op.html;
@@ -348,7 +375,7 @@
         }
 
         async onSaveRequest() {
-            if (!this.active || this.syncing) return;
+            if (!this.active || this.syncing || isGuest()) return;
             const ed = this.editor;
             ed._collabQuietSave = true;
             ed._collabSaveError = null;
@@ -489,6 +516,7 @@
                 if (this.stopped) return;
                 if (ev.code === 4401 || ev.code === 4403) {
                     console.warn('[collab] refused:', ev.code, ev.reason);
+                    if (isGuest()) window.CollabGuest?.ended?.('The invite was revoked or has expired. Ask for a new link.', true);
                     return;   // a new token or another workflow is needed, not a retry
                 }
                 const delay = Math.min(30000, 1000 * Math.pow(2, this.retry++));
@@ -513,12 +541,21 @@
                     this.edits.onWelcome(msg);
                     for (const p of msg.peers || []) this._addPeer(p);
                     this._renderAvatars();
+                    this._setPaused(isGuest() && !msg.host);
                     this.lastSelect = '';
                     this._sendSelection();
                     break;
                 case 'peer-join':
                     this._addPeer(msg);
                     this._renderAvatars();
+                    if (msg.role !== 'guest') this._setPaused(false);
+                    break;
+                case 'host-away':
+                    this.edits.onHostAway(msg);
+                    this._setPaused(isGuest());
+                    break;
+                case 'ops-refused':
+                    this.edits.onRefused(msg);
                     break;
                 case 'peer-leave':
                     this._removePeer(msg.client);
@@ -552,7 +589,7 @@
         _addPeer(p) {
             const old = this.peers.get(p.client);
             if (old) this._removePeer(p.client);
-            const peer = { client: p.client, name: p.name, color: p.color, select: p.select || [], cursorEl: null, hideTimer: null };
+            const peer = { client: p.client, name: p.name, color: p.color, role: p.role || 'member', select: p.select || [], cursorEl: null, hideTimer: null };
             this.peers.set(p.client, peer);
             this._paintSelection(peer, true);
         }
@@ -693,6 +730,23 @@
                 ed.editor.on('zoom', () => this._rescaleCursors());
             }
             this._renderAvatars();
+            if (window.CollabShare && window.CollabShare.available()) window.CollabShare.mountButton(this);
+        }
+
+        /** A guest edits only while someone who can save is in the room. */
+        _setPaused(on) {
+            const ed = this.editor;
+            this.paused = !!on;
+            if (ed && ed.editor) ed.editor.editor_mode = on ? 'fixed' : 'edit';
+            let bar = document.getElementById('collab-paused');
+            if (!on) { bar?.remove(); return; }
+            if (!bar && ed && ed.container) {
+                bar = document.createElement('div');
+                bar.id = 'collab-paused';
+                bar.className = 'collab-paused';
+                bar.textContent = 'The person sharing this workflow is not here. You can look, and edit again when they are back.';
+                ed.container.parentElement.appendChild(bar);
+            }
         }
 
         _unmountUi() {
@@ -704,6 +758,8 @@
             }
             document.removeEventListener('keyup', this._onSelectMaybe);
             document.getElementById('collab-avatars')?.remove();
+            document.getElementById('collab-share-btn')?.remove();
+            document.getElementById('collab-paused')?.remove();
         }
 
         _renderAvatars() {
@@ -722,7 +778,8 @@
                 a.className = 'collab-avatar';
                 a.style.setProperty('--collab-color', p.color);
                 a.textContent = initials(p.name);
-                a.title = p.name;
+                a.title = p.role === 'guest' ? p.name + ' (guest)' : p.name;
+                if (p.role === 'guest') a.classList.add('collab-avatar-guest');
                 box.appendChild(a);
             }
         }

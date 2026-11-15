@@ -78,6 +78,8 @@ services:
       - gpt-secrets:/run/gpt
       # Just the MCP host's token, for the mcps container (see there).
       - gpt-mcps-token:/run/mcps-token
+      # Just JWT_SECRET, for the collab container (see there).
+      - gpt-collab-secret:/run/collab-secret
       - gpt-skills:/skills
       # Run logs: the worker writes them, web streams them to the canvas -- one folder for both.
       - gpt-runs:/var/www/html/gpt/backend/storage/workflow-runs
@@ -146,13 +148,38 @@ services:
         condition: service_healthy
     environment:
       COLLAB_API_BASE: http://web/gpt/backend/api/v1
+      # individual: invites, the guest page and the API allowlist (spec §6).
+      # compose.corporate.yaml sets corporate, which has none of them.
+      GPT_EDITION: ${GPT_EDITION-individual}
+    volumes:
+      - gpt-collab:/data
+      # JWT_SECRET alone, to sign a guest's 60-second calls as the owner.
+      # Never gpt-secrets: that also holds the admin password, and this is
+      # the service the tunnel reaches.
+      - gpt-collab-secret:/run/collab-secret:ro
     ports:
+      # The tunnel's target, and nothing else: never point a tunnel at 8080
+      # (config.js there signs anyone in as the owner).
       - "127.0.0.1:${COLLAB_PORT:-8791}:8791"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8791/health')"]
       interval: 5s
       timeout: 5s
       retries: 12
+
+  # Optional: share a workflow with someone outside this machine (spec §6.4).
+  #   docker compose --profile share up -d tunnel     start sharing
+  #   docker compose stop tunnel                      stop
+  # A Cloudflare quick tunnel: no account, a random https://*.trycloudflare.com
+  # address that changes on every start, pointed at the collab service only.
+  tunnel:
+    profiles: ["share"]
+    image: cloudflare/cloudflared:2025.8.1
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://collab:8791
+    depends_on:
+      collab:
+        condition: service_healthy
 
   # Optional: the other two backends. `docker compose --profile node up`
   # Both must share the generated secrets, or a session from one is rejected
@@ -241,3 +268,5 @@ volumes:
   gpt-mcps-token:
   gpt-skills:
   gpt-runs:
+  gpt-collab:
+  gpt-collab-secret:

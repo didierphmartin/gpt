@@ -1180,6 +1180,8 @@
 
     // ---- entry ----------------------------------------------------
     function maybeShow() {
+        // A guest of a shared workflow (collab-guest.js) installs and sets up nothing.
+        if (window.APP_CONFIG && window.APP_CONFIG.GPT_EDITION === 'guest') return;
         // isInstalled() suppresses the INSTALL nag, which is right for the
         // hosted app. In a self-hosted edition the same overlay carries the
         // folder / runner / API-key setup, and someone who installed the PWA
