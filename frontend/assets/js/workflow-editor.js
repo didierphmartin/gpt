@@ -1687,7 +1687,7 @@ class WorkflowEditor {
             } else {
                 // No saved workflow - just clear the canvas
                 if (confirm(this.t('workflow.dialogs.confirmClearUnsavedWorkflow'))) {
-                    this.clearCanvas();
+                    this.clearWorkflow(true);   // already confirmed above
                     this.currentWorkflowName = '';
                     this.currentWorkflowDescription = '';
                     document.getElementById('workflow-name-input').value = '';
@@ -1853,7 +1853,7 @@ class WorkflowEditor {
             if (this.currentWorkflowId) {
                 this.deleteWorkflow(this.currentWorkflowId);
             } else if (confirm(this.t('workflow.dialogs.confirmClearUnsavedWorkflow'))) {
-                this.clearCanvas();
+                this.clearWorkflow(true);   // already confirmed above
                 this.currentWorkflowName = '';
                 this.currentWorkflowDescription = '';
                 nameInput.value = '';
@@ -7672,7 +7672,9 @@ class WorkflowEditor {
             if (node.name === 'output') {
                 // Re-render the node HTML
                 const newHtml = this.createOutputNodeHtml();
-                this.editor.updateNodeDataFromId(nodeId, {});
+                // Only the HTML changes: storage settings live on the editor
+                // (outputStorageEnabled / outputFolder), not in the node data,
+                // which must be kept ({ type: 'output' } and anything else).
 
                 // Update DOM directly
                 const nodeElement = document.getElementById(`node-${nodeId}`);
