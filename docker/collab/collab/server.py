@@ -48,9 +48,9 @@ def origin_allowed(origin: str | None, host: str | None, allowed: set[str]) -> b
 
 
 class CollabServer:
-    def __init__(self, backend, allowed_origins: set[str] | None = None):
+    def __init__(self, backend, allowed_origins: set[str] | None = None, save_after: float | None = None):
         self.backend = backend
-        self.rooms = Rooms()
+        self.rooms = Rooms() if save_after is None else Rooms(save_after)
         self.allowed_origins = allowed_origins or set()
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):

@@ -1,6 +1,6 @@
 # Workflow collaboration: live cursors and shared edits — design
 
-Status: phase 0 done, phase 1 (presence) implemented 2026-11-15 on feat/workflow-collab — see §8.1. Container editions only (individual and corporate); the hosted
+Status: phases 0–2 implemented 2026-11-15 on feat/workflow-collab — see §8.1 (presence) and §8.2 (shared edits). Container editions only (individual and corporate); the hosted
 service (`GPT_EDITION` unset) is out of scope and must take no new code path.
 
 ## 1. Goal
@@ -325,6 +325,51 @@ with an empty edition against a table without `version`.
 - Checked in Docker (individual edition, two tabs on workflow 2): avatars, cursor with label at the right canvas
   position, selection outline, leave on tab close. A modal over the canvas (e.g. a node's settings) hides the cursor
   for others, as leaving the canvas does.
+
+### 8.2 Phase 2 as built (2026-11-15) — differs from §5.2–5.4
+
+- **Ops are found by comparing, not by instrumenting.** `frontend/assets/js/workflow-collab-ops.js` snapshots the
+  canvas (nodes by `uid`: name, class, position, port counts, data without `db_node_id`; edges; the workflow fields
+  in `META_FIELDS`) and diffs it with the last snapshot after each user action (mouseup, keyup, input, change, click,
+  the Drawflow events), every 100 ms while dragging, and every second. That catches the sites of §12.1 that fire no
+  event without touching them. Ops: `node.add` (with the node's HTML), `node.remove`, `node.move`, `node.update`
+  (data and the node's HTML), `node.ports`, `edge.add`, `edge.remove`, `meta.update`, sent as one batch per diff.
+- **The room keeps no document.** It numbers batches (`seq`), sends each to everyone including the sender, and keeps
+  the numbers not yet saved. The editors hold the document.
+- **The earliest person in the room saves** (`save-request`): 3 s after the last batch, when someone joins a room
+  with unsaved batches, and when the leader leaves with some. The save is the editor's own `saveWorkflow()` (silent:
+  no toast, errors reported as `save-failed`), so the PHP format and validation stay in one place. A save started
+  by anyone (Save button, leaving the workflow) tells the room which batches it contained (`saved {seq}`).
+- **No reload after a save in a room.** `_reloadAfterSave` asks `WorkflowCollab.handlesReload`; on every `saved`
+  each editor fetches `GET /workflows/{id}` and remaps the new database ids by `config.uid` (`db_node_id`,
+  `dbNodeToDrawflowMap`).
+- **uids:** `importGraphFromBackend` restores `node.data.uid` from the saved config for every node type; a node
+  saved before uids existed gets `db-<database id>`, the same for everyone loading that version. New nodes get a
+  UUID. Non-ingestion nodes save their whole `node.data`, so the uid persists from the first save.
+- **Newcomers catch up:** a `welcome` with `seq > 0` means the room has history, so the newcomer reloads from the
+  database once it is current (after the `saved` that its arrival triggered), then applies the batches it buffered
+  meanwhile that are newer than that save. Replays are safe: `node.add` of a known uid updates it, an existing edge
+  is not added twice, a missing node is skipped.
+- **Concurrent edits:** my edit not yet numbered wins over an older remote op on the same node, edge or field (the
+  room will number mine later, so it wins everywhere); a removal always applies.
+- **Presence selections now use uids** (a node added since the last save is shown too).
+- Ingestion workflows: presence only (open question 4).
+
+Checked in Docker on a duplicate of workflow 2 with two tabs: a drag in either tab moves the node in the other; a
+node added through `addOutputNode`, a renamed workflow, a new connection and a Delete all reach the other tab; each
+batch is saved about 3 s later by the leader; a tab joining late catches up; at the end the database, tab A and
+tab B held the same 5 nodes, positions and 5 edges.
+
+**Deferred from phase 2:**
+- Soft locks on a node's settings dialog (§5.3): two people editing the same node's settings at once — the later
+  confirm wins the whole node data.
+- `agent_workflows.version` (§5.4): one leader saves, so concurrent room saves don't happen; a save from outside a
+  room (an editor without collab) can still overwrite.
+- Edits made while disconnected are dropped by the catch-up reload on reconnect.
+- A node whose HTML is replaced by a remote `node.update` loses listeners bound directly on its elements (realtime
+  nodes); the editor's delegated handlers keep working.
+- Closing the tab within 3 s of an edit, as the last person in the room, loses that edit (leaving the workflow in
+  the app saves it).
 
 ## 9. Later
 

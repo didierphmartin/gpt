@@ -3444,6 +3444,9 @@ class WorkflowEditor {
      * same live overlay, its feed kept.
      */
     async _reloadAfterSave(savedWorkflowId) {
+        // In a shared session the canvas is not rebuilt (others' edits keep arriving):
+        // workflow-collab.js remaps the new database ids by node uid instead.
+        if (window.WorkflowCollab?.handlesReload?.(this, savedWorkflowId)) return;
         const monitored = this._monitoring != null && String(this._monitoring) === String(savedWorkflowId);
         const source = this._liveSource;
         await this.loadWorkflow(savedWorkflowId, { quiet: true });
@@ -13969,6 +13972,8 @@ class WorkflowEditor {
 
     async _saveWorkflowImpl() {
         console.log('[WorkflowEditor] saveWorkflow called - currentWorkflowId:', this.currentWorkflowId, 'currentWorkflowName:', this.currentWorkflowName);
+        // Shared editing: note which edits this save contains (inert outside the container).
+        window.WorkflowCollab?.saveStarting?.(this);
 
         // For audio workflows: stamp the selected LLM provider onto the
         // realtime-start node's config so it survives in the persisted graph.
@@ -14067,14 +14072,16 @@ class WorkflowEditor {
             await this._reloadAfterSave(savedWorkflowId);
 
             // Named: a save flushed while opening ANOTHER workflow must not read as that one's.
-            this.showToast(
+            // The automatic save of a shared session is silent (it runs every few seconds).
+            if (!this._collabQuietSave) this.showToast(
                 this.tWithFallback('workflow.messages.savedNamed', `Workflow "${this.currentWorkflowName}" saved`, { name: this.currentWorkflowName }),
                 'success'
             );
 
         } catch (error) {
             console.error('[WorkflowEditor] Error saving workflow:', error);
-            alert(this.t('workflow.errors.saveWorkflowFailed', { error: error.message }));
+            if (this._collabQuietSave) this._collabSaveError = error.message;   // reported by workflow-collab.js
+            else alert(this.t('workflow.errors.saveWorkflowFailed', { error: error.message }));
         }
     }
 
@@ -14553,6 +14560,16 @@ class WorkflowEditor {
             } catch (error) {
                 console.error(`[WorkflowEditor] Error adding node ${index}:`, error, node);
             }
+        });
+
+        // Every node keeps a permanent uid across saves (Drawflow and database ids change on
+        // each one); shared editing names nodes by it. Some add*Node paths rebuild node.data
+        // field by field, so restore it here. A node saved before uids existed gets
+        // 'db-<database id>', the same for everyone who loads this version.
+        const loadedData = this.editor.drawflow.drawflow.Home.data;
+        nodes.forEach(node => {
+            const d = loadedData[idMap[node.id]]?.data;
+            if (d && !d.uid) d.uid = node.config?.uid || `db-${node.db_id || node.id}`;
         });
 
         // Then, add all edges (connections)
