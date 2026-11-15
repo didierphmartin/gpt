@@ -35,6 +35,17 @@ class AuthManager {
     }
 
     init() {
+        // A guest of a shared workflow (collab-guest.js, the tunnel's page): the
+        // invite token is the session; there is no account and no login page.
+        if (window.APP_CONFIG && window.APP_CONFIG.GPT_EDITION === 'guest') {
+            const guest = window.CollabGuest || {};
+            this.token = guest.token || null;
+            this.user = { id: 0, name: guest.name || 'Guest', email: '', role: 'guest' };
+            this.authVerified = !!this.token;
+            this.authPromise = Promise.resolve();
+            return;
+        }
+
         // Check if we're on login page
         const isLoginPage = window.location.pathname.includes('login.html');
 
@@ -1204,6 +1215,10 @@ class AuthManager {
     }
 
     logout() {
+        if (window.APP_CONFIG && window.APP_CONFIG.GPT_EDITION === 'guest') {
+            window.CollabGuest?.ended?.('The shared session has ended.');
+            return;
+        }
         // Stop token validation timer
         this.stopTokenValidationTimer();
 

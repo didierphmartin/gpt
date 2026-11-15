@@ -34,3 +34,7 @@ services:
   backend-python:
     environment:
       GPT_EDITION: corporate
+  # Corporate colleagues share through Apache; no invites, no guest page.
+  collab:
+    environment:
+      GPT_EDITION: corporate

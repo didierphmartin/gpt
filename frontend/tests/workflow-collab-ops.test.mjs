@@ -78,3 +78,14 @@ test('opKey groups what one edit touches', () => {
     assert.equal(Ops.opKey({ op: 'edge.add', from: 'a', fromPort: 'o', to: 'b', toPort: 'i' }),
         Ops.opKey({ op: 'edge.remove', from: 'a', fromPort: 'o', to: 'b', toPort: 'i' }));
 });
+
+test('a guest edit gets back the secrets and paths it was never sent', () => {
+    const S = Ops.SENTINEL;
+    const local = { uid: 'a', connection: { host: 'db', password: 'pw' }, documents: [{ id: 1, name: 'x.pdf', path: '/u/x.pdf' }] };
+    const fromGuest = { uid: 'a', connection: { host: 'db2', password: S }, documents: [{ id: 1, name: 'x.pdf' }, { name: 'new.pdf' }] };
+    assert.deepEqual(Ops.restoreMasked(fromGuest, local), {
+        uid: 'a', connection: { host: 'db2', password: 'pw' },
+        documents: [{ id: 1, name: 'x.pdf', path: '/u/x.pdf' }, { name: 'new.pdf' }],
+    });
+    assert.equal(Ops.restoreMasked({ k: S }, {}).k, S);   // nothing to restore from: left as it is
+});

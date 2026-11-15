@@ -127,6 +127,13 @@ mkdir -p /run/mcps-token
 printf '%s\n' "$MCPS_TOKEN" > /run/mcps-token/token
 chown root:1000 /run/mcps-token/token
 chmod 0440 /run/mcps-token/token
+# The same for the collab container (uid 1000 too): JWT_SECRET alone, so it can
+# sign a guest's short calls as the owner without ever seeing secrets.env.
+if [ -d /run/collab-secret ]; then
+    printf '%s\n' "$JWT_SECRET" > /run/collab-secret/jwt
+    chown root:1000 /run/collab-secret/jwt
+    chmod 0440 /run/collab-secret/jwt
+fi
 if [ "${GPT_EDITION:-}" = "corporate" ]; then
     # gpt verifies the login service's tokens in sso_exchange (with the login
     # service's own secret, distinct from JWT_SECRET) and reads its users table

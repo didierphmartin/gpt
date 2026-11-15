@@ -636,8 +636,8 @@ class WorkflowEditor {
             window.WorkflowPackageUI?.exportPackage(this);
         };
 
-        // Load existing workflows into left panel
-        this.loadWorkflowsList();
+        // Load existing workflows into left panel (a guest has only the shared one)
+        if (!this._isCollabGuest) this.loadWorkflowsList();
     }
 
     /**
@@ -3789,6 +3789,7 @@ class WorkflowEditor {
      * follows its runs. Only for a Start that listens (schedule or event trigger). Silent when there is no runner.
      */
     async _reattachCompiled() {
+        if (this._isCollabGuest) return;
         const wfId = this.currentWorkflowId;
         if (!wfId || this._liveSource?.kind === 'compiled' && this._monitoring === wfId) return;
         if (this._isIngestionWorkflow() || this._isSwarm() || this._startView().button === 'run') return;
@@ -5147,7 +5148,9 @@ class WorkflowEditor {
      * 8765 (set in langchain_runner/main.py). All three new menu actions
      * share this base URL.
      */
-    get _langgraphRunnerBase() { return 'http://127.0.0.1:8765'; }
+    // A guest (spec §6.2) never calls a local runner: 127.0.0.1 would be the guest's own machine.
+    get _langgraphRunnerBase() { return this._isCollabGuest ? null : 'http://127.0.0.1:8765'; }
+    get _isCollabGuest() { return window.APP_CONFIG?.GPT_EDITION === 'guest'; }
 
     /**
      * A `cd` into the runner's folder that works on any machine.
@@ -14938,6 +14941,7 @@ class WorkflowEditor {
      * Run the workflow with SSE streaming
      */
     async runWorkflow() {
+        if (this._refuseCollabGuestRun()) return;
         if (this._refuseIfLocked()) return;
         const workflow = this.exportWorkflow();
 
@@ -14983,7 +14987,15 @@ class WorkflowEditor {
     /**
      * Execute the workflow with the given prompt
      */
+    /** A guest watches the host's runs (Monitoring) but cannot start one: it would spend the host's keys (spec §6.3). */
+    _refuseCollabGuestRun() {
+        if (!this._isCollabGuest) return false;
+        this.showNotification('Runs are started by the person sharing this workflow. Turn on Monitoring to follow them.', 'info');
+        return true;
+    }
+
     async executeWorkflow(userPrompt) {
+        if (this._refuseCollabGuestRun()) return;
         // Store the prompt for later viewing
         this.lastUserPrompt = userPrompt;
 

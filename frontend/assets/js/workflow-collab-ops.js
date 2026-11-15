@@ -101,12 +101,43 @@
         return 'n:' + op.id;
     }
 
+    // What the collab service puts in place of a secret it does not send a guest (filters.py SENTINEL).
+    const SENTINEL = '\u2022\u2022\u2022\u2022';
+
+    /**
+     * Node data from a guest, with what the guest was never sent put back from
+     * this canvas: masked connection secrets and documents' storage paths.
+     */
+    function restoreMasked(incoming, local) {
+        if (incoming === SENTINEL) return typeof local === 'string' ? local : incoming;
+        if (Array.isArray(incoming)) return incoming.map((v, i) => restoreMasked(v, Array.isArray(local) ? local[i] : undefined));
+        if (!incoming || typeof incoming !== 'object') return incoming;
+        const out = {};
+        for (const [k, v] of Object.entries(incoming)) {
+            const lv = local && typeof local === 'object' ? local[k] : undefined;
+            if (k === 'documents' && Array.isArray(v) && Array.isArray(lv)) {
+                out[k] = v.map((d) => {
+                    if (!d || typeof d !== 'object' || d.path || d.fullPath) return d;
+                    const same = lv.find((x) => x && ((d.id != null && x.id === d.id) || (d.id == null && x.name === d.name)));
+                    if (!same) return d;
+                    const back = { ...d };
+                    if (same.path !== undefined) back.path = same.path;
+                    if (same.fullPath !== undefined) back.fullPath = same.fullPath;
+                    return back;
+                });
+            } else {
+                out[k] = restoreMasked(v, lv);
+            }
+        }
+        return out;
+    }
+
     function newUid() {
         if (root.crypto && root.crypto.randomUUID) return root.crypto.randomUUID();
         return 'n-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     }
 
-    const api = { snapshot, diff, opKey, edgeKey, sharedData, newUid, META_FIELDS };
+    const api = { snapshot, diff, opKey, edgeKey, sharedData, newUid, restoreMasked, SENTINEL, META_FIELDS };
     root.WorkflowCollabOps = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

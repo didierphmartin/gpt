@@ -1,6 +1,6 @@
 # Workflow collaboration: live cursors and shared edits — design
 
-Status: phases 0–2 implemented 2026-11-15 on feat/workflow-collab — see §8.1 (presence) and §8.2 (shared edits). Container editions only (individual and corporate); the hosted
+Status: phases 0–3 implemented 2026-11-15 on feat/workflow-collab — see §8.1 (presence), §8.2 (shared edits) and §8.3 (guests and the tunnel). Container editions only (individual and corporate); the hosted
 service (`GPT_EDITION` unset) is out of scope and must take no new code path.
 
 ## 1. Goal
@@ -370,6 +370,44 @@ tab B held the same 5 nodes, positions and 5 edges.
   nodes); the editor's delegated handlers keep working.
 - Closing the tab within 3 s of an edit, as the last person in the room, loses that edit (leaving the workflow in
   the app saves it).
+
+### 8.3 Phase 3 as built (2026-11-15) — differs from §6
+
+- **Invites live in SQLite**, not MySQL: `/data/collab.sqlite` on the `gpt-collab` volume (`collab/invites.py`).
+  Only the collab service reads them, Python's standard library has SQLite and no MySQL driver, and the hosted
+  database never gets the table. Same columns as §6.1; only the SHA-256 of a `cgi_` token is stored.
+- **Secret:** the collab container mounts `gpt-collab-secret`, which holds `JWT_SECRET` alone (web's entrypoint writes
+  it, `root:1000 0440`, as it does for mcps). It never mounts `gpt-secrets`, which also holds the individual edition's
+  admin password. With it the service signs 60-second access tokens for the invite's creator (`collab/tokens.py`).
+- **Paths:** the guest page is served at the app's own paths, so nothing in the frontend needs a guest base URL:
+  `/` → `/gpt/frontend/index.html`; `/gpt/frontend/*` static (folders `assets/ vendor/ voice/` plus `index.html`,
+  `sw.js`, the manifest; fixed extensions; no dotfiles); `/gpt/backend/api/v1/*` the allowlist (`collab/filters.py`);
+  `/gpt/collab/ws` and `/gpt/collab/guest` (the invite's workflow id). `config.js` and `voice/config.json` are built
+  from the `.example` files; `index.html` gets the guest flags and `collab-guest.js` injected before `api-config.js`.
+  Upstream calls to web are HTTP/1.0, so streams (`/live`, run events) pass through as they come.
+- **The owner's routes** go through Apache: `/gpt/collab/share` (GET status; POST a pasted public address, https, or
+  http on 127.0.0.1 / localhost for local tests) and `/gpt/collab/invites` (GET list, POST create, DELETE `/{id}`
+  revoke). They need a session JWT; an invite token is refused there.
+- **Guests in a room:** peers carry `role` (`member` / `guest`). The leader that saves is the earliest **member**;
+  a guest never saves. A guest's ops are refused (`ops-refused`, `reason: host-away`) while no member is in the room,
+  and its editor is read-only with a banner. When the last member leaves, unsaved batches are dropped and the guests
+  get `host-away` and reload what the database has. Ops sent to a guest have node data masked (connection secrets →
+  `••••`, documents' `path`/`fullPath` removed) and `outputFolder` left out of `meta.update`; a guest may not set
+  `outputFolder`. The owner's editor puts back what a guest was never sent (`WorkflowCollabOps.restoreMasked`).
+- **Guest page:** `collab-guest.js` reads the token from the fragment, keeps it in `sessionStorage`, removes it from
+  the address bar, asks for a display name, and opens the workflow; `auth.js` treats the token as the session (no
+  login page, no verification call); no service worker; no setup wizard; no workflow list; Save, Compile, Promote,
+  New/Import/Export hidden; `runWorkflow` / `executeWorkflow` refused; `_langgraphRunnerBase` is null.
+- **Limits:** a call without a token is not counted as a bad token (the app makes some, e.g. `/models/catalog`, which
+  a guest therefore does not get). A refused call does not count against the 10 calls/s.
+- **Tunnel:** `cloudflare/cloudflared:2025.8.1`; the address is read from `http://tunnel:2000/quicktunnel` every 10 s.
+  The token does not depend on the address, so links survive a tunnel restart if the owner re-copies them with the
+  new address (the dialog shows the current one); §6.4's "existing invites stop working" no longer holds.
+- **Tested** in the Docker stack with the guest page at `http://127.0.0.1:8791` (a second origin, no tunnel): guest
+  drag seen by the owner and saved by the owner's tab (database = owner's canvas); guest refused on other workflows,
+  the workflow list, PUT, `/mcp/servers`, `/admin/llm-settings`, `/settings/keys`, `/chat`, `/auth`, PHP files; guest
+  `config.js` without credentials; revoke closes the guest at once; the owner leaving pauses the guest. **Not yet
+  tested: a real quick tunnel and a second machine** (§11 q2).
 
 ## 9. Later
 

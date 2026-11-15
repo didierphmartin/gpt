@@ -329,6 +329,37 @@ local skills folder (runs still write their results to your local folder's
 `outputs/`). Exporting a skill together with its Python libraries needs
 Python 3 and pip on the server; the Docker image already has them.
 
+### Share a workflow with someone else (individual edition)
+
+Two people can edit one workflow at the same time and see each other's mouse
+and changes. On one machine (or a corporate install) it works as soon as both
+open the workflow. To invite someone who has their own install, or none:
+
+1. Start the tunnel (a Cloudflare quick tunnel: no account, a random
+   `https://….trycloudflare.com` address):
+
+   ```bash
+   docker compose --profile share up -d tunnel
+   ```
+
+2. Open the workflow, click **Share**, pick how long the link works (1 hour,
+   24 hours, 7 days), click **Create link** and send it. The guest opens it in
+   a browser and types a name.
+3. **Revoke** in the same dialog ends a link at once. Stop sharing with
+   `docker compose stop tunnel`.
+
+A guest can move, add, connect and configure nodes of that one workflow. A
+guest cannot run it (they follow your runs with Monitoring), save it while you
+are away, open your other workflows, or see your keys, passwords and folders.
+Your browser saves the guest's changes, so keep the workflow open while you
+share it.
+
+The tunnel's address changes each time it starts; open Share again for links
+with the new address (existing links keep working with it). To use another
+tunnel (Tailscale Funnel, ngrok, a named Cloudflare tunnel), point it at
+`127.0.0.1:8791` and paste its address in the Share dialog. **Never point a
+tunnel at 8080**: the page there signs anyone in as you.
+
 ### Using Rancher Desktop
 
 Rancher Desktop runs both Docker installs above, once it is set up for the

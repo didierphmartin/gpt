@@ -13,6 +13,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
+from .filters import guest_ops, mask_ops
+
 PALETTE = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#65a30d"]
 OP_TYPES = {"node.add", "node.remove", "node.move", "node.update", "node.ports", "edge.add", "edge.remove",
             "meta.update"}
@@ -28,10 +30,13 @@ class Peer:
     send: Callable[[str], Awaitable[None]]
     color: str = ""
     select: list = field(default_factory=list)
+    role: str = "member"          # "guest": joined by invite (spec §6); never saves, sees masked data
+    invite_id: int | None = None
+    close: Callable[[int, str], Awaitable[None]] | None = None
 
     def public(self) -> dict:
         return {"client": self.client, "user_id": self.user_id, "name": self.name, "color": self.color,
-                "select": self.select}
+                "select": self.select, "role": self.role}
 
 
 class Room:
@@ -55,7 +60,13 @@ class Room:
 
     @property
     def leader(self) -> Peer | None:
-        return next(iter(self.peers.values()), None)
+        """The earliest member still in the room. A guest never saves: it would
+        save through the host's account a document it only sees masked."""
+        return next((p for p in self.peers.values() if p.role != "guest"), None)
+
+    @property
+    def has_member(self) -> bool:
+        return self.leader is not None
 
     async def join(self, peer: Peer) -> dict:
         old = self.peers.pop(peer.client, None)   # same tab reconnecting
@@ -63,27 +74,47 @@ class Room:
         others = [p.public() for p in self.peers.values()]
         self.peers[peer.client] = peer
         await self.broadcast({"t": "peer-join", **peer.public()}, exclude=peer.client)
-        if self.unsaved and others:
+        if self.unsaved and self.leader is not None and self.leader.client != peer.client:
             # The newcomer loaded the database; it is behind. The leader saves,
             # and the newcomer reloads on the "saved" that follows.
             await self.request_save()
         return {"t": "welcome", "you": peer.public(), "peers": others, "seq": self.seq,
-                "saved_seq": self.saved_seq, "dirty": bool(self.unsaved)}
+                "saved_seq": self.saved_seq, "dirty": bool(self.unsaved),
+                "host": self.has_member}
 
     async def leave(self, client: str):
         was_leader = self.leader is not None and self.leader.client == client
         if self.peers.pop(client, None) is not None:
             await self.broadcast({"t": "peer-leave", "client": client})
-        if was_leader and self.unsaved and self.peers:
+        if was_leader and self.unsaved and self.leader is not None:
             await self.request_save()
+        if self.peers and self.leader is None:
+            # Only guests are left, and nobody can save for them: what was not
+            # saved is lost. They reload what the database has and wait.
+            self.unsaved = []
+            self.saved_seq = self.seq
+            self._cancel_timer()
+            await self.broadcast({"t": "host-away", "seq": self.seq})
         if not self.peers:
             self._cancel_timer()
 
     async def broadcast(self, msg: dict, exclude: str | None = None):
         text = json.dumps(msg, separators=(",", ":"))
+        guest_text = None
         for p in list(self.peers.values()):
-            if p.client != exclude:
+            if p.client == exclude:
+                continue
+            if p.role == "guest" and msg.get("t") == "ops":
+                if guest_text is None:
+                    guest_text = json.dumps({**msg, "ops": mask_ops(msg["ops"])}, separators=(",", ":"))
+                await p.send(guest_text)
+            else:
                 await p.send(text)
+
+    async def close_invite(self, invite_id: int, code: int = 4403, reason: str = "invite revoked"):
+        for p in [p for p in self.peers.values() if p.invite_id == invite_id]:
+            if p.close is not None:
+                await p.close(code, reason)
 
     # --- saving ---------------------------------------------------------
 
@@ -126,6 +157,13 @@ class Room:
             ops = msg.get("ops")
             if not _valid_ops(ops):
                 return {"t": "ops-refused", "batch": msg.get("batch")}
+            if peer.role == "guest" and not self.has_member:
+                # Nobody here could save it: the guest waits for the host.
+                return {"t": "ops-refused", "batch": msg.get("batch"), "reason": "host-away"}
+            if peer.role == "guest":
+                ops = guest_ops(ops)
+                if not ops:
+                    return {"t": "ops-refused", "batch": msg.get("batch"), "reason": "not-allowed"}
             self.seq += 1
             self.unsaved.append(self.seq)
             await self.broadcast({"t": "ops", "seq": self.seq, "by": client, "batch": msg.get("batch"), "ops": ops})
@@ -164,6 +202,10 @@ class Rooms:
         if workflow_id not in self.rooms:
             self.rooms[workflow_id] = Room(workflow_id, self.save_after)
         return self.rooms[workflow_id]
+
+    async def close_invite(self, invite_id: int, code: int = 4403, reason: str = "invite revoked"):
+        for room in list(self.rooms.values()):
+            await room.close_invite(invite_id, code, reason)
 
     def drop_if_empty(self, workflow_id: int):
         room = self.rooms.get(workflow_id)

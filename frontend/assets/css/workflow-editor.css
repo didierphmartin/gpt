@@ -3304,3 +3304,57 @@ svg.connection.wf-edge-chosen text.wf-exit-tag { fill: #15803d; font-size: 11px;
     align-items: center; justify-content: center; font: 600 11px system-ui, sans-serif;
     color: #fff; background: var(--collab-color); border: 2px solid #fff;
 }
+
+/* --- Workflow collaboration, phase 3: guests (collab-guest.js) and the Share dialog --- */
+.collab-avatar-guest { outline: 2px dashed var(--collab-color); outline-offset: 1px; }
+.collab-paused {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 700;
+    background: #1f2937; color: #fff; font-size: 13px; padding: 8px 14px; border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .2); max-width: 90%;
+}
+.collab-share-btn {
+    padding: 6px 12px; font-size: 12px; font-weight: 500; color: #fff; background: #059669;
+    border: 1px solid #059669; border-radius: 8px; display: flex; align-items: center; gap: 4px;
+}
+.collab-share-btn:hover { background: #047857; }
+.collab-share-backdrop, .collab-guest-overlay {
+    position: fixed; inset: 0; z-index: 20000; background: rgba(17, 24, 39, .55);
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.collab-share-card, .collab-guest-card {
+    background: #fff; color: #111827; border-radius: 12px; padding: 20px 22px; width: 100%; max-width: 560px;
+    max-height: 90vh; overflow: auto; box-shadow: 0 20px 50px rgba(0, 0, 0, .3); font-size: 14px; line-height: 1.45;
+}
+.collab-share-card h2, .collab-guest-card h2 { font-size: 17px; font-weight: 600; margin: 0 0 12px; }
+.collab-share-card h3 { font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
+.collab-share-card section { margin-bottom: 12px; }
+.collab-share-card code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-all; }
+.collab-share-cmd { display: block; margin: 6px 0; padding: 6px 8px !important; user-select: all; }
+.collab-share-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.collab-share-row input, .collab-share-row select, .collab-guest-card input {
+    border: 1px solid #d1d5db; border-radius: 6px; padding: 5px 8px; font-size: 13px; flex: 1 1 200px; min-width: 0;
+}
+.collab-share-row select { flex: 0 0 auto; }
+.collab-share-card button, .collab-guest-card button {
+    border: 1px solid #d1d5db; background: #fff; border-radius: 6px; padding: 5px 12px; font-size: 13px; cursor: pointer;
+}
+.collab-share-card button:hover { background: #f9fafb; }
+.collab-share-card .collab-share-primary, .collab-guest-card button[type=submit] { background: #2563eb; border-color: #2563eb; color: #fff; }
+.collab-share-card button:disabled { opacity: .6; cursor: default; }
+.collab-share-small, .collab-share-note { color: #6b7280; font-size: 12px; }
+.collab-share-error { color: #b91c1c; font-size: 13px; }
+.collab-share-list { list-style: none; padding: 0; margin: 0; }
+.collab-share-list li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid #f3f4f6; font-size: 12px; }
+.collab-share-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.collab-guest-card form { display: flex; gap: 8px; margin-top: 8px; }
+
+/* A guest's page: only the shared workflow. The allowlist refuses the rest anyway;
+   hiding it avoids buttons that can only fail. */
+body.collab-guest #workflow-save-top-btn,
+body.collab-guest #workflow-save-toggle,
+body.collab-guest #wf-promote-skill,
+body.collab-guest #wf-compile,
+body.collab-guest #new-workflow-btn,
+body.collab-guest #sidebar-export-workflow-btn,
+body.collab-guest #sidebar-import-workflow-btn,
+body.collab-guest #workflows-list { display: none !important; }
