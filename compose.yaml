@@ -64,6 +64,9 @@ services:
       MCPS_PUBLIC_GATEWAY: http://localhost:${MCPS_PORT:-8790}
       # Skills imported in the Docker app live in the gpt-skills volume.
       SKILLS_DIR: /skills
+      # Workflow collaboration: the browser reaches the collab service through
+      # Apache's proxy (docker/web/apache-gpt.conf). Empty turns it off.
+      COLLAB_URL: ${COLLAB_URL-/gpt/collab/}
     ports:
       # GPT_BIND defaults to 0.0.0.0 (every interface) to match prior
       # behaviour. Set GPT_BIND=127.0.0.1 in .env to restrict this to
@@ -125,6 +128,28 @@ services:
     healthcheck:
       # The gateway answers 404 for "/" -- alive, nothing to serve there.
       test: ["CMD", "python", "-c", "import urllib.request, urllib.error\ntry:\n urllib.request.urlopen('http://127.0.0.1:8790/')\nexcept urllib.error.HTTPError as e:\n raise SystemExit(0 if e.code == 404 else 1)\nraise SystemExit(1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Workflow collaboration (presence: who has a workflow open, their cursors and
+  # selections). Holds no secret: PHP checks every token and the workflow
+  # access. Reached only through Apache at /gpt/collab/; 8791 is on localhost
+  # for a tunnel later (spec 2026-11-14-workflow-collaboration-design.md).
+  collab:
+    build:
+      context: .
+      dockerfile: docker/collab/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      COLLAB_API_BASE: http://web/gpt/backend/api/v1
+    ports:
+      - "127.0.0.1:${COLLAB_PORT:-8791}:8791"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8791/health')"]
       interval: 5s
       timeout: 5s
       retries: 12

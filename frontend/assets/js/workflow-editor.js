@@ -14308,6 +14308,7 @@ class WorkflowEditor {
             await this.restoreLocalFolderForWorkflow(workflowId);
             this._loadedState = this._saveState();
             this._reattachCompiled();   // not awaited: a compiled program still running from before a reload
+            window.WorkflowCollab?.opened(this);   // presence: inert unless APP_CONFIG.COLLAB_URL (container only)
 
             console.log('[WorkflowEditor] Workflow loaded:', this.currentWorkflowName);
 
@@ -18896,6 +18897,9 @@ class WorkflowEditor {
         }
 
         this.editor.clear();
+        // Leaving the workflow ends presence; the reload after a Save of the same
+        // workflow (keepSession) keeps the socket, so peers don't see a leave/join.
+        if (!keepSession) window.WorkflowCollab?.closed(this);
         // Before currentWorkflowId is cleared: ending a session saves its last
         // answer, and _saveWorkflowOutput names the file from the workflow it
         // belonged to. Cleared first, every session's answer lands as

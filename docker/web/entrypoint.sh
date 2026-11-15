@@ -190,6 +190,17 @@ window.APP_CONFIG = window.APP_CONFIG || {};
 window.APP_CONFIG.GPT_EDITION = '${GPT_EDITION}';
 EOF
 
+    # Workflow collaboration (the collab service, proxied by Apache at
+    # /gpt/collab/). Set by compose; a value outside a plain URL path is
+    # refused rather than interpolated into JavaScript.
+    if [ -n "${COLLAB_URL:-}" ]; then
+        case "$COLLAB_URL" in
+            *[!A-Za-z0-9/._:-]*) log "WARNING: COLLAB_URL='${COLLAB_URL}' ignored (unexpected characters)" ;;
+            *) echo "window.APP_CONFIG.COLLAB_URL = '${COLLAB_URL}';" >> "$APP/frontend/assets/js/config.js"
+               log "collaboration: ${COLLAB_URL}" ;;
+        esac
+    fi
+
     if [ "${GPT_EDITION:-}" = "individual" ]; then
         log "individual edition: enabling auto-login"
         # Escape backslash first, then the single quote, before interpolating
