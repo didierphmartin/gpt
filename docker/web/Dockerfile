@@ -40,7 +40,7 @@ RUN set -eux; \
     apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false; \
     rm -rf /var/lib/apt/lists/*
 
-RUN a2enmod rewrite headers
+RUN a2enmod rewrite headers proxy proxy_http proxy_wstunnel
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 COPY docker/web/apache-gpt.conf /etc/apache2/conf-available/gpt.conf

@@ -1,6 +1,6 @@
 # Workflow collaboration: live cursors and shared edits — design
 
-Status: draft (2026-11-14), not implemented. Container editions only (individual and corporate); the hosted
+Status: phase 0 done, phase 1 (presence) implemented 2026-11-15 on feat/workflow-collab — see §8.1. Container editions only (individual and corporate); the hosted
 service (`GPT_EDITION` unset) is out of scope and must take no new code path.
 
 ## 1. Goal
@@ -302,6 +302,29 @@ with an empty edition against a table without `version`.
 3. **Guests and the tunnel.** Invites, guest page, static and API allowlists, filtered pickers, guest boot in `index.html`, `tunnel`
    profile, Share dialog, abuse limits, README section. Done when a second machine, through a quick tunnel, edits the
    host's workflow and cannot reach `config.js`, other workflows or unfiltered resource data.
+
+### 8.1 Phase 1 as built (2026-11-15)
+
+- `docker/collab/` (standard library only, like `mcps`): `collab/ws.py` (RFC 6455), `collab/rooms.py`,
+  `collab/backend.py`, `collab/server.py`, `main.py`; tests in `docker/collab/tests/` (`python3 -m unittest discover
+  -s tests -t .` from `docker/collab`).
+- **No secret in the collab container in phase 1:** the token is checked with PHP's `POST /auth {action: verify}`
+  (user id) and access with `GET /workflows/{id}`. `gpt-secrets` is mounted only when phase 3 mints tokens.
+- **Origin check:** the WebSocket's `Origin` must match the `Host` the browser used (Apache forwards it with
+  `ProxyPreserveHost On`) or be listed in `COLLAB_ORIGINS`.
+- **Display names are sent by the client** (`authManager.user`, capped at 40 characters); the user id next to them
+  comes from PHP. In the corporate edition a user could show another name, not act as another user.
+- **Selections are named by database node id** (the editor's `dbNodeToDrawflowMap`; code nodes don't carry
+  `db_node_id` in their data). A node added since the last save has none and is not shown to others until phase 2's
+  `uid`.
+- `workflow-collab.js` is loaded by `index.html` everywhere but does nothing without `APP_CONFIG.COLLAB_URL`, which
+  only the container entrypoint writes (`COLLAB_URL` in compose, default `/gpt/collab/`; empty turns it off).
+- Editor hooks: `loadWorkflow` → `WorkflowCollab.opened(this)`; `clearWorkflow` → `closed` except for the reload
+  after a Save of the same workflow (`keepSession`), so peers don't see a leave/join on every save.
+- `window.COLLAB_DEBUG = true` logs every message received.
+- Checked in Docker (individual edition, two tabs on workflow 2): avatars, cursor with label at the right canvas
+  position, selection outline, leave on tab close. A modal over the canvas (e.g. a node's settings) hides the cursor
+  for others, as leaving the canvas does.
 
 ## 9. Later
 

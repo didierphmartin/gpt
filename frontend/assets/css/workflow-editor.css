@@ -3284,3 +3284,23 @@ svg.connection text.wf-exit-tag {
 }
 svg.connection.wf-edge-candidate text.wf-exit-tag { opacity: 0.4; }
 svg.connection.wf-edge-chosen text.wf-exit-tag { fill: #15803d; font-size: 11px; }
+
+/* --- Workflow collaboration (workflow-collab.js): peers' cursors, selections, avatars --- */
+.collab-cursor {
+    position: absolute; left: 0; top: 0; z-index: 50;
+    pointer-events: none; transform-origin: 0 0;
+    transition: transform 60ms linear;
+}
+.collab-cursor svg { display: block; }
+.collab-cursor span {
+    position: absolute; left: 14px; top: 16px; white-space: nowrap;
+    padding: 1px 6px; border-radius: 4px; font: 600 11px/16px system-ui, sans-serif;
+    color: #fff; background: var(--collab-color);
+}
+.drawflow-node.collab-selected { box-shadow: 0 0 0 3px var(--collab-color); }
+.collab-avatars { display: inline-flex; gap: 4px; margin-right: 8px; align-items: center; }
+.collab-avatar {
+    width: 26px; height: 26px; border-radius: 50%; display: inline-flex;
+    align-items: center; justify-content: center; font: 600 11px system-ui, sans-serif;
+    color: #fff; background: var(--collab-color); border: 2px solid #fff;
+}
