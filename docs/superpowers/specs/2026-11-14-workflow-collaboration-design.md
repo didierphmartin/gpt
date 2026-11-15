@@ -90,6 +90,9 @@ Ops:
 | `node.move` | `id, x, y` (sent on drag end, plus throttled every 100 ms while dragging) |
 | `node.remove` | `id` |
 | `node.update` | `id, data` (the whole node data object, on modal confirm) |
+| `node.replace` | `id, data, outputs, edges` (compound port/edge rewiring, §5.2) |
+
+`id` in ops is the node's permanent `uid` (§5.2), never the Drawflow id.
 | `edge.add` / `edge.remove` | `from, fromPort, to, toPort` |
 | `meta.update` | `{name?, description?, …}` (workflow-level fields) |
 
@@ -116,11 +119,17 @@ Ops:
   `this._applyingRemote = true` guard, so the event handlers it triggers do not emit again.
 - **Own ops** are applied locally at once (optimistic) and confirmed when they come back with a `seq`. If the server
   rejects one (e.g. node already removed), the client reloads `doc` from the next `welcome`/resync.
-- **Node ids:** Drawflow numbers nodes from a per-tab counter, so two tabs would both create node 12. On join the
-  server gives each client a block (`idBase`, 1,000 ids, above the highest id in the document) and the client sets
-  `editor.nodeId` to it.
+- **Node ids (revised after Phase 0):** Drawflow ids cannot name a node across clients: they come from a per-tab
+  counter, and every save ends in `_reloadAfterSave`, which clears the canvas and re-adds every node with **new**
+  Drawflow ids. Each node therefore gets a permanent `uid` (UUID v4) in its `node.data`. Node `config` is the raw
+  `node.data` (§12.3), so the `uid` is saved and reloaded with no backend change; nodes without one get it on load.
+  Ops name nodes by `uid`; each client keeps its own `uid ↔ Drawflow id` map. The `idBase` blocks are dropped.
 - **Saving:** while in a room, the editor does not call `PUT` itself; `_saveWorkflowImpl` and `_persistIfDirty` send
-  `{"t":"save"}` instead. The server saves its copy (§5.4). The Save button still works and shows the `saved` result.
+  `{"t":"save"}` instead, and `_reloadAfterSave` does not run. The server saves its copy (§5.4). The Save button still
+  works and shows the `saved` result.
+- **Compound sites** (`_applyStartPorts`, `_applyCodeNodeConfig`: remove links, resize ports, re-add links, replace
+  data) emit one `node.replace {uid, data, outputs, edges}` instead of their inner steps; the inner Drawflow events
+  are muted with the same `_applyingRemote`-style guard.
 
 ### 5.3 Soft locks
 
@@ -152,12 +161,12 @@ allowlist (§6.3).
 
 ### 6.1 Invites
 
-- **Share** button in the editor (individual edition, collab enabled) → `POST /gpt/collab/invites {workflow_id, ttl,
-  allow_run}` with the host's JWT. The collab service checks access through PHP (`GET /workflows/{id}` with that
+- **Share** button in the editor (individual edition, collab enabled) → `POST /gpt/collab/invites {workflow_id, ttl}`
+  with the host's JWT. The collab service checks access through PHP (`GET /workflows/{id}` with that
   JWT), then stores a row:
 
   `collab_invites(id, token_hash CHAR(64), workflow_id, created_by, created_at, expires_at, revoked_at NULL,
-  allow_run TINYINT, last_used_at NULL)`
+  last_used_at NULL)`
 
   Only the SHA-256 of the token is stored. The token (32 random bytes, base64url, prefix `cgi_`) appears once, in
   the link.
@@ -169,31 +178,59 @@ allowlist (§6.3).
 
 ### 6.2 The guest page
 
-Served by the collab service at `/` on 8791 (never through Apache's `/gpt/`):
+Served by the collab service at `/` on 8791 (never through Apache's `/gpt/`).
 
-- `guest.html` loads the editor's own scripts and styles, which the collab service fetches from `web` and serves
-  from an **allowlist of static paths** (`frontend/assets/js/workflow-editor.js`, Drawflow, its CSS, the files the
-  editor imports — listed in Phase 0). It **never** serves `frontend/assets/js/config.js` or anything outside the
-  allowlist; it serves a generated `guest-config.js` instead (`API_BASE_URL` = `/api/v1`, `COLLAB_URL` = `/`,
-  `GPT_EDITION` = `'guest'`, no auto-login).
-- The editor opens in **guest mode**: only that workflow; no workflow list, no new/duplicate/delete/export/compile,
-  no settings, no MCP import.
+**Revised after Phase 0:** the editor cannot run on a stripped page. `index.html` loads ~60 scripts before it, and it
+calls `StartOptions`, `RobotOwner`, `PlaybookCollection`, `CodeComponents` and `CodeNode` unguarded on load and edit
+(§12.2). So the guest gets the **normal app page**, and the security boundary is the API allowlist (§6.3), not the
+page:
+
+- The collab service serves `frontend/` from `web` (static files only: `.html .js .mjs .css .py .json .png .svg .woff2
+  .wasm`, plus `vendor/pyodide/`), **except** `assets/js/config.js` and `voice/config.json`, which it replaces with
+  generated guest versions (`API_BASE_URL` = `/api/v1`, `COLLAB_URL` = `/`, `GPT_EDITION` = `'guest'`, no
+  auto-login). Every PHP path and every dotfile is 404.
+- `index.html` gets a guest boot: with `GPT_EDITION === 'guest'` it opens the workflow editor on the invite's
+  workflow instead of the chat (`loadWorkflow(id)` is the only entry point; there is no URL parameter today).
+- **Guest mode hides** the workflow list, new / Save As / duplicate / rename / delete / owner, compile and export,
+  package import, Promote to skill, schedules, settings, and agent / playbook / code-component / schema create,
+  edit and delete. These are also refused by the allowlist; hiding them only avoids error toasts.
+- **Guest mode never contacts the local runner** (`_langgraphRunnerBase` returns null): `127.0.0.1:8765` would be
+  the *guest's* own machine.
+- `init()` calls `GET /workflows` (the list) on every start; in guest mode it is skipped.
 
 ### 6.3 API allowlist (guest calls)
 
 Guest API calls go to `/api/v1/*` on the collab service. It checks the invite, then forwards an allowed call to PHP
 with a 60-second access JWT it mints for the invite's `created_by` user. Anything not on the list gets 403.
 
-| Allowed | Rule |
-|---|---|
-| `GET /workflows/{id}` | `{id}` = the invite's workflow |
-| `GET /workflows/{id}/live`, `GET /workflows/runs/{runId}/events`, `GET /workflows/{id}/executions` | same workflow |
-| `POST /workflows/{id}/run-stream`, `POST /workflows/{id}/run` | only when `allow_run`; runs spend the host's keys/credits and use the host's tools (e.g. send mail) |
-| Picker lists the editor needs (MCP servers, agents, agent templates, code components, Start options) | **read-only, and the response is filtered to the fields the pickers show** (id, name, description, tool names); no URLs, headers, env, keys |
-| `PUT /workflows/{id}` | never from the guest: saves go through the room |
+**Revised after Phase 0 (§12.4).** Every path not in this table is 403. `{id}` must be the invite's workflow.
 
-The exact list of picker endpoints and the fields to keep come from Phase 0. Guest edits are still checked by PHP
-when the room saves them, with the host's rights.
+| Allowed (GET unless noted) | Filter applied to the response |
+|---|---|
+| `/workflows/{id}` | the room's **guest view** of the document: node `config.connection` values whose field is a secret are replaced by the sentinel `"••••"`; `documents[].path` / `fullPath` and top-level `output_folder`, `user_id`, `workspace_id` removed. On save, the room keeps the host's stored value wherever a guest op carries the sentinel. |
+| `/workflows/{id}/schedules`, `/workflows/{id}/active`, `/workflows/active` | only rows for `{id}` |
+| `/workflows/{id}/live`, `/workflows/runs/{runId}/events` (run of `{id}`), `/workflows/{id}/executions` | none |
+| `/agents` (and `/teams` fallback), `/tools`, `/workflow-schemas`, `/models/catalog`, `/providers`, `/playbooks`, `/code-components` | none of these return credentials (§12.4); `/agents` and `/skills` drop `owner_id` / `owner_name` / `user_id` |
+| `/me/mcp-servers` | `url` replaced by `"(host)"` (the JS only needs it truthy; the proxy uses `server_id`) |
+| `/mcp/servers/all-tools` | `server_url`, `server_user_id` removed |
+| POST `/mcp/proxy` | only `method: tools/list` **with** a `server_id`; `server_url` stripped from the request; never `tools/call` |
+| `/dispatch/providers` | `default_url`, `key_env`, `url_env`, `legacy_env` removed |
+| `/robot` | none |
+| `/skills`, `/skills/store` | `owner_id`, `owner_name` removed; no `/skills/file` |
+
+**Never** (even filtered): `/mcp/servers` (decoded private `headers`), `/admin/llm-settings` (raw `api_key`),
+`/settings/keys` (key tails, base URLs, system prompts), `/mcp/host/*`, `/genesis/*`, every compile / export /
+generate route, every write except through the room.
+
+**Runs (revised): a guest cannot start a run in v1.** Runs are executed **in the browser** that presses Run: one
+`POST /chat` per agent-node round, code nodes in Pyodide in that browser, plus `/dispatch/route`,
+`/workflows/playbook-node/run` and `/workflows/code-node/tool-call` (§12.2). A guest pressing Run would spend the
+host's keys from the guest's browser and call the guest's own local runner. The guest instead **watches** the host's
+runs with Monitoring (`/live`, `/runs/{id}/events`). `allow_run` is removed from the invite; a host-side
+"run on my machine on behalf of the guest" is §9 later work.
+
+**Agent and playbook definitions** (`POST/PUT /agents`, `/playbooks`, `/code-components`) are the host's library, not
+the workflow: the guest can place, connect and configure nodes that use them, but their edit forms open read-only.
 
 ### 6.4 The tunnel (v1 way in)
 
@@ -262,7 +299,7 @@ with an empty edition against a table without `version`.
 2. **Shared edits.** `_emitOp` / `_applyRemoteOp`, id blocks, soft locks, server-side document and save,
    `agent_workflows.version`. Done when two people can build a workflow together and the saved result in the database
    matches both screens.
-3. **Guests and the tunnel.** Invites, guest page, static and API allowlists, filtered pickers, `allow_run`, `tunnel`
+3. **Guests and the tunnel.** Invites, guest page, static and API allowlists, filtered pickers, guest boot in `index.html`, `tunnel`
    profile, Share dialog, abuse limits, README section. Done when a second machine, through a quick tunnel, edits the
    host's workflow and cannot reach `config.js`, other workflows or unfiltered resource data.
 
@@ -289,8 +326,102 @@ with an empty edition against a table without `version`.
 
 ## 11. Open questions
 
-1. Can `workflow-editor.js` be loaded without the rest of the app shell (chat, account store, `mcpClient`)? Phase 0
-   answers this; if not, guest mode needs a small shim for what it expects on `window`.
+1. ~~Can the editor load without the app shell?~~ No (§12.2); the guest gets the normal page (§6.2).
 2. Is the `/quicktunnel` metrics endpoint available in the pinned cloudflared version? If not, the host pastes the URL.
 3. Should a guest be able to add a node that uses one of the host's MCP servers (yes in this draft, through the
    filtered pickers), or only rearrange and edit existing nodes?
+4. Ingestion and realtime (audio) workflows: in scope for presence; for shared edits and guests, v1 covers agent,
+   playbook and code workflows only. Ingestion's 800 ms auto-save and its per-node runs need their own pass.
+
+## 12. Appendix: Phase 0 inventory (2026-11-15)
+
+Line numbers are `frontend/assets/js/workflow-editor.js` at commit `5575a5f7` unless a file is named.
+
+### 12.1 Where the document changes (each needs `_emitOp`)
+
+Drawflow handlers today (`setupEditorEvents`): `connectionCreated` 2627, `connectionRemoved` 2654, `nodeRemoved` 2673,
+`nodeCreated` 2689. **No handler** for `nodeMoved`, `nodeDataChanged` or `import`. `_scheduleStructureSave` (13537)
+acts only for ingestion workflows.
+
+| Op | Sites |
+|---|---|
+| `node.add` | `addStartNode` 13554, `addOutputNode` 13569, `addAgentNode` 13597, `addAgentTemplateNode` 9907, `addIngestionNode` 9963, `addPlaybookNode` 10038, `addCodeNode` 10081, `addRealtime{Start,Agent,End}Node` 8324/8397/8703; palette `onDrop` 9771–9869; auto Start in `setupRealtimeCanvas` 8207 |
+| `node.remove` | Delete/Backspace 2776 (no confirm, no save), `deleteWorkflowNode` 23321, `deleteNodeById` 23345 |
+| `node.move` | single drag: Drawflow `nodeMoved` (unhandled); multi-select drag writes `pos_x/pos_y` directly 3193–3194 (no event) |
+| `node.update` via `updateNodeDataFromId` | realtime agent form 8684, documents 9360/9432/9456/9594, code component 10680, Start args 11162, ingestion config 12803, playbook Validate 22172, `saveAgent` fallback 22969; `_stampProviderOnStartNode` 8352 runs **inside** the save |
+| `node.update` via direct `.data` writes (no event) | Start prompt 3887, `saveAgent` 22966 / 23025, `syncTemplateToWorkflowNodes` 23275/23283/23294 (bulk over linked nodes) |
+| `node.replace` | `_applyStartPorts` 11053 (from `_setStartTrigger`, `_switchStart`, `_refreshStartOption`), `_applyCodeNodeConfig` 11298 (from `showCodeNodeModal`, `_refreshLinkedCodeNodes` — bulk) |
+| `edge.add` | user drag (`connectionCreated`); programmatic 11062, 11308; load 14571 |
+| `edge.remove` | `removeConnectionProperly` 2494 (dbl-click 2713, Delete 2766); fallback direct `connections.splice` 2521/2533 (no event); invalid ingestion edge auto-removed 2634; rewiring 11056/11303; ports 11061/11307; implicit in `removeNodeId` |
+| `meta.update` | name/description 1583/1587 and audio 1823/1826, schedule flag 1595, orchestration 1630, MLflow 1644, audio provider 1829, storage 7650–7651; most set no dirty flag |
+| bulk (not ops; a full `doc` resync) | `loadWorkflow` 14159 → `clearWorkflow` (`editor.clear()` 18896, no event) → `importGraphFromBackend` 14345; `_applyImportedWorkflow` 7439; `_reloadAfterSave` 3449 after **every** save |
+
+DOM-only changes (not in the document, so nothing to send): variant re-renders 7686/7720/7753, `updateAgentNodeVisual`
+23207, `.node-disabled` 12811/22993. Writes to `getNodeFromId` copies that change nothing: 9537, 14604–14605,
+19030–19040 (existing no-ops, left as they are).
+
+No undo/redo, copy-paste or auto-layout exists.
+
+### 12.2 What the editor needs to run
+
+- Loaded by `frontend/index.html` (editor at line 4471) after ~60 scripts: Drawflow (CDN), `api-config.js`,
+  `account-store.js`, `auth.js`, `config.js`, `i18n.js`, `mcp-client.js`, `start-options.js`, `robot-owner.js`,
+  `playbook-collection.js`, `code-node.js`, `code-components.js`, `decision-routing.js`, `workflow-package*.js`,
+  CodeMirror, Pyodide (`assets/js/pyodide.worker.js`, `vendor/pyodide/v0.27.7/`), and more.
+- **Unguarded on open/edit:** `Drawflow`, `APP_CONFIG.API_BASE_URL`, `authManager.token` (only auth source,
+  `getAuthHeaders` 23385), `StartOptions` (3705 via `_reattachCompiled`), `RobotOwner` (2025 via `_applyRobotLock`),
+  `PlaybookCollection` (14339), `CodeComponents` (auth through `chatApp.getAuthHeaders`, code-components.js:72),
+  `CodeNode`.
+- `init()` calls `GET /agents` (→ `/teams`), `GET /tools`, `GET /workflows` (the list). `loadWorkflow` adds
+  `GET /workflows/{id}`, `/robot`, `/workflows/{id}/schedules`, `/workflows/active` (polled every 15 s), and when
+  present `/playbooks`, `/mcp/servers*`, `/dispatch/providers`, `/automations`, `/code-components`.
+- **Other origins:** the local runner `127.0.0.1:8765` (`_reattachCompiled` on every load; start/stop/health/run-file),
+  compiled run servers (URLs from the runner), `/universalfs/` (same origin, outside `/gpt`), voice providers.
+- **Runs are browser-driven:** `POST /chat` per agent round (15434), `/workflows/playbook-node/run` (15747),
+  `/dispatch/route` (17419), `/workflows/tool-result` (17080), code nodes in Pyodide calling back
+  `/workflows/code-node/tool-call` (pyodide.worker.js:638).
+- Entry point: `new WorkflowEditor('workflow-canvas','workflow-agents-panel')` + `init()`; a workflow is opened only by
+  `loadWorkflow(id)` (no URL parameter exists).
+
+### 12.3 What `GET /workflows/{id}` returns
+
+`WorkflowController::show` → `Workflow::toArray` + `WorkflowGraphRepository::getGraphForFrontend` (438). Node `config`
+is the **raw `node.data`, unfiltered**. Sensitive content found:
+
+- vector-store nodes: `config.connection`, including password/mask fields, stored in plain JSON;
+- attached documents: `documents[].path` / `fullPath` (storage paths with the user's folder);
+- loader `config.path`, top-level `output_folder`, `user_id`, `workspace_id`;
+- code nodes: full `code` (may hold inline secrets — the guest edits it anyway, so it stays);
+- Start nodes: `start_args` (values typed for the watch tool).
+
+MCP server URLs and headers are **not** in node config (servers are referenced by name/id).
+
+### 12.4 Picker endpoints and sensitive fields
+
+| Endpoint | Sensitive in response | Guest rule (§6.3) |
+|---|---|---|
+| `/tools` | none | pass |
+| `/agents` | others' public/workspace agents with full `instructions` (corporate) | pass; drop owner ids |
+| `/me/mcp-servers` | raw `url` (JS needs it truthy; shown as text in the agent MCP tab) | `url` → `"(host)"` |
+| POST `/mcp/proxy` | accepts `tools/call` with any arguments | `tools/list` + `server_id` only |
+| `/mcp/servers/all-tools` | `server_url`, `server_user_id` | strip |
+| `/mcp/servers` | decoded private `headers` (credentials), `url` | never (runner-sync only) |
+| `/admin/llm-settings` | raw `api_key` | never (runner-sync only) |
+| `/settings/keys` | `masked_key` (last 4), `endpoints`, `system_prompts` | never |
+| `/dispatch/providers` | `default_url`, env var names | strip |
+| `/providers`, `/models/catalog`, `/workflow-schemas`, `/playbooks` | none | pass |
+| `/code-components` | full `code`, `start_trigger.watch.args` | pass (read-only) |
+| `/skills` | `owner_name` (others' name or email), `owner_id` | strip |
+| `/mcp/host/*` | server `.env` field values | never |
+
+`_syncRunnerEnv` (4047) is the only caller of `/mcp/servers` and `/admin/llm-settings`; it runs on compile/run, which
+guests don't have.
+
+### 12.5 Existing bugs found (fixed in `5575a5f7`)
+
+- `updateOutputNodeDisplay` replaced the Output node's data with `{}` on every storage-settings save.
+- Both Delete handlers for an unsaved workflow called `clearCanvas()`, which does not exist.
+
+Still open, not fixed (behaviour, not crashes): node moves never mark the workflow dirty; node add/remove/connect on
+non-ingestion workflows set no dirty flag; name/description/storage edits set none either. They are saved only by an
+explicit Save. Shared edits (phase 2) make the room the saver, which covers them.
