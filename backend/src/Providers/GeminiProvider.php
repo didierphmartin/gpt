@@ -436,7 +436,11 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
             if (in_array($key, $disallowed, true)) {
                 continue;
             }
-            if ($key === 'type' && is_string($value)) {
+            if ($key === 'type' && is_array($value)) {
+                // JSON Schema's list form (["string", "null"]): Gemini takes one type.
+                $types = array_values(array_filter($value, fn($t) => is_string($t) && $t !== 'null'));
+                $clean[$key] = strtoupper($types[0] ?? 'string');
+            } elseif ($key === 'type' && is_string($value)) {
                 // Gemini expects uppercase types
                 $clean[$key] = strtoupper($value);
             } elseif ($key === 'properties' && is_array($value)) {
@@ -1019,8 +1023,13 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
             unset($schema[$field]);
         }
 
-        // Ensure type exists
-        if (!isset($schema['type'])) {
+        // Ensure type exists, as one name: Gemini refuses JSON Schema's list form
+        // (["string", "null"], common in MCP tools), so keep its first non-null type.
+        if (is_array($schema['type'] ?? null)) {
+            $types = array_values(array_filter($schema['type'], fn($t) => is_string($t) && $t !== 'null'));
+            $schema['type'] = $types[0] ?? 'string';
+        }
+        if (!isset($schema['type']) || !is_string($schema['type'])) {
             $schema['type'] = 'string';
         }
 
