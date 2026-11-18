@@ -27,6 +27,7 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
 {
     use ProviderRequestBuilderTrait;
     use ClientSideToolsTrait;
+    use \Quantis\AIPortfolioAssistant\Providers\Traits\ToolRoundLimitTrait;
 
     private Configuration $config;
     private Client $httpClient;
@@ -163,6 +164,7 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $startTime = microtime(true);
 
         $this->sendProgress("Preparing {$this->displayName} request...");
@@ -286,6 +288,7 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         // Debug logging
         error_log("🔍 CustomProvider::streamChat - streamingEnabled: " . ($this->streamingEnabled ? 'true' : 'false'));
         error_log("🔍 CustomProvider::streamChat - sseClient: " . ($this->sseClient ? 'set' : 'NULL'));
@@ -558,9 +561,8 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
         int $depth = 0,
         bool $streaming = false
     ): array {
-        if ($depth >= $this->maxRecursionDepth) {
-            $this->logger?->warning("Max recursion depth reached", ['depth' => $depth]);
-            return $response;
+        if ($depth >= $this->toolRoundLimit()) {
+            return $this->stopAtToolRoundLimitOpenAI($response, $depth);
         }
 
         $assistantMessage = $response['choices'][0]['message'] ?? [];

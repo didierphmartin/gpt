@@ -53,6 +53,8 @@ class Configuration
         'debug' => false,
         'default_provider' => 'claude',
         'max_recursion_depth' => 10,
+        // Tool rounds for a turn whose skill says `uses-mcp: true` (it works through MCP calls)
+        'max_recursion_depth_mcp_skill' => 40,
     ];
 
     /**

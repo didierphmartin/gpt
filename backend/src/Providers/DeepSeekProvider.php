@@ -35,6 +35,7 @@ class DeepSeekProvider implements AIProviderInterface, HttpRequestBuilderInterfa
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;
+    use \Quantis\AIPortfolioAssistant\Providers\Traits\ToolRoundLimitTrait;
 
     private const BASE_URL = 'https://api.deepseek.com';
 
@@ -166,6 +167,7 @@ class DeepSeekProvider implements AIProviderInterface, HttpRequestBuilderInterfa
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $startTime = microtime(true);
 
         $this->sendProgress("Preparing request...");
@@ -310,6 +312,7 @@ class DeepSeekProvider implements AIProviderInterface, HttpRequestBuilderInterfa
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         if (!$this->streamingEnabled || !$this->sseClient) {
             $result = $this->chat($message, $conversationHistory, $options);
             $onChunk($result['text']);
@@ -532,9 +535,8 @@ class DeepSeekProvider implements AIProviderInterface, HttpRequestBuilderInterfa
         int $depth = 0,
         bool $streaming = false
     ): array {
-        if ($depth >= $this->maxRecursionDepth) {
-            $this->logger?->warning("Max recursion depth reached", ['depth' => $depth]);
-            return $response;
+        if ($depth >= $this->toolRoundLimit()) {
+            return $this->stopAtToolRoundLimitOpenAI($response, $depth);
         }
 
         $assistantMessage = $response['choices'][0]['message'] ?? [];
