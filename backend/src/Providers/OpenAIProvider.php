@@ -23,6 +23,7 @@ class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;
+    use \Quantis\AIPortfolioAssistant\Providers\Traits\ToolRoundLimitTrait;
 
     private Configuration $config;
     private Client $httpClient;
@@ -139,6 +140,7 @@ class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $startTime = microtime(true);
 
         $this->sendProgress("Preparing OpenAI request...");
@@ -279,6 +281,7 @@ class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $result = $this->chat($message, $conversationHistory, $options);
         $onChunk($result['text']);
         return $result;
@@ -535,9 +538,8 @@ class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array &$mcpToolsCalled,
         int $depth = 0
     ): array {
-        if ($depth >= $this->maxRecursionDepth) {
-            $this->logger?->warning("Max recursion depth reached", ['depth' => $depth]);
-            return $response;
+        if ($depth >= $this->toolRoundLimit()) {
+            return $this->stopAtToolRoundLimitOpenAI($response, $depth);
         }
 
         $assistantMessage = $response['choices'][0]['message'] ?? [];

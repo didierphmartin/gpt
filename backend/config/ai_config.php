@@ -72,6 +72,8 @@ return [
 
     // Max recursion depth for tool calls
     'max_recursion_depth' => 10,
+    // Tool rounds for a turn whose skill says `uses-mcp: true` (it works through MCP calls)
+    'max_recursion_depth_mcp_skill' => 40,
 
     // Database Configuration (for portfolio functions)
     'database' => [

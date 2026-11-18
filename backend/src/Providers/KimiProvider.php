@@ -34,6 +34,7 @@ class KimiProvider implements AIProviderInterface, HttpRequestBuilderInterface
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;
+    use \Quantis\AIPortfolioAssistant\Providers\Traits\ToolRoundLimitTrait;
 
     private const BASE_URL = 'https://api.moonshot.ai';
     private const CHAT_ENDPOINT = '/v1/chat/completions';
@@ -149,6 +150,7 @@ class KimiProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $startTime = microtime(true);
 
         $this->sendProgress("Preparing request...");
@@ -262,6 +264,7 @@ class KimiProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         if (!$this->streamingEnabled || !$this->sseClient) {
             $result = $this->chat($message, $conversationHistory, $options);
             $onChunk($result['text']);
@@ -489,9 +492,8 @@ class KimiProvider implements AIProviderInterface, HttpRequestBuilderInterface
         bool $streaming = false,
         array &$executedTools = []
     ): array {
-        if ($depth >= $this->maxRecursionDepth) {
-            $this->logger?->warning("Max recursion depth reached", ['depth' => $depth]);
-            return $response;
+        if ($depth >= $this->toolRoundLimit()) {
+            return $this->stopAtToolRoundLimitOpenAI($response, $depth);
         }
 
         $assistantMessage = $response['choices'][0]['message'] ?? [];

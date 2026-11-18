@@ -23,6 +23,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;
+    use \Quantis\AIPortfolioAssistant\Providers\Traits\ToolRoundLimitTrait;
 
     private Configuration $config;
     private Client $httpClient;
@@ -170,6 +171,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $startTime = microtime(true);
 
         $this->sendProgress("Preparing Claude request...");
@@ -370,6 +372,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         // Check if streaming is enabled and SSE client is available
         if (!$this->streamingEnabled || !$this->sseClient) {
             // Fallback to non-streaming
@@ -979,9 +982,8 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array &$mcpToolsCalled,
         int $depth = 0
     ): array {
-        if ($depth >= $this->maxRecursionDepth) {
-            $this->logger?->warning("Max recursion depth reached", ['depth' => $depth]);
-            return $response;
+        if ($depth >= $this->toolRoundLimit()) {
+            return $this->stopAtToolRoundLimitAnthropic($response, $depth);
         }
 
         $toolResults = [];

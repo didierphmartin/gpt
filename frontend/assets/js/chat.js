@@ -2165,11 +2165,12 @@ class ChatApp {
                     s?.source === 'local'
                     && typeof s?.dir_name === 'string'
                     && Array.isArray(s?.scripts)
-                    && s.scripts.length > 0);
+                    && (s.scripts.length > 0 || s.uses_mcp === true));
             const availableSkills = enabledLocalSkills.map(s => ({
                 dir_name: s.dir_name,
                 description: s.description || '',
                 scripts: s.scripts,
+                uses_mcp: s.uses_mcp === true,
             }));
 
             // Auto-pick a skill when conditions warrant it, so auto-routing
@@ -2237,10 +2238,13 @@ class ChatApp {
             // pure overhead. Set streaming=false so the backend takes
             // the non-streaming path (handleRegularChat) and returns
             // the complete response as JSON in one shot.
+            // A uses-mcp skill streams: its turn is many MCP calls whose
+            // progress and text the user should see.
             const turnRunsSkillTransform = !!(
                 effectiveSkill?.dir_name
                 && Array.isArray(effectiveSkill?.scripts)
                 && effectiveSkill.scripts.length > 0
+                && effectiveSkill.uses_mcp !== true
             );
 
             const requestBody = {
@@ -2259,11 +2263,7 @@ class ChatApp {
                 // the same downstream branch.
                 skill_content: effectiveSkill?.skill_content || null,
                 // skill_metadata: set for chip-dragged AND auto-picked.
-                skill_metadata: (effectiveSkill?.dir_name
-                    && Array.isArray(effectiveSkill?.scripts)
-                    && effectiveSkill.scripts.length > 0)
-                    ? { dir_name: effectiveSkill.dir_name, scripts: effectiveSkill.scripts }
-                    : null,
+                skill_metadata: this._skillMetadataFor(effectiveSkill),
                 // Multi-skill catalog — used when no chip is active. The
                 // model gets to pick which skill (if any) to call. Empty
                 // array means "no local skills installed; behave as
@@ -3917,9 +3917,14 @@ class ChatApp {
                     success: true,
                     note: `SKILL.md body for "${dirName}" loaded (${skillContent.length} chars). ` +
                           `It has been promoted to the system prompt for the next turn — read it ` +
-                          `as binding instructions. Construct the run_skill_script call exactly ` +
-                          `per the contract (input-file shape, example tool-call JSON, decision ` +
-                          `rules). Do NOT call discover_skill again for "${dirName}" on this turn.` +
+                          `as binding instructions. ` +
+                          (chosenSkill?.uses_mcp === true
+                            ? `This skill works through MCP tools: call the MCP tools it names ` +
+                              `(and run_skill_script only for its scripts, if any). `
+                            : `Construct the run_skill_script call exactly ` +
+                              `per the contract (input-file shape, example tool-call JSON, decision ` +
+                              `rules). `) +
+                          `Do NOT call discover_skill again for "${dirName}" on this turn.` +
                           (attachedFiles.length > 0
                             ? ` The user attached ${attachedFiles.length} file(s) — see ` +
                               `attached_files below for their exact /scratch/ paths and pass ` +
@@ -3966,6 +3971,7 @@ class ChatApp {
                     skill_metadata: {
                         dir_name: dirName,
                         scripts: Array.isArray(chosenSkill?.scripts) ? chosenSkill.scripts : [],
+                        uses_mcp: chosenSkill?.uses_mcp === true,
                     },
                 }
                 : {};
@@ -8154,6 +8160,18 @@ class ChatApp {
         });
     }
 
+    /**
+     * skill_metadata for /chat: {dir_name, scripts, uses_mcp} for a
+     * folder-backed skill with a script, or one that works through MCP
+     * tools (`uses-mcp: true`, scripts optional); null otherwise.
+     */
+    _skillMetadataFor(skill) {
+        const scripts = Array.isArray(skill?.scripts) ? skill.scripts : [];
+        const usesMcp = skill?.uses_mcp === true;
+        if (!skill?.dir_name || (scripts.length === 0 && !usesMcp)) return null;
+        return { dir_name: skill.dir_name, scripts, uses_mcp: usesMcp };
+    }
+
     setActiveSkill(skill) {
         this.activeSkill = skill;
         this.renderActiveSkillChip();
@@ -8986,12 +9004,7 @@ class ChatApp {
             conversation_history: messages,
             pending_user_message: pendingPrompt || '',
             skill_content: activeSkill?.skill_content ?? null,
-            skill_metadata: (activeSkill?.source === 'local'
-                && activeSkill?.dir_name
-                && Array.isArray(activeSkill?.scripts)
-                && activeSkill.scripts.length > 0)
-                ? { dir_name: activeSkill.dir_name, scripts: activeSkill.scripts }
-                : null,
+            skill_metadata: activeSkill?.source === 'local' ? this._skillMetadataFor(activeSkill) : null,
             streaming: true
         };
 

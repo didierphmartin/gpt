@@ -7,6 +7,7 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 use PDO;
 use Exception;
 use Quantis\AIPortfolioAssistant\Services\McpEndpoint;
+use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
 
 /**
  * MCP Proxy Controller
@@ -575,14 +576,17 @@ class MCPProxyController
     /**
      * Sanitize tool input schema
      */
-    private function sanitizeSchema(mixed $schema): mixed
+    private function sanitizeSchema(mixed $schema, string $key = '', bool $keyIsName = false): mixed
     {
         if (is_object($schema)) {
             $schema = (array)$schema;
         }
 
+        // An empty list stays a list ("required": [] as {} makes Claude refuse the whole request);
+        // any other empty value is a JSON object ("properties": {}). Under a name map (properties) the
+        // key is an argument's name, so an argument called "required" keeps its {} schema.
         if (is_array($schema) && empty($schema)) {
-            return new \stdClass();
+            return !$keyIsName && in_array($key, MCPToolsLoader::SCHEMA_LIST_KEYS, true) ? [] : new \stdClass();
         }
 
         if (is_array($schema)) {
@@ -592,9 +596,10 @@ class MCPProxyController
             unset($schema['definitions']);
             unset($schema['$defs']);
 
-            foreach ($schema as $key => $value) {
+            $namesBelow = !$keyIsName && in_array($key, MCPToolsLoader::SCHEMA_NAME_MAPS, true);
+            foreach ($schema as $k => $value) {
                 if (is_array($value) || is_object($value)) {
-                    $schema[$key] = $this->sanitizeSchema($value);
+                    $schema[$k] = $this->sanitizeSchema($value, (string)$k, $namesBelow);
                 }
             }
         }

@@ -98,6 +98,13 @@ class MiddlewareProcessor
         ];
     }
 
+    /** The URL folder of the backend's index.php ("/gpt/backend/index.php" → "/gpt/backend"). */
+    public static function basePath(string $scriptName): string
+    {
+        $dir = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
+        return str_ends_with($dir, '/backend') ? $dir : '/gpt/backend';
+    }
+
     /**
      * Build request array from PHP globals
      */
@@ -106,8 +113,9 @@ class MiddlewareProcessor
         $method = $_SERVER['REQUEST_METHOD'];
         $uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
-        // Remove base path to get relative URI
-        $basePath = '/gpt/backend';
+        // Remove base path to get relative URI: the folder index.php is served from
+        // (/gpt/backend, or a worktree such as /gpt-skill-mcp/backend), /gpt/backend if unknown.
+        $basePath = self::basePath($_SERVER['SCRIPT_NAME'] ?? '');
         if (str_starts_with($uri, $basePath)) {
             $uri = substr($uri, strlen($basePath));
         }
