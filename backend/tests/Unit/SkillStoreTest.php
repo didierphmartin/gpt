@@ -51,7 +51,15 @@ final class SkillStoreTest extends TestCase
         $this->assertSame('docx', $rows[0]['name']);
         $this->assertSame('Does docx', $rows[0]['description']);
         $this->assertSame(['python-docx', 'lxml'], $rows[0]['dependencies']);
+        $this->assertFalse($rows[0]['uses_mcp']);
         $this->assertSame([], $s->list(2));
+    }
+
+    public function test_list_reports_uses_mcp_from_the_frontmatter(): void
+    {
+        $s = $this->store();
+        $s->import(1, 'app-map', ['SKILL.md' => "---\nname: app-map\ndescription: Maps an app\nuses-mcp: true\n---\nBody\n"]);
+        $this->assertTrue($s->list(1)[0]['uses_mcp']);
     }
 
     /** One matching outer quote pair is stripped from name/description, never inner or unmatched quotes. */

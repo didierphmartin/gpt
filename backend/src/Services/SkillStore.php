@@ -37,7 +37,7 @@ final class SkillStore
         return null;
     }
 
-    /** @return list<array{path:string,name:string,description:string,visibility:string,owner_id:int,mine:bool,dependencies:list<string>,requires?:list<string>}> */
+    /** @return list<array{path:string,name:string,description:string,visibility:string,owner_id:int,mine:bool,dependencies:list<string>,uses_mcp:bool,requires?:list<string>}> */
     public function list(int $userId, bool $asRobot = false, bool $withRequires = false): array
     {
         $rows = [];
@@ -63,6 +63,8 @@ final class SkillStore
                 'owner_id' => (int) $e['owner'],
                 'mine' => (int) $e['owner'] === $userId,
                 'dependencies' => LangGraphPackage::skillDependencies($md),
+                // `uses-mcp: true`: the skill works through MCP tools (chat declares them on its turn)
+                'uses_mcp' => strtolower($fm['uses-mcp'] ?? '') === 'true',
             ];
             if ($withRequires) {
                 // Direct required skills (same rule as delete protection). My own: from my view (own, then public); another
@@ -753,7 +755,7 @@ final class SkillStore
             if (trim($line) === '---') {
                 break;
             }
-            if (preg_match('/^(name|description):\s*(.*)$/', $line, $m)) {
+            if (preg_match('/^(name|description|uses-mcp):\s*(.*)$/', $line, $m)) {
                 $v = trim($m[2]);
                 // one matching outer quote pair only: `say "hi"` stays as written
                 if (strlen($v) >= 2 && ($v[0] === '"' || $v[0] === "'") && $v[strlen($v) - 1] === $v[0]) {
