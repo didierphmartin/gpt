@@ -631,6 +631,8 @@
                 ownerName: r.owner_name || '',
                 dependencies: r.dependencies || [],
                 ...(withRequires ? { requires: r.requires || [] } : {}),
+                // The frontmatter keys the app reads from a store row (folder rows carry the whole meta).
+                meta: r.uses_mcp ? { 'uses-mcp': 'true' } : {},
                 source: 'store',
             };
         });

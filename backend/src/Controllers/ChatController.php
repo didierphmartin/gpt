@@ -162,8 +162,9 @@ class ChatController
 
     /**
      * Validate the skill_metadata payload from the request body. Returns
-     * a clean array { dir_name, scripts } or null when the payload is
-     * missing, malformed, or empty (no executable scripts to expose). The
+     * a clean array { dir_name, scripts, uses_mcp } or null when the payload
+     * is missing, malformed, or empty (no executable scripts to expose, and
+     * not a `uses-mcp: true` skill, which may have none). The
      * frontend already filters the no-scripts case but we re-check
      * server-side because the tool definition is meaningless without an
      * enum of script paths.
@@ -193,11 +194,15 @@ class ChatController
                 $scripts[] = $s;
             }
         }
-        if (empty($scripts)) return null;
+        // A skill that works through MCP tools (`uses-mcp: true`) may have no
+        // script at all; every other skill needs one for run_skill_script.
+        $usesMcp = ($raw['uses_mcp'] ?? false) === true;
+        if (empty($scripts) && !$usesMcp) return null;
 
         return [
             'dir_name' => $dirName,
             'scripts'  => array_values(array_unique($scripts)),
+            'uses_mcp' => $usesMcp,
         ];
     }
 
@@ -242,13 +247,15 @@ class ChatController
                 }
             }
             $scripts = array_values(array_unique($scripts));
-            if (empty($scripts)) continue;
+            $usesMcp = ($entry['uses_mcp'] ?? false) === true;
+            if (empty($scripts) && !$usesMcp) continue;
 
             $seen[$dirName] = true;
             $out[] = [
                 'dir_name'    => $dirName,
                 'description' => $description,
                 'scripts'     => $scripts,
+                'uses_mcp'    => $usesMcp,
             ];
         }
         return $out;
@@ -532,6 +539,82 @@ class ChatController
     }
 
     /**
+     * Whether a run_skill_script round already happened in this conversation
+     * (a role:'tool' result or an assistant tool_call of that name).
+     * discover_skill rounds do not count — see the single-skill turn notes.
+     */
+    private static function hasPriorRunSkillScript(array $conversationHistory): bool
+    {
+        foreach ($conversationHistory as $h) {
+            if (($h['role'] ?? '') === 'tool' && ($h['name'] ?? '') === 'run_skill_script') {
+                return true;
+            }
+            if (($h['role'] ?? '') === 'assistant' && !empty($h['tool_calls'])) {
+                foreach ($h['tool_calls'] as $tc) {
+                    if (($tc['function']['name'] ?? $tc['name'] ?? '') === 'run_skill_script') {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Options for a single-skill turn (skill attached by chip / drag-and-drop,
+     * or promoted by discover_skill): tools, skill_metadata, and — for a skill
+     * that runs scripts — the forced first call to run_skill_script.
+     *
+     * A skill whose SKILL.md says `uses-mcp: true` does its work through MCP
+     * tools: it gets the MCP tools beside run_skill_script (left out when it has
+     * no script), tool_choice stays auto, and max_tool_rounds is raised to
+     * $mcpSkillMaxRounds because one answer can take dozens of MCP calls.
+     *
+     * Every other skill: run_skill_script + Task only (MCP suppressed — the
+     * intent is self-contained and 30+ MCP tool definitions add ~6-12K input
+     * tokens), and the first call is forced until a run_skill_script round
+     * exists. Grok/DeepSeek get the bare 'required' form (they ignore the
+     * specific-function form; with one skill tool both mean the same).
+     */
+    public static function skillTurnToolOptions(
+        array $skillMetadata,
+        array $conversationHistory,
+        string $providerName,
+        array $mcpToolDefinitions,
+        int $mcpSkillMaxRounds
+    ): array {
+        $tools = !empty($skillMetadata['scripts']) ? [self::buildRunSkillScriptTool($skillMetadata)] : [];
+        $tools[] = self::buildTaskTool();
+        $out = ['skill_metadata' => $skillMetadata];
+
+        if (!empty($skillMetadata['uses_mcp'])) {
+            $out['tools'] = array_merge($tools, $mcpToolDefinitions);
+            $out['max_tool_rounds'] = $mcpSkillMaxRounds;
+            return $out;
+        }
+
+        $out['tools'] = $tools;
+        // Force the call while no run_skill_script result exists: some models
+        // (notably DeepSeek-v4) claim "tool not available" and transform by
+        // hand. discover_skill rounds do not count — turn 2 (after discover)
+        // is exactly when the call must be pinned down. Once a result exists
+        // the model is left on auto so it can write the summary.
+        if (!self::hasPriorRunSkillScript($conversationHistory)) {
+            $out['tool_choice'] = in_array(strtolower($providerName), ['grok', 'deepseek'], true)
+                ? 'required'
+                : ['type' => 'function', 'function' => ['name' => 'run_skill_script']];
+        }
+        return $out;
+    }
+
+    /** Tool-round cap for a turn whose skill uses MCP tools (config max_recursion_depth_mcp_skill). */
+    private function mcpSkillMaxRounds(): int
+    {
+        $n = (int) ($this->config['max_recursion_depth_mcp_skill'] ?? 40);
+        return $n > 0 ? $n : 40;
+    }
+
+    /**
      * Build the multi-skill version of run_skill_script for auto-routing.
      * The model is shown all available skills' descriptions, picks one via
      * the dir_name enum, then chooses a script from that skill's list. No
@@ -544,15 +627,21 @@ class ChatController
      * the actual skill's scripts at run time — invalid combinations fail
      * with a clear error rather than silently mis-routing.
      */
-    private static function buildMultiSkillTool(array $skills): array
+    private static function buildMultiSkillTool(array $skills): ?array
     {
+        // Skills without scripts (uses-mcp skills) have nothing to run here;
+        // they are routed through discover_skill's catalog instead. No skill
+        // with a script → no run_skill_script (an empty enum is invalid).
+        $skills = array_values(array_filter($skills, fn($s) => !empty($s['scripts'])));
+        if (empty($skills)) return null;
         $dirNames = array_values(array_unique(array_map(fn($s) => $s['dir_name'], $skills)));
 
         $catalogLines = ["Available skills (pick the dir_name whose description best matches what the user is asking for):"];
         foreach ($skills as $s) {
             $desc = $s['description'] !== '' ? $s['description'] : '(no description)';
             $scriptsCsv = implode(', ', $s['scripts']);
-            $catalogLines[] = "  • {$s['dir_name']} — {$desc} | scripts: {$scriptsCsv}";
+            $mcpNote = !empty($s['uses_mcp']) ? ' | works with MCP tools (the body says which)' : '';
+            $catalogLines[] = "  • {$s['dir_name']} — {$desc} | scripts: {$scriptsCsv}{$mcpNote}";
         }
         $catalog = implode("\n", $catalogLines);
 
@@ -666,6 +755,18 @@ class ChatController
     private static function buildDiscoverSkillTool(array $skills): array
     {
         $dirNames = array_values(array_unique(array_map(fn($s) => $s['dir_name'], $skills)));
+        // Skills that work through MCP tools are listed here: those without
+        // scripts are absent from run_skill_script's catalog.
+        $mcpLines = [];
+        foreach ($skills as $s) {
+            if (empty($s['uses_mcp'])) continue;
+            $desc = $s['description'] !== '' ? $s['description'] : '(no description)';
+            $scriptsCsv = !empty($s['scripts']) ? implode(', ', $s['scripts']) : 'none';
+            $mcpLines[] = "  • {$s['dir_name']} — {$desc} | scripts: {$scriptsCsv}";
+        }
+        $mcpCatalog = empty($mcpLines) ? '' : "\n\nSkills that work with MCP tools (call discover_skill "
+            . "for the body, then call the MCP tools it names; run_skill_script only for its scripts, if any):\n"
+            . implode("\n", $mcpLines);
         return [
             'name' => 'discover_skill',
             'description' => "Load the full SKILL.md body for a folder-backed skill. Call this "
@@ -677,7 +778,8 @@ class ChatController
                 . "tells you WHICH skill to pick; this tool tells you HOW to call it. "
                 . "Cheap and local — the body is already loaded in the browser, no network "
                 . "round-trip. Skip this only if you have already received the body for the "
-                . "same dir_name in this conversation.",
+                . "same dir_name in this conversation."
+                . $mcpCatalog,
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -1376,45 +1478,17 @@ class ChatController
             // Tool selection — single-skill / multi-skill / no-skill,
             // mirrored from handleStreamingChat.
             if ($skillMetadata !== null) {
-                $skillTool = self::buildRunSkillScriptTool($skillMetadata);
-                $taskTool = self::buildTaskTool();
-                $options['tools'] = [$skillTool, $taskTool];
-                $options['skill_metadata'] = $skillMetadata;
-
-                $hasPriorRunSkillScript = false;
-                foreach ($conversationHistory as $h) {
-                    if (($h['role'] ?? '') === 'tool' && ($h['name'] ?? '') === 'run_skill_script') {
-                        $hasPriorRunSkillScript = true; break;
-                    }
-                    if (($h['role'] ?? '') === 'assistant' && !empty($h['tool_calls'])) {
-                        foreach ($h['tool_calls'] as $tc) {
-                            $tcName = $tc['function']['name'] ?? $tc['name'] ?? '';
-                            if ($tcName === 'run_skill_script') {
-                                $hasPriorRunSkillScript = true; break 2;
-                            }
-                        }
-                    }
-                }
-
-                if (!$hasPriorRunSkillScript) {
-                    // Provider-conditional tool_choice form (same as primary
-                    // path): bare 'required' for grok/deepseek (which
-                    // silently ignore the specific-function form),
-                    // specific-function for everyone else.
-                    $compareProviderName = strtolower($compareProvider);
-                    if (in_array($compareProviderName, ['grok', 'deepseek'], true)) {
-                        $options['tool_choice'] = 'required';
-                    } else {
-                        $options['tool_choice'] = [
-                            'type' => 'function',
-                            'function' => ['name' => 'run_skill_script'],
-                        ];
-                    }
-                }
+                $options = array_merge($options, self::skillTurnToolOptions(
+                    $skillMetadata,
+                    $conversationHistory,
+                    $compareProvider,
+                    ($mcpToolsLoader && $mcpToolsLoader->hasTools()) ? $mcpToolsLoader->getToolDefinitions() : [],
+                    $this->mcpSkillMaxRounds()
+                ));
             } elseif (!empty($availableSkills)) {
                 $skillTool = self::buildMultiSkillTool($availableSkills);
                 $discoverTool = self::buildDiscoverSkillTool($availableSkills);
-                $tools = [$discoverTool, $skillTool];
+                $tools = array_values(array_filter([$discoverTool, $skillTool]));
                 if ($mcpToolsLoader && $mcpToolsLoader->hasTools()) {
                     $tools = array_merge($tools, $mcpToolsLoader->getToolDefinitions());
                 }
@@ -1711,83 +1785,23 @@ class ChatController
             // are noise, and 30+ tool definitions add ~6-12K input
             // tokens that the model has to read on every shot. Cutting
             // them roughly halves the per-turn latency for big-input
-            // skill flows.
+            // skill flows. A skill with `uses-mcp: true` is the exception:
+            // its work IS the MCP calls (skillTurnToolOptions).
             if ($skillMetadata !== null) {
-                $skillTool = self::buildRunSkillScriptTool($skillMetadata);
-                $taskTool = self::buildTaskTool();
-                $options['tools'] = [$skillTool, $taskTool];
-                $options['skill_metadata'] = $skillMetadata;
+                $options = array_merge($options, self::skillTurnToolOptions(
+                    $skillMetadata,
+                    $conversationHistory,
+                    (string) ($options['provider'] ?? $provider ?? ''),
+                    ($mcpToolsLoader && $mcpToolsLoader->hasTools()) ? $mcpToolsLoader->getToolDefinitions() : [],
+                    $this->mcpSkillMaxRounds()
+                ));
 
-                // Force tool use when this is unambiguously a skill turn:
-                // a folder-backed skill is active AND no run_skill_script
-                // result has happened yet in this conversation. Some
-                // models (notably DeepSeek-v4) hallucinate "tool not
-                // available" and bail to manual transformation; forcing
-                // tool_choice eliminates that escape hatch. Once a
-                // run_skill_script result exists in history (i.e. we're
-                // on the third shot, summarizing the actual file the
-                // script wrote), we revert to 'auto' so the model can
-                // write text.
-                //
-                // discover_skill rounds DO NOT count as a prior tool
-                // round here. discover_skill is just SKILL.md retrieval —
-                // the real work hasn't happened yet, and turn 2 (after
-                // discover) is precisely when we MUST force the
-                // run_skill_script call. Counting it would break
-                // auto-routing's chip-equivalence by reverting to 'auto'
-                // exactly when the LLM most needs to be pinned down.
-                $hasPriorRunSkillScript = false;
-                foreach ($conversationHistory as $h) {
-                    if (($h['role'] ?? '') === 'tool' && ($h['name'] ?? '') === 'run_skill_script') {
-                        $hasPriorRunSkillScript = true; break;
-                    }
-                    if (($h['role'] ?? '') === 'assistant' && !empty($h['tool_calls'])) {
-                        foreach ($h['tool_calls'] as $tc) {
-                            $tcName = $tc['function']['name'] ?? $tc['name'] ?? '';
-                            if ($tcName === 'run_skill_script') {
-                                $hasPriorRunSkillScript = true; break 2;
-                            }
-                        }
-                    }
-                }
-
-                if (!$hasPriorRunSkillScript) {
-                    // Tool_choice forcing form depends on the provider's
-                    // behaviour in OpenAI-compatible API land:
-                    //
-                    //   - Specific-function form ({type:'function',
-                    //     function:{name}}): strictest, picks THIS tool.
-                    //     Honored by Claude, OpenAI, Gemini.
-                    //   - Bare string 'required': forces SOME tool call
-                    //     but lets the model pick. Some OpenAI-compatible
-                    //     providers (Grok, DeepSeek) honor 'required'
-                    //     reliably while silently ignoring the specific-
-                    //     function form — empirical observation, the
-                    //     model just bails to text.
-                    //
-                    // In single-skill mode there's exactly ONE tool
-                    // declared (run_skill_script with skill-specific
-                    // schema), so 'required' is functionally equivalent
-                    // to the specific-function form: the model has only
-                    // one tool to pick. Using 'required' for the known-
-                    // problematic providers gets us through their broken
-                    // forcing logic while losing nothing.
-                    $providerName = strtolower((string) ($options['provider'] ?? $provider ?? ''));
-                    $useRequiredForm = in_array($providerName, ['grok', 'deepseek'], true);
-                    if ($useRequiredForm) {
-                        $options['tool_choice'] = 'required';
-                    } else {
-                        $options['tool_choice'] = [
-                            'type' => 'function',
-                            'function' => ['name' => 'run_skill_script'],
-                        ];
-                    }
-                }
-
-                error_log("🔧 [ChatController] Skill turn — only run_skill_script declared (MCP suppressed). Skill: "
-                    . $skillMetadata['dir_name']
-                    . " | tool_choice: " . json_encode($options['tool_choice'] ?? 'auto')
-                    . " | hasPriorRunSkillScript: " . ($hasPriorRunSkillScript ? '1' : '0'));
+                error_log("🔧 [ChatController] Skill turn — "
+                    . (!empty($skillMetadata['uses_mcp'])
+                        ? "uses-mcp: MCP tools + run_skill_script declared, tool_choice auto, max_tool_rounds " . $options['max_tool_rounds']
+                        : "only run_skill_script declared (MCP suppressed)")
+                    . ". Skill: " . $skillMetadata['dir_name']
+                    . " | tool_choice: " . json_encode($options['tool_choice'] ?? 'auto'));
             } elseif (!empty($availableSkills)) {
                 // Phase 6 multi-skill auto-routing: the model sees a pair
                 // of skill tools (discover_skill + run_skill_script) plus
@@ -1807,7 +1821,7 @@ class ChatController
                 // AND make me a doc" and the model uses both.
                 $skillTool = self::buildMultiSkillTool($availableSkills);
                 $discoverTool = self::buildDiscoverSkillTool($availableSkills);
-                $tools = [$discoverTool, $skillTool];
+                $tools = array_values(array_filter([$discoverTool, $skillTool]));
                 if ($mcpToolsLoader && $mcpToolsLoader->hasTools()) {
                     $tools = array_merge($tools, $mcpToolsLoader->getToolDefinitions());
                 }
@@ -2264,47 +2278,17 @@ class ChatController
                 $options = ['provider' => $compareProvider];
 
                 if ($skillMetadata !== null) {
-                    $skillTool = self::buildRunSkillScriptTool($skillMetadata);
-                    $taskTool = self::buildTaskTool();
-                    $options['tools'] = [$skillTool, $taskTool];
-                    $options['skill_metadata'] = $skillMetadata;
-
-                    // Mirror the primary's loop guard — only count
-                    // run_skill_script tool rounds, not discover_skill.
-                    $hasPriorRunSkillScript = false;
-                    foreach ($conversationHistory as $h) {
-                        if (($h['role'] ?? '') === 'tool' && ($h['name'] ?? '') === 'run_skill_script') {
-                            $hasPriorRunSkillScript = true; break;
-                        }
-                        if (($h['role'] ?? '') === 'assistant' && !empty($h['tool_calls'])) {
-                            foreach ($h['tool_calls'] as $tc) {
-                                $tcName = $tc['function']['name'] ?? $tc['name'] ?? '';
-                                if ($tcName === 'run_skill_script') {
-                                    $hasPriorRunSkillScript = true; break 2;
-                                }
-                            }
-                        }
-                    }
-
-                    if (!$hasPriorRunSkillScript) {
-                        // Provider-conditional tool_choice form, mirrored
-                        // from handleStreamingChat's gate (Grok/DeepSeek
-                        // reliably honor 'required' but ignore the
-                        // specific-function form).
-                        $compareProviderName = strtolower($compareProvider);
-                        if (in_array($compareProviderName, ['grok', 'deepseek'], true)) {
-                            $options['tool_choice'] = 'required';
-                        } else {
-                            $options['tool_choice'] = [
-                                'type' => 'function',
-                                'function' => ['name' => 'run_skill_script'],
-                            ];
-                        }
-                    }
+                    $options = array_merge($options, self::skillTurnToolOptions(
+                        $skillMetadata,
+                        $conversationHistory,
+                        $compareProvider,
+                        ($mcpToolsLoader && $mcpToolsLoader->hasTools()) ? $mcpToolsLoader->getToolDefinitions() : [],
+                        $this->mcpSkillMaxRounds()
+                    ));
                 } elseif (!empty($availableSkills)) {
                     $skillTool = self::buildMultiSkillTool($availableSkills);
                     $discoverTool = self::buildDiscoverSkillTool($availableSkills);
-                    $tools = [$discoverTool, $skillTool];
+                    $tools = array_values(array_filter([$discoverTool, $skillTool]));
                     if ($mcpToolsLoader && $mcpToolsLoader->hasTools()) {
                         $tools = array_merge($tools, $mcpToolsLoader->getToolDefinitions());
                     }
@@ -2516,7 +2500,15 @@ class ChatController
             // B3 skill turns we suppress MCP tools to keep the input
             // small and the model's decision space narrow, and force
             // tool_choice when no tool round has run yet.
-            if ($skillMetadata !== null) {
+            if ($skillMetadata !== null && !empty($skillMetadata['uses_mcp'])) {
+                $options = array_merge($options, self::skillTurnToolOptions(
+                    $skillMetadata,
+                    $conversationHistory,
+                    (string) ($provider ?? ''),
+                    ($mcpToolsLoader && $mcpToolsLoader->hasTools()) ? $mcpToolsLoader->getToolDefinitions() : [],
+                    $this->mcpSkillMaxRounds()
+                ));
+            } elseif ($skillMetadata !== null) {
                 $skillTool = self::buildRunSkillScriptTool($skillMetadata);
                 $taskTool = self::buildTaskTool();
                 $options['tools'] = [$skillTool, $taskTool];
@@ -2535,7 +2527,7 @@ class ChatController
                 }
             } elseif (!empty($availableSkills)) {
                 $skillTool = self::buildMultiSkillTool($availableSkills);
-                $tools = [$skillTool];
+                $tools = array_values(array_filter([$skillTool]));
                 if ($mcpToolsLoader && $mcpToolsLoader->hasTools()) {
                     $tools = array_merge($tools, $mcpToolsLoader->getToolDefinitions());
                 }

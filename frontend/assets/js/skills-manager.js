@@ -271,6 +271,9 @@ class SkillsManager {
                 const maxToolRounds = Number.isFinite(rawRounds) && rawRounds > 0
                     ? rawRounds
                     : null;
+                // `uses-mcp: true`: the skill does its work through MCP tools — offered to
+                // auto-routing even without a script; the backend declares MCP tools on its turn.
+                const usesMcp = String(s.meta?.['uses-mcp'] || '').trim().toLowerCase() === 'true';
                 return {
                     id: `local:${s.dirName}`,         // string id; never collides with numeric DB ids
                     name: s.name,
@@ -287,6 +290,7 @@ class SkillsManager {
                     scripts,                           // skill-relative paths to executable scripts (e.g. ['scripts/transform.py'])
                     references,                         // skill-relative paths to Markdown reference docs (e.g. ['references/second.md'])
                     max_tool_rounds: maxToolRounds,    // orchestrators may raise the client-tool round cap (see chat.js dispatchClientToolCall)
+                    uses_mcp: usesMcp,                 // works through MCP tools (may have no script)
                     spec_compliant: s.spec_compliant !== false,
                     spec_issues: s.spec_issues || [],
                     requires: s.requires || [],       // dir_names of the DIRECT required skills
@@ -830,6 +834,7 @@ class SkillsManager {
                     // Server-side skills leave these unset.
                     dir_name: skill.dir_name || null,
                     scripts: Array.isArray(skill.scripts) ? skill.scripts : [],
+                    uses_mcp: skill.uses_mcp === true,
                     source: skill.source || null,
                     mine: skill.mine !== false,
                 };
@@ -1827,7 +1832,8 @@ ln -s ~/.agents/skills/* ~/Documents/synergyAI/skills/</code></pre>
     /**
      * Local folder-backed skills eligible for the LLM's run_skill_script
      * catalog. The LLM is shown every installed skill that has at least one
-     * Python script — the disabled toggle (Settings → Skills) deliberately
+     * Python script, or that works through MCP tools (`uses-mcp: true`,
+     * scripts optional) — the disabled toggle (Settings → Skills) deliberately
      * does NOT filter this list. Reason: hiding skills from the LLM produces
      * silent refusals ("the function isn't available in this session") when
      * a user-disabled skill matches the user's intent. The disabled flag
@@ -1840,7 +1846,7 @@ ln -s ~/.agents/skills/* ~/Documents/synergyAI/skills/</code></pre>
             s?.source === 'local'
             && typeof s?.dir_name === 'string'
             && Array.isArray(s?.scripts)
-            && s.scripts.length > 0
+            && (s.scripts.length > 0 || s.uses_mcp === true)
         );
     }
 
