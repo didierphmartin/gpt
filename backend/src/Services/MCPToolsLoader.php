@@ -11,6 +11,28 @@ use PDO;
  */
 class MCPToolsLoader
 {
+    /** JSON Schema keywords whose value is a list: empty, they must stay [] (never {}). */
+    public const SCHEMA_LIST_KEYS = ['required', 'enum', 'examples', 'anyOf', 'oneOf', 'allOf'];
+
+    /**
+     * Turn an empty object under a list keyword back into [] through a decoded (stdClass) schema.
+     * Schemas cached before that rule carry "required": {}, which Claude refuses.
+     */
+    public static function restoreSchemaLists(mixed $node): mixed
+    {
+        if ($node instanceof \stdClass) {
+            foreach (get_object_vars($node) as $k => $v) {
+                $node->$k = in_array($k, self::SCHEMA_LIST_KEYS, true) && $v instanceof \stdClass && !get_object_vars($v)
+                    ? [] : self::restoreSchemaLists($v);
+            }
+        } elseif (is_array($node)) {
+            foreach ($node as $k => $v) {
+                $node[$k] = self::restoreSchemaLists($v);
+            }
+        }
+        return $node;
+    }
+
     private PDO $pdo;
     private array $tools = [];
     private array $serverUrls = [];
@@ -148,7 +170,7 @@ class MCPToolsLoader
         foreach ($this->tools as $toolName => $tool) {
             // Decode JSON without 'true' flag to preserve {} as stdClass (not [])
             // This avoids the {} -> [] corruption that breaks Claude API
-            $schema = json_decode($tool['input_schema_json'] ?? '{"type":"object","properties":{}}');
+            $schema = self::restoreSchemaLists(json_decode($tool['input_schema_json'] ?? '{"type":"object","properties":{}}'));
 
             $definitions[] = [
                 'name' => $toolName,
