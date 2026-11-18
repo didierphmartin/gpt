@@ -31,6 +31,14 @@ final class McpSchemaEmptyListTest extends TestCase
             . '"e":{"type":"string","enum":[]}},"required":["o"]}', json_encode($this->sanitize($schema)));
     }
 
+    public function testArgumentNamedLikeAListKeywordKeepsItsObjectSchema(): void
+    {
+        // "required" / "examples" here are argument NAMES under properties: {} ("any") must stay {}.
+        $json = '{"type":"object","properties":{"required":{},"examples":{}},"required":[]}';
+        $this->assertSame($json, json_encode($this->sanitize(json_decode($json, true))));
+        $this->assertSame($json, json_encode(MCPToolsLoader::restoreSchemaLists(json_decode($json))));
+    }
+
     public function testSchemaCachedAsObjectIsRepairedOnLoad(): void
     {
         $schema = MCPToolsLoader::restoreSchemaLists(json_decode(

@@ -13,17 +13,21 @@ class MCPToolsLoader
 {
     /** JSON Schema keywords whose value is a list: empty, they must stay [] (never {}). */
     public const SCHEMA_LIST_KEYS = ['required', 'enum', 'examples', 'anyOf', 'oneOf', 'allOf'];
+    /** JSON Schema keywords whose children are keyed by NAME (argument names), never by keyword. */
+    public const SCHEMA_NAME_MAPS = ['properties', 'patternProperties', 'definitions', '$defs'];
 
     /**
      * Turn an empty object under a list keyword back into [] through a decoded (stdClass) schema.
-     * Schemas cached before that rule carry "required": {}, which Claude refuses.
+     * Schemas cached before that rule carry "required": {}, which Claude refuses. In a name map
+     * (properties) a key is an argument's name, so an argument called "required" keeps its {}.
      */
-    public static function restoreSchemaLists(mixed $node): mixed
+    public static function restoreSchemaLists(mixed $node, bool $namesHere = false): mixed
     {
         if ($node instanceof \stdClass) {
             foreach (get_object_vars($node) as $k => $v) {
-                $node->$k = in_array($k, self::SCHEMA_LIST_KEYS, true) && $v instanceof \stdClass && !get_object_vars($v)
-                    ? [] : self::restoreSchemaLists($v);
+                $node->$k = !$namesHere && in_array($k, self::SCHEMA_LIST_KEYS, true)
+                    && $v instanceof \stdClass && !get_object_vars($v)
+                    ? [] : self::restoreSchemaLists($v, !$namesHere && in_array($k, self::SCHEMA_NAME_MAPS, true));
             }
         } elseif (is_array($node)) {
             foreach ($node as $k => $v) {
