@@ -4403,7 +4403,7 @@
     <!-- Folder-backed Skills service. Reads <root>/skills/*/SKILL.md.
          Must load after local-fs.js (uses window.localFs) and before
          skills-manager.js (which calls window.skillsFs). -->
-    <script src="assets/js/skills-fs.js?v=20261103-editor"></script>
+    <script src="assets/js/skills-fs.js?v=20261117-usesmcp"></script>
     <!-- Pyodide skill-script runner. Lazy-loads Pyodide on first call;
          depends on window.localFs (skill folder resolution) and
          window.skillsFs (frontmatter parsing for declared deps). -->
@@ -4444,7 +4444,7 @@
     <script src="assets/js/skill-editor.js?v=20261105-fold"></script>
     <!-- Milkdown (formatted markdown) loads on first use by dynamic import() of pinned esm.sh URLs, see the file. -->
     <script src="assets/js/skill-md-editor.js?v=20261104-scroll1"></script>
-    <script src="assets/js/skills-manager.js?v=20261104-foldersvg1"></script>
+    <script src="assets/js/skills-manager.js?v=20261117-usesmcp"></script>
     <script src="assets/js/skillopt-panel.js?v=20261103-skillsfs-fix1"></script>
     <script src="assets/js/heal-panel.js?v=20260929-catalog-ids"></script>
     <script src="assets/js/genesis-panel.js?v=20261103-skillsfs-callers"></script>
@@ -4478,7 +4478,7 @@
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261113-missing-refs"></script>
+    <script src="assets/js/chat.js?v=20261117-usesmcp"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');

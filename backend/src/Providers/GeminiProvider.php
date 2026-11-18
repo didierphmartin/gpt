@@ -27,6 +27,7 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;
+    use \Quantis\AIPortfolioAssistant\Providers\Traits\ToolRoundLimitTrait;
 
     private Configuration $config;
     private Client $httpClient;
@@ -153,6 +154,7 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $startTime = microtime(true);
 
         $this->sendProgress("Preparing Gemini request...");
@@ -311,6 +313,7 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array $conversationHistory = [],
         array $options = []
     ): array {
+        $this->beginToolRounds($options);
         $result = $this->chat($message, $conversationHistory, $options);
         $onChunk($result['text']);
         return $result;
@@ -436,7 +439,11 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
             if (in_array($key, $disallowed, true)) {
                 continue;
             }
-            if ($key === 'type' && is_string($value)) {
+            if ($key === 'type' && is_array($value)) {
+                // JSON Schema's list form (["string", "null"]): Gemini takes one type.
+                $types = array_values(array_filter($value, fn($t) => is_string($t) && $t !== 'null'));
+                $clean[$key] = strtoupper($types[0] ?? 'string');
+            } elseif ($key === 'type' && is_string($value)) {
                 // Gemini expects uppercase types
                 $clean[$key] = strtoupper($value);
             } elseif ($key === 'properties' && is_array($value)) {
@@ -467,9 +474,8 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
         array &$mcpToolsCalled,
         int $depth = 0
     ): array {
-        if ($depth >= $this->maxRecursionDepth) {
-            $this->logger?->warning("Max recursion depth reached", ['depth' => $depth]);
-            return $response;
+        if ($depth >= $this->toolRoundLimit()) {
+            return $this->stopAtToolRoundLimitGemini($response, $depth);
         }
 
         // Handle stdClass in response
@@ -1019,8 +1025,13 @@ class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
             unset($schema[$field]);
         }
 
-        // Ensure type exists
-        if (!isset($schema['type'])) {
+        // Ensure type exists, as one name: Gemini refuses JSON Schema's list form
+        // (["string", "null"], common in MCP tools), so keep its first non-null type.
+        if (is_array($schema['type'] ?? null)) {
+            $types = array_values(array_filter($schema['type'], fn($t) => is_string($t) && $t !== 'null'));
+            $schema['type'] = $types[0] ?? 'string';
+        }
+        if (!isset($schema['type']) || !is_string($schema['type'])) {
             $schema['type'] = 'string';
         }
 
