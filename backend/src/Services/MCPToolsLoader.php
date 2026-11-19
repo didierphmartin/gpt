@@ -309,7 +309,19 @@ class MCPToolsLoader
             $files[] = ['path' => $path, 'mimeType' => $c['mimeType'] ?? ($f['mimeType'] ?? 'text/plain')]
                 + (isset($c['text']) ? ['text' => $c['text']] : ['bytes_base64' => $c['bytes_base64']]);
         }
-        return ['summary' => (string) ($declared['summary'] ?? ''), 'view' => $declared['view'] ?? null, 'files' => $files];
+        // The view (for people) is read like a file but kept apart: shown with the node, never passed on.
+        $view = null;
+        if (is_array($declared['view'] ?? null) && !empty($declared['view']['uri'])) {
+            try {
+                $c = $this->readResource($tool['server_url'], (string) $declared['view']['uri'],
+                    $tool['server_headers'] ?? [], $tool['server_transport'] ?? 'http');
+                $view = ['path' => (string) ($declared['view']['path'] ?? 'view'), 'mimeType' => $c['mimeType']]
+                    + (isset($c['text']) ? ['text' => $c['text']] : ['bytes_base64' => $c['bytes_base64']]);
+            } catch (\RuntimeException $e) {
+                $view = null;              // a missing view never fails the node: the files are the output
+            }
+        }
+        return ['summary' => (string) ($declared['summary'] ?? ''), 'view' => $view, 'files' => $files];
     }
 
     /**
