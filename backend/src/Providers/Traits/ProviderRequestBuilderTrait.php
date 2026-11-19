@@ -285,7 +285,9 @@ trait ProviderRequestBuilderTrait
         // (["string", "null"], common in MCP tools), so keep its first non-null type.
         if (is_array($schema['type'] ?? null)) {
             $types = array_values(array_filter($schema['type'], fn($t) => is_string($t) && $t !== 'null'));
-            $schema['type'] = $types[0] ?? 'string';
+            // "One or a list" (["string", "array"] with items): keep the list, which still takes one.
+            $schema['type'] = isset($schema['items']) && in_array('array', $types, true) ? 'array'
+                : (isset($schema['properties']) && in_array('object', $types, true) ? 'object' : ($types[0] ?? 'string'));
         }
         if (!isset($schema['type']) || !is_string($schema['type'])) {
             $schema['type'] = 'string';
@@ -319,11 +321,15 @@ trait ProviderRequestBuilderTrait
             $schema['properties'] = (object)[];
         }
 
-        // Fix items for array type
-        if (isset($schema['items'])) {
-            $schema['items'] = self::fixSchemaForGemini($schema['items']);
-        } elseif ($schema['type'] === 'array') {
-            $schema['items'] = ['type' => 'string'];
+        // Fix items for array type. Gemini refuses items on any other type
+        // ("field predicate failed: $type == Type.ARRAY"), and properties off an object.
+        if ($schema['type'] === 'array') {
+            $schema['items'] = isset($schema['items']) ? self::fixSchemaForGemini($schema['items']) : ['type' => 'string'];
+        } else {
+            unset($schema['items']);
+        }
+        if ($schema['type'] !== 'object') {
+            unset($schema['properties'], $schema['required']);
         }
 
         // Remove empty required arrays
