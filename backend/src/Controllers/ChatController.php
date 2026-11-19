@@ -2543,6 +2543,13 @@ class ChatController
                 }
             }
 
+            // Which tools this turn offers (workflow skill nodes debug through this line).
+            error_log("[ChatController] turn tools: skill=" . ($skillMetadata['dir_name'] ?? '-')
+                . " scripts=" . count($skillMetadata['scripts'] ?? [])
+                . " uses_mcp=" . (!empty($skillMetadata['uses_mcp']) ? 'yes' : 'no')
+                . " tools=[" . implode(',', array_map(fn($t) => (string) ($t['name'] ?? '?'), $options['tools'] ?? [])) . "]"
+                . " tool_choice=" . json_encode($options['tool_choice'] ?? null));
+
             // Append user's frozen memory (Hermes Layer 1) to the system prompt.
             // Skipped when the caller sends memory:false (e.g. AI-Dialog).
             if ($includeMemory && is_numeric($userId)) {
