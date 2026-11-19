@@ -36,6 +36,10 @@ class PhpBackend:
         uid = (body.get("data") or {}).get("user_id")
         return int(uid) if isinstance(uid, (int, str)) and str(uid).isdigit() else None
 
-    async def can_open(self, token: str, workflow_id: int) -> bool:
+    async def workflow_status(self, token: str, workflow_id: int) -> int:
+        """PHP's answer for this workflow: 200 open, 404 gone (deleted), anything else no access."""
         status, _ = await asyncio.to_thread(self._call, "GET", f"/workflows/{workflow_id}", token)
-        return status == 200
+        return status
+
+    async def can_open(self, token: str, workflow_id: int) -> bool:
+        return await self.workflow_status(token, workflow_id) == 200

@@ -495,6 +495,15 @@ class WorkflowEditor {
             });
         });
 
+        // Coming back to the tab: the open workflow may have been deleted meanwhile.
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible' || !this.currentWorkflowId) return;
+            const now = Date.now();
+            if (now - (this._goneCheckedAt || 0) < 10000) return;
+            this._goneCheckedAt = now;
+            this._closeIfWorkflowGone();
+        });
+
         // Set up action buttons
         document.getElementById('workflow-save-toggle')?.addEventListener('click', () => {
             this.showSaveOverlay();
@@ -1004,6 +1013,37 @@ class WorkflowEditor {
     /**
      * Delete a workflow
      */
+    /**
+     * The open workflow was deleted somewhere else (another tab, another device, a
+     * script): ask the server, and if it is gone, close it with a notice. True when closed.
+     * Without this the canvas keeps showing it, and Save or Share fail with errors that
+     * do not say why.
+     */
+    async _closeIfWorkflowGone(workflowId = this.currentWorkflowId) {
+        if (!workflowId || String(workflowId) !== String(this.currentWorkflowId)) return false;
+        let status = 0;
+        try {
+            status = (await fetch(`${this.apiBase}/workflows/${workflowId}?_=${Date.now()}`, {
+                headers: this.getAuthHeaders(), cache: 'no-store'
+            })).status;
+        } catch (_) { return false; }   // offline: say nothing
+        if (status !== 404 || String(workflowId) !== String(this.currentWorkflowId)) return false;
+        const name = this.currentWorkflowName || '';
+        if (this._isCollabGuest) {
+            window.CollabGuest?.ended?.(this.t('workflow.messages.workflowGone', { name }), true);
+            return true;
+        }
+        this._workflowDirty = false;   // nothing to save: the workflow is gone
+        this.clearWorkflow(true);
+        this.currentWorkflowId = null;
+        this.currentWorkflowName = '';
+        this.currentWorkflowDescription = '';
+        this.updateWorkflowInfoBox();
+        this.loadWorkflowsList?.();
+        this.showNotification(this.t('workflow.messages.workflowGone', { name }), 'warning');
+        return true;
+    }
+
     async deleteWorkflow(workflowId) {
         if (!confirm(this.t('workflow.dialogs.confirmDeleteWorkflow'))) return;
 
@@ -14038,6 +14078,8 @@ class WorkflowEditor {
                 body: JSON.stringify(payload)
             });
 
+            // Deleted elsewhere (another tab, another device): close it instead of a failure dialog.
+            if (method === 'PUT' && response.status === 404 && await this._closeIfWorkflowGone()) return;
             if (!response.ok) {
                 const errorData = await response.json();
                 // A running robot workflow (423 locked): a notice, not a failure dialog.

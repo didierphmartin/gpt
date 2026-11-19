@@ -1385,6 +1385,7 @@
     "messages": {
       "saveFirst": "Veuillez d'abord enregistrer le workflow",
       "openToExport": "Ouvrez un workflow pour l’exporter.",
+      "workflowGone": "Le workflow « {{name}} » n’existe plus : il a été supprimé, ici ou ailleurs. Il a été fermé.",
       "saved": "Workflow enregistré avec succès",
       "savedNamed": "Workflow « {{name}} » enregistré",
       "savedAs": "Workflow enregistré sous « {{name}} » avec succès !",

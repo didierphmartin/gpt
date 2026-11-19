@@ -124,6 +124,13 @@ class GuestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await http(self.port, "POST", "/invites", "u2", {"workflow_id": 6}))[0], 403)
         self.assertEqual((await http(self.port, "POST", "/invites", "u1", {"workflow_id": 5, "ttl_hours": 9}))[0], 400)
 
+    async def test_deleted_workflow_is_said_so(self):
+        self.app.backend.gone = {5}
+        for method, path, body in (("GET", "/invites?workflow=5", None), ("POST", "/invites", {"workflow_id": 5})):
+            status, _, out = await http(self.port, method, path, "u1", body)
+            self.assertEqual(status, 404)
+            self.assertEqual(json.loads(out)["code"], "workflow_gone")
+
     async def test_pasted_public_url(self):
         status, _, body = await http(self.port, "POST", "/share", "u1", {"public_url": "https://me.example.com"})
         self.assertEqual(json.loads(body)["data"]["public_url"], "https://me.example.com")
