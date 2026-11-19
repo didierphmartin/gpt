@@ -1802,6 +1802,7 @@
       "compiled": "Servidor de ejecución compilado: tu próximo mensaje continúa esta conversación."
     },
     "nodeOutput": {
+      "receivedFrom": "Recibido de {{name}}",
       "view": "Vista",
       "files": "Archivos enviados al siguiente nodo",
       "llmResponse": "Respuesta del LLM (no se reenvía)"

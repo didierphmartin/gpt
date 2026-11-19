@@ -15323,6 +15323,7 @@ class WorkflowEditor {
 
         if (!this.nodeExecutionData[dfId]) this.nodeExecutionData[dfId] = {};
         this.nodeExecutionData[dfId].input = inputText;
+        this.nodeExecutionData[dfId].inputDeclared = this._wfDeclaredFrom(dfId);   // files received, for the Input tab
         // A swarm announces "<name> holds the turn" on the node before calling
         // here, and the mesh lets one agent hold the turn more than once —
         // wiping would erase both that line and the agent's earlier turns.
@@ -21374,6 +21375,8 @@ class WorkflowEditor {
             inputTab.classList.add('text-blue-600', 'border-blue-600');
             inputTab.classList.remove('text-gray-500', 'border-transparent');
             inputContent.classList.remove('hidden');
+            const inputDisplay = document.getElementById('agent-input-display');
+            if (inputDisplay) this._renderDeclaredInput(this.editingNodeId, inputDisplay);
         } else if (tabName === 'output') {
             outputTab.classList.add('text-blue-600', 'border-blue-600');
             outputTab.classList.remove('text-gray-500', 'border-transparent');
@@ -21863,72 +21866,93 @@ Based on the analysis...
      */
     /** Files the upstream nodes of this run declared, keyed where this node's scripts read them. */
     _wfStagedFor(nodeId) {
-        const nodes = this._wfRunNodes;
-        if (!nodes || !this._wfDeclared) return {};
         let out = {};
-        for (const u of this._wfUpstreamIds(nodeId, nodes)) {
-            const dec = this._wfDeclared[u];
-            if (!dec?.files) continue;
-            const name = nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`;
-            out = { ...out, ...window.NodeOutput.stage(name, dec.files) };
+        for (const { name, declared } of this._wfDeclaredFrom(nodeId)) {
+            out = { ...out, ...window.NodeOutput.stage(name, declared.files) };
         }
         return out;
     }
 
-    /** Output tab for a node whose skill declared its result: the view, the files, the LLM reply (not forwarded). */
+    /** The declared results this node receives from its upstream nodes in this run: [{name, declared}]. */
+    _wfDeclaredFrom(nodeId) {
+        const nodes = this._wfRunNodes;
+        if (!nodes || !this._wfDeclared) return [];
+        const out = [];
+        for (const u of this._wfUpstreamIds(nodeId, nodes)) {
+            const dec = this._wfDeclared[u];
+            if (!dec?.files) continue;
+            out.push({ name: nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`, declared: dec });
+        }
+        return out;
+    }
+
+    /** Output tab: the result this node declared (view, files) and its LLM reply, which is not forwarded. */
     _renderDeclaredOutput(drawflowId, outputDisplay) {
         const nd = this.nodeExecutionData[drawflowId] || {};
-        let box = document.getElementById('agent-output-files');
-        if (!nd.outputFiles) { if (box) box.remove(); return; }
+        const sections = nd.outputFiles ? [{ title: null, declared: { ...(nd.declared || {}), files: nd.outputFiles } }] : [];
+        this._renderFilesBox('agent-output-files', outputDisplay, sections, nd.llmResponse || null);
+    }
+
+    /** Input tab: the same files the upstream nodes passed, as their Output tabs show them. */
+    _renderDeclaredInput(drawflowId, inputDisplay) {
+        const nd = this.nodeExecutionData[drawflowId] || {};
+        const sections = (nd.inputDeclared || []).map(({ name, declared }) => {
+            const k = 'workflow.nodeOutput.receivedFrom';
+            const v = this.t(k, { name });
+            return { title: v === k ? `Received from ${name}` : v, declared };
+        });
+        this._renderFilesBox('agent-input-files', inputDisplay, sections, null);
+    }
+
+    _renderFilesBox(boxId, anchor, sections, llmResponse) {
+        let box = document.getElementById(boxId);
+        if (!sections.length) { if (box) box.remove(); return; }
         if (!box) {
             box = document.createElement('div');
-            box.id = 'agent-output-files';
+            box.id = boxId;
             box.style.cssText = 'margin-top:12px;font-size:14px;display:flex;flex-direction:column;gap:10px';
-            outputDisplay.insertAdjacentElement('afterend', box);
+            anchor.insertAdjacentElement('afterend', box);
         }
         box.textContent = '';
         const t = (k, fb) => { const v = this.t(k); return v === k ? fb : v; };
-        const dec = nd.declared || {};
-        const files = nd.outputFiles;
-        const view = dec.view ? files[dec.view] : null;
-        if (typeof view === 'string') {
-            const h = document.createElement('div');
-            h.style.fontWeight = '600';
-            h.textContent = `${t('workflow.nodeOutput.view', 'View')}: ${dec.view}`;
-            box.appendChild(h);
-            const frame = document.createElement('iframe');
-            frame.setAttribute('sandbox', '');
-            frame.style.cssText = 'width:100%;height:420px;border:1px solid var(--border-color,#ccc);border-radius:6px;background:#fff';
-            frame.srcdoc = /\.html?$/i.test(dec.view) ? view
-                : `<pre style="white-space:pre-wrap;font:14px/1.5 system-ui">${view.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
-            box.appendChild(frame);
+        const bold = (text) => { const d = document.createElement('div'); d.style.fontWeight = '600'; d.textContent = text; return d; };
+        for (const { title, declared } of sections) {
+            if (title) box.appendChild(bold(title));
+            const files = declared.files || {};
+            const view = declared.view ? files[declared.view] : null;
+            if (typeof view === 'string') {
+                box.appendChild(bold(`${t('workflow.nodeOutput.view', 'View')}: ${declared.view}`));
+                const frame = document.createElement('iframe');
+                frame.setAttribute('sandbox', '');
+                frame.style.cssText = 'width:100%;height:420px;border:1px solid var(--border-color,#ccc);border-radius:6px;background:#fff';
+                frame.srcdoc = /\.html?$/i.test(declared.view) ? view
+                    : `<pre style="white-space:pre-wrap;font:14px/1.5 system-ui">${view.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+                box.appendChild(frame);
+            }
+            box.appendChild(bold(t('workflow.nodeOutput.files', 'Files passed to the next node')));
+            const list = document.createElement('ul');
+            list.style.cssText = 'margin:0;padding-left:20px;max-height:220px;overflow:auto';
+            for (const p of Object.keys(files).sort()) {
+                const v = files[p];
+                const li = document.createElement('li');
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([v]));
+                a.download = p.split('/').pop();
+                a.textContent = p;
+                li.appendChild(a);
+                li.appendChild(document.createTextNode(` (${Math.max(1, Math.round((typeof v === 'string' ? v.length : v.byteLength) / 1024))} KB)`));
+                list.appendChild(li);
+            }
+            box.appendChild(list);
         }
-        const fh = document.createElement('div');
-        fh.style.fontWeight = '600';
-        fh.textContent = t('workflow.nodeOutput.files', 'Files passed to the next node');
-        box.appendChild(fh);
-        const list = document.createElement('ul');
-        list.style.cssText = 'margin:0;padding-left:20px;max-height:220px;overflow:auto';
-        for (const p of Object.keys(files).sort()) {
-            const v = files[p];
-            const li = document.createElement('li');
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([v]));
-            a.download = p.split('/').pop();
-            a.textContent = p;
-            li.appendChild(a);
-            li.appendChild(document.createTextNode(` (${Math.max(1, Math.round((typeof v === 'string' ? v.length : v.byteLength) / 1024))} KB)`));
-            list.appendChild(li);
-        }
-        box.appendChild(list);
-        if (nd.llmResponse) {
+        if (llmResponse) {
             const det = document.createElement('details');
             const sum = document.createElement('summary');
             sum.textContent = t('workflow.nodeOutput.llmResponse', 'LLM reply (not forwarded)');
             det.appendChild(sum);
             const pre = document.createElement('pre');
             pre.style.cssText = 'white-space:pre-wrap;font-size:14px';
-            pre.textContent = nd.llmResponse;
+            pre.textContent = llmResponse;
             det.appendChild(pre);
             box.appendChild(det);
         }
@@ -21949,6 +21973,7 @@ Based on the analysis...
             outputDisplay.textContent = this.nodeExecutionData[drawflowId].output;
         }
         if (outputDisplay) this._renderDeclaredOutput(drawflowId, outputDisplay);
+        if (inputDisplay) this._renderDeclaredInput(drawflowId, inputDisplay);
         if (statisticsDisplay) {
             statisticsDisplay.innerHTML = this.getNodeStatisticsHtml(drawflowId);
         }
