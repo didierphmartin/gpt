@@ -1245,6 +1245,9 @@ _saved_out_dir  = os.environ.get('SYNERGYAI_OUTPUT_DIR')
 _stdout_buf = io.StringIO()
 _stderr_buf = io.StringIO()
 _runner_exit = 0
+_script_dir = os.path.dirname(os.path.abspath(_script))
+_saved_path = list(sys.path)
+_saved_modules = set(sys.modules)
 
 def _restore_env(name, val):
     if val is None:
@@ -1253,6 +1256,8 @@ def _restore_env(name, val):
         os.environ[name] = val
 
 try:
+    # Like "python scripts/x.py": the script's folder is first on the path, so it imports the modules next to it.
+    sys.path.insert(0, _script_dir)
     sys.argv = [_script] + _argv
     os.chdir(_cwd)
     sys.stdout = _stdout_buf
@@ -1275,6 +1280,12 @@ try:
         _runner_exit = 1
 finally:
     sys.argv = _saved_argv
+    # Forget this skill's own modules: another skill may have a module of the same name (core_common, ...).
+    sys.path[:] = _saved_path
+    for _m in [k for k in sys.modules if k not in _saved_modules]:
+        _f = getattr(sys.modules.get(_m), '__file__', None) or ''
+        if _f.startswith(_script_dir + '/'):
+            del sys.modules[_m]
     os.chdir(_saved_cwd)
     sys.stdout = _saved_stdout
     sys.stderr = _saved_stderr
