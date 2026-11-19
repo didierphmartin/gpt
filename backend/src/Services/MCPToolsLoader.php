@@ -41,6 +41,9 @@ class MCPToolsLoader
     private array $tools = [];
     private array $serverUrls = [];
 
+    /** The result a tool of this request declared as the node output (see takeDeclaredOutput). */
+    private ?array $declaredOutput = null;
+
     public function __construct(PDO $pdo)
     {
         $this->pdo = $pdo;
@@ -224,6 +227,16 @@ class MCPToolsLoader
         $result = $callResult['formatted'];
         $rawResult = $callResult['raw'];
 
+        // A tool may declare files it produced as the workflow node's output
+        // (_meta["synergyai/node_output"]). They are read here and handed back
+        // through takeDeclaredOutput(); the LLM only sees the tool's text.
+        $declared = is_array($rawResult) ? ($rawResult['_meta']['synergyai/node_output'] ?? null) : null;
+        if (is_array($declared)) {
+            $this->declaredOutput = $this->readDeclaredOutput($tool, $declared);
+            unset($result['_meta']['synergyai/node_output'], $rawResult['_meta']['synergyai/node_output']);
+            if (isset($result['_meta']) && $result['_meta'] === []) unset($result['_meta']);
+        }
+
         error_log("🔧 [MCP] Tool execution for: {$originalName}");
         error_log("🔧 [MCP] Tool has_ui flag: " . ($tool['has_ui'] ? 'true' : 'false'));
         error_log("🔧 [MCP] Formatted result: " . json_encode($result));
@@ -254,6 +267,61 @@ class MCPToolsLoader
         }
 
         return $result;
+    }
+
+    /**
+     * The node output a tool declared during this request, then forgotten:
+     * ['summary', 'view', 'files' => [['path', 'mimeType', 'text' | 'bytes_base64']]],
+     * ['error' => message] when a declared file could not be read, or null.
+     */
+    public function takeDeclaredOutput(): ?array
+    {
+        $out = $this->declaredOutput;
+        $this->declaredOutput = null;
+        return $out;
+    }
+
+    private function readDeclaredOutput(array $tool, array $declared): array
+    {
+        $files = [];
+        foreach ((array) ($declared['files'] ?? []) as $f) {
+            $path = (string) ($f['path'] ?? '');
+            try {
+                $c = $this->readResource($tool['server_url'], (string) ($f['uri'] ?? ''),
+                    $tool['server_headers'] ?? [], $tool['server_transport'] ?? 'http');
+            } catch (\RuntimeException $e) {
+                return ['error' => "declared output {$path} could not be read: " . $e->getMessage()];
+            }
+            $files[] = ['path' => $path, 'mimeType' => $c['mimeType'] ?? ($f['mimeType'] ?? 'text/plain')]
+                + (isset($c['text']) ? ['text' => $c['text']] : ['bytes_base64' => $c['bytes_base64']]);
+        }
+        return ['summary' => (string) ($declared['summary'] ?? ''), 'view' => $declared['view'] ?? null, 'files' => $files];
+    }
+
+    /**
+     * MCP resources/read: ['mimeType', 'text'] or ['mimeType', 'bytes_base64'] (from a blob).
+     * Throws \RuntimeException with the server's message when it cannot be read.
+     */
+    public function readResource(string $serverUrl, string $uri, array $extraHeaders = [], string $transport = 'http'): array
+    {
+        $request = ['jsonrpc' => '2.0', 'id' => time(), 'method' => 'resources/read', 'params' => ['uri' => $uri]];
+        $headers = array_merge(['Content-Type: application/json', 'Accept: application/json, text/event-stream, */*'], $extraHeaders);
+        $failure = 'MCP server unreachable';
+        foreach (McpEndpoint::candidates($serverUrl, $transport) as $mcpUrl) {
+            [$response, $httpCode, $error] = $this->postJsonRpc($mcpUrl, (string) json_encode($request), $headers);
+            if ($error) { $failure = "MCP connection failed: $error"; continue; }
+            $reply = $this->parseResponse((string) $response);
+            if (!McpEndpoint::isJsonRpcReply($reply)) { $failure = "MCP server returned HTTP $httpCode"; continue; }
+            if (isset($reply['error'])) {
+                throw new \RuntimeException((string) ($reply['error']['message'] ?? 'resources/read failed'));
+            }
+            $c = $reply['result']['contents'][0] ?? null;
+            if (!is_array($c)) throw new \RuntimeException('no contents');
+            return isset($c['text'])
+                ? ['mimeType' => $c['mimeType'] ?? 'text/plain', 'text' => (string) $c['text']]
+                : ['mimeType' => $c['mimeType'] ?? 'application/octet-stream', 'bytes_base64' => (string) ($c['blob'] ?? '')];
+        }
+        throw new \RuntimeException($failure);
     }
 
     /**

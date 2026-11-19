@@ -2662,6 +2662,13 @@ class ChatController
                 }
             }
 
+            // A tool of this turn declared files as the workflow node's output
+            // (MCPToolsLoader::takeDeclaredOutput): pass them back beside the
+            // text. They never went to the LLM.
+            if ($mcpToolsLoader && ($nodeOutput = $mcpToolsLoader->takeDeclaredOutput()) !== null) {
+                $payload['node_output'] = $nodeOutput;
+            }
+
             // Workflow nodes ask for the context they sent (Context tab).
             if ($returnContext) {
                 $pKey = (string)($provider ?? ($payload['provider'] ?? 'claude'));
