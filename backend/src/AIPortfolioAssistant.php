@@ -137,12 +137,18 @@ class AIPortfolioAssistant
      *  - skill turn (skill_metadata set): caller tools only — see the note in
      *    git history about Gemini dropping required fields when diluted;
      *  - tools_filter array (workflow node): EXACTLY the named tools from both
-     *    sets, [] meaning no tools at all.
+     *    sets, [] meaning no tools at all — plus a bound skill's own tools
+     *    (run_skill_script, Task) when skill_metadata is set.
      */
     public static function resolveToolsForRequest(array $baseTools, array $callerTools, array $options): array
     {
         if (isset($options['tools_filter']) && is_array($options['tools_filter'])) {
             $allow = array_flip(array_map('strval', $options['tools_filter']));
+            // The node's filter selects its MCP and built-in tools; a bound skill's own tools always pass,
+            // or a script skill on a node with no MCP tools gets no way to run its scripts.
+            if (!empty($options['skill_metadata'])) {
+                $allow += ['run_skill_script' => true, 'Task' => true];
+            }
             return array_values(array_filter(
                 array_merge($baseTools, $callerTools),
                 fn($t) => isset($allow[(string)($t['name'] ?? '')])
