@@ -246,8 +246,9 @@ class CollabServer:
             wf = (q.get("workflow") or [""])[0]
             if not wf.isdigit():
                 return await self._json(writer, 400, {"success": False, "error": "workflow required"})
-            if not await self.backend.can_open(token, int(wf)):
-                return await self._json(writer, 403, {"success": False, "error": "No access to this workflow"})
+            refused = await self._workflow_refusal(token, int(wf))
+            if refused:
+                return await self._json(writer, *refused)
             return await self._json(writer, 200, {"success": True, "data": self.invites.active(int(wf), user_id)})
         if req.path == "/invites" and req.method == "POST":
             try:
@@ -257,8 +258,9 @@ class CollabServer:
                 return await self._json(writer, 400, {"success": False, "error": "workflow_id and ttl_hours expected"})
             if ttl not in TTL_CHOICES:
                 return await self._json(writer, 400, {"success": False, "error": "ttl_hours is 1, 24 or 168"})
-            if not await self.backend.can_open(token, wf):
-                return await self._json(writer, 403, {"success": False, "error": "No access to this workflow"})
+            refused = await self._workflow_refusal(token, wf)
+            if refused:
+                return await self._json(writer, *refused)
             inv = self.invites.create(wf, user_id, ttl)
             log.info("invite %s created for wf=%s by user=%s, %sh", inv["id"], wf, user_id, ttl)
             return await self._json(writer, 201, {"success": True, "data": inv})
@@ -270,6 +272,16 @@ class CollabServer:
             log.info("invite %s revoked by user=%s", m.group(1), user_id)
             return await self._json(writer, 200, {"success": True})
         return await self._plain(writer, 404, "not found")
+
+    async def _workflow_refusal(self, token: str, workflow_id: int):
+        """None when the owner may share this workflow, else (status, body) saying why not."""
+        status = await self.backend.workflow_status(token, workflow_id)
+        if status == 200:
+            return None
+        if status == 404:
+            return 404, {"success": False, "code": "workflow_gone",
+                         "error": "This workflow no longer exists. It may have been deleted."}
+        return 403, {"success": False, "error": "No access to this workflow"}
 
     async def _share_status(self) -> dict:
         tunnel = await self.tunnel.public_url() if self.tunnel is not None else None

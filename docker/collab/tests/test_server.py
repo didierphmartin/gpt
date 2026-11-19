@@ -19,8 +19,15 @@ class FakeBackend:
     async def user_id(self, token):
         return int(token[1:]) if token.startswith("u") and token[1:].isdigit() else None
 
+    gone = set()   # deleted workflow ids: PHP answers 404
+
     async def can_open(self, token, workflow_id):
         return workflow_id in self.access.get(await self.user_id(token), set())
+
+    async def workflow_status(self, token, workflow_id):
+        if workflow_id in self.gone:
+            return 404
+        return 200 if await self.can_open(token, workflow_id) else 403
 
 
 class Client:

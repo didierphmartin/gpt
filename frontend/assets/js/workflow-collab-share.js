@@ -27,7 +27,11 @@
         const r = await fetch(base() + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
         let j = null;
         try { j = await r.json(); } catch (_) {}
-        if (!r.ok || !j || j.success === false) throw new Error((j && j.error) || ('HTTP ' + r.status));
+        if (!r.ok || !j || j.success === false) {
+            const err = new Error((j && j.error) || ('HTTP ' + r.status));
+            err.code = j && j.code;
+            throw err;
+        }
         return j.data;
     }
 
@@ -75,6 +79,11 @@
             try {
                 [this.status, invites] = await Promise.all([call('GET', 'share'), call('GET', 'invites?workflow=' + this.workflowId)]);
             } catch (e) {
+                // Deleted since it was opened: the editor closes it and says so.
+                if (e.code === 'workflow_gone' && this.editor._closeIfWorkflowGone && await this.editor._closeIfWorkflowGone(this.workflowId)) {
+                    this.close();
+                    return;
+                }
                 error = e.message;
             }
             const name = this.editor.currentWorkflowName || 'this workflow';
@@ -125,7 +134,10 @@
                     try {
                         const inv = await call('POST', 'invites', { workflow_id: this.workflowId, ttl_hours: Number(ttl.value) });
                         await this.render(inv);
-                    } catch (e) { create.disabled = false; this._flash(e.message); }
+                    } catch (e) {
+                        if (e.code === 'workflow_gone') return this.render();
+                        create.disabled = false; this._flash(e.message);
+                    }
                 },
             }, 'Create link');
             sec.append(el('div', { class: 'collab-share-row' }, el('span', {}, 'A new link that works for '), ttl, create));
