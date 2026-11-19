@@ -15165,7 +15165,7 @@ class WorkflowEditor {
         return new window.PyodideWorkerPool({
             workerFactory: () => {
                 const wid = ++workerN;
-                const w = new Worker('assets/js/pyodide.worker.js?v=20261118-nodeout');
+                const w = new Worker('assets/js/pyodide.worker.js?v=20261119-nodeout2');
                 console.log(`[wf-pool] spawned worker w${wid} (each worker loads its own Pyodide — first use is a cold start)`);
                 let seq = 0;
                 const pending = new Map();
@@ -15449,6 +15449,7 @@ class WorkflowEditor {
         // Skill result as node output: the last result a tool (backend node_output) or a script (/node-output/)
         // declared in this node, and the files upstream nodes declared, staged for this node's scripts.
         let declared = null;
+        let stepFailedAfter = false;   // a script failed after something was declared
         const nodeName = data.agent_name || data.name || `node ${dfId}`;
         const stagedUpstream = this._wfStagedFor(dfId);
         try {
@@ -15472,6 +15473,7 @@ class WorkflowEditor {
                 body.memory = false;
                 // Ask the backend to echo what it actually sent (Context tab).
                 body.return_context = true;
+                body.node_output = true;     // a tool's declared result may become this node's output
                 // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
                 if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
                 if (dispatchTargets?.length) body.client_tools = [this._wfDispatchTool(dispatchTargets, handoffStyle)];
@@ -15503,7 +15505,7 @@ class WorkflowEditor {
                     throw new Error(detail ? `${detail} (HTTP ${resp.status})` : `Request failed (HTTP ${resp.status})`);
                 }
                 const r = await resp.json();
-                if (r.node_output) declared = window.NodeOutput.fromBackend(r.node_output);
+                if (r.node_output) { declared = window.NodeOutput.fromBackend(r.node_output); stepFailedAfter = false; }
                 if (r.context && typeof r.context === 'object') {
                     this.nodeExecutionData[dfId].llmContext.push(r.context);
                     this.updateModalInputOutput(dfId);
@@ -15634,7 +15636,9 @@ class WorkflowEditor {
                         const _stderr = (result?.stderr || '').trim();
                         if (_exit === 0) {
                             const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
-                            if (fromScript) declared = fromScript;
+                            if (fromScript) { declared = fromScript; stepFailedAfter = false; }
+                        } else if (declared) {
+                            stepFailedAfter = true;
                         }
                         this._wfNodeLog(dfId, 'skill', _exit === 0
                             ? `skill finished (exit 0)`
@@ -15696,9 +15700,9 @@ class WorkflowEditor {
                     // failed (red) so the node state matches reality instead of a
                     // misleading green.
                     const llmFailed = this._wfOutputLooksFailed(finalText);
-                    const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared,
+                    const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
                         errorText: finalText, llmText: finalText, nodeName });
-                    const failed = llmFailed && !declared || !!declared?.error;
+                    const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
                     // Truncation: finish_reason 'length' means the model hit its
                     // max_tokens cap mid-generation, so trailing content is lost.
                     // This is how an assembling agent silently drops later inputs
@@ -16004,7 +16008,7 @@ class WorkflowEditor {
     _codeWorkerJob(verb, payload, limitMs, timeoutMsg) {
         const runOne = () => {
             const cold = !this._codeWorker || !this._codeWorkerWarm;
-            if (!this._codeWorker) this._codeWorker = new Worker('assets/js/pyodide.worker.js?v=20261118-nodeout');
+            if (!this._codeWorker) this._codeWorker = new Worker('assets/js/pyodide.worker.js?v=20261119-nodeout2');
             const w = this._codeWorker;
             const id = (this._codeSeq = (this._codeSeq || 0) + 1);
             const limit = limitMs + (cold ? 90000 : 0);
@@ -18051,6 +18055,8 @@ class WorkflowEditor {
 
         const _startedAt = Date.now();
         this._wfOutputs = {};
+        this._wfDeclared = {};          // no declared files from an earlier run reach this one
+        this._wfRunNodes = null;
         this._wfRoutedTo = {};
 
         // Per-run resets the browser-driven path has to do itself (the SSE path
@@ -18527,6 +18533,8 @@ class WorkflowEditor {
         const node = this.editor.getNodeFromId(drawflowId);
         if (!node) { console.error('[wf-unit] no node', drawflowId); return; }
         console.log('[wf-unit] running node', drawflowId, node.data?.agent_name || node.data?.name);
+        this._wfDeclared = {};          // a single-node test stages nothing from an earlier run
+        this._wfRunNodes = null;
         const out = await this._runNodeAsChatUnit(node, inputText);
         console.log('[wf-unit] result:', out);
         return out;
@@ -21370,6 +21378,9 @@ class WorkflowEditor {
             outputTab.classList.add('text-blue-600', 'border-blue-600');
             outputTab.classList.remove('text-gray-500', 'border-transparent');
             outputContent.classList.remove('hidden');
+            // A declared result (files) shows under the output text, also when the modal opens after the run.
+            const outputDisplay = document.getElementById('agent-output-display');
+            if (outputDisplay) this._renderDeclaredOutput(this.editingNodeId, outputDisplay);
         } else if (tabName === 'mcp-servers' && mcpTab && mcpContent) {
             mcpTab.classList.add('text-blue-600', 'border-blue-600');
             mcpTab.classList.remove('text-gray-500', 'border-transparent');

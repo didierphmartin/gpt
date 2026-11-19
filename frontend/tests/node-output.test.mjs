@@ -75,3 +75,9 @@ test('a plain agent gets a small view, not a large one', () => {
   const big = manifest('n', { summary: 's', view: 'v.md', files: { 'v.md': 'x'.repeat(60000) } }, { forPlainAgent: true });
   assert.ok(!big.includes('x'.repeat(100)));
 });
+
+test('a step that failed after the declaration wins: its error, no files', () => {
+  assert.deepEqual(decide({ declared: DECLARED, failed: false, stepFailedAfter: true,
+    errorText: 'Error: conversion failed at item 12', llmText: 'Error: conversion failed at item 12' }),
+    { output: 'Error: conversion failed at item 12', files: null });
+});

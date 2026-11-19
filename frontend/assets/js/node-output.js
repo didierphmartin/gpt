@@ -91,8 +91,9 @@
      * The node's output: the error when the node failed (even after a declaration), the declared error, the
      * declared result (manifest + files), else the LLM text.
      */
-    function decide({ declared, failed, errorText, llmText, nodeName = 'node', forPlainAgent = false }) {
-        if (failed) return { output: String(errorText || 'Error'), files: null };
+    function decide({ declared, failed, stepFailedAfter = false, errorText, llmText, nodeName = 'node', forPlainAgent = false }) {
+        // A step (script or tool) that failed after the declaration: the result is partial, the failure wins.
+        if (failed || (declared && stepFailedAfter)) return { output: String(errorText || 'Error'), files: null };
         if (declared && declared.error) return { output: declared.error, files: null };
         if (declared && declared.files) {
             return { output: manifest(nodeName, declared, { forPlainAgent }), files: declared.files };
