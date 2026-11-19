@@ -40,7 +40,8 @@ final class McpDeclaredOutputTest extends TestCase
     private function declaring(): array
     {
         return ['content' => [['type' => 'text', 'text' => '{"out": "/x"}']], '_meta' => ['synergyai/node_output' => [
-            'summary' => 'Model exported: 1 units, 1 work items, 1 blockers', 'view' => 'model.html',
+            'summary' => 'Model exported: 1 units, 1 work items, 1 blockers',
+            'view' => ['path' => 'model.html', 'uri' => 'codemap://export/t/model.html', 'mimeType' => 'text/html'],
             'files' => [
                 ['path' => 'model.json', 'uri' => 'codemap://export/t/model.json', 'mimeType' => 'application/json'],
                 ['path' => 'logo.png', 'uri' => 'codemap://export/t/logo.png', 'mimeType' => 'image/png'],
@@ -54,13 +55,16 @@ final class McpDeclaredOutputTest extends TestCase
                 'mimeType' => 'application/json', 'text' => '{"schema_version": "0.2"}']]],
             'codemap://export/t/logo.png' => ['contents' => [['uri' => 'codemap://export/t/logo.png',
                 'mimeType' => 'image/png', 'blob' => base64_encode("\x89PNG")]]],
+            'codemap://export/t/model.html' => ['contents' => [['uri' => 'codemap://export/t/model.html',
+                'mimeType' => 'text/html', 'text' => '<p>view</p>']]],
         ]);
         $result = $loader->executeTool('mcp_export_model', ['index_id' => 'i', 'out' => '/x']);
         $this->assertArrayNotHasKey('synergyai/node_output', $result['_meta'] ?? []);
         $this->assertStringNotContainsString('schema_version', json_encode($result));
 
         $no = $loader->takeDeclaredOutput();
-        $this->assertSame('model.html', $no['view']);
+        $this->assertSame(['path' => 'model.html', 'mimeType' => 'text/html', 'text' => '<p>view</p>'], $no['view']);
+        $this->assertCount(2, $no['files']);                       // the view is shown, not passed on
         $this->assertSame('Model exported: 1 units, 1 work items, 1 blockers', $no['summary']);
         $this->assertSame(['path' => 'model.json', 'mimeType' => 'application/json', 'text' => '{"schema_version": "0.2"}'], $no['files'][0]);
         $this->assertSame(base64_encode("\x89PNG"), $no['files'][1]['bytes_base64']);

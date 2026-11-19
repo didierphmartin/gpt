@@ -21919,7 +21919,7 @@ Based on the analysis...
         for (const { title, declared } of sections) {
             if (title) box.appendChild(bold(title));
             const files = declared.files || {};
-            const view = declared.view ? files[declared.view] : null;
+            const view = declared.viewText ?? (declared.view ? files[declared.view] : null);
             if (typeof view === 'string') {
                 box.appendChild(bold(`${t('workflow.nodeOutput.view', 'View')}: ${declared.view}`));
                 const frame = document.createElement('iframe');

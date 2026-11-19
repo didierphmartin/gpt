@@ -30,7 +30,10 @@
             if (!f || !f.path) continue;
             files[f.path] = (typeof f.text === 'string') ? f.text : b64ToBytes(String(f.bytes_base64 || ''));
         }
-        return { summary: String(no.summary || ''), view: no.view || null, files };
+        // The view is shown with the node but not passed on: keep it apart from the files.
+        const v = (no.view && typeof no.view === 'object') ? no.view : null;
+        return { summary: String(no.summary || ''), view: v ? v.path : null,
+                 viewText: v && typeof v.text === 'string' ? v.text : null, files };
     }
 
     /** What a script wrote under /node-output/ → the same shape, or null when it wrote nothing. */
@@ -73,7 +76,7 @@
             `  folder: ${INPUT_ROOT}/${safeName(nodeName)}/`,
             `  files: ${listed.join(', ')}`,
         ];
-        const view = declared.view ? files[declared.view] : null;
+        const view = declared.viewText ?? (declared.view ? files[declared.view] : null);
         if (forPlainAgent && typeof view === 'string' && view.length <= limit) {
             lines.push('', `${declared.view}:`, view);
         }

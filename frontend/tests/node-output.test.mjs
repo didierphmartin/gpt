@@ -39,6 +39,15 @@ test('staging: one folder per sender, names made safe', () => {
   assert.equal(safeName('a/b c'), 'a_b_c');
 });
 
+test('fromBackend: the view is kept apart from the files passed on', () => {
+  const d = fromBackend({ summary: 's', view: { path: 'model.html', mimeType: 'text/html', text: '<p>v</p>' },
+    files: [{ path: 'model.json', mimeType: 'application/json', text: '{}' }] });
+  assert.deepEqual(Object.keys(d.files), ['model.json']);
+  assert.equal(d.view, 'model.html');
+  assert.equal(d.viewText, '<p>v</p>');
+  assert.deepEqual(Object.keys(stage('codeman', d.files)), ['/scratch/input/codeman/model.json']);
+});
+
 test('fromBackend keeps a blob as bytes', () => {
   const d = fromBackend({ summary: 's', view: null, files: [
     { path: 'x.png', mimeType: 'image/png', bytes_base64: Buffer.from([0x89, 0x50]).toString('base64') },
