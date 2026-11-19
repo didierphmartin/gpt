@@ -15116,8 +15116,8 @@ class WorkflowEditor {
 
     // Make a run's OUTPUT files distinct so reports accumulate (and can be
     // compared with the GEO compare skill) instead of overwriting each other.
-    // Appends a timestamp before the extension on every /outputs/ path found in
-    // argv (the `-o` target) and read_outputs, keeping the two in sync via one
+    // Appends a timestamp before the extension on every /outputs/ FILE path found in
+    // argv (the `-o` target) and read_outputs (folders are left as given), keeping the two in sync via one
     // shared timestamp + rewrite map. /scratch/ inputs and non-output paths are
     // left untouched. Returns a shallow-cloned req.
     _timestampOutputPaths(req) {
@@ -15129,7 +15129,10 @@ class WorkflowEditor {
             if (rewrites.has(p)) return rewrites.get(p);
             const slash = p.lastIndexOf('/');
             const dot = p.lastIndexOf('.');
-            const out = (dot > slash) ? `${p.slice(0, dot)}_${ts}${p.slice(dot)}` : `${p}_${ts}`;
+            // A folder (no extension) is where a skill keeps working across its script calls and runs (a
+            // converter's repository): it stays exactly as given. Only output files get the run timestamp.
+            if (dot <= slash) return p;
+            const out = `${p.slice(0, dot)}_${ts}${p.slice(dot)}`;
             rewrites.set(p, out);
             return out;
         };
