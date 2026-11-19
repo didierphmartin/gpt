@@ -1179,7 +1179,46 @@ for _dep in list(_runner_micropip_deps):
      * into an exit code. State is restored in `finally` so the next call
      * starts clean.
      */
-    const RUN_HARNESS = `
+    // A script declares the workflow node's output by writing files under /node-output/ (emptied before each run).
+// Text for the usual text extensions when it decodes as UTF-8, bytes (Uint8Array) for anything else.
+const NODE_OUTPUT_DIR = '/node-output';
+const NODE_OUTPUT_TEXT = /\.(json|md|html|htm|txt|csv|xml)$/i;
+function resetNodeOutput(pyodide) {
+  const rm = (dir) => {
+    let names;
+    try { names = pyodide.FS.readdir(dir); } catch (_) { return; }
+    for (const n of names) {
+      if (n === '.' || n === '..') continue;
+      const abs = `${dir}/${n}`;
+      if (pyodide.FS.isDir(pyodide.FS.stat(abs).mode)) { rm(abs); pyodide.FS.rmdir(abs); } else pyodide.FS.unlink(abs);
+    }
+  };
+  rm(NODE_OUTPUT_DIR);
+  try { pyodide.FS.mkdir(NODE_OUTPUT_DIR); } catch (_) {}
+}
+function collectNodeOutput(pyodide) {
+  const out = {};
+  const walk = (dir, rel) => {
+    let names;
+    try { names = pyodide.FS.readdir(dir); } catch (_) { return; }
+    for (const n of names) {
+      if (n === '.' || n === '..') continue;
+      const abs = `${dir}/${n}`;
+      const r = rel ? `${rel}/${n}` : n;
+      if (pyodide.FS.isDir(pyodide.FS.stat(abs).mode)) { walk(abs, r); continue; }
+      const bytes = pyodide.FS.readFile(abs);
+      let v = bytes;
+      if (NODE_OUTPUT_TEXT.test(n)) {
+        try { v = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (_) { v = bytes; }
+      }
+      out[r] = v;
+    }
+  };
+  walk(NODE_OUTPUT_DIR, '');
+  return out;
+}
+
+const RUN_HARNESS = `
 import os, sys, runpy, io, traceback
 
 _argv = list(_runner_argv)
@@ -1446,6 +1485,7 @@ _runner_stderr = _stderr_buf.getvalue()
         let stdout = '';
         let stderr = '';
         try {
+            resetNodeOutput(pyodide);
             await pyodide.runPythonAsync(RUN_HARNESS);
             exitCode = pyodide.globals.get('_runner_exit') ?? 0;
             stdout = pyodide.globals.get('_runner_stdout') ?? '';
@@ -1514,6 +1554,7 @@ _runner_stderr = _stderr_buf.getvalue()
             stderr,
             exitCode,
             outputs,
+            nodeOutput: collectNodeOutput(pyodide),
             durationMs: performance.now() - t0,
         };
     }
