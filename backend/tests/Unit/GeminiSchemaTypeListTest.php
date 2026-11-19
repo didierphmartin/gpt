@@ -22,6 +22,8 @@ final class GeminiSchemaTypeListTest extends TestCase
             'size' => ['type' => ['null', 'integer']],
             'tags' => ['type' => ['array', 'null'], 'items' => ['type' => ['string', 'null']]],
             'odd' => ['type' => ['null']],
+            'to' => ['type' => ['string', 'array'], 'items' => ['type' => 'string']],
+            'name' => ['type' => 'string', 'items' => ['type' => 'string'], 'properties' => ['x' => ['type' => 'string']]],
         ],
     ];
 
@@ -43,6 +45,10 @@ final class GeminiSchemaTypeListTest extends TestCase
         $this->assertSame('array', $p['tags']['type']);
         $this->assertSame('string', $p['tags']['items']['type']);
         $this->assertSame('string', $p['odd']['type']);
+        $this->assertSame('array', $p['to']['type']);          // "one or a list": the list
+        $this->assertSame('string', $p['to']['items']['type']);
+        $this->assertArrayNotHasKey('items', $p['name']);       // items only on a list
+        $this->assertArrayNotHasKey('properties', $p['name']);  // properties only on an object
         foreach ($p as $prop) {
             $this->assertIsString($prop['type']);
         }
@@ -57,5 +63,6 @@ final class GeminiSchemaTypeListTest extends TestCase
         $out = $clean->invoke($gemini, self::SCHEMA);
         $this->assertSame('STRING', $out['properties']['prompt']['type']);
         $this->assertSame('STRING', $out['properties']['tags']['items']['type']);
+        $this->assertSame('ARRAY', $out['properties']['to']['type']);
     }
 }
