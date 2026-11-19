@@ -1802,6 +1802,12 @@
       "holding": "{{name}} a la parole",
       "compiled": "Serveur d'exécution compilé — votre prochain message poursuit cette conversation."
     },
+    "nodeOutput": {
+      "receivedFrom": "Reçu de {{name}}",
+      "view": "Aperçu",
+      "files": "Fichiers transmis au nœud suivant",
+      "llmResponse": "Réponse du LLM (non transmise)"
+    },
     "batchSession": {
       "overlayTitle": "exécution du flux",
       "placeholder": "Saisissez une demande — chacune relance le flux à zéro…",

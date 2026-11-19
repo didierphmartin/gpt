@@ -1179,7 +1179,48 @@ for _dep in list(_runner_micropip_deps):
      * into an exit code. State is restored in `finally` so the next call
      * starts clean.
      */
-    const RUN_HARNESS = `
+    // A script declares the workflow node's output by writing files under /node-output/ (emptied before each run).
+// Text for the usual text extensions when it decodes as UTF-8, bytes (Uint8Array) for anything else.
+const NODE_OUTPUT_DIR = '/node-output';
+const NODE_OUTPUT_TEXT = /\.(json|md|html|htm|txt|csv|xml)$/i;
+// Empty a folder of the worker FS (it stays, empty). Used for /node-output and for /scratch/input, where a
+// workflow node's upstream files are staged: a reused worker must never hand a node a previous run's files.
+function clearTree(pyodide, dir) {
+  let names;
+  try { names = pyodide.FS.readdir(dir); } catch (_) { return; }
+  for (const n of names) {
+    if (n === '.' || n === '..') continue;
+    const abs = `${dir}/${n}`;
+    if (pyodide.FS.isDir(pyodide.FS.stat(abs).mode)) { clearTree(pyodide, abs); pyodide.FS.rmdir(abs); } else pyodide.FS.unlink(abs);
+  }
+}
+function resetNodeOutput(pyodide) {
+  clearTree(pyodide, NODE_OUTPUT_DIR);
+  try { pyodide.FS.mkdir(NODE_OUTPUT_DIR); } catch (_) {}
+}
+function collectNodeOutput(pyodide) {
+  const out = {};
+  const walk = (dir, rel) => {
+    let names;
+    try { names = pyodide.FS.readdir(dir); } catch (_) { return; }
+    for (const n of names) {
+      if (n === '.' || n === '..') continue;
+      const abs = `${dir}/${n}`;
+      const r = rel ? `${rel}/${n}` : n;
+      if (pyodide.FS.isDir(pyodide.FS.stat(abs).mode)) { walk(abs, r); continue; }
+      const bytes = pyodide.FS.readFile(abs);
+      let v = bytes;
+      if (NODE_OUTPUT_TEXT.test(n)) {
+        try { v = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (_) { v = bytes; }
+      }
+      out[r] = v;
+    }
+  };
+  walk(NODE_OUTPUT_DIR, '');
+  return out;
+}
+
+const RUN_HARNESS = `
 import os, sys, runpy, io, traceback
 
 _argv = list(_runner_argv)
@@ -1204,6 +1245,9 @@ _saved_out_dir  = os.environ.get('SYNERGYAI_OUTPUT_DIR')
 _stdout_buf = io.StringIO()
 _stderr_buf = io.StringIO()
 _runner_exit = 0
+_script_dir = os.path.dirname(os.path.abspath(_script))
+_saved_path = list(sys.path)
+_saved_modules = set(sys.modules)
 
 def _restore_env(name, val):
     if val is None:
@@ -1212,6 +1256,8 @@ def _restore_env(name, val):
         os.environ[name] = val
 
 try:
+    # Like "python scripts/x.py": the script's folder is first on the path, so it imports the modules next to it.
+    sys.path.insert(0, _script_dir)
     sys.argv = [_script] + _argv
     os.chdir(_cwd)
     sys.stdout = _stdout_buf
@@ -1234,6 +1280,12 @@ try:
         _runner_exit = 1
 finally:
     sys.argv = _saved_argv
+    # Forget this skill's own modules: another skill may have a module of the same name (core_common, ...).
+    sys.path[:] = _saved_path
+    for _m in [k for k in sys.modules if k not in _saved_modules]:
+        _f = getattr(sys.modules.get(_m), '__file__', None) or ''
+        if _f.startswith(_script_dir + '/'):
+            del sys.modules[_m]
     os.chdir(_saved_cwd)
     sys.stdout = _saved_stdout
     sys.stderr = _saved_stderr
@@ -1384,6 +1436,7 @@ _runner_stderr = _stderr_buf.getvalue()
                 durationMs: Math.round(performance.now() - t0),
             };
         }
+        clearTree(pyodide, '/scratch/input');
         if (inputFilesObj && typeof inputFilesObj === 'object') {
             for (const [relRaw, data] of Object.entries(inputFilesObj)) {
                 // Models sometimes emit keys with stray whitespace (" /scratch/x.json") —
@@ -1446,6 +1499,7 @@ _runner_stderr = _stderr_buf.getvalue()
         let stdout = '';
         let stderr = '';
         try {
+            resetNodeOutput(pyodide);
             await pyodide.runPythonAsync(RUN_HARNESS);
             exitCode = pyodide.globals.get('_runner_exit') ?? 0;
             stdout = pyodide.globals.get('_runner_stdout') ?? '';
@@ -1514,6 +1568,7 @@ _runner_stderr = _stderr_buf.getvalue()
             stderr,
             exitCode,
             outputs,
+            nodeOutput: collectNodeOutput(pyodide),
             durationMs: performance.now() - t0,
         };
     }
