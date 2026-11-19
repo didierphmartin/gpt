@@ -370,17 +370,19 @@ function writeInput(absPath, data) {
 // Text for the usual text extensions when it decodes as UTF-8, bytes (Uint8Array) for anything else.
 const NODE_OUTPUT_DIR = '/node-output';
 const NODE_OUTPUT_TEXT = /\.(json|md|html|htm|txt|csv|xml)$/i;
+// Empty a folder of the worker FS (it stays, empty). Used for /node-output and for /scratch/input, where a
+// workflow node's upstream files are staged: a reused worker must never hand a node a previous run's files.
+function clearTree(pyodide, dir) {
+  let names;
+  try { names = pyodide.FS.readdir(dir); } catch (_) { return; }
+  for (const n of names) {
+    if (n === '.' || n === '..') continue;
+    const abs = `${dir}/${n}`;
+    if (pyodide.FS.isDir(pyodide.FS.stat(abs).mode)) { clearTree(pyodide, abs); pyodide.FS.rmdir(abs); } else pyodide.FS.unlink(abs);
+  }
+}
 function resetNodeOutput(pyodide) {
-  const rm = (dir) => {
-    let names;
-    try { names = pyodide.FS.readdir(dir); } catch (_) { return; }
-    for (const n of names) {
-      if (n === '.' || n === '..') continue;
-      const abs = `${dir}/${n}`;
-      if (pyodide.FS.isDir(pyodide.FS.stat(abs).mode)) { rm(abs); pyodide.FS.rmdir(abs); } else pyodide.FS.unlink(abs);
-    }
-  };
-  rm(NODE_OUTPUT_DIR);
+  clearTree(pyodide, NODE_OUTPUT_DIR);
   try { pyodide.FS.mkdir(NODE_OUTPUT_DIR); } catch (_) {}
 }
 function collectNodeOutput(pyodide) {
@@ -550,6 +552,7 @@ async function runSkillScript(payload) {
     report(refused);
     return { stdout: '', stderr: refused, exitCode: 2, outputs: {}, durationMs: Date.now() - t0 };
   }
+  clearTree(pyodide, '/scratch/input');
   if (inputFilesObj && typeof inputFilesObj === 'object') {
     for (const [rel, data] of Object.entries(inputFilesObj)) {
       try {

@@ -43,6 +43,13 @@ class MCPToolsLoader
 
     /** The result a tool of this request declared as the node output (see takeDeclaredOutput). */
     private ?array $declaredOutput = null;
+    /** Read declared outputs only for a workflow node's request (chat has no node to pass them to). */
+    private bool $collectDeclaredOutput = false;
+
+    public function setCollectDeclaredOutput(bool $on): void
+    {
+        $this->collectDeclaredOutput = $on;
+    }
 
     public function __construct(PDO $pdo)
     {
@@ -232,7 +239,10 @@ class MCPToolsLoader
         // through takeDeclaredOutput(); the LLM only sees the tool's text.
         $declared = is_array($rawResult) ? ($rawResult['_meta']['synergyai/node_output'] ?? null) : null;
         if (is_array($declared)) {
-            $this->declaredOutput = $this->readDeclaredOutput($tool, $declared);
+            // A failed tool declares nothing (its error is the output); outside a workflow node nothing is read.
+            if ($this->collectDeclaredOutput && empty($rawResult['isError'])) {
+                $this->declaredOutput = $this->readDeclaredOutput($tool, $declared);
+            }
             unset($result['_meta']['synergyai/node_output'], $rawResult['_meta']['synergyai/node_output']);
             if (isset($result['_meta']) && $result['_meta'] === []) unset($result['_meta']);
         }
@@ -286,6 +296,10 @@ class MCPToolsLoader
         $files = [];
         foreach ((array) ($declared['files'] ?? []) as $f) {
             $path = (string) ($f['path'] ?? '');
+            $parts = explode('/', $path);
+            if ($path === '' || $path[0] === '/' || str_contains($path, '\\') || array_intersect($parts, ['', '.', '..']) !== []) {
+                return ['error' => "declared output {$path} has an invalid path"];
+            }
             try {
                 $c = $this->readResource($tool['server_url'], (string) ($f['uri'] ?? ''),
                     $tool['server_headers'] ?? [], $tool['server_transport'] ?? 'http');

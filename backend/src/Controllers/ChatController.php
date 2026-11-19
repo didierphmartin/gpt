@@ -38,6 +38,8 @@ class ChatController
     private ?array $enabledProviderKeysCache = null;
     /** Whose MCP servers this request's tools load from: the robot for a robot workflow's node, else the caller (null). */
     private ?string $mcpUserId = null;
+    /** The request comes from a workflow node that takes a declared tool result as its output (`node_output`). */
+    private bool $collectNodeOutput = false;
 
     public function __construct(PDO $db, array $config)
     {
@@ -1047,6 +1049,7 @@ class ChatController
         }
 
         // Non-streaming response
+        $this->collectNodeOutput = !empty($input['node_output']);
         return $this->handleRegularChat(
             $message,
             $conversationHistory,
@@ -2445,6 +2448,7 @@ class ChatController
             if ($wantsMcp) {
                 $mcpToolsLoader = $this->newMcpToolsLoader();
                 $mcpToolsLoader->loadToolsForUser($this->mcpUserId ?? $userId);
+                $mcpToolsLoader->setCollectDeclaredOutput($this->collectNodeOutput);
             } else {
                 error_log("[MCP] Skipped MCP load: node selected no MCP tools");
             }

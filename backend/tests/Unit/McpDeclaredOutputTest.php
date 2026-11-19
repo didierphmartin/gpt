@@ -27,6 +27,7 @@ final class McpDeclaredOutputTest extends TestCase
                 : ['jsonrpc' => '2.0', 'id' => $req['id'], 'result' => $r];
             return [json_encode($body), 200, ''];
         });
+        $loader->setCollectDeclaredOutput(true);
         $tools = new \ReflectionProperty(MCPToolsLoader::class, 'tools');
         $tools->setValue($loader, ['mcp_export_model' => [
             'original_name' => 'export_model', 'server_id' => 1, 'server_url' => 'http://127.0.0.1:1/mcp',
@@ -81,5 +82,32 @@ final class McpDeclaredOutputTest extends TestCase
         $loader = $this->loader(['content' => [['type' => 'text', 'text' => 'ok']]], []);
         $loader->executeTool('mcp_export_model', []);
         $this->assertNull($loader->takeDeclaredOutput());
+    }
+
+    public function testOutsideAWorkflowNodeNothingIsReadAndTheMarkerIsStripped(): void
+    {
+        $loader = $this->loader($this->declaring(), []);
+        $loader->setCollectDeclaredOutput(false);
+        $result = $loader->executeTool('mcp_export_model', []);
+        $this->assertArrayNotHasKey('synergyai/node_output', $result['_meta'] ?? []);
+        $this->assertNull($loader->takeDeclaredOutput());        // no resources/read: the mock would have answered "unknown resource"
+    }
+
+    public function testAToolThatFailedDeclaresNothing(): void
+    {
+        $failed = $this->declaring() + ['isError' => true];
+        $loader = $this->loader($failed, []);
+        $result = $loader->executeTool('mcp_export_model', []);
+        $this->assertArrayNotHasKey('synergyai/node_output', $result['_meta'] ?? []);
+        $this->assertNull($loader->takeDeclaredOutput());
+    }
+
+    public function testADeclaredPathOutsideTheOutputIsAnError(): void
+    {
+        $bad = $this->declaring();
+        $bad['_meta']['synergyai/node_output']['files'][0]['path'] = '../../etc/passwd';
+        $loader = $this->loader($bad, []);
+        $loader->executeTool('mcp_export_model', []);
+        $this->assertSame(['error' => 'declared output ../../etc/passwd has an invalid path'], $loader->takeDeclaredOutput());
     }
 }
