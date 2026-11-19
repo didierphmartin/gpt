@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const path = fileURLToPath(new URL('../assets/js/node-output.js', import.meta.url));
+globalThis.window = undefined;
+new Function(readFileSync(path, 'utf8'))();
+const { fromBackend, fromScript, decide, safeName, manifest, stage } = globalThis.__NODE_OUTPUT_TEST__;
+
+const DECLARED = { summary: 'Model exported: 1 units, 1 work items, 1 blockers', view: 'model.html',
+  files: { 'model.json': '{"a":1}', 'model.html': '<p>v</p>' } };
+
+test('failure after declaration: the error is the output, nothing is forwarded', () => {
+  assert.deepEqual(decide({ declared: DECLARED, failed: true, errorText: 'Error: did not finish', llmText: 'done' }),
+    { output: 'Error: did not finish', files: null });
+});
+
+test('a declared error is the output', () => {
+  assert.deepEqual(decide({ declared: { error: 'declared output model.json could not be read: gone' }, failed: false, llmText: 'x' }),
+    { output: 'declared output model.json could not be read: gone', files: null });
+});
+
+test('no declaration: the LLM text, as today', () => {
+  assert.deepEqual(decide({ declared: null, failed: false, llmText: 'hello' }), { output: 'hello', files: null });
+});
+
+test('a declaration: the manifest and the files', () => {
+  const r = decide({ declared: DECLARED, failed: false, llmText: 'note', nodeName: 'codeman' });
+  assert.equal(r.files, DECLARED.files);
+  assert.match(r.output, /^Output of node "codeman"/);
+  assert.match(r.output, /folder: \/scratch\/input\/codeman\//);
+});
+
+test('staging: one folder per sender, names made safe', () => {
+  assert.deepEqual(stage('convert to Java', { 'a/b.json': 'x' }), { '/scratch/input/convert_to_Java/a/b.json': 'x' });
+  assert.deepEqual(Object.keys({ ...stage('codeman', { 'm.json': '1' }), ...stage('convert to Java', { 'm.json': '2' }) }),
+    ['/scratch/input/codeman/m.json', '/scratch/input/convert_to_Java/m.json']);
+  assert.equal(safeName('a/b c'), 'a_b_c');
+});
+
+test('fromBackend keeps a blob as bytes', () => {
+  const d = fromBackend({ summary: 's', view: null, files: [
+    { path: 'x.png', mimeType: 'image/png', bytes_base64: Buffer.from([0x89, 0x50]).toString('base64') },
+    { path: 'm.json', mimeType: 'application/json', text: '{}' }] });
+  assert.ok(d.files['x.png'] instanceof Uint8Array);
+  assert.deepEqual([...d.files['x.png']], [0x89, 0x50]);
+  assert.equal(d.files['m.json'], '{}');
+  assert.deepEqual(fromBackend({ error: 'boom' }), { error: 'boom' });
+  assert.equal(fromBackend(null), null);
+});
+
+test('fromScript: summary file, view, nothing written', () => {
+  const d = fromScript({ '_summary.txt': 'Report ready\n', 'index.md': '# r', 'data.csv': 'a,b' });
+  assert.equal(d.summary, 'Report ready');
+  assert.equal(d.view, 'index.md');
+  assert.deepEqual(Object.keys(d.files).sort(), ['data.csv', 'index.md']);
+  assert.equal(fromScript({}), null);
+  assert.equal(fromScript(undefined), null);
+});
+
+test('the manifest stays short for a large model', () => {
+  const files = { 'model.json': '{}', 'order.json': '{}', 'model.html': 'x' };
+  for (let i = 0; i < 43; i++) files[`items/i${i}.json`] = '{}';
+  for (let i = 0; i < 44; i++) files[`units/u${i}.json`] = '{}';
+  for (let i = 0; i < 90; i++) files[`types/t${i}.json`] = '{}';
+  const m = manifest('codeman', { summary: 's', view: 'model.html', files });
+  assert.ok(m.split('\n').length < 15, m);
+  assert.match(m, /items\/… \(43 files\)/);
+});
+
+test('a plain agent gets a small view, not a large one', () => {
+  const small = manifest('n', { summary: 's', view: 'v.md', files: { 'v.md': '0123456789' } }, { forPlainAgent: true });
+  assert.match(small, /0123456789/);
+  const big = manifest('n', { summary: 's', view: 'v.md', files: { 'v.md': 'x'.repeat(60000) } }, { forPlainAgent: true });
+  assert.ok(!big.includes('x'.repeat(100)));
+});
