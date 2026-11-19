@@ -15457,7 +15457,13 @@ class WorkflowEditor {
                     const asRobot = !!this.currentWorkflowIsRobot;
                     skillContent = await window.skillsFs.getSkillContent(dirName, { asRobot });
                     const scripts = await window.skillsFs.listSkillScripts(dirName, { asRobot });
-                    skillMetadata = { dir_name: dirName, scripts };
+                    // `uses-mcp: true` in the frontmatter: the skill works through the node's MCP tools. Without the
+                    // flag the backend offers only run_skill_script and the model fakes the MCP calls (as chat.js sends it).
+                    // getSkillContent returns the body only, so read the frontmatter from the whole SKILL.md.
+                    const skillMd = await window.skillsFs.getSkillFile(dirName, 'SKILL.md', { asRobot });
+                    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(skillMd || ''));
+                    const usesMcp = !!fm && /^uses-mcp:\s*["']?true["']?\s*$/mi.test(fm[1]);
+                    skillMetadata = { dir_name: dirName, scripts, uses_mcp: usesMcp };
                 } catch (e) {
                     skillLoadError = `skill "${dirName}" failed to load (${e?.message || e}) — the run_skill_script tool can't be offered, so this audit can't run.`;
                     console.warn('[wf-unit] skill load failed for', dirName, e);
@@ -15478,7 +15484,10 @@ class WorkflowEditor {
             return { success: false, output: 'Error: ' + skillLoadError, history: conversationHistory };
         }
 
-        const MAX_ROUNDS = 8;
+        // Rounds of client tool calls per node. A skill node runs its scripts round after round (a converter does
+        // about two per work item), so it gets more; a node setting `max_rounds` overrides either default.
+        const _maxRoundsSetting = Number(data.settings?.max_rounds);
+        const MAX_ROUNDS = _maxRoundsSetting > 0 ? Math.floor(_maxRoundsSetting) : (dirName ? 200 : 8);
         try {
             for (let round = 0; round < MAX_ROUNDS; round++) {
                 const body = {
@@ -15747,7 +15756,7 @@ class WorkflowEditor {
                     return { success: !failed, output: finalText, history: conversationHistory };
                 }
             }
-            throw new Error(`did not finish within ${MAX_ROUNDS} rounds`);
+            throw new Error(`did not finish within ${MAX_ROUNDS} rounds (raise the node's max_rounds setting if it needs more)`);
         } catch (e) {
             const msg = String(e?.message || e);
             const nd = this.nodeExecutionData[dfId];
