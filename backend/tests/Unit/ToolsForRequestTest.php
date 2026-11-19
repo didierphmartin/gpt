@@ -41,4 +41,17 @@ class ToolsForRequestTest extends TestCase
         $this->assertSame(['search_assets', 'mcp_pin_message'],
             array_column(AIPortfolioAssistant::resolveToolsForRequest($this->base, $this->extra, ['tools_filter' => ['mcp_pin_message', 'search_assets']]), 'name'));
     }
+
+    public function testASkillNodeKeepsItsOwnToolsWhateverItsFilter(): void
+    {
+        // A workflow node bound to a script skill selects no MCP tools ([]): the skill's own tools
+        // (run_skill_script, Task) must still reach the model, or it writes the call as text.
+        $caller = [['name' => 'run_skill_script'], ['name' => 'Task'], ['name' => 'mcp_pin_message']];
+        $opts = ['tools_filter' => [], 'skill_metadata' => ['dir_name' => 'convert-to-java', 'scripts' => ['scripts/plan.py']]];
+        $this->assertSame(['run_skill_script', 'Task'],
+            array_column(AIPortfolioAssistant::resolveToolsForRequest($this->base, $caller, $opts), 'name'));
+        $opts['tools_filter'] = ['mcp_pin_message'];
+        $this->assertSame(['run_skill_script', 'Task', 'mcp_pin_message'],
+            array_column(AIPortfolioAssistant::resolveToolsForRequest($this->base, $caller, $opts), 'name'));
+    }
 }

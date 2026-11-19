@@ -1802,6 +1802,12 @@
       "holding": "{{name}} is holding the turn",
       "compiled": "Compiled run server — your next message continues this conversation."
     },
+    "nodeOutput": {
+      "receivedFrom": "Received from {{name}}",
+      "view": "View",
+      "files": "Files passed to the next node",
+      "llmResponse": "LLM reply (not forwarded)"
+    },
     "batchSession": {
       "overlayTitle": "workflow run",
       "placeholder": "Type a prompt — each one runs the workflow fresh…",

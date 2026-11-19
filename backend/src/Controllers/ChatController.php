@@ -38,6 +38,8 @@ class ChatController
     private ?array $enabledProviderKeysCache = null;
     /** Whose MCP servers this request's tools load from: the robot for a robot workflow's node, else the caller (null). */
     private ?string $mcpUserId = null;
+    /** The request comes from a workflow node that takes a declared tool result as its output (`node_output`). */
+    private bool $collectNodeOutput = false;
 
     public function __construct(PDO $db, array $config)
     {
@@ -1047,6 +1049,7 @@ class ChatController
         }
 
         // Non-streaming response
+        $this->collectNodeOutput = !empty($input['node_output']);
         return $this->handleRegularChat(
             $message,
             $conversationHistory,
@@ -2445,6 +2448,7 @@ class ChatController
             if ($wantsMcp) {
                 $mcpToolsLoader = $this->newMcpToolsLoader();
                 $mcpToolsLoader->loadToolsForUser($this->mcpUserId ?? $userId);
+                $mcpToolsLoader->setCollectDeclaredOutput($this->collectNodeOutput);
             } else {
                 error_log("[MCP] Skipped MCP load: node selected no MCP tools");
             }
@@ -2538,6 +2542,13 @@ class ChatController
                     $options['tools'] = $mcpToolsLoader->getToolDefinitions();
                 }
             }
+
+            // Which tools this turn offers (workflow skill nodes debug through this line).
+            error_log("[ChatController] turn tools: skill=" . ($skillMetadata['dir_name'] ?? '-')
+                . " scripts=" . count($skillMetadata['scripts'] ?? [])
+                . " uses_mcp=" . (!empty($skillMetadata['uses_mcp']) ? 'yes' : 'no')
+                . " tools=[" . implode(',', array_map(fn($t) => (string) ($t['name'] ?? '?'), $options['tools'] ?? [])) . "]"
+                . " tool_choice=" . json_encode($options['tool_choice'] ?? null));
 
             // Append user's frozen memory (Hermes Layer 1) to the system prompt.
             // Skipped when the caller sends memory:false (e.g. AI-Dialog).
@@ -2660,6 +2671,13 @@ class ChatController
                 if (!empty($response['assistant_reasoning'])) {
                     $payload['assistant_reasoning'] = $response['assistant_reasoning'];
                 }
+            }
+
+            // A tool of this turn declared files as the workflow node's output
+            // (MCPToolsLoader::takeDeclaredOutput): pass them back beside the
+            // text. They never went to the LLM.
+            if ($mcpToolsLoader && ($nodeOutput = $mcpToolsLoader->takeDeclaredOutput()) !== null) {
+                $payload['node_output'] = $nodeOutput;
             }
 
             // Workflow nodes ask for the context they sent (Context tab).

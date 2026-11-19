@@ -15158,8 +15158,8 @@ class WorkflowEditor {
 
     // Make a run's OUTPUT files distinct so reports accumulate (and can be
     // compared with the GEO compare skill) instead of overwriting each other.
-    // Appends a timestamp before the extension on every /outputs/ path found in
-    // argv (the `-o` target) and read_outputs, keeping the two in sync via one
+    // Appends a timestamp before the extension on every /outputs/ FILE path found in
+    // argv (the `-o` target) and read_outputs (folders are left as given), keeping the two in sync via one
     // shared timestamp + rewrite map. /scratch/ inputs and non-output paths are
     // left untouched. Returns a shallow-cloned req.
     _timestampOutputPaths(req) {
@@ -15171,7 +15171,10 @@ class WorkflowEditor {
             if (rewrites.has(p)) return rewrites.get(p);
             const slash = p.lastIndexOf('/');
             const dot = p.lastIndexOf('.');
-            const out = (dot > slash) ? `${p.slice(0, dot)}_${ts}${p.slice(dot)}` : `${p}_${ts}`;
+            // A folder (no extension) is where a skill keeps working across its script calls and runs (a
+            // converter's repository): it stays exactly as given. Only output files get the run timestamp.
+            if (dot <= slash) return p;
+            const out = `${p.slice(0, dot)}_${ts}${p.slice(dot)}`;
             rewrites.set(p, out);
             return out;
         };
@@ -15207,7 +15210,7 @@ class WorkflowEditor {
         return new window.PyodideWorkerPool({
             workerFactory: () => {
                 const wid = ++workerN;
-                const w = new Worker('assets/js/pyodide.worker.js?v=20261107-inputpaths');
+                const w = new Worker('assets/js/pyodide.worker.js?v=20261119-sibling');
                 console.log(`[wf-pool] spawned worker w${wid} (each worker loads its own Pyodide — first use is a cold start)`);
                 let seq = 0;
                 const pending = new Map();
@@ -15365,6 +15368,7 @@ class WorkflowEditor {
 
         if (!this.nodeExecutionData[dfId]) this.nodeExecutionData[dfId] = {};
         this.nodeExecutionData[dfId].input = inputText;
+        this.nodeExecutionData[dfId].inputDeclared = this._wfDeclaredFrom(dfId);   // files received, for the Input tab
         // A swarm announces "<name> holds the turn" on the node before calling
         // here, and the mesh lets one agent hold the turn more than once —
         // wiping would erase both that line and the agent's earlier turns.
@@ -15488,6 +15492,12 @@ class WorkflowEditor {
         // about two per work item), so it gets more; a node setting `max_rounds` overrides either default.
         const _maxRoundsSetting = Number(data.settings?.max_rounds);
         const MAX_ROUNDS = _maxRoundsSetting > 0 ? Math.floor(_maxRoundsSetting) : (dirName ? 200 : 8);
+        // Skill result as node output: the last result a tool (backend node_output) or a script (/node-output/)
+        // declared in this node, and the files upstream nodes declared, staged for this node's scripts.
+        let declared = null;
+        let stepFailedAfter = false;   // a script failed after something was declared
+        const nodeName = data.agent_name || data.name || `node ${dfId}`;
+        const stagedUpstream = this._wfStagedFor(dfId);
         try {
             for (let round = 0; round < MAX_ROUNDS; round++) {
                 const body = {
@@ -15509,6 +15519,7 @@ class WorkflowEditor {
                 body.memory = false;
                 // Ask the backend to echo what it actually sent (Context tab).
                 body.return_context = true;
+                body.node_output = true;     // a tool's declared result may become this node's output
                 // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
                 if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
                 if (dispatchTargets?.length) body.client_tools = [this._wfDispatchTool(dispatchTargets, handoffStyle)];
@@ -15540,6 +15551,7 @@ class WorkflowEditor {
                     throw new Error(detail ? `${detail} (HTTP ${resp.status})` : `Request failed (HTTP ${resp.status})`);
                 }
                 const r = await resp.json();
+                if (r.node_output) { declared = window.NodeOutput.fromBackend(r.node_output); stepFailedAfter = false; }
                 if (r.context && typeof r.context === 'object') {
                     this.nodeExecutionData[dfId].llmContext.push(r.context);
                     this.updateModalInputOutput(dfId);
@@ -15623,7 +15635,7 @@ class WorkflowEditor {
                         const llmInputFilesObj = window.chatApp?._coerceInputFiles
                             ? window.chatApp._coerceInputFiles(input.input_files, _argvForFiles)
                             : ((input.input_files && typeof input.input_files === 'object') ? input.input_files : {});
-                        const stashed = this._scratchFileContents || {};
+                        const stashed = { ...stagedUpstream, ...(this._scratchFileContents || {}) };
                         const mergedInputFiles = { ...llmInputFilesObj, ...stashed };
                         const finalInputFiles = Object.keys(mergedInputFiles).length > 0 ? mergedInputFiles : null;
                         // Staging visibility: which files (and byte sizes) we're
@@ -15668,6 +15680,12 @@ class WorkflowEditor {
                         });
                         const _exit = result?.exitCode ?? 0;
                         const _stderr = (result?.stderr || '').trim();
+                        if (_exit === 0) {
+                            const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
+                            if (fromScript) { declared = fromScript; stepFailedAfter = false; }
+                        } else if (declared) {
+                            stepFailedAfter = true;
+                        }
                         this._wfNodeLog(dfId, 'skill', _exit === 0
                             ? `skill finished (exit 0)`
                             : `skill FAILED (exit ${_exit})${_stderr ? ': ' + _stderr.slice(0, 300) : ''}`,
@@ -15727,7 +15745,10 @@ class WorkflowEditor {
                     // run_skill_script"), did NOT provide real content — mark it
                     // failed (red) so the node state matches reality instead of a
                     // misleading green.
-                    const failed = this._wfOutputLooksFailed(finalText);
+                    const llmFailed = this._wfOutputLooksFailed(finalText);
+                    const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
+                        errorText: finalText, llmText: finalText, nodeName });
+                    const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
                     // Truncation: finish_reason 'length' means the model hit its
                     // max_tokens cap mid-generation, so trailing content is lost.
                     // This is how an assembling agent silently drops later inputs
@@ -15736,7 +15757,10 @@ class WorkflowEditor {
                     // — but it must be VISIBLE, not a clean green, so the user
                     // knows to raise the agent's Max Tokens.
                     const truncated = (r.finish_reason || r.stop_reason) === 'length';
-                    nd.output = finalText;
+                    nd.output = decision.output;
+                    nd.outputFiles = decision.files;
+                    nd.declared = decision.files ? declared : null;
+                    nd.llmResponse = finalText;
                     nd.success = !failed;
                     nd.truncated = truncated;
                     nd.inputTokens = _inTok; nd.outputTokens = _outTok; nd.totalTokens = _inTok + _outTok;
@@ -15753,7 +15777,7 @@ class WorkflowEditor {
                         this.highlightNode(dfId, 'completed', dfId, 'agent');
                     }
                     this.updateModalInputOutput(dfId);
-                    return { success: !failed, output: finalText, history: conversationHistory };
+                    return { success: !failed, output: decision.output, declared: nd.declared, history: conversationHistory };
                 }
             }
             throw new Error(`did not finish within ${MAX_ROUNDS} rounds (raise the node's max_rounds setting if it needs more)`);
@@ -15761,6 +15785,8 @@ class WorkflowEditor {
             const msg = String(e?.message || e);
             const nd = this.nodeExecutionData[dfId];
             nd.output = 'Error: ' + msg;
+            nd.outputFiles = null;          // a failure after a declaration forwards the error, not the files
+            nd.declared = null;
             nd.success = false;
             nd.inputTokens = _inTok; nd.outputTokens = _outTok; nd.totalTokens = _inTok + _outTok;
             nd.executionTime = Date.now() - _startedAt;
@@ -16028,7 +16054,7 @@ class WorkflowEditor {
     _codeWorkerJob(verb, payload, limitMs, timeoutMsg) {
         const runOne = () => {
             const cold = !this._codeWorker || !this._codeWorkerWarm;
-            if (!this._codeWorker) this._codeWorker = new Worker('assets/js/pyodide.worker.js?v=20261107-inputpaths');
+            if (!this._codeWorker) this._codeWorker = new Worker('assets/js/pyodide.worker.js?v=20261119-sibling');
             const w = this._codeWorker;
             const id = (this._codeSeq = (this._codeSeq || 0) + 1);
             const limit = limitMs + (cold ? 90000 : 0);
@@ -17604,8 +17630,12 @@ class WorkflowEditor {
     _wfBuildContext(nodeId, nodes) {
         const ups = this._wfUpstreamIds(nodeId, nodes);
         const parts = [];
+        const plainAgent = !nodes[nodeId]?.data?.bound_skill?.dir_name;
         for (const u of ups) {
-            const out = this._wfOutputs?.[u];
+            const dec = this._wfDeclared?.[u];
+            const out = (dec && plainAgent)
+                ? window.NodeOutput.manifest(nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`, dec, { forPlainAgent: true })
+                : this._wfOutputs?.[u];
             if (out == null || out === '') continue;
             if (this._wfNodeKind(u, nodes) === 'start') { parts.push(out); continue; }
             const name = nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`;
@@ -18071,6 +18101,8 @@ class WorkflowEditor {
 
         const _startedAt = Date.now();
         this._wfOutputs = {};
+        this._wfDeclared = {};          // no declared files from an earlier run reach this one
+        this._wfRunNodes = null;
         this._wfRoutedTo = {};
 
         // Per-run resets the browser-driven path has to do itself (the SSE path
@@ -18324,6 +18356,8 @@ class WorkflowEditor {
         const nodes = this.editor.drawflow.drawflow.Home.data;
         const ids = Object.keys(nodes);
         this._wfOutputs = {};
+        this._wfDeclared = {};      // node id → its declared result (files), when it declared one
+        this._wfRunNodes = nodes;
         this._wfRoutedTo = {};
         this._wfRoutedBy = {}; // target id → {from, notes} once a dispatcher chose it
         this._wfDecisionList = undefined; // decision providers, read once per run
@@ -18429,6 +18463,7 @@ class WorkflowEditor {
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: true }); } catch (_) {}
                         } else {
                         this._wfOutputs[id] = res.output;
+                        this._wfDeclared[id] = res.declared || null;
                         // Dispatcher routed: only the chosen branch runs. Mark the
                         // rest (and what is reachable only through them) as done
                         // with no output so a downstream merge is not blocked.
@@ -18544,6 +18579,8 @@ class WorkflowEditor {
         const node = this.editor.getNodeFromId(drawflowId);
         if (!node) { console.error('[wf-unit] no node', drawflowId); return; }
         console.log('[wf-unit] running node', drawflowId, node.data?.agent_name || node.data?.name);
+        this._wfDeclared = {};          // a single-node test stages nothing from an earlier run
+        this._wfRunNodes = null;
         const out = await this._runNodeAsChatUnit(node, inputText);
         console.log('[wf-unit] result:', out);
         return out;
@@ -21383,10 +21420,15 @@ class WorkflowEditor {
             inputTab.classList.add('text-blue-600', 'border-blue-600');
             inputTab.classList.remove('text-gray-500', 'border-transparent');
             inputContent.classList.remove('hidden');
+            const inputDisplay = document.getElementById('agent-input-display');
+            if (inputDisplay) this._renderDeclaredInput(this.editingNodeId, inputDisplay);
         } else if (tabName === 'output') {
             outputTab.classList.add('text-blue-600', 'border-blue-600');
             outputTab.classList.remove('text-gray-500', 'border-transparent');
             outputContent.classList.remove('hidden');
+            // A declared result (files) shows under the output text, also when the modal opens after the run.
+            const outputDisplay = document.getElementById('agent-output-display');
+            if (outputDisplay) this._renderDeclaredOutput(this.editingNodeId, outputDisplay);
         } else if (tabName === 'mcp-servers' && mcpTab && mcpContent) {
             mcpTab.classList.add('text-blue-600', 'border-blue-600');
             mcpTab.classList.remove('text-gray-500', 'border-transparent');
@@ -21867,6 +21909,100 @@ Based on the analysis...
      * Update modal input/output/statistics display if modal is open for this node
      * @param {string|number} drawflowId - The Drawflow node ID
      */
+    /** Files the upstream nodes of this run declared, keyed where this node's scripts read them. */
+    _wfStagedFor(nodeId) {
+        let out = {};
+        for (const { name, declared } of this._wfDeclaredFrom(nodeId)) {
+            out = { ...out, ...window.NodeOutput.stage(name, declared.files) };
+        }
+        return out;
+    }
+
+    /** The declared results this node receives from its upstream nodes in this run: [{name, declared}]. */
+    _wfDeclaredFrom(nodeId) {
+        const nodes = this._wfRunNodes;
+        if (!nodes || !this._wfDeclared) return [];
+        const out = [];
+        for (const u of this._wfUpstreamIds(nodeId, nodes)) {
+            const dec = this._wfDeclared[u];
+            if (!dec?.files) continue;
+            out.push({ name: nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`, declared: dec });
+        }
+        return out;
+    }
+
+    /** Output tab: the result this node declared (view, files) and its LLM reply, which is not forwarded. */
+    _renderDeclaredOutput(drawflowId, outputDisplay) {
+        const nd = this.nodeExecutionData[drawflowId] || {};
+        const sections = nd.outputFiles ? [{ title: null, declared: { ...(nd.declared || {}), files: nd.outputFiles } }] : [];
+        this._renderFilesBox('agent-output-files', outputDisplay, sections, nd.llmResponse || null);
+    }
+
+    /** Input tab: the same files the upstream nodes passed, as their Output tabs show them. */
+    _renderDeclaredInput(drawflowId, inputDisplay) {
+        const nd = this.nodeExecutionData[drawflowId] || {};
+        const sections = (nd.inputDeclared || []).map(({ name, declared }) => {
+            const k = 'workflow.nodeOutput.receivedFrom';
+            const v = this.t(k, { name });
+            return { title: v === k ? `Received from ${name}` : v, declared };
+        });
+        this._renderFilesBox('agent-input-files', inputDisplay, sections, null);
+    }
+
+    _renderFilesBox(boxId, anchor, sections, llmResponse) {
+        let box = document.getElementById(boxId);
+        if (!sections.length) { if (box) box.remove(); return; }
+        if (!box) {
+            box = document.createElement('div');
+            box.id = boxId;
+            box.style.cssText = 'margin-top:12px;font-size:14px;display:flex;flex-direction:column;gap:10px';
+            anchor.insertAdjacentElement('afterend', box);
+        }
+        box.textContent = '';
+        const t = (k, fb) => { const v = this.t(k); return v === k ? fb : v; };
+        const bold = (text) => { const d = document.createElement('div'); d.style.fontWeight = '600'; d.textContent = text; return d; };
+        for (const { title, declared } of sections) {
+            if (title) box.appendChild(bold(title));
+            const files = declared.files || {};
+            const view = declared.viewText ?? (declared.view ? files[declared.view] : null);
+            if (typeof view === 'string') {
+                box.appendChild(bold(`${t('workflow.nodeOutput.view', 'View')}: ${declared.view}`));
+                const frame = document.createElement('iframe');
+                frame.setAttribute('sandbox', '');
+                frame.style.cssText = 'width:100%;height:420px;border:1px solid var(--border-color,#ccc);border-radius:6px;background:#fff';
+                frame.srcdoc = /\.html?$/i.test(declared.view) ? view
+                    : `<pre style="white-space:pre-wrap;font:14px/1.5 system-ui">${view.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+                box.appendChild(frame);
+            }
+            box.appendChild(bold(t('workflow.nodeOutput.files', 'Files passed to the next node')));
+            const list = document.createElement('ul');
+            list.style.cssText = 'margin:0;padding-left:20px;max-height:220px;overflow:auto';
+            for (const p of Object.keys(files).sort()) {
+                const v = files[p];
+                const li = document.createElement('li');
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([v]));
+                a.download = p.split('/').pop();
+                a.textContent = p;
+                li.appendChild(a);
+                li.appendChild(document.createTextNode(` (${Math.max(1, Math.round((typeof v === 'string' ? v.length : v.byteLength) / 1024))} KB)`));
+                list.appendChild(li);
+            }
+            box.appendChild(list);
+        }
+        if (llmResponse) {
+            const det = document.createElement('details');
+            const sum = document.createElement('summary');
+            sum.textContent = t('workflow.nodeOutput.llmResponse', 'LLM reply (not forwarded)');
+            det.appendChild(sum);
+            const pre = document.createElement('pre');
+            pre.style.cssText = 'white-space:pre-wrap;font-size:14px';
+            pre.textContent = llmResponse;
+            det.appendChild(pre);
+            box.appendChild(det);
+        }
+    }
+
     updateModalInputOutput(drawflowId) {
         // Check if modal is open for this node
         if (String(this.editingNodeId) !== String(drawflowId)) return;
@@ -21881,6 +22017,8 @@ Based on the analysis...
         if (outputDisplay && this.nodeExecutionData[drawflowId]?.output) {
             outputDisplay.textContent = this.nodeExecutionData[drawflowId].output;
         }
+        if (outputDisplay) this._renderDeclaredOutput(drawflowId, outputDisplay);
+        if (inputDisplay) this._renderDeclaredInput(drawflowId, inputDisplay);
         if (statisticsDisplay) {
             statisticsDisplay.innerHTML = this.getNodeStatisticsHtml(drawflowId);
         }
