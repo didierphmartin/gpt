@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const P = createRequire(import.meta.url)('../assets/js/mcp-server-pick.js');
+
+const tools = [
+  { name: 'get_quote', type: 'builtin' },
+  { name: 'mcp_issues', type: 'mcp', server: 'GitHub' },
+  { name: 'mcp_prs', type: 'mcp', server: 'GitHub' },
+  { name: 'mcp_x', type: 'mcp' },
+];
+test('groupTools groups by server', () => assert.deepEqual(P.groupTools(tools),
+  { [P.BUILTIN]: ['get_quote'], GitHub: ['mcp_issues', 'mcp_prs'], [P.OTHER]: ['mcp_x'] }));
+test('a partial pick ticks the server and saving expands it', () => {
+  const g = P.groupTools(tools);
+  assert.deepEqual(P.tickedServers(g, ['mcp_prs']), ['GitHub']);
+  assert.deepEqual(P.toolsForServers(g, ['GitHub'], ['mcp_prs']), ['mcp_issues', 'mcp_prs']);
+});
+test('saved functions in no group survive while UNLISTED stays ticked', () => {
+  const g = P.groupTools(tools);
+  assert.deepEqual(P.tickedServers(g, ['mcp_gone']), [P.UNLISTED]);
+  assert.deepEqual(P.toolsForServers(g, [P.UNLISTED], ['mcp_gone']), ['mcp_gone']);
+  assert.deepEqual(P.toolsForServers(g, [], ['mcp_gone']), []);
+});
+test('agentRows order and noFunctions', () => {
+  const rows = P.agentRows([{ name: 'Okta' }, { name: 'GitHub' }], P.groupTools(tools), ['mcp_gone']);
+  assert.deepEqual(rows.map(r => r.key), [P.BUILTIN, 'Okta', 'GitHub', P.OTHER, P.UNLISTED]);
+  assert.equal(rows[1].noFunctions, true);
+});
+test('agentRows: a group with no server is not yours; special tiles have no meta', () => {
+  const g = P.groupTools([{ name: 'a', type: 'mcp', server: 'Gone' }, { name: 'b', type: 'builtin' }]);
+  const rows = P.agentRows([], g, []);
+  assert.deepEqual(rows.map(r => r.key), [P.BUILTIN, 'Gone']);
+  assert.equal(rows[0].special, true);
+  assert.equal(rows[0].meta, null);
+  assert.equal(rows[1].meta, null);
+  assert.ok(!rows[1].special);
+});
+test('gridHtml: 2 columns, disabled row, escaping', () => {
+  const html = P.gridHtml([{ key: 'A<"b', label: 'A<"b', meta: {}, noFunctions: true }], [],
+    { esc: s => String(s).replace(/</g, '&lt;').replace(/"/g, '&quot;'), slug: s => 'a_b', labels: { noFunctions: 'no functions' } });
+  assert.match(html, /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(html, /data-server="A&lt;&quot;b"[^>]*disabled/);
+  assert.match(html, /no functions/);
+  assert.doesNotMatch(html, /A<"b/);
+});
+test('gridHtml: badges, checked, special tile without slug, empty', () => {
+  const opts = { esc: String, slug: s => 'slug_' + s, labels: { notYours: 'NY', disabled: 'DIS', mock: 'MOCK', empty: 'EMPTY' } };
+  const html = P.gridHtml([
+    { key: 'S', label: 'S', meta: { effective_on: false, is_mock: true, url: 'http://u' } },
+    { key: 'G', label: 'G', meta: null },
+    { key: P.BUILTIN, label: 'Built-in', meta: null, special: true },
+  ], ['S'], opts);
+  assert.match(html, /data-server="S" checked/);
+  assert.match(html, /title="http:\/\/u"/);
+  assert.match(html, /DIS/); assert.match(html, /MOCK/);
+  assert.equal(html.match(/NY/g).length, 1);
+  assert.equal(html.match(/<code/g).length, 2);
+  assert.equal(P.gridHtml([], [], opts), '<p class="text-sm text-gray-400 italic">EMPTY</p>');
+});
