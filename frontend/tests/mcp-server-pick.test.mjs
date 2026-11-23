@@ -59,3 +59,16 @@ test('gridHtml: badges, checked, special tile without slug, empty', () => {
   assert.equal(html.match(/<code/g).length, 2);
   assert.equal(P.gridHtml([], [], opts), '<p class="text-sm text-gray-400 italic">EMPTY</p>');
 });
+test('code-node rows render as today', () => {
+  const html = P.gridHtml([
+    { key: 'GitHub', label: 'GitHub', meta: { url: 'http://g', is_mock: true } },
+    { key: 'Old', label: 'Old', meta: null },
+  ], ['Old'], { esc: String, slug: s => s.toLowerCase(),
+    labels: { notYours: 'not yours', disabled: 'disabled', mock: 'mock' } });
+  assert.match(html, /title="http:\/\/g"/);
+  assert.ok(html.includes('<code class="text-xs text-gray-400 truncate">github</code>'));
+  assert.ok(html.includes('>mock<'));
+  assert.ok(html.includes('>not yours<'));
+  assert.ok(html.includes('data-server="Old" checked'));
+  assert.doesNotMatch(html, /data-server="GitHub" checked/);
+});
