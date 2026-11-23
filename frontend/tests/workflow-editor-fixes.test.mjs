@@ -177,11 +177,11 @@ test('dismissing a node agent form keeps the edits, like the X', () => {
 });
 
 // Playbook form, MCP Servers tab: the shared server grid, ticked (read-only) by the playbook's bound instructions.
-function playbookTabEditor() {
+function playbookTabEditor(extraEls = {}) {
     const el = { innerHTML: '' };
     // A div whose textContent comes back escaped as innerHTML, as escapeHtml relies on.
     const createElement = () => { let t = ''; return { set textContent(v) { t = String(v); }, get innerHTML() { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); } }; };
-    const ctx = { console, confirm: () => true, document: { ...noDom, createElement, getElementById: (id) => (id === 'agent-mcp-servers-display' ? el : null) } };
+    const ctx = { console, confirm: () => true, document: { ...noDom, createElement, getElementById: (id) => (id === 'agent-mcp-servers-display' ? el : (extraEls[id] ?? null)) } };
     ctx.window = ctx;
     vm.createContext(ctx);
     vm.runInContext(readFileSync(new URL('../assets/js/code-node.js', import.meta.url), 'utf8'), ctx);
@@ -246,4 +246,13 @@ test('playbook MCP tab: a target naming the server by slug ticks the user\'s ser
     await ed._renderAgentMcpServers();
     assert.equal((el.innerHTML.match(/<input/g) || []).length, 2, 'no extra "not yours" okta row');
     assert.match(el.innerHTML, /data-server="Okta" checked/);
+});
+
+test('playbook MCP tab: a node that runs the playbook the job names explains why nothing is ticked', async () => {
+    const { ed, el } = playbookTabEditor({ 'agent-pb-source': { value: 'input' }, 'agent-pb-input-field': { value: ' ticket_pb ' } });
+    ed._pbAgentBoundActions = [{ name: '#Old', target: 'Okta.create_user' }];   // a stale Validate must not tick anything
+    await ed._renderAgentMcpServers();
+    assert.doesNotMatch(el.innerHTML, /checked/);
+    assert.match(el.innerHTML, /fromJob\{"field":"ticket_pb"\}/);
+    assert.doesNotMatch(el.innerHTML, /usedCount|noneBound/);
 });

@@ -1418,6 +1418,7 @@
         "usedCount": "{{n}} used by this playbook",
         "hint": "Ticked = used by an instruction. Bind an instruction to a server's function to tick it.",
         "noneBound": "No instruction is bound to an MCP function yet.",
+        "fromJob": "This node runs the playbook named by the job's “{{field}}” field; its servers are known when a job arrives.",
         "otherTile": "Other MCP",
         "functions": "Functions used",
         "enabled": "enabled",

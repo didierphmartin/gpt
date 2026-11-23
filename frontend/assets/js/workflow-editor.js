@@ -22438,7 +22438,11 @@ Based on the analysis...
         const tm = (k, p) => this.t('workflow.agentForm.mcpServersTab.' + k, p);
         const esc = (v) => this.escapeHtml(String(v ?? ''));
         const validated = Array.isArray(this._pbAgentBoundActions);
-        let usage = P.playbookUsage({
+        // A node that runs the playbook the incoming job names (Playbook: From the job) has no playbook of its own:
+        // which servers it uses is known only when a job arrives, so nothing is ticked and a note says why.
+        const fromJob = document.getElementById('agent-pb-source')?.value === 'input';
+        const jobField = (document.getElementById('agent-pb-input-field')?.value || '').trim() || 'playbook';
+        let usage = fromJob ? {} : P.playbookUsage({
             boundActions: validated ? this._pbAgentBoundActions : [],
             savedTools: validated || !this._pbOpenedAsPlaybook ? [] : (this._editingAgentTools || this._agentFormSelectedTools()),
             catalog: this.availableTools || [],
@@ -22457,11 +22461,12 @@ Based on the analysis...
             </div>`).join('');
         el.innerHTML = `<div class="flex items-baseline justify-between mb-1">
                 <span class="text-sm font-medium text-gray-700">${esc(tm('title'))}</span>
-                <span class="text-xs text-gray-400">${esc(tm('usedCount', { n: used.length }))}</span>
+                ${fromJob ? '' : `<span class="text-xs text-gray-400">${esc(tm('usedCount', { n: used.length }))}</span>`}
             </div>
             <p class="text-xs text-gray-500 mb-2">${esc(tm('hint'))}</p>
             <div class="bg-white border border-gray-200 rounded-lg p-2">${grid}</div>
-            ${used.length ? uses : `<p class="text-xs text-gray-400 italic mt-2">${esc(tm('noneBound'))}</p>`}`;
+            ${fromJob ? `<p class="text-xs text-gray-500 italic mt-2">${esc(tm('fromJob', { field: jobField }))}</p>`
+                : used.length ? uses : `<p class="text-xs text-gray-400 italic mt-2">${esc(tm('noneBound'))}</p>`}`;
     }
 
     _renderNodeContext(drawflowId) {

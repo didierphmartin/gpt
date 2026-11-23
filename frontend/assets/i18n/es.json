@@ -1418,6 +1418,7 @@
         "usedCount": "{{n}} usados por este playbook",
         "hint": "Marcado = usado por una instrucción. Vincule una instrucción a una función del servidor para marcarlo.",
         "noneBound": "Ninguna instrucción está vinculada aún a una función MCP.",
+        "fromJob": "Este nodo ejecuta el playbook indicado por el campo “{{field}}” del trabajo; sus servidores se conocen cuando llega un trabajo.",
         "otherTile": "Otros MCP",
         "functions": "Funciones usadas",
         "enabled": "activo",
