@@ -16445,6 +16445,8 @@ class WorkflowEditor {
             modal.style.top = r.top + 'px';
             modal.style.width = r.width + 'px';
             modal.style.height = r.height + 'px';
+            // Placed or sized by the user: CSS may lift the panel's default size caps (the node forms do).
+            modal.classList.add('pb-ov-sized');
         };
 
         // The CSS floor, mirrored here. A measurement below it is never a size
@@ -20960,9 +20962,7 @@ class WorkflowEditor {
         // X (header): for a workflow node, apply the edit (saveAgent applies to the
         // in-memory model, marks dirty, closes -- no DB round-trip); for a library agent
         // it just closes. So a node edit is never lost by closing without a button.
-        document.getElementById('close-agent-modal')?.addEventListener('click', () => {
-            if (this.editingNodeId) this.saveAgent(); else this.closeAgentEditModal();
-        });
+        document.getElementById('close-agent-modal')?.addEventListener('click', () => this._dismissAgentForm());
         document.getElementById('cancel-agent-btn')?.addEventListener('click', () => this.closeAgentEditModal());
 
         // Type change → the instructions tab/label read "Playbook" for playbook agents.
@@ -21043,12 +21043,9 @@ class WorkflowEditor {
             cb.addEventListener('change', () => this.updateToolsSelectedCount());
         });
 
-        // Click outside to close
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) {
-                this.closeAgentEditModal();
-            }
-        });
+        // Click outside closes like the X (a node's edits are kept). The form can be moved aside, so most of the
+        // screen may be backdrop: only a click that also started there counts, not a drag that ended there.
+        this._wireBackdropDismiss(modal, () => this._dismissAgentForm());
 
         // Tab switching (only present when editing workflow node)
         document.getElementById('tab-settings')?.addEventListener('click', () => {
@@ -22834,6 +22831,21 @@ Based on the analysis...
     /**
      * Close the agent edit modal
      */
+    /** The X and a backdrop click: a workflow node's edits are applied (saveAgent), a library agent just closes. */
+    _dismissAgentForm() {
+        if (this.editingNodeId) this.saveAgent(); else this.closeAgentEditModal();
+    }
+
+    /** Call onDismiss for a click on the backdrop itself whose press also started on it (not the end of a drag). */
+    _wireBackdropDismiss(backdrop, onDismiss) {
+        let pressedOnBackdrop = false;
+        backdrop.addEventListener('pointerdown', (e) => { pressedOnBackdrop = e.target === backdrop; });
+        backdrop.addEventListener('click', (e) => {
+            if (e.target === backdrop && pressedOnBackdrop) onDismiss();
+            pressedOnBackdrop = false;
+        });
+    }
+
     /** Where the agent form remembers its window: a playbook node's form is usually taller, so it has its own place. */
     _nodeFormWindowKey(agent) {
         return agent?.agent_type === 'playbook' ? 'wf:playbook-form:rect:v1' : 'wf:agent-form:rect:v1';
