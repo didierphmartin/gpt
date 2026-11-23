@@ -120,6 +120,26 @@
         return usage;
     }
 
+    /**
+     * Key a playbook's usage by the user's server names. Playbook targets name a server by its slug
+     * ("okta.create_user"), the listing by its display name ("Okta"): a key matching a server's name or slug becomes
+     * that name; anything else (not the user's, OTHER) stays as it is. Lists that land on one name are merged.
+     */
+    function resolveUsageServers(usage, servers, slug) {
+        const byKey = new Map();
+        for (const m of servers || []) {
+            byKey.set(m.name, m.name);
+            if (!byKey.has(slug(m.name))) byKey.set(slug(m.name), m.name);
+        }
+        const out = {};
+        for (const key of Object.keys(usage || {})) {
+            const name = key === OTHER ? OTHER : (byKey.get(key) || key);
+            const list = has(out, name) ? out[name] : (out[name] = []);
+            for (const e of usage[key]) if (!list.some((x) => x.fn === e.fn)) list.push(e);
+        }
+        return out;
+    }
+
     /** Grid rows for a playbook: the user's servers, then used servers that are not theirs, then Other MCP. */
     function playbookRows(servers, usage) {
         const rows = (servers || []).map((m) => ({ key: m.name, label: m.name, meta: m }));
@@ -132,5 +152,5 @@
         return rows;
     }
 
-    return { BUILTIN, OTHER, UNLISTED, groupTools, tickedServers, toolsForServers, agentRows, gridHtml, playbookUsage, playbookRows };
+    return { BUILTIN, OTHER, UNLISTED, groupTools, tickedServers, toolsForServers, agentRows, gridHtml, playbookUsage, resolveUsageServers, playbookRows };
 });
