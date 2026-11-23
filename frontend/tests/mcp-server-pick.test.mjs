@@ -27,6 +27,7 @@ test('agentRows order and noFunctions', () => {
   const rows = P.agentRows([{ name: 'Okta' }, { name: 'GitHub' }], P.groupTools(tools), ['mcp_gone']);
   assert.deepEqual(rows.map(r => r.key), [P.BUILTIN, 'Okta', 'GitHub', P.OTHER, P.UNLISTED]);
   assert.equal(rows[1].noFunctions, true);
+  assert.match(P.gridHtml(rows.slice(-1), [], { esc: String, slug: String, labels: {} }), /title="mcp_gone"/);
 });
 test('agentRows: a group with no server is not yours; special tiles have no meta', () => {
   const g = P.groupTools([{ name: 'a', type: 'mcp', server: 'Gone' }, { name: 'b', type: 'builtin' }]);
