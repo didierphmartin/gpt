@@ -20400,6 +20400,7 @@ class WorkflowEditor {
         }
 
         this.editingAgent = agent;
+        await this._loadMcpServersMeta();   // the Tools column's server grid
 
         // Create and show modal
         this.createAgentEditModal(agent);
@@ -20420,16 +20421,27 @@ class WorkflowEditor {
             `<option value="${p.name}" ${agent.provider === p.name ? 'selected' : ''}>${p.display_name || p.name}</option>`
         ).join('');
 
-        // Build tools checkboxes
-        const toolsHTML = this.availableTools.map(tool => `
-            <label class="flex items-center gap-2 p-1.5 hover:bg-gray-100 rounded cursor-pointer" title="${tool.description || tool.name}">
-                <input type="checkbox" class="tool-checkbox w-3.5 h-3.5 text-blue-600 rounded"
-                       data-tool="${tool.name}" ${agent.tools?.includes(tool.name) ? 'checked' : ''}>
-                <span class="text-xs text-gray-700 truncate">${tool.name}</span>
-            </label>
-        `).join('');
-
         const tf = (key) => this.t('workflow.agentForm.' + key);
+
+        // Tools: the user ticks MCP servers; the agent saves every function of the ticked servers
+        // (_agentFormSelectedTools). A playbook agent's tools come from its playbook instead.
+        const MSP = window.McpServerPick;
+        this._agentSavedTools = [...(agent.tools || [])];
+        this._agentSavedIsPlaybook = agent.agent_type === 'playbook';
+        this._agentToolGroups = MSP.groupTools(this.availableTools);
+        const tileLabels = { [MSP.BUILTIN]: tf('builtinTile'), [MSP.OTHER]: tf('otherMcpTile'), [MSP.UNLISTED]: tf('unlistedTile') };
+        const serverRows = MSP.agentRows(this._mcpServersMeta || [], this._agentToolGroups, this._agentSavedTools)
+            .map((row) => (row.special ? { ...row, label: tileLabels[row.key] } : row));
+        const tickedServers = MSP.tickedServers(this._agentToolGroups, this._agentSavedTools);
+        const serversHTML = MSP.gridHtml(serverRows, tickedServers, {
+            esc: (v) => this.escapeHtml(String(v ?? '')),
+            slug: window.CodeNode.slug,
+            checkboxClass: 'agent-server-checkbox',
+            labels: {
+                notYours: 'not yours', disabled: tf('mcpServersTab.disabled'), mock: tf('mcpServersTab.mock'),
+                noFunctions: tf('noFunctionsBadge'), empty: tf('serversNone'),
+            },
+        });
         // Playbook Key: the linked row's key, else derived from the Title until the user types one.
         const tpb = (key) => this.t('playbookLibrary.' + key);
         const pbRow = agent.playbook_id ? window.PlaybookCollection.cache.get(agent.playbook_id) : null;
@@ -20683,7 +20695,7 @@ class WorkflowEditor {
                             <div class="flex flex-col">
                                 <div class="flex items-center justify-between mb-2">
                                     <label class="text-sm font-medium text-gray-700">
-                                        ${tf('tools')} <span class="text-xs text-gray-400">(<span id="tools-selected-count">${agent.tools?.length || 0}</span> ${tf('toolsSelectedSuffix')})</span>
+                                        ${tf('mcpServers')} <span class="text-xs text-gray-400">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('toolsSelectedSuffix')})</span>
                                     </label>
                                     <div class="flex gap-2">
                                         <button type="button" id="tools-select-all" class="text-xs text-blue-600 hover:text-blue-800">${tf('toolsSelectAll')}</button>
@@ -20692,9 +20704,7 @@ class WorkflowEditor {
                                     </div>
                                 </div>
                                 <div id="tools-content" class="flex-1 border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
-                                    <div class="grid grid-cols-2 gap-1">
-                                        ${toolsHTML || `<span class="text-gray-400 text-xs">${tf('toolsNoneAvailable')}</span>`}
-                                    </div>
+                                    ${serversHTML}
                                 </div>
 
                                 <!-- Merge Settings (shown when editing workflow node) -->
@@ -21012,22 +21022,18 @@ class WorkflowEditor {
             document.getElementById('temperature-value').textContent = e.target.value;
         });
 
-        // Tools - Select All
+        // Tools (MCP servers) - Select All / Clear: the enabled boxes (a server with no functions stays off)
         document.getElementById('tools-select-all')?.addEventListener('click', () => {
-            const checkboxes = document.querySelectorAll('.tool-checkbox');
-            checkboxes.forEach(cb => cb.checked = true);
+            document.querySelectorAll('#agent-edit-modal input.agent-server-checkbox:not(:disabled)').forEach(cb => cb.checked = true);
             this.updateToolsSelectedCount();
         });
-
-        // Tools - Clear All
         document.getElementById('tools-select-none')?.addEventListener('click', () => {
-            const checkboxes = document.querySelectorAll('.tool-checkbox');
-            checkboxes.forEach(cb => cb.checked = false);
+            document.querySelectorAll('#agent-edit-modal input.agent-server-checkbox:not(:disabled)').forEach(cb => cb.checked = false);
             this.updateToolsSelectedCount();
         });
 
         // Tools - Update count on checkbox change
-        document.querySelectorAll('.tool-checkbox').forEach(cb => {
+        document.querySelectorAll('#agent-edit-modal input.agent-server-checkbox').forEach(cb => {
             cb.addEventListener('change', () => this.updateToolsSelectedCount());
         });
 
@@ -21557,9 +21563,9 @@ class WorkflowEditor {
         }
 
         if (toolsPreview) {
-            const checked = Array.from(document.querySelectorAll('.tool-checkbox:checked'));
+            const checked = this._agentFormSelectedTools();
             if (checked.length > 0) {
-                toolsPreview.textContent = checked.map(cb => cb.dataset.tool).join(', ');
+                toolsPreview.textContent = checked.join(', ');
             } else {
                 toolsPreview.textContent = '(no tools selected)';
             }
@@ -21819,11 +21825,22 @@ Based on the analysis...
      * Update the tools selected count display
      */
     updateToolsSelectedCount() {
-        const count = document.querySelectorAll('.tool-checkbox:checked').length;
+        const count = document.querySelectorAll('#agent-edit-modal input.agent-server-checkbox:checked').length;
         const countElement = document.getElementById('tools-selected-count');
         if (countElement) {
             countElement.textContent = count;
         }
+    }
+
+    /**
+     * The function names the agent form saves as `tools`: every function of the ticked MCP servers
+     * (plus the saved functions no listed server holds, while their tile stays ticked). A playbook
+     * agent keeps its saved tools: they come from the playbook, and its Tools column is hidden.
+     */
+    _agentFormSelectedTools() {
+        if (this._agentSavedIsPlaybook) return [...(this._agentSavedTools || [])];
+        const keys = [...document.querySelectorAll('#agent-edit-modal input.agent-server-checkbox:checked')].map(b => b.dataset.server);
+        return window.McpServerPick.toolsForServers(this._agentToolGroups || {}, keys, this._agentSavedTools);
     }
 
     // Map one persisted run event into this.nodeExecutionData, mirroring the
@@ -22277,6 +22294,8 @@ Based on the analysis...
         const isPb = () => document.getElementById('agent-type-select')?.value === 'playbook';
         const applyVisibility = () => {
             const pb = isPb();
+            // Switching the type in the form: a playbook keeps its saved tools, an LLM agent saves its ticked servers.
+            this._agentSavedIsPlaybook = pb;
             document.getElementById('tools-content')?.closest('.flex-col')?.classList.toggle('hidden', pb);
             // A decision-routed dispatcher hides Skills too (_applyRoutingVisibility).
             document.getElementById('tab-skills')?.classList.toggle('hidden', pb || this._formDecisionKey() !== null);
@@ -22394,8 +22413,8 @@ Based on the analysis...
             }
         });
         this._pbAgentBound = null;
-        // The (hidden) checklist still carries the saved ticks = the derived tools.
-        this._editingAgentTools = [...document.querySelectorAll('#agent-edit-modal input.tool-checkbox:checked')].map(b => b.dataset.tool);
+        // The saved tools = the tools derived from the playbook.
+        this._editingAgentTools = this._agentFormSelectedTools();
     }
 
     /**
@@ -22410,9 +22429,9 @@ Based on the analysis...
         const tm = (k) => this.t('workflow.agentForm.mcpServersTab.' + k);
         const esc = (v) => this.escapeHtml(String(v ?? ''));
         // Current selection from the form (ticked boxes), falling back to the saved agent.
-        let ticked = [...document.querySelectorAll('#agent-edit-modal input.tool-checkbox:checked')].map(b => b.dataset.tool);
+        let ticked = this._agentFormSelectedTools();
         // Playbook facet: a Validate run wins (it reflects the text being edited);
-        // the hidden checklist otherwise carries the saved (derived) tools.
+        // otherwise the saved (derived) tools.
         if (this._pbAgentBound && this._pbAgentBound.length) ticked = this._pbAgentBound;
         else if (!ticked.length) ticked = this._editingAgentTools || [];
         const byServer = new Map();
@@ -22824,7 +22843,7 @@ Based on the analysis...
      * collection. Save writes the collection row (saveAgent → _savePlaybookFromForm).
      */
     async showPlaybookForm(id) {
-        await Promise.all([this.loadProviders(), this.loadTools()]);
+        await Promise.all([this.loadProviders(), this.loadTools(), this._loadMcpServersMeta()]);
         const PC = window.PlaybookCollection;
         if (id && !PC.cache.get(id)) await this._loadPlaybookCache();
         const row = id ? PC.cache.get(id) : null;
@@ -23016,7 +23035,7 @@ Based on the analysis...
                 name: this._boundSkill.name,
             } : null,
             skill_content: '',
-            tools: Array.from(modal.querySelectorAll('.tool-checkbox:checked')).map(cb => cb.dataset.tool),
+            tools: this._agentFormSelectedTools(),
             settings: {
                 temperature: parseFloat(document.getElementById('agent-temperature-input')?.value) || 0.7,
                 max_tokens: parseInt(document.getElementById('agent-max-tokens-input')?.value) || 4096,
