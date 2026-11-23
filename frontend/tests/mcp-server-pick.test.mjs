@@ -72,3 +72,14 @@ test('code-node rows render as today', () => {
   assert.ok(html.includes('data-server="Old" checked'));
   assert.doesNotMatch(html, /data-server="GitHub" checked/);
 });
+test('gridHtml: checkboxClass goes on every checkbox', () => {
+  const html = P.gridHtml([{ key: 'S', label: 'S', meta: {} }], [], { esc: String, slug: String, labels: {}, checkboxClass: 'agent-server-checkbox' });
+  assert.ok(html.includes('class="agent-server-checkbox w-3.5 h-3.5"'));
+});
+test('a server named constructor is not mistaken for an inherited property', () => {
+  const g = P.groupTools([{ name: 'q', type: 'builtin' }]);
+  const rows = P.agentRows([{ name: 'constructor' }], g, []);
+  assert.equal(rows.find(r => r.key === 'constructor').noFunctions, true);
+  assert.deepEqual(P.toolsForServers(g, ['constructor'], []), []);
+  assert.deepEqual(P.groupTools([{ name: 'c', type: 'mcp', server: 'constructor' }]), { constructor: ['c'] });
+});

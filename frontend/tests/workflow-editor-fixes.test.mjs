@@ -7,10 +7,12 @@ import vm from 'node:vm';
 // Load it into a bare context and call its methods on an object made from the
 // prototype, with a fake Drawflow editor, so no DOM or constructor is needed.
 const src = readFileSync(new URL('../assets/js/workflow-editor.js', import.meta.url), 'utf8');
+const pickSrc = readFileSync(new URL('../assets/js/mcp-server-pick.js', import.meta.url), 'utf8');
 function loadEditorClass(documentStub) {
     const ctx = { console, document: documentStub, confirm: () => true };
     ctx.window = ctx;
     vm.createContext(ctx);
+    vm.runInContext(pickSrc, ctx);   // window.McpServerPick, loaded before the editor as in index.html
     vm.runInContext(src, ctx);
     return ctx.WorkflowEditor;
 }
@@ -41,4 +43,28 @@ test('Delete on an unsaved workflow clears the canvas (no missing clearCanvas)',
     // that exists; clearCanvas() never did.
     assert.equal(src.includes('this.clearCanvas('), false, 'clearCanvas() is not defined anywhere');
     assert.equal(typeof WorkflowEditor.prototype.clearWorkflow, 'function');
+});
+
+// The agent form ticks MCP servers; it saves the functions of the ticked servers.
+function agentFormEditor(ticked, savedTools, isPlaybook) {
+    const WorkflowEditor = loadEditorClass({
+        ...noDom,
+        querySelectorAll: (sel) => (sel === '#agent-edit-modal input.agent-server-checkbox:checked'
+            ? ticked.map((server) => ({ dataset: { server } })) : []),
+    });
+    const ed = Object.create(WorkflowEditor.prototype);
+    ed._agentToolGroups = { GitHub: ['mcp_a', 'mcp_b'], __builtin__: ['q'] };
+    ed._agentSavedTools = savedTools;
+    ed._agentSavedIsPlaybook = isPlaybook;
+    return ed;
+}
+
+test('agent form: ticked servers save all their functions', () => {
+    const ed = agentFormEditor(['GitHub'], ['mcp_a'], false);
+    assert.deepEqual([...ed._agentFormSelectedTools()], ['mcp_a', 'mcp_b']);
+});
+
+test('agent form: a playbook agent saves its tools unchanged', () => {
+    const ed = agentFormEditor([], ['mcp_a'], true);
+    assert.deepEqual([...ed._agentFormSelectedTools()], ['mcp_a']);
 });

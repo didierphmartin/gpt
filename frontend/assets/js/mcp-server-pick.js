@@ -10,6 +10,8 @@
     const BUILTIN = '__builtin__';    // functions that are not MCP functions
     const OTHER = '__other_mcp__';    // MCP functions the listing does not tie to a server
     const UNLISTED = '__unlisted__';  // saved functions that no listed group holds any more
+    // `groups` is a plain object keyed by server name: a server named e.g. `constructor` must not hit Object.prototype.
+    const has = (groups, key) => Object.prototype.hasOwnProperty.call(groups, key);
 
     /** {name, type, server?}[] -> { key: names[] }, with the listing's order kept. */
     function groupTools(tools) {
@@ -17,7 +19,7 @@
         for (const t of tools || []) {
             const key = t.type === 'builtin' ? BUILTIN : (t.type === 'mcp' ? (t.server || OTHER) : null);
             if (key === null) continue;
-            (groups[key] = groups[key] || []).push(t.name);
+            (has(groups, key) ? groups[key] : (groups[key] = [])).push(t.name);
         }
         return groups;
     }
@@ -38,7 +40,7 @@
         const out = [];
         for (const k of checked || []) {
             if (k === UNLISTED) out.push(...unlistedOf(groups, savedTools));
-            else out.push(...(groups[k] || []));
+            else if (has(groups, k)) out.push(...groups[k]);
         }
         return [...new Set(out)];
     }
@@ -47,25 +49,26 @@
     function agentRows(servers, groups, savedTools) {
         const rows = [];
         const special = (key, label) => rows.push({ key, label, meta: null, special: true });
-        if (groups[BUILTIN]) special(BUILTIN, 'Built-in');
+        if (has(groups, BUILTIN)) special(BUILTIN, 'Built-in');
         const known = new Set();
         for (const m of servers || []) {
             known.add(m.name);
             const row = { key: m.name, label: m.name, meta: m };
-            if (!groups[m.name]) row.noFunctions = true;
+            if (!has(groups, m.name)) row.noFunctions = true;
             rows.push(row);
         }
         for (const k of Object.keys(groups)) {
             if (k === BUILTIN || k === OTHER || known.has(k)) continue;
             rows.push({ key: k, label: k, meta: null });
         }
-        if (groups[OTHER]) special(OTHER, 'Other MCP');
+        if (has(groups, OTHER)) special(OTHER, 'Other MCP');
         if (unlistedOf(groups, savedTools).length) special(UNLISTED, 'Not listed');
         return rows;
     }
 
-    /** The two-column grid of server checkboxes (the code node's markup); the URL is the row's tooltip. */
-    function gridHtml(rows, checked, { esc, slug, labels }) {
+    /** The two-column grid of server checkboxes (the code node's markup); the URL is the row's tooltip.
+     *  `checkboxClass` is an extra class on each checkbox, for a form that finds them by class. */
+    function gridHtml(rows, checked, { esc, slug, labels, checkboxClass = '' }) {
         if (!rows.length) return `<p class="text-sm text-gray-400 italic">${labels.empty}</p>`;
         const on = new Set(checked || []);
         const badge = (cls, text) => `<span class="px-1 rounded text-xs ${cls}">${text}</span>`;
@@ -78,7 +81,7 @@
                 r.noFunctions ? badge('bg-gray-100 text-gray-600', labels.noFunctions) : '',
             ].join(' ');
             return `<label class="flex items-center gap-2 px-1 py-0.5 hover:bg-gray-100 rounded cursor-pointer" style="min-width:0;" title="${esc(meta?.url || '')}">
-                    <input type="checkbox" class="w-3.5 h-3.5" style="flex:none;" data-server="${esc(r.key)}" ${on.has(r.key) ? 'checked' : ''}${r.noFunctions ? ' disabled' : ''}>
+                    <input type="checkbox" class="${checkboxClass ? checkboxClass + ' ' : ''}w-3.5 h-3.5" style="flex:none;" data-server="${esc(r.key)}" ${on.has(r.key) ? 'checked' : ''}${r.noFunctions ? ' disabled' : ''}>
                     <span class="text-sm text-gray-800 truncate">${esc(r.label)}</span>
                     ${r.special ? '' : `<code class="text-xs text-gray-400 truncate">${esc(slug(r.key))}</code>`} ${badges}
                 </label>`;
