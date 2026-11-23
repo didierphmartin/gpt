@@ -1414,7 +1414,11 @@
         "skill": "compétence"
       },
       "mcpServersTab": {
-        "empty": "Aucune fonction MCP liée pour l’instant — enregistrez le playbook et rouvrez pour voir les serveurs requis.",
+        "title": "Serveurs MCP",
+        "usedCount": "{{n}} utilisé(s) par ce playbook",
+        "hint": "Coché = utilisé par une instruction. Liez une instruction à une fonction du serveur pour le cocher.",
+        "noneBound": "Aucune instruction n'est encore liée à une fonction MCP.",
+        "otherTile": "Autres MCP",
         "functions": "Fonctions utilisées",
         "enabled": "actif",
         "disabled": "inactif",

@@ -1414,7 +1414,11 @@
         "skill": "habilidad"
       },
       "mcpServersTab": {
-        "empty": "Ninguna función MCP vinculada aún — guarda el playbook y vuelve a abrir para ver los servidores necesarios.",
+        "title": "Servidores MCP",
+        "usedCount": "{{n}} usados por este playbook",
+        "hint": "Marcado = usado por una instrucción. Vincule una instrucción a una función del servidor para marcarlo.",
+        "noneBound": "Ninguna instrucción está vinculada aún a una función MCP.",
+        "otherTile": "Otros MCP",
         "functions": "Funciones usadas",
         "enabled": "activo",
         "disabled": "inactivo",
