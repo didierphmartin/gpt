@@ -81,9 +81,10 @@
                 meta && meta.is_mock ? badge('bg-amber-100 text-amber-700', labels.mock) : '',
                 r.noFunctions ? badge('bg-gray-100 text-gray-600', labels.noFunctions) : '',
             ].join(' ');
-            return `<label class="flex items-center gap-2 px-1 py-0.5 hover:bg-gray-100 rounded cursor-pointer" style="min-width:0;" title="${esc(r.title ?? meta?.url ?? '')}">
+            // Read-only (the playbook tab): greyed names, no pointer or hover, as nothing here can be set by hand.
+            return `<label class="flex items-center gap-2 px-1 py-0.5 ${readOnly ? 'cursor-default' : 'hover:bg-gray-100 rounded cursor-pointer'}" style="min-width:0;" title="${esc(r.title ?? meta?.url ?? '')}">
                     <input type="checkbox" class="${checkboxClass ? checkboxClass + ' ' : ''}w-3.5 h-3.5" style="flex:none;" data-server="${esc(r.key)}" ${on.has(r.key) ? 'checked' : ''}${r.noFunctions || readOnly ? ' disabled' : ''}>
-                    <span class="text-sm text-gray-800 truncate">${esc(r.label)}</span>
+                    <span class="text-sm ${readOnly ? 'text-gray-400' : 'text-gray-800'} truncate">${esc(r.label)}</span>
                     ${r.special ? '' : `<code class="text-xs text-gray-400 truncate">${esc(slug(r.key))}</code>`} ${badges}
                 </label>`;
         }).join('')}</div>`;
