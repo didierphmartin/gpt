@@ -8557,10 +8557,10 @@ class WorkflowEditor {
         document.getElementById('rt-agent-edit-modal')?.remove();
 
         const modalHtml = `
-            <div id="rt-agent-edit-modal" class="fixed inset-0 z-[200] flex items-center justify-center" style="background-color: rgba(0,0,0,0.5);">
-                <div class="bg-white rounded-xl shadow-xl w-full mx-4" style="max-width: 1100px; max-height: 85vh; overflow-y: auto;">
+            <div id="rt-agent-edit-modal" class="wf-node-window fixed inset-0 z-[200] flex items-center justify-center" style="background-color: rgba(0,0,0,0.5);">
+                <div class="wf-node-window-panel bg-white rounded-xl shadow-xl w-full mx-4" style="max-width: 1100px; max-height: 85vh; overflow-y: auto;">
                     <!-- Header -->
-                    <div class="flex items-center justify-between px-5 py-3 border-b" style="background: linear-gradient(135deg, #dbeafe, #ede9fe);">
+                    <div class="wf-node-window-header flex items-center justify-between px-5 py-3 border-b" style="background: linear-gradient(135deg, #dbeafe, #ede9fe);">
                         <div class="flex items-center gap-2">
                             <span style="font-size: 18px;">🎙</span>
                             <h3 class="text-base font-semibold text-gray-800">${this.t('workflow.realtime.audioAgent')}</h3>
@@ -8569,7 +8569,7 @@ class WorkflowEditor {
                     </div>
 
                     <!-- Form: 2-column layout -->
-                    <div class="p-5" style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+                    <div class="wf-node-window-body p-5" style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
 
                         <!-- LEFT COLUMN: Identity -->
                         <div style="display: flex; flex-direction: column; gap: 16px;">
@@ -8683,6 +8683,7 @@ class WorkflowEditor {
         `;
 
         document.body.insertAdjacentHTML('beforeend', modalHtml);
+        this._mountNodeFormWindow('rt-agent-edit-modal', 'wf:rt-agent-form:rect:v1');
 
         // Enable/disable goto dropdown based on radio selection
         document.querySelectorAll('input[name="rt-when-done"]').forEach(radio => {
@@ -20458,10 +20459,10 @@ class WorkflowEditor {
         const pbIsNode = !!pbNodeData && (pbNodeData.type === 'playbook' || pbNodeData.node_type === 'playbook');
         const pbFromInput = pbIsNode && pbNodeData.playbook_source === 'input';
         const modalHTML = `
-            <div id="agent-edit-modal" class="fixed inset-0 z-[200] flex items-center justify-center" style="background-color: rgba(0, 0, 0, 0.5);">
-                <div class="bg-white rounded-xl shadow-xl border border-gray-200 w-full max-w-4xl mx-4 max-h-[90vh] overflow-hidden flex flex-col">
+            <div id="agent-edit-modal" class="wf-node-window fixed inset-0 z-[200] flex items-center justify-center" style="background-color: rgba(0, 0, 0, 0.5);">
+                <div class="wf-node-window-panel bg-white rounded-xl shadow-xl border border-gray-200 w-full max-w-4xl mx-4 max-h-[90vh] overflow-hidden flex flex-col">
                     <!-- Modal Header -->
-                    <div id="agent-modal-header" class="flex items-center justify-between px-4 py-3 border-b border-gray-200 ${agent.agent_type === 'playbook' ? 'bg-gradient-to-r from-amber-50 to-yellow-100' : 'bg-gradient-to-r from-blue-50 to-indigo-50'}">
+                    <div id="agent-modal-header" class="wf-node-window-header flex items-center justify-between px-4 py-3 border-b border-gray-200 ${agent.agent_type === 'playbook' ? 'bg-gradient-to-r from-amber-50 to-yellow-100' : 'bg-gradient-to-r from-blue-50 to-indigo-50'}">
                         <h3 id="agent-modal-title" class="text-base font-semibold text-gray-800 truncate pr-4">
                             ${agent.agent_type === 'playbook'
                                 ? '📖 ' + this.escapeHtml(this._pbTitleOf(agent.instructions, agent.name))
@@ -20935,6 +20936,8 @@ class WorkflowEditor {
         `;
 
         document.body.insertAdjacentHTML('beforeend', modalHTML);
+        // A window: drag by the header, resize from any edge, its place remembered (agent and playbook apart).
+        this._mountNodeFormWindow('agent-edit-modal', this._nodeFormWindowKey(agent));
 
         // Set up event listeners
         this.setupAgentModalEvents();
@@ -22831,6 +22834,27 @@ Based on the analysis...
     /**
      * Close the agent edit modal
      */
+    /** Where the agent form remembers its window: a playbook node's form is usually taller, so it has its own place. */
+    _nodeFormWindowKey(agent) {
+        return agent?.agent_type === 'playbook' ? 'wf:playbook-form:rect:v1' : 'wf:agent-form:rect:v1';
+    }
+
+    /**
+     * Make a node form (agent, playbook, realtime) a window like the code node's: drag by its header, resize from
+     * any edge or corner, place and size remembered under storageKey. Every close path removes the overlay, so
+     * remove() runs the helper's cleanup first and no listener or ResizeObserver outlives the form.
+     */
+    _mountNodeFormWindow(overlayId, storageKey) {
+        const cleanup = this._pbInitOverlayWindow({
+            overlayId, storageKey, minW: 520, minH: 360,
+            modalSelector: '.wf-node-window-panel', headerSelector: '.wf-node-window-header',
+        });
+        const overlay = document.getElementById(overlayId);
+        if (!overlay) return;
+        const remove = overlay.remove.bind(overlay);
+        overlay.remove = () => { cleanup(); remove(); };
+    }
+
     closeAgentEditModal() {
         const modal = document.getElementById('agent-edit-modal');
         if (modal) modal.remove();
