@@ -1506,6 +1506,8 @@
       "unlistedTile": "Unavailable functions",
       "noFunctionsBadge": "no functions",
       "serversNone": "No MCP servers yet. Add one in Settings → MCP Servers.",
+      "notYoursBadge": "not yours",
+      "serversSelectedSuffix": "selected",
       "saveAsTemplateLabel": "Save as template",
       "saveAsTemplateDesc": "Also save this agent to your agents list for reuse",
       "inputMergeStrategy": "Input Merge Strategy",

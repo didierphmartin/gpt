@@ -1506,6 +1506,8 @@
       "unlistedTile": "Funciones no disponibles",
       "noFunctionsBadge": "sin funciones",
       "serversNone": "Aún no hay servidores MCP. Añada uno en Ajustes → Servidores MCP.",
+      "notYoursBadge": "no es suyo",
+      "serversSelectedSuffix": "seleccionados",
       "saveAsTemplateLabel": "Guardar como plantilla",
       "saveAsTemplateDesc": "Guarda también este agente en tu lista de agentes para reutilizarlo",
       "inputMergeStrategy": "Estrategia de fusión de entradas",
