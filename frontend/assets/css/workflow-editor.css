@@ -2946,11 +2946,14 @@ svg.connection.wf-edge-chosen .main-path {
     overflow: hidden;
 }
 /* Node forms as windows (agent, playbook, realtime; _mountNodeFormWindow): the same drag / resize / remembered
-   place as the code node window. The !important lifts the Tailwind max-w-4xl / max-h-[90vh] caps and the realtime
-   form's inline max-width / max-height, so a window the user sizes is not capped; the helper keeps it on screen. */
+   place as the code node window. Untouched, a form keeps its default size caps (Tailwind max-w-4xl / max-h-[90vh],
+   the realtime form's inline max-width / max-height). Once the user places or sizes it (.pb-ov-sized, set by the
+   window helper) the !important lifts those caps; the helper keeps it on screen. */
 .wf-node-window .wf-node-window-panel {
     min-width: 520px;
     min-height: 360px;
+}
+.wf-node-window .wf-node-window-panel.pb-ov-sized {
     max-width: calc(100vw - 16px) !important;
     max-height: calc(100vh - 16px) !important;
 }

@@ -110,3 +110,68 @@ test('closing a node form window releases its listeners', () => {
     overlay.remove();
     assert.deepEqual(calls, ['cleanup', 'removed']);
 });
+
+// A fake element: enough DOM for the window helper and the backdrop wiring.
+function fakeEl(extra = {}) {
+    const listeners = {};
+    const classes = new Set();
+    return {
+        style: {}, dataset: {}, isConnected: true, children: [],
+        classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c), toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) },
+        addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+        removeEventListener: () => {},
+        appendChild(c) { this.children.push(c); return c; },
+        getBoundingClientRect: () => ({ left: 10, top: 10, width: 600, height: 400 }),
+        fire(t, e) { (listeners[t] || []).forEach((fn) => fn(e)); },
+        ...extra,
+    };
+}
+
+test('a window the user placed is marked sized, so its CSS caps can lift', () => {
+    const modal = fakeEl();
+    const header = fakeEl();
+    const overlay = fakeEl({ querySelector: (sel) => (sel === '.p' ? modal : sel === '.h' ? header : null) });
+    const store = { k: JSON.stringify({ left: 20, top: 30, width: 700, height: 500 }) };
+    const ctx = {
+        console, confirm: () => true,
+        document: { ...noDom, getElementById: (id) => (id === 'o' ? overlay : null), createElement: () => fakeEl() },
+        localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } },
+        getComputedStyle: () => ({ position: 'fixed', transform: 'none' }),
+        innerWidth: 1600, innerHeight: 1000,
+        addEventListener: () => {}, removeEventListener: () => {},
+        requestAnimationFrame: (fn) => fn(),
+    };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(src, ctx);
+    const ed = Object.create(ctx.WorkflowEditor.prototype);
+    ed._pbInitOverlayWindow({ overlayId: 'o', storageKey: 'k', minW: 520, minH: 360, modalSelector: '.p', headerSelector: '.h' });
+    assert.equal(modal.style.width, '700px', 'the remembered rect is applied');
+    assert.ok(modal.classList.contains('pb-ov-sized'));
+});
+
+test('a click on the backdrop dismisses the form only when it started there', () => {
+    const ed = Object.create(loadEditorClass(noDom).prototype);
+    const backdrop = fakeEl();
+    let dismissed = 0;
+    ed._wireBackdropDismiss(backdrop, () => dismissed++);
+    const child = {};
+    backdrop.fire('pointerdown', { target: child });      // a header drag that ends over the backdrop
+    backdrop.fire('click', { target: backdrop });
+    assert.equal(dismissed, 0);
+    backdrop.fire('pointerdown', { target: backdrop });
+    backdrop.fire('click', { target: backdrop });
+    assert.equal(dismissed, 1);
+});
+
+test('dismissing a node agent form keeps the edits, like the X', () => {
+    const ed = Object.create(loadEditorClass(noDom).prototype);
+    const calls = [];
+    ed.saveAgent = () => calls.push('save');
+    ed.closeAgentEditModal = () => calls.push('close');
+    ed.editingNodeId = 7;
+    ed._dismissAgentForm();
+    ed.editingNodeId = null;
+    ed._dismissAgentForm();
+    assert.deepEqual(calls, ['save', 'close']);
+});
