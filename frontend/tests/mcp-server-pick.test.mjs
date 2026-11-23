@@ -84,3 +84,42 @@ test('a server named constructor is not mistaken for an inherited property', () 
   assert.deepEqual(P.toolsForServers(g, ['constructor'], []), []);
   assert.deepEqual(P.groupTools([{ name: 'c', type: 'mcp', server: 'constructor' }]), { constructor: ['c'] });
 });
+
+// Playbooks: which MCP servers a playbook's bound instructions use (read-only ticks in its MCP Servers tab).
+test('playbookUsage: bound actions from a Validate run win over saved tools', () => {
+  const usage = P.playbookUsage({
+    boundActions: [{ name: '#CreateAccount', target: 'Okta.create_user' }, { name: '#X', target: 'srv.a.b' }],
+    savedTools: ['mcp_zzz'], catalog: [],
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(usage)), {
+    Okta: [{ fn: 'create_user', action: '#CreateAccount' }],
+    srv: [{ fn: 'a.b', action: '#X' }],
+  });
+});
+
+test('playbookUsage: saved tools map to servers through the catalog', () => {
+  const usage = P.playbookUsage({
+    boundActions: [],
+    savedTools: ['mcp_create_user', 'mcp_lost', 'get_quote', 'mcp_create_user'],
+    catalog: [{ name: 'mcp_create_user', server: 'Okta', description: 'd' }],
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(usage)), {
+    Okta: [{ fn: 'create_user', description: 'd' }],
+    [P.OTHER]: [{ fn: 'lost' }],
+  });
+});
+
+test('playbookRows: used servers that are not yours, then Other MCP', () => {
+  const rows = P.playbookRows([{ name: 'Slack' }], { Okta: [{ fn: 'a' }], [P.OTHER]: [{ fn: 'b' }] });
+  assert.deepEqual(rows.map((r) => r.key), ['Slack', 'Okta', P.OTHER]);
+  assert.equal(rows[1].meta, null);
+  assert.equal(rows[2].special, true);
+});
+
+test('gridHtml readOnly disables every checkbox', () => {
+  const rows = [{ key: 'A', label: 'A', meta: {} }, { key: 'B', label: 'B', meta: {} }];
+  const opts = { esc: String, slug: (s) => s, labels: {} };
+  const ro = P.gridHtml(rows, ['A'], { ...opts, readOnly: true });
+  assert.equal((ro.match(/<input[^>]*disabled/g) || []).length, 2);
+  assert.equal((P.gridHtml(rows, ['A'], opts).match(/disabled/g) || []).length, 0);
+});
