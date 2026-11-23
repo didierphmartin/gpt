@@ -68,3 +68,24 @@ test('agent form: a playbook agent saves its tools unchanged', () => {
     const ed = agentFormEditor([], ['mcp_a'], true);
     assert.deepEqual([...ed._agentFormSelectedTools()], ['mcp_a']);
 });
+
+// The window helper (drag, resize, remembered place) works on any panel/header markup it is told about.
+function windowHelperProbe() {
+    const asked = [];
+    const overlay = { querySelector: (sel) => { asked.push(sel); return null; } };
+    const WorkflowEditor = loadEditorClass({ ...noDom, getElementById: (id) => (id === 'x' ? overlay : null) });
+    return { ed: Object.create(WorkflowEditor.prototype), asked };
+}
+
+test('window helper looks up the panel and header with the selectors it is given', () => {
+    const { ed, asked } = windowHelperProbe();
+    const cleanup = ed._pbInitOverlayWindow({ overlayId: 'x', modalSelector: '.p', headerSelector: '.h' });
+    assert.ok(asked.includes('.p'), `asked for ${asked.join(', ')}`);
+    assert.equal(typeof cleanup, 'function');
+});
+
+test('window helper defaults to the conversation markup', () => {
+    const { ed, asked } = windowHelperProbe();
+    ed._pbInitOverlayWindow({ overlayId: 'x' });
+    assert.ok(asked.includes('.storage-config-modal'), `asked for ${asked.join(', ')}`);
+});
