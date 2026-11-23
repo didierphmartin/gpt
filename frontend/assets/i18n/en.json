@@ -1414,7 +1414,11 @@
         "skill": "skill"
       },
       "mcpServersTab": {
-        "empty": "No MCP function bound yet — save the playbook and reopen to see which servers it needs.",
+        "title": "MCP servers",
+        "usedCount": "{{n}} used by this playbook",
+        "hint": "Ticked = used by an instruction. Bind an instruction to a server's function to tick it.",
+        "noneBound": "No instruction is bound to an MCP function yet.",
+        "otherTile": "Other MCP",
         "functions": "Functions used",
         "enabled": "enabled",
         "disabled": "disabled",

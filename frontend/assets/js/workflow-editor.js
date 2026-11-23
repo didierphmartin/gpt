@@ -22399,7 +22399,8 @@ Based on the analysis...
                 resultEl.innerHTML = this._renderPlaybookValidateResult(json, resp.status);
                 if (Array.isArray(json?.actions)) {
                     const bound = json.actions.filter(a => a.kind === 'bound' && typeof a.target === 'string' && a.target.includes('.'));
-                    this._pbAgentBound = bound.map(a => 'mcp_' + a.target.split('.').slice(1).join('.'));
+                    // The MCP Servers tab ticks from these (an empty list = this run bound nothing).
+                    this._pbAgentBoundActions = bound.map(a => ({ name: a.name, target: a.target }));
                     try {
                         const nid = this.editingNodeId;
                         if (nid && this.editor.drawflow.drawflow.Home.data[String(nid)]) {
@@ -22415,67 +22416,49 @@ Based on the analysis...
                 statusEl.textContent = '✗ ' + (e?.message || e); statusEl.style.color = '#ef4444';
             }
         });
-        this._pbAgentBound = null;
+        this._pbAgentBoundActions = null;   // no Validate run yet: the tab uses the saved tools
         // The saved tools = the tools derived from the playbook.
         // (For a non-playbook agent this is the expanded server selection; only the playbook path reads it.)
         this._editingAgentTools = this._agentFormSelectedTools();
     }
 
     /**
-     * "MCP Servers" tab (playbook agents): groups the agent's tool selection
-     * (= the playbook's bound functions, see PlaybookAgentTools) by server,
-     * using the server tag the /tools endpoint puts on each function, and
-     * decorates each server with its state from /me/mcp-servers (on/off, mock).
+     * "MCP Servers" tab (playbook agents): the user's servers in the same two-column grid as the agent and code node
+     * forms, the ones the playbook's bound instructions use ticked (read-only: the playbook text decides them), and
+     * under the grid the functions each used server provides. A Validate run is the source when there was one (it
+     * reflects the text being edited, and names the instruction of each function); otherwise the saved tools, which the
+     * backend derives from the playbook (PlaybookAgentTools).
      */
     async _renderAgentMcpServers() {
         const el = document.getElementById('agent-mcp-servers-display');
         if (!el) return;
-        const tm = (k) => this.t('workflow.agentForm.mcpServersTab.' + k);
+        const P = window.McpServerPick;
+        const tm = (k, p) => this.t('workflow.agentForm.mcpServersTab.' + k, p);
         const esc = (v) => this.escapeHtml(String(v ?? ''));
-        // Current selection from the form (ticked boxes), falling back to the saved agent.
-        let ticked = this._agentFormSelectedTools();
-        // Playbook facet: a Validate run wins (it reflects the text being edited);
-        // otherwise the saved (derived) tools.
-        if (this._pbAgentBound && this._pbAgentBound.length) ticked = this._pbAgentBound;
-        else if (!ticked.length) ticked = this._editingAgentTools || [];
-        const byServer = new Map();
-        for (const name of ticked) {
-            if (!name.startsWith('mcp_')) continue;
-            const t = (this.availableTools || []).find(x => x.name === name);
-            const server = t?.server || '?';
-            if (!byServer.has(server)) byServer.set(server, []);
-            byServer.get(server).push({ name, description: t?.description || '' });
-        }
-        if (!byServer.size) {
-            el.innerHTML = `<p class="text-sm text-gray-400 italic">${tm('empty')}</p>`;
-            return;
-        }
-        el.innerHTML = `<p class="text-sm text-gray-400 italic">…</p>`;
-        if (!this._mcpServersMeta) {
-            try {
-                const r = await fetch(`${this.apiBase}/me/mcp-servers`, { headers: this.getAuthHeaders(), credentials: 'include' });
-                const j = await r.json();
-                this._mcpServersMeta = Array.isArray(j?.servers) ? j.servers : (Array.isArray(j?.data) ? j.data : []);
-            } catch (_) { this._mcpServersMeta = []; }
-        }
-        const meta = (name) => (this._mcpServersMeta || []).find(s => s.name === name) || null;
-        el.innerHTML = [...byServer.entries()].map(([server, fns]) => {
-            const m = meta(server);
-            const on = m ? m.effective_on !== false : null;
-            const badges = [
-                on === null ? '' : `<span class="px-2 py-0.5 rounded text-xs ${on ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}">${on ? tm('enabled') : tm('disabled')}</span>`,
-                m?.is_mock ? `<span class="px-2 py-0.5 rounded text-xs bg-amber-100 text-amber-700">${tm('mock')}</span>` : '',
-                m?.is_global ? `<span class="px-2 py-0.5 rounded text-xs bg-gray-100 text-gray-600">${tm('global')}</span>` : '',
-            ].join(' ');
-            return `<div class="mb-3 bg-white border border-gray-200 rounded-lg">
-                <div class="px-3 py-2 border-b border-gray-100 flex items-center gap-2">
-                    <span class="text-sm font-semibold text-gray-800">🔌 ${esc(server)}</span>${badges}
-                    ${m?.url ? `<span class="ml-auto text-xs text-gray-400 font-mono truncate" title="${esc(m.url)}">${esc(m.url)}</span>` : ''}
-                </div>
-                <div class="px-3 py-2 text-xs text-gray-500">${tm('functions')} (${fns.length})</div>
-                <ul class="px-3 pb-3 space-y-1">${fns.map(f => `<li class="text-xs"><code class="px-1 rounded bg-gray-100">${esc(f.name)}</code> <span class="text-gray-600">${esc(f.description).slice(0, 140)}</span></li>`).join('')}</ul>
-            </div>`;
-        }).join('');
+        const validated = Array.isArray(this._pbAgentBoundActions);
+        const usage = P.playbookUsage({
+            boundActions: validated ? this._pbAgentBoundActions : [],
+            savedTools: validated ? [] : (this._editingAgentTools || this._agentFormSelectedTools()),
+            catalog: this.availableTools || [],
+        });
+        const servers = await this._loadMcpServersMeta();
+        const used = Object.keys(usage);
+        const rows = P.playbookRows(servers, usage).map((r) => (r.key === P.OTHER ? { ...r, label: tm('otherTile') } : r));
+        const grid = P.gridHtml(rows, used, {
+            esc, slug: window.CodeNode.slug, readOnly: true,
+            labels: { notYours: this.t('workflow.agentForm.notYoursBadge'), disabled: tm('disabled'), mock: tm('mock'), empty: '' },
+        });
+        const uses = used.map((server) => `<div class="mt-3">
+                <div class="text-sm font-semibold text-gray-800">🔌 ${esc(server === P.OTHER ? tm('otherTile') : server)}</div>
+                <ul class="mt-1 space-y-1">${usage[server].map((u) => `<li class="text-xs text-gray-600"><code class="px-1 rounded bg-gray-100 text-gray-900">${esc(u.fn)}</code>${u.action ? ` ← ${esc(u.action)}` : ''}${u.description ? ` <span class="text-gray-500">${esc(u.description).slice(0, 140)}</span>` : ''}</li>`).join('')}</ul>
+            </div>`).join('');
+        el.innerHTML = `<div class="flex items-baseline justify-between mb-1">
+                <span class="text-sm font-medium text-gray-700">${esc(tm('title'))}</span>
+                <span class="text-xs text-gray-400">${esc(tm('usedCount', { n: used.length }))}</span>
+            </div>
+            <p class="text-xs text-gray-500 mb-2">${esc(tm('hint'))}</p>
+            <div class="bg-white border border-gray-200 rounded-lg p-2">${grid}</div>
+            ${used.length ? uses : `<p class="text-xs text-gray-400 italic mt-2">${esc(tm('noneBound'))}</p>`}`;
     }
 
     _renderNodeContext(drawflowId) {

@@ -175,3 +175,55 @@ test('dismissing a node agent form keeps the edits, like the X', () => {
     ed._dismissAgentForm();
     assert.deepEqual(calls, ['save', 'close']);
 });
+
+// Playbook form, MCP Servers tab: the shared server grid, ticked (read-only) by the playbook's bound instructions.
+function playbookTabEditor() {
+    const el = { innerHTML: '' };
+    // A div whose textContent comes back escaped as innerHTML, as escapeHtml relies on.
+    const createElement = () => { let t = ''; return { set textContent(v) { t = String(v); }, get innerHTML() { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); } }; };
+    const ctx = { console, confirm: () => true, document: { ...noDom, createElement, getElementById: (id) => (id === 'agent-mcp-servers-display' ? el : null) } };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(readFileSync(new URL('../assets/js/code-node.js', import.meta.url), 'utf8'), ctx);
+    vm.runInContext(pickSrc, ctx);
+    vm.runInContext(src, ctx);
+    const ed = Object.create(ctx.WorkflowEditor.prototype);
+    ed._mcpServersMeta = [{ name: 'Okta' }, { name: 'Slack' }];
+    ed._loadMcpServersMeta = async () => ed._mcpServersMeta;
+    ed.availableTools = [];
+    ed._agentFormSelectedTools = () => [];
+    ed.t = (k, p) => k + (p ? JSON.stringify(p) : '');
+    return { ed, el };
+}
+
+test('playbook MCP tab ticks the servers its instructions use', async () => {
+    const { ed, el } = playbookTabEditor();
+    ed._pbAgentBoundActions = [{ name: '#Create<1>', target: 'Okta.create_user' }];
+    await ed._renderAgentMcpServers();
+    const inputs = el.innerHTML.match(/<input[^>]*>/g) || [];
+    assert.equal(inputs.length, 2);
+    assert.ok(inputs.every((i) => i.includes('disabled')));
+    assert.match(el.innerHTML, /data-server="Okta" checked/);
+    assert.doesNotMatch(el.innerHTML, /data-server="Slack" checked/);
+    assert.match(el.innerHTML, /create_user/);
+    assert.match(el.innerHTML, /#Create&lt;1&gt;/);
+});
+
+test('playbook MCP tab: a Validate run that binds nothing shows every server unticked', async () => {
+    const { ed, el } = playbookTabEditor();
+    ed._pbAgentBoundActions = [];          // a Validate ran and bound nothing: wins over the saved tools
+    ed._editingAgentTools = ['mcp_old'];
+    await ed._renderAgentMcpServers();
+    assert.doesNotMatch(el.innerHTML, /checked/);
+    assert.match(el.innerHTML, /noneBound/);
+});
+
+test('playbook MCP tab: no Validate yet uses the saved tools', async () => {
+    const { ed, el } = playbookTabEditor();
+    ed._pbAgentBoundActions = null;
+    ed._editingAgentTools = ['mcp_post'];
+    ed.availableTools = [{ name: 'mcp_post', server: 'Slack', description: 'Post a message' }];
+    await ed._renderAgentMcpServers();
+    assert.match(el.innerHTML, /data-server="Slack" checked/);
+    assert.match(el.innerHTML, /Post a message/);
+});
