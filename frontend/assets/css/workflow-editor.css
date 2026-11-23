@@ -24,6 +24,10 @@
     background-size: 20px 20px;
     background-position: 10px 10px;
     overflow: hidden;
+    /* Own stacking context: the z-indexes inside the canvas (top toolbar z-600, compiled scrim z-500, nodes,
+       info box) only order things WITHIN the canvas. Without it the toolbar's 600 competed with the whole page
+       and stayed above forms and panels opened over the canvas. */
+    isolation: isolate;
 }
 
 .workflow-canvas.drag-over {
