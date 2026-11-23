@@ -16385,10 +16385,13 @@ class WorkflowEditor {
         storageKey = 'wf:swarm-overlay:rect:v6',
         minW = 320,
         minH = 560,
+        // The panel that moves and its drag handle; the node forms (agent, playbook, realtime) use their own markup.
+        modalSelector = '.storage-config-modal',
+        headerSelector = '.storage-config-header',
     } = {}) {
         const overlay = document.getElementById(overlayId);
-        const modal = overlay?.querySelector('.storage-config-modal');
-        const header = overlay?.querySelector('.storage-config-header');
+        const modal = overlay?.querySelector(modalSelector);
+        const header = overlay?.querySelector(headerSelector);
         if (!overlay || !modal || !header) return () => {};
 
         // Versioned: the default geometry changed (the window was too short for a
