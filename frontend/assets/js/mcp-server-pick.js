@@ -69,7 +69,7 @@
 
     /** The two-column grid of server checkboxes (the code node's markup); the row's tooltip is its `title`, else the URL.
      *  `checkboxClass` is an extra class on each checkbox, for a form that finds them by class. */
-    function gridHtml(rows, checked, { esc, slug, labels, checkboxClass = '' }) {
+    function gridHtml(rows, checked, { esc, slug, labels, checkboxClass = '', readOnly = false }) {
         if (!rows.length) return `<p class="text-sm text-gray-400 italic">${labels.empty}</p>`;
         const on = new Set(checked || []);
         const badge = (cls, text) => `<span class="px-1 rounded text-xs ${cls}">${text}</span>`;
@@ -82,12 +82,55 @@
                 r.noFunctions ? badge('bg-gray-100 text-gray-600', labels.noFunctions) : '',
             ].join(' ');
             return `<label class="flex items-center gap-2 px-1 py-0.5 hover:bg-gray-100 rounded cursor-pointer" style="min-width:0;" title="${esc(r.title ?? meta?.url ?? '')}">
-                    <input type="checkbox" class="${checkboxClass ? checkboxClass + ' ' : ''}w-3.5 h-3.5" style="flex:none;" data-server="${esc(r.key)}" ${on.has(r.key) ? 'checked' : ''}${r.noFunctions ? ' disabled' : ''}>
+                    <input type="checkbox" class="${checkboxClass ? checkboxClass + ' ' : ''}w-3.5 h-3.5" style="flex:none;" data-server="${esc(r.key)}" ${on.has(r.key) ? 'checked' : ''}${r.noFunctions || readOnly ? ' disabled' : ''}>
                     <span class="text-sm text-gray-800 truncate">${esc(r.label)}</span>
                     ${r.special ? '' : `<code class="text-xs text-gray-400 truncate">${esc(slug(r.key))}</code>`} ${badges}
                 </label>`;
         }).join('')}</div>`;
     }
 
-    return { BUILTIN, OTHER, UNLISTED, groupTools, tickedServers, toolsForServers, agentRows, gridHtml };
+    /**
+     * The MCP servers a playbook uses, each with the functions its instructions call: { server: {fn, action?,
+     * description?}[] }, in first-use order. A Validate run's bound actions (target "server.function") are the only
+     * source when there are any; otherwise the saved tools ("mcp_<fn>"), tied to a server by the /tools catalog
+     * (OTHER when the catalog does not know the function).
+     */
+    function playbookUsage({ boundActions, savedTools, catalog }) {
+        const usage = {};
+        const add = (server, entry) => {
+            const list = has(usage, server) ? usage[server] : (usage[server] = []);
+            if (!list.some((e) => e.fn === entry.fn)) list.push(entry);
+        };
+        if (boundActions && boundActions.length) {
+            for (const a of boundActions) {
+                const target = String(a.target || '');
+                const dot = target.indexOf('.');
+                if (dot <= 0) continue;
+                add(target.slice(0, dot), { fn: target.slice(dot + 1), action: a.name });
+            }
+            return usage;
+        }
+        for (const name of savedTools || []) {
+            if (typeof name !== 'string' || !name.startsWith('mcp_')) continue;
+            const t = (catalog || []).find((c) => c.name === name);
+            const entry = { fn: name.slice(4) };
+            if (t && t.description) entry.description = t.description;
+            add((t && t.server) || OTHER, entry);
+        }
+        return usage;
+    }
+
+    /** Grid rows for a playbook: the user's servers, then used servers that are not theirs, then Other MCP. */
+    function playbookRows(servers, usage) {
+        const rows = (servers || []).map((m) => ({ key: m.name, label: m.name, meta: m }));
+        const known = new Set(rows.map((r) => r.key));
+        for (const key of Object.keys(usage || {})) {
+            if (key === OTHER || known.has(key)) continue;
+            rows.push({ key, label: key, meta: null });
+        }
+        if (has(usage || {}, OTHER)) rows.push({ key: OTHER, label: 'Other MCP', meta: null, special: true });
+        return rows;
+    }
+
+    return { BUILTIN, OTHER, UNLISTED, groupTools, tickedServers, toolsForServers, agentRows, gridHtml, playbookUsage, playbookRows };
 });
