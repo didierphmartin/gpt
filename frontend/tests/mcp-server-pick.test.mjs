@@ -131,3 +131,14 @@ test('resolveUsageServers: a playbook names servers by slug; they map to the use
   assert.deepEqual(Object.keys(out), ['Okta', 'Google Map', 'ghost', P.OTHER]);
   assert.deepEqual(out.Okta, [{ fn: 'create_user' }]);
 });
+
+test('gridHtml readOnly greys the names and drops the clickable look', () => {
+  const rows = [{ key: 'A', label: 'A', meta: {} }];
+  const opts = { esc: String, slug: (s) => s, labels: {} };
+  const ro = P.gridHtml(rows, ['A'], { ...opts, readOnly: true });
+  assert.match(ro, /<span class="text-sm text-gray-400 truncate">A<\/span>/);
+  assert.doesNotMatch(ro, /cursor-pointer|hover:bg-gray-100/);
+  const rw = P.gridHtml(rows, ['A'], opts);
+  assert.match(rw, /<span class="text-sm text-gray-800 truncate">A<\/span>/);
+  assert.match(rw, /cursor-pointer/);
+});
