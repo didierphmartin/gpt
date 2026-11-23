@@ -20400,7 +20400,7 @@ class WorkflowEditor {
         }
 
         this.editingAgent = agent;
-        await this._loadMcpServersMeta();   // the Tools column's server grid
+        await this._loadMcpServersMeta(true);   // the Tools column's server grid (fresh: a cached failed fetch would mark every server "not yours")
 
         // Create and show modal
         this.createAgentEditModal(agent);
@@ -22414,6 +22414,7 @@ Based on the analysis...
         });
         this._pbAgentBound = null;
         // The saved tools = the tools derived from the playbook.
+        // (For a non-playbook agent this is the expanded server selection; only the playbook path reads it.)
         this._editingAgentTools = this._agentFormSelectedTools();
     }
 
@@ -22843,7 +22844,7 @@ Based on the analysis...
      * collection. Save writes the collection row (saveAgent → _savePlaybookFromForm).
      */
     async showPlaybookForm(id) {
-        await Promise.all([this.loadProviders(), this.loadTools(), this._loadMcpServersMeta()]);
+        await Promise.all([this.loadProviders(), this.loadTools(), this._loadMcpServersMeta(true)]);
         const PC = window.PlaybookCollection;
         if (id && !PC.cache.get(id)) await this._loadPlaybookCache();
         const row = id ? PC.cache.get(id) : null;
