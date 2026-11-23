@@ -239,3 +239,11 @@ test('playbook MCP tab: an LLM agent switched to playbook claims no servers befo
     assert.doesNotMatch(el.innerHTML, /checked/);
     assert.match(el.innerHTML, /noneBound/);
 });
+
+test('playbook MCP tab: a target naming the server by slug ticks the user\'s server row', async () => {
+    const { ed, el } = playbookTabEditor();
+    ed._pbAgentBoundActions = [{ name: '#Create', target: 'okta.create_user' }];
+    await ed._renderAgentMcpServers();
+    assert.equal((el.innerHTML.match(/<input/g) || []).length, 2, 'no extra "not yours" okta row');
+    assert.match(el.innerHTML, /data-server="Okta" checked/);
+});

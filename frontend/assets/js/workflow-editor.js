@@ -22438,13 +22438,14 @@ Based on the analysis...
         const tm = (k, p) => this.t('workflow.agentForm.mcpServersTab.' + k, p);
         const esc = (v) => this.escapeHtml(String(v ?? ''));
         const validated = Array.isArray(this._pbAgentBoundActions);
-        const usage = P.playbookUsage({
+        let usage = P.playbookUsage({
             boundActions: validated ? this._pbAgentBoundActions : [],
             savedTools: validated || !this._pbOpenedAsPlaybook ? [] : (this._editingAgentTools || this._agentFormSelectedTools()),
             catalog: this.availableTools || [],
         });
         const servers = await this._loadMcpServersMeta();
-        const used = Object.keys(usage);
+        // Targets name servers by slug; tick the user's server rows, not "not yours" twins of them.
+        const used = Object.keys(usage = P.resolveUsageServers(usage, servers, window.CodeNode.slug));
         const rows = P.playbookRows(servers, usage).map((r) => (r.key === P.OTHER ? { ...r, label: tm('otherTile') } : r));
         const grid = P.gridHtml(rows, used, {
             esc, slug: window.CodeNode.slug, readOnly: true,

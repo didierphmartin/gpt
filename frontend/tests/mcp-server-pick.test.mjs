@@ -123,3 +123,11 @@ test('gridHtml readOnly disables every checkbox', () => {
   assert.equal((ro.match(/<input[^>]*disabled/g) || []).length, 2);
   assert.equal((P.gridHtml(rows, ['A'], opts).match(/disabled/g) || []).length, 0);
 });
+
+test('resolveUsageServers: a playbook names servers by slug; they map to the user\'s servers', () => {
+  const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const usage = { okta: [{ fn: 'create_user' }], google_map: [{ fn: 'geo' }], ghost: [{ fn: 'x' }], [P.OTHER]: [{ fn: 'y' }] };
+  const out = P.resolveUsageServers(usage, [{ name: 'Okta' }, { name: 'Google Map' }], slug);
+  assert.deepEqual(Object.keys(out), ['Okta', 'Google Map', 'ghost', P.OTHER]);
+  assert.deepEqual(out.Okta, [{ fn: 'create_user' }]);
+});
