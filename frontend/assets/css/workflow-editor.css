@@ -2945,6 +2945,32 @@ svg.connection.wf-edge-chosen .main-path {
     resize: both;
     overflow: hidden;
 }
+/* Node forms as windows (agent, playbook, realtime; _mountNodeFormWindow): the same drag / resize / remembered
+   place as the code node window. The !important lifts the Tailwind max-w-4xl / max-h-[90vh] caps and the realtime
+   form's inline max-width / max-height, so a window the user sizes is not capped; the helper keeps it on screen. */
+.wf-node-window .wf-node-window-panel {
+    min-width: 520px;
+    min-height: 360px;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100vh - 16px) !important;
+}
+.wf-node-window .wf-node-window-header {
+    cursor: move;
+    user-select: none;
+}
+/* The realtime form scrolled as a whole panel, which carried the edge strips away with the content: the body scrolls
+   now, the header and the footer stay. */
+#rt-agent-edit-modal .wf-node-window-panel {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden !important;
+}
+#rt-agent-edit-modal .wf-node-window-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
 .wf-code-window .storage-config-header {
     cursor: move;
     user-select: none;

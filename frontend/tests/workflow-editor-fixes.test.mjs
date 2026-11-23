@@ -89,3 +89,24 @@ test('window helper defaults to the conversation markup', () => {
     ed._pbInitOverlayWindow({ overlayId: 'x' });
     assert.ok(asked.includes('.storage-config-modal'), `asked for ${asked.join(', ')}`);
 });
+
+test('agent and playbook forms remember their places separately', () => {
+    const ed = Object.create(loadEditorClass(noDom).prototype);
+    assert.equal(ed._nodeFormWindowKey({ agent_type: 'playbook' }), 'wf:playbook-form:rect:v1');
+    assert.equal(ed._nodeFormWindowKey({ agent_type: 'worker' }), 'wf:agent-form:rect:v1');
+    assert.equal(ed._nodeFormWindowKey(null), 'wf:agent-form:rect:v1');
+});
+
+test('closing a node form window releases its listeners', () => {
+    const calls = [];
+    const overlay = { remove: () => calls.push('removed') };
+    const WorkflowEditor = loadEditorClass({ ...noDom, getElementById: (id) => (id === 'agent-edit-modal' ? overlay : null) });
+    const ed = Object.create(WorkflowEditor.prototype);
+    let opts = null;
+    ed._pbInitOverlayWindow = (o) => { opts = o; return () => calls.push('cleanup'); };
+    ed._mountNodeFormWindow('agent-edit-modal', 'k');
+    assert.deepEqual({ ...opts }, { overlayId: 'agent-edit-modal', storageKey: 'k', minW: 520, minH: 360,
+        modalSelector: '.wf-node-window-panel', headerSelector: '.wf-node-window-header' });
+    overlay.remove();
+    assert.deepEqual(calls, ['cleanup', 'removed']);
+});
