@@ -1418,6 +1418,7 @@
         "usedCount": "{{n}} utilisé(s) par ce playbook",
         "hint": "Coché = utilisé par une instruction. Liez une instruction à une fonction du serveur pour le cocher.",
         "noneBound": "Aucune instruction n'est encore liée à une fonction MCP.",
+        "fromJob": "Ce nœud exécute le playbook désigné par le champ « {{field}} » du travail ; ses serveurs sont connus à l'arrivée d'un travail.",
         "otherTile": "Autres MCP",
         "functions": "Fonctions utilisées",
         "enabled": "actif",
