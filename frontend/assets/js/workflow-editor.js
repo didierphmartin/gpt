@@ -22417,6 +22417,8 @@ Based on the analysis...
             }
         });
         this._pbAgentBoundActions = null;   // no Validate run yet: the tab uses the saved tools
+        // ...but only a playbook's saved tools are its bindings; an LLM agent switched to playbook has server picks.
+        this._pbOpenedAsPlaybook = this.editingAgent?.agent_type === 'playbook';
         // The saved tools = the tools derived from the playbook.
         // (For a non-playbook agent this is the expanded server selection; only the playbook path reads it.)
         this._editingAgentTools = this._agentFormSelectedTools();
@@ -22438,7 +22440,7 @@ Based on the analysis...
         const validated = Array.isArray(this._pbAgentBoundActions);
         const usage = P.playbookUsage({
             boundActions: validated ? this._pbAgentBoundActions : [],
-            savedTools: validated ? [] : (this._editingAgentTools || this._agentFormSelectedTools()),
+            savedTools: validated || !this._pbOpenedAsPlaybook ? [] : (this._editingAgentTools || this._agentFormSelectedTools()),
             catalog: this.availableTools || [],
         });
         const servers = await this._loadMcpServersMeta();

@@ -221,9 +221,21 @@ test('playbook MCP tab: a Validate run that binds nothing shows every server unt
 test('playbook MCP tab: no Validate yet uses the saved tools', async () => {
     const { ed, el } = playbookTabEditor();
     ed._pbAgentBoundActions = null;
+    ed._pbOpenedAsPlaybook = true;
     ed._editingAgentTools = ['mcp_post'];
     ed.availableTools = [{ name: 'mcp_post', server: 'Slack', description: 'Post a message' }];
     await ed._renderAgentMcpServers();
     assert.match(el.innerHTML, /data-server="Slack" checked/);
     assert.match(el.innerHTML, /Post a message/);
+});
+
+test('playbook MCP tab: an LLM agent switched to playbook claims no servers before a Validate', async () => {
+    const { ed, el } = playbookTabEditor();
+    ed._pbAgentBoundActions = null;
+    ed._pbOpenedAsPlaybook = false;           // opened as an LLM agent: its saved tools are server picks, not bindings
+    ed._editingAgentTools = ['mcp_post'];
+    ed.availableTools = [{ name: 'mcp_post', server: 'Slack' }];
+    await ed._renderAgentMcpServers();
+    assert.doesNotMatch(el.innerHTML, /checked/);
+    assert.match(el.innerHTML, /noneBound/);
 });
