@@ -20438,7 +20438,7 @@ class WorkflowEditor {
             slug: window.CodeNode.slug,
             checkboxClass: 'agent-server-checkbox',
             labels: {
-                notYours: 'not yours', disabled: tf('mcpServersTab.disabled'), mock: tf('mcpServersTab.mock'),
+                notYours: tf('notYoursBadge'), disabled: tf('mcpServersTab.disabled'), mock: tf('mcpServersTab.mock'),
                 noFunctions: tf('noFunctionsBadge'), empty: tf('serversNone'),
             },
         });
@@ -20695,7 +20695,7 @@ class WorkflowEditor {
                             <div class="flex flex-col">
                                 <div class="flex items-center justify-between mb-2">
                                     <label class="text-sm font-medium text-gray-700">
-                                        ${tf('mcpServers')} <span class="text-xs text-gray-400">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('toolsSelectedSuffix')})</span>
+                                        ${tf('mcpServers')} <span class="text-xs text-gray-400">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('serversSelectedSuffix')})</span>
                                     </label>
                                     <div class="flex gap-2">
                                         <button type="button" id="tools-select-all" class="text-xs text-blue-600 hover:text-blue-800">${tf('toolsSelectAll')}</button>
