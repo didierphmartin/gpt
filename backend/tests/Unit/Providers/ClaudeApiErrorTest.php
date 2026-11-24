@@ -7,10 +7,14 @@ namespace Quantis\AIPortfolioAssistant\Tests\Unit\Providers;
 use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\NoSeekStream;
 use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Utils;
 use PHPUnit\Framework\TestCase;
 use Quantis\AIPortfolioAssistant\Config\Configuration;
 use Quantis\AIPortfolioAssistant\Contracts\StreamingClientInterface;
+use Quantis\AIPortfolioAssistant\Controllers\ChatController;
+use Quantis\AIPortfolioAssistant\Exceptions\ProviderException;
 use Quantis\AIPortfolioAssistant\Providers\ClaudeProvider;
 
 /**
@@ -125,5 +129,24 @@ class ClaudeApiErrorTest extends TestCase
     {
         $msg = $this->failureMessageOf($this->claude([new Response(400, ['Content-Type' => 'application/json'], self::LIVE)], false), false);
         $this->assertStringContainsString(self::CREDIT, $msg);
+    }
+
+    public function testAStreamedHttpErrorWhoseBodyCanBeReadOnlyOnceIsStillExplained(): void
+    {
+        // A real streamed response body is not seekable: it can be read once (MockHandler bodies can be re-read).
+        $body = new NoSeekStream(Utils::streamFor(self::LIVE));
+        $msg = $this->failureMessageOf($this->claude([new Response(400, ['Content-Type' => 'application/json'], $body)], true), true);
+        $this->assertStringContainsString(self::CREDIT, $msg);
+    }
+
+    /** The chat shows an explained message as is; its own wording rules only apply to other provider errors. */
+    public function testTheChatShowsAnExplainedMessageAsIs(): void
+    {
+        $show = new \ReflectionMethod(ChatController::class, 'userErrorMessage');
+        $show->setAccessible(true);
+        $explained = ProviderException::explained('claude', self::CREDIT . ' Reference: req_1', 400);
+        $this->assertSame(self::CREDIT . ' Reference: req_1', $show->invoke(null, $explained));
+        $this->assertStringContainsString('billing reasons', $show->invoke(null, new \Exception('quota exceeded')),
+            'other errors are still reworded');
     }
 }
