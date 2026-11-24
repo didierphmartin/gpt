@@ -696,6 +696,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
             return $body;
         } catch (GuzzleException $e) {
             $statusCode = $e->getCode();
+            self::throwExplainedIfDescribed($e, $statusCode);
 
             if ($statusCode === 429) {
                 throw ProviderException::rateLimited('claude');
@@ -893,9 +894,8 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
                         } elseif ($parsedEvent['event'] === 'error') {
                             // Handle error event
                             $errorData = $parsedEvent['data'] ?? [];
-                            $errorMessage = $errorData['message'] ?? 'Unknown error from Claude API';
                             error_log("❌ Claude API streaming error: " . json_encode($errorData));
-                            throw new \Exception("Claude API error: " . $errorMessage);
+                            throw ProviderException::explained('claude', self::explainApiError(is_array($errorData) ? $errorData : []));
                         }
                     }
                 }
@@ -949,10 +949,11 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
             // Try to get more details from the response body
             $errorDetails = $e->getMessage();
             if (method_exists($e, 'getResponse') && $e->getResponse()) {
-                $responseBody = $e->getResponse()->getBody()->getContents();
+                $responseBody = (string) $e->getResponse()->getBody();
                 error_log("❌ [ClaudeProvider] API Error Response: " . $responseBody);
                 $errorDetails .= " | Response: " . $responseBody;
             }
+            self::throwExplainedIfDescribed($e, $statusCode);
 
             if ($statusCode === 429) {
                 throw ProviderException::rateLimited('claude');
@@ -963,6 +964,52 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
             }
 
             throw ProviderException::apiError('claude', $errorDetails, $statusCode);
+        }
+    }
+
+    /**
+     * The message a Claude API failure shows the user: what happened and what to do, then Claude's request id.
+     * $body is Anthropic's error body ({type:"error", error:{type, message}, request_id}); a body that is only the
+     * inner object ({type, message}) is read the same way, and an empty one falls back to the HTTP status.
+     */
+    public static function explainApiError(array $body, ?int $httpStatus = null): string
+    {
+        $err = isset($body['error']) && is_array($body['error']) ? $body['error'] : $body;
+        $type = is_string($err['type'] ?? null) && $err['type'] !== 'error' ? $err['type'] : '';
+        $message = trim(is_string($err['message'] ?? null) ? $err['message'] : '');
+        $lower = strtolower($message);
+
+        if (str_contains($lower, 'credit balance')) {
+            $text = "Claude can't answer: the Anthropic account SynergyAI uses has run out of credit. An administrator needs to add credit in the Anthropic Console (Plans & Billing). Meanwhile, pick another provider for this chat.";
+        } elseif ($type === 'authentication_error' || ($type === '' && $httpStatus === 401)) {
+            $text = "Claude rejected SynergyAI's API key. An administrator needs to check the Claude key in Settings.";
+        } elseif ($type === 'permission_error' || ($type === '' && $httpStatus === 403)) {
+            $text = "SynergyAI's Claude key isn't allowed to use this model. Pick another Claude model or another provider.";
+        } elseif ($type === 'rate_limit_error' || ($type === '' && $httpStatus === 429)) {
+            $text = 'Claude is receiving too many requests right now. Wait a minute and try again, or pick another provider.';
+        } elseif (in_array($type, ['overloaded_error', 'api_error'], true) || ($type === '' && $message !== '' && in_array($httpStatus, [500, 529], true))) {
+            $text = 'Claude is temporarily overloaded. Try again in a moment, or pick another provider.';
+        } elseif ($type === 'request_too_large' || str_contains($lower, 'prompt is too long')) {
+            $text = 'This conversation is too long for Claude. Start a new chat, or attach fewer or smaller files.';
+        } elseif ($message !== '') {
+            $text = 'Claude refused the request: ' . $message;
+        } else {
+            $text = 'Claude API error (' . ($type !== '' ? $type : 'HTTP ' . ($httpStatus ?? 'unknown')) . ').';
+        }
+
+        $requestId = is_string($body['request_id'] ?? null) ? $body['request_id'] : '';
+        return $requestId !== '' ? $text . ' Reference: ' . $requestId : $text;
+    }
+
+    /** A failed HTTP call whose response is Anthropic's error body: throw its explained message. */
+    private static function throwExplainedIfDescribed(GuzzleException $e, int $statusCode): void
+    {
+        if (!method_exists($e, 'getResponse') || !$e->getResponse()) {
+            return;
+        }
+        $decoded = json_decode((string) $e->getResponse()->getBody(), true);
+        if (is_array($decoded) && isset($decoded['error'])) {
+            throw ProviderException::explained('claude', self::explainApiError($decoded, $statusCode), $statusCode ?: 500);
         }
     }
 

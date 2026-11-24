@@ -60,6 +60,17 @@ class ProviderException extends AIAssistantException
     }
 
     /**
+     * An API error whose message is already written for the user (what happened, what to do): used as is.
+     */
+    public static function explained(string $provider, string $message, int $statusCode = 500): self
+    {
+        $exception = new self($message, $statusCode);
+        $exception->setProvider($provider);
+        $exception->setHttpStatusCode($statusCode);
+        return $exception;
+    }
+
+    /**
      * Create exception for API errors
      */
     public static function apiError(string $provider, string $message, int $statusCode = 500): self
