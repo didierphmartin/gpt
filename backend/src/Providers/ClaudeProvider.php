@@ -696,7 +696,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
             return $body;
         } catch (GuzzleException $e) {
             $statusCode = $e->getCode();
-            self::throwExplainedIfDescribed($e, $statusCode);
+            self::throwExplainedIfDescribed(method_exists($e, 'getResponse') && $e->getResponse() ? (string) $e->getResponse()->getBody() : null, $statusCode);
 
             if ($statusCode === 429) {
                 throw ProviderException::rateLimited('claude');
@@ -948,12 +948,14 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
 
             // Try to get more details from the response body
             $errorDetails = $e->getMessage();
+            // A streamed body can be read only once: keep this read for the explained message too.
+            $responseBody = null;
             if (method_exists($e, 'getResponse') && $e->getResponse()) {
                 $responseBody = (string) $e->getResponse()->getBody();
                 error_log("❌ [ClaudeProvider] API Error Response: " . $responseBody);
                 $errorDetails .= " | Response: " . $responseBody;
             }
-            self::throwExplainedIfDescribed($e, $statusCode);
+            self::throwExplainedIfDescribed($responseBody, $statusCode);
 
             if ($statusCode === 429) {
                 throw ProviderException::rateLimited('claude');
@@ -1001,13 +1003,13 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         return $requestId !== '' ? $text . ' Reference: ' . $requestId : $text;
     }
 
-    /** A failed HTTP call whose response is Anthropic's error body: throw its explained message. */
-    private static function throwExplainedIfDescribed(GuzzleException $e, int $statusCode): void
+    /** A failed HTTP call whose response body (read once by the caller) is Anthropic's error: throw its explained message. */
+    private static function throwExplainedIfDescribed(?string $responseBody, int $statusCode): void
     {
-        if (!method_exists($e, 'getResponse') || !$e->getResponse()) {
+        if ($responseBody === null || $responseBody === '') {
             return;
         }
-        $decoded = json_decode((string) $e->getResponse()->getBody(), true);
+        $decoded = json_decode($responseBody, true);
         if (is_array($decoded) && isset($decoded['error'])) {
             throw ProviderException::explained('claude', self::explainApiError($decoded, $statusCode), $statusCode ?: 500);
         }
