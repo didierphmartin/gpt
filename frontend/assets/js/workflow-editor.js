@@ -20658,25 +20658,22 @@ class WorkflowEditor {
                     <!-- Modal Body -->
                     <div class="flex-1 overflow-y-auto p-4">
                         <!-- Tab Bar -->
-                        <!-- Settings + System Prompt show in both modes (library + workflow node);
+                        <!-- Documentation (first), Settings + System Prompt show in both modes (library + workflow node);
                              remaining tabs are node-runtime concepts and stay workflow-only. -->
                         <div class="flex border-b border-gray-200 mb-4">
+                            <button id="tab-documentation" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
+                                ${tf('tabs.documentation')}
+                            </button>
                             <button id="tab-settings" class="agent-modal-tab px-4 py-2 text-sm font-medium text-blue-600 border-b-2 border-blue-600 -mb-px">
                                 ${tf('tabs.settings')}
                             </button>
                             <button id="tab-system-prompt" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
                                 ${agent.agent_type === 'playbook' ? tf('tabs.playbook') : (tf('tabs.systemPrompt') || 'System Prompt')}
                             </button>
-                            <button id="tab-documentation" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
-                                ${tf('tabs.documentation')}
-                            </button>
                             <button id="tab-mcp-servers" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent ${agent.agent_type === 'playbook' ? '' : 'hidden'}">
                                 ${tf('tabs.mcpServers')}
                             </button>
                             ${(this.editingNodeId || agent.agent_type === 'playbook') ? `
-                            <button id="tab-skills" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
-                                ${tf('tabs.skills') || 'Skills'}
-                            </button>
                             <button id="tab-schema" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
                                 ${tf('tabs.outputSchema')}
                             </button>
@@ -20877,21 +20874,48 @@ class WorkflowEditor {
                                 ` : ''}
                             </div>
 
-                            <!-- Right Column: Tools -->
-                            <div class="flex flex-col">
-                                <div class="flex items-center justify-between mb-2">
-                                    <label class="text-sm font-medium text-gray-700">
-                                        ${tf('mcpServers')} <span class="text-xs text-gray-400">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('serversSelectedSuffix')})</span>
-                                    </label>
-                                    <div class="flex gap-2">
-                                        <button type="button" id="tools-select-all" class="text-xs text-blue-600 hover:text-blue-800">${tf('toolsSelectAll')}</button>
-                                        <span class="text-gray-300">|</span>
-                                        <button type="button" id="tools-select-none" class="text-xs text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
+                            <!-- Right Column: an accordion, MCP servers / Skills, one section open at a time
+                                 (_setAgentAccordion); the merge settings stay below it. -->
+                            <div id="agent-tools-column" class="flex flex-col">
+                                <div id="agent-acc-servers" class="flex flex-col flex-1">
+                                    <div class="flex items-center justify-between mb-2">
+                                        <button type="button" data-acc="servers" class="agent-acc-head flex items-center gap-1 text-sm font-medium text-gray-700 hover:text-gray-900" aria-expanded="true">
+                                            <span class="agent-acc-chevron" aria-hidden="true">▾</span>
+                                            <span>${tf('mcpServers')} <span class="text-gray-500">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('serversSelectedSuffix')})</span></span>
+                                        </button>
+                                        <div class="agent-acc-actions flex gap-2">
+                                            <button type="button" id="tools-select-all" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsSelectAll')}</button>
+                                            <span class="text-gray-300">|</span>
+                                            <button type="button" id="tools-select-none" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
+                                        </div>
+                                    </div>
+                                    <div id="tools-content" class="agent-acc-body flex-1 border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
+                                        ${serversHTML}
                                     </div>
                                 </div>
-                                <div id="tools-content" class="flex-1 border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
-                                    ${serversHTML}
+                                ${this.editingNodeId ? `
+                                <!-- Skills: numbered skills run in order, checked ones are offered to the model -->
+                                <div id="agent-acc-skills" class="flex flex-col mt-2">
+                                    <div class="flex items-center justify-between mb-2">
+                                        <button type="button" data-acc="skills" class="agent-acc-head flex items-center gap-1 text-sm font-medium text-gray-700 hover:text-gray-900" aria-expanded="false">
+                                            <span class="agent-acc-chevron" aria-hidden="true">▸</span>
+                                            <span id="node-skills-header"></span>
+                                        </button>
+                                        <div class="agent-acc-actions flex gap-2 hidden">
+                                            <button type="button" id="node-skills-clear" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
+                                        </div>
+                                    </div>
+                                    <div class="agent-acc-body space-y-2 hidden">
+                                        <div id="node-skills-error" class="hidden px-3 py-2 rounded border border-red-300 bg-red-50 text-sm font-bold text-red-700"></div>
+                                        <p class="text-sm text-gray-600">${tf('skills.help')}</p>
+                                        <input id="node-skills-search" type="text" placeholder="${tf('skills.search')}"
+                                               class="w-full text-sm border border-gray-300 rounded px-2 py-1.5">
+                                        <div id="node-skills-grid" class="border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
+                                            <div class="text-center text-gray-400 text-sm py-6">${tf('skills.loading')}</div>
+                                        </div>
+                                    </div>
                                 </div>
+                                ` : ''}
 
                                 <!-- Merge Settings (shown when editing workflow node) -->
                                 ${this.editingNodeId || this.pendingTemplateNodeId ? `
@@ -20964,25 +20988,6 @@ class WorkflowEditor {
                         <div id="mcp-servers-tab-content" class="tab-content hidden">
                             <div id="agent-mcp-servers-display" class="border border-gray-200 rounded-lg bg-gray-50 p-4" style="min-height: 400px; max-height: 500px; overflow-y: auto;"></div>
                         </div>
-
-                        ${this.editingNodeId ? `
-                        <!-- Skills Tab Content (hidden by default): numbered skills run in order, checked ones are offered to the model -->
-                        <div id="skills-tab-content" class="tab-content hidden">
-                            <div class="space-y-2">
-                                <div id="node-skills-error" class="hidden px-3 py-2 rounded border border-red-300 bg-red-50 text-sm font-bold text-red-700"></div>
-                                <p class="text-sm text-gray-600">${tf('skills.help')}</p>
-                                <div class="flex items-center justify-between">
-                                    <label id="node-skills-header" class="text-sm font-medium text-gray-700"></label>
-                                    <button type="button" id="node-skills-clear" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
-                                </div>
-                                <input id="node-skills-search" type="text" placeholder="${tf('skills.search')}"
-                                       class="w-full text-sm border border-gray-300 rounded px-2 py-1.5">
-                                <div id="node-skills-grid" class="border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
-                                    <div class="text-center text-gray-400 text-sm py-6">${tf('skills.loading')}</div>
-                                </div>
-                            </div>
-                        </div>
-                        ` : ''}
 
                         ${(this.editingNodeId || agent.agent_type === 'playbook') ? `
                         <!-- Output Schema Tab Content (hidden by default) -->
@@ -21218,9 +21223,6 @@ class WorkflowEditor {
         document.getElementById('tab-system-prompt')?.addEventListener('click', () => {
             this.switchAgentModalTab('system-prompt');
         });
-        document.getElementById('tab-skills')?.addEventListener('click', () => {
-            this.switchAgentModalTab('skills');
-        });
         document.getElementById('tab-schema')?.addEventListener('click', () => {
             this.switchAgentModalTab('schema');
         });
@@ -21254,8 +21256,13 @@ class WorkflowEditor {
             this.switchAgentModalTab('logs');
         });
 
-        // Skills tab: a grid of boxes, a number = run in that order, ✓ = the model may use it.
+        // Skills (Settings tab, accordion beside the MCP servers): a grid of boxes, a number = run in that order,
+        // ✓ = the model may use it.
         this._initNodeSkillsTab();
+        document.querySelectorAll('#agent-edit-modal .agent-acc-head').forEach((head) => {
+            head.addEventListener('click', () => this._setAgentAccordion(head.dataset.acc));
+        });
+        this._setAgentAccordion(null);
 
         // Skills tab: save — always applies to agent; optionally saves to library
         // Merge strategy help button
@@ -21480,7 +21487,6 @@ class WorkflowEditor {
     switchAgentModalTab(tabName) {
         const settingsTab = document.getElementById('tab-settings');
         const systemPromptTab = document.getElementById('tab-system-prompt');
-        const skillsTab = document.getElementById('tab-skills');
         const schemaTab = document.getElementById('tab-schema');
         const inputTab = document.getElementById('tab-input');
         const outputTab = document.getElementById('tab-output');
@@ -21494,7 +21500,6 @@ class WorkflowEditor {
         const docContent = document.getElementById('documentation-tab-content');
         const settingsContent = document.getElementById('settings-tab-content');
         const systemPromptContent = document.getElementById('system-prompt-tab-content');
-        const skillsContent = document.getElementById('skills-tab-content');
         const schemaContent = document.getElementById('schema-tab-content');
         const inputContent = document.getElementById('input-tab-content');
         const outputContent = document.getElementById('output-tab-content');
@@ -21506,13 +21511,13 @@ class WorkflowEditor {
         if (!settingsTab || !settingsContent) return;
 
         // Deactivate all tabs
-        [settingsTab, systemPromptTab, docTab, mcpTab, skillsTab, schemaTab, inputTab, outputTab, contextTab, statisticsTab, logsTab].filter(Boolean).forEach(tab => {
+        [settingsTab, systemPromptTab, docTab, mcpTab, schemaTab, inputTab, outputTab, contextTab, statisticsTab, logsTab].filter(Boolean).forEach(tab => {
             tab.classList.remove('text-blue-600', 'border-blue-600');
             tab.classList.add('text-gray-500', 'border-transparent');
         });
 
         // Hide all content
-        [settingsContent, systemPromptContent, docContent, mcpContent, skillsContent, schemaContent, inputContent, outputContent, contextContent, statisticsContent, logsContent].filter(Boolean).forEach(content => {
+        [settingsContent, systemPromptContent, docContent, mcpContent, schemaContent, inputContent, outputContent, contextContent, statisticsContent, logsContent].filter(Boolean).forEach(content => {
             content.classList.add('hidden');
         });
 
@@ -21532,13 +21537,6 @@ class WorkflowEditor {
             // Re-sync on open, not only on change: the Type dropdown may have
             // moved while another tab was showing.
             this._syncAgentTypeDoc();
-        } else if (tabName === 'skills' && skillsTab && skillsContent) {
-            skillsTab.classList.add('text-blue-600', 'border-blue-600');
-            skillsTab.classList.remove('text-gray-500', 'border-transparent');
-            skillsContent.classList.remove('hidden');
-            this.populateSkillsPicker();
-            this.refreshSkillEditorPreviews();
-            this.populateSkillCategoryDropdown();
         } else if (tabName === 'schema' && schemaTab && schemaContent) {
             schemaTab.classList.add('text-blue-600', 'border-blue-600');
             schemaTab.classList.remove('text-gray-500', 'border-transparent');
@@ -21579,38 +21577,6 @@ class WorkflowEditor {
     }
 
     /**
-     * Populate the skill picker dropdown in the Skills tab
-     */
-    async populateSkillsPicker() {
-        const picker = document.getElementById('skill-picker');
-        if (!picker) return;
-
-        // Ensure skills are loaded
-        if (window.skillsManager) {
-            if (window.skillsManager.skills.length === 0) {
-                await window.skillsManager.loadTree();
-            }
-            const skills = window.skillsManager.getSkillsForPicker();
-            picker.innerHTML = `<option value="">-- ${this.t('skills.loadFromLibrary') || 'Load from Skill Library'} --</option>`;
-            if (skills.length === 0) {
-                picker.innerHTML += `<option value="" disabled>${this.t('skills.noSkillsAvailable') || 'No skills available'}</option>`;
-            } else {
-                for (const s of skills) {
-                    const catLabel = s.category ? ` [${s.category}]` : '';
-                    picker.innerHTML += `<option value="${s.id}">${this.escapeHtml(s.name)}${catLabel}</option>`;
-                }
-            }
-        }
-
-        // Reset preview
-        const preview = document.getElementById('skill-preview');
-        if (preview) preview.classList.add('hidden');
-        const loadBtn = document.getElementById('load-skill-btn');
-        if (loadBtn) loadBtn.disabled = true;
-        this._selectedSkill = null;
-    }
-
-    /**
      * Show a brief toast notification for skill operations
      */
     showSkillNotification(message) {
@@ -21628,7 +21594,7 @@ class WorkflowEditor {
         return by;
     }
 
-    /** Fill the Skills tab from the node's data and wire its boxes; `this._skillStates` holds the boxes until Save. */
+    /** Fill the Skills section (Settings tab) from the node's data and wire its boxes; `this._skillStates` holds the boxes until Save. */
     _initNodeSkillsTab() {
         const grid = document.getElementById('node-skills-grid');
         this._skillStates = null;
@@ -21671,7 +21637,7 @@ class WorkflowEditor {
         }
     }
 
-    /** Redraw the Skills tab's grid, header count and duplicate warning from `this._skillStates`. */
+    /** Redraw the Skills section's grid, header count and duplicate warning from `this._skillStates`. */
     _renderNodeSkillsGrid() {
         const grid = document.getElementById('node-skills-grid');
         const states = this._skillStates;
@@ -21699,6 +21665,34 @@ class WorkflowEditor {
         return first ? { id: first.id, source: first.source, dir_name: first.dir_name, name: first.name } : null;
     }
 
+    /**
+     * Open one section of the Settings tab's MCP servers / Skills accordion and close the other: `open` names it,
+     * null lets SkillPick.openSection pick the default. A hidden Skills section (playbook, decision dispatcher,
+     * library card) leaves the servers open alone.
+     */
+    _setAgentAccordion(open) {
+        const skillsEl = document.getElementById('agent-acc-skills');
+        const which = window.SkillPick ? window.SkillPick.openSection({
+            open,
+            skillsHidden: !skillsEl || skillsEl.classList.contains('hidden'),
+            skills: (this._skillNodeEntries || []).length,
+            servers: document.querySelectorAll('#agent-edit-modal input.agent-server-checkbox:checked').length,
+        }) : 'servers';
+        this._agentAccOpen = which;
+        for (const key of ['servers', 'skills']) {
+            const section = document.getElementById('agent-acc-' + key);
+            if (!section) continue;
+            const on = which === key;
+            section.querySelector('.agent-acc-body')?.classList.toggle('hidden', !on);
+            section.querySelector('.agent-acc-actions')?.classList.toggle('hidden', !on);
+            section.classList.toggle('flex-1', on);
+            const head = section.querySelector('.agent-acc-head');
+            if (head) head.setAttribute('aria-expanded', String(on));
+            const chev = section.querySelector('.agent-acc-chevron');
+            if (chev) chev.textContent = on ? '▾' : '▸';
+        }
+    }
+
     _showNodeSkillsError(message) {
         const el = document.getElementById('node-skills-error');
         if (!el) return;
@@ -21722,63 +21716,6 @@ class WorkflowEditor {
         }
         line.textContent = window.SkillPick.cardLine(entries);
         line.title = entries.map((e) => `${e.order === null ? '✓' : e.order} ${e.name || e.dir_name} (${e.dir_name})`).join('\n');
-    }
-
-    /**
-     * Refresh the prompt/tools previews inside the skill editor section.
-     * Reads current values from the Settings tab fields.
-     */
-    refreshSkillEditorPreviews() {
-        const editorText = document.getElementById('skill-editor-text');
-        const toolsPreview = document.getElementById('skill-editor-tools-preview');
-
-        // Seed from the node's saved skill_content first, then fall back to instructions
-        if (editorText && !editorText.value.trim()) {
-            // Check if the node has a saved skill_content
-            if (this.editingNodeId) {
-                try {
-                    const drawflowNodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
-                    const nodeData = drawflowNodes[String(this.editingNodeId)]?.data || {};
-                    if (nodeData.skill_content) {
-                        editorText.value = nodeData.skill_content;
-                        return; // Don't overwrite with instructions
-                    }
-                } catch (_) {}
-            }
-            // Fall back to the Settings tab's instructions
-            const instructions = document.getElementById('agent-instructions-input')?.value || '';
-            if (instructions) editorText.value = instructions;
-        }
-
-        if (toolsPreview) {
-            const checked = this._agentFormSelectedTools();
-            if (checked.length > 0) {
-                toolsPreview.textContent = checked.join(', ');
-            } else {
-                toolsPreview.textContent = '(no tools selected)';
-            }
-        }
-    }
-
-    /**
-     * Populate the folder dropdown in the skill editor section. Skills are
-     * organized into group folders under <root>/skills/; an empty value
-     * means the skill sits at the top level.
-     */
-    async populateSkillCategoryDropdown() {
-        const select = document.getElementById('save-skill-category');
-        if (!select || !window.skillsManager) return;
-
-        // Ensure folders are loaded.
-        if (window.skillsManager.folders.length === 0) {
-            await window.skillsManager.loadTree();
-        }
-
-        select.innerHTML = `<option value="">${this.t('skills.uncategorized') || 'Top level'}</option>`;
-        for (const folder of window.skillsManager.folders) {
-            const safe = this.escapeHtml(folder.name);
-            select.innerHTML += `<option value="${safe}">${safe}</option>`;
-        }
     }
 
     /**
@@ -22291,7 +22228,8 @@ Based on the analysis...
         document.getElementById('agent-decision-description-hint')?.classList.toggle('hidden', !decision);
         document.getElementById('tab-system-prompt')?.classList.toggle('hidden', decision);
         const isPb = document.getElementById('agent-type-select')?.value === 'playbook';
-        document.getElementById('tab-skills')?.classList.toggle('hidden', decision || isPb);
+        document.getElementById('agent-acc-skills')?.classList.toggle('hidden', decision || isPb);
+        this._setAgentAccordion(this._agentAccOpen);
         const hint = document.getElementById('agent-routing-hint');
         if (hint) hint.textContent = decision ? tf('routingDecisionHint', { provider: label }) : tf('routingLlmHint');
         const st = document.getElementById('agent-decision-key-status');
@@ -22484,9 +22422,10 @@ Based on the analysis...
             const pb = isPb();
             // Switching the type in the form: a playbook keeps its saved tools, an LLM agent saves its ticked servers.
             this._agentSavedIsPlaybook = pb;
-            document.getElementById('tools-content')?.closest('.flex-col')?.classList.toggle('hidden', pb);
+            document.getElementById('agent-tools-column')?.classList.toggle('hidden', pb);
             // A decision-routed dispatcher hides Skills too (_applyRoutingVisibility).
-            document.getElementById('tab-skills')?.classList.toggle('hidden', pb || this._formDecisionKey() !== null);
+            document.getElementById('agent-acc-skills')?.classList.toggle('hidden', pb || this._formDecisionKey() !== null);
+            this._setAgentAccordion(this._agentAccOpen);
             document.getElementById('tab-schema')?.classList.toggle('hidden', pb);
             document.getElementById('agent-writes-block')?.classList.toggle('hidden', !pb);
             document.getElementById('agent-pb-toolbar')?.classList.toggle('hidden', !pb);
@@ -23230,12 +23169,13 @@ Based on the analysis...
             }
         }
 
-        // Skills tab: numbered skills need distinct numbers; the warning sits at the top of the tab.
+        // Skills: numbered skills need distinct numbers; the warning sits at the top of the Skills section (Settings tab).
         const skillEntries = this._skillStates && this.editingNodeId ? window.SkillPick.toEntries(this._skillStates, this._skillByDir()) : null;
         if (skillEntries && window.SkillPick.duplicateOrders(skillEntries).size) {
             this._renderNodeSkillsGrid();
             this._showNodeSkillsError(this.t('workflow.agentForm.skills.duplicateNumbers'));
-            this.switchAgentModalTab('skills');
+            this.switchAgentModalTab('settings');
+            this._setAgentAccordion('skills');
             return;
         }
 

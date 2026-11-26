@@ -144,5 +144,15 @@
 
     const attachmentsLine = (paths) => (paths && paths.length ? 'Attached to this node: ' + paths.join(', ') : '');
 
-    return { normalize, numbered, checked, duplicateOrders, nextBoxState, toEntries, cardLine, gridHtml, gridRows, attachmentPath, attachmentPaths, attachmentsLine };
+    /**
+     * Which section of the agent form's servers/skills accordion is open: the one the user opened (`open`), else
+     * Skills when the node has a skill and no ticked server, else MCP servers. A hidden Skills section never opens.
+     */
+    function openSection({ skills = 0, servers = 0, open = null, skillsHidden = false } = {}) {
+        if (skillsHidden) return 'servers';
+        if (open === 'servers' || open === 'skills') return open;
+        return skills > 0 && servers === 0 ? 'skills' : 'servers';
+    }
+
+    return { openSection, normalize, numbered, checked, duplicateOrders, nextBoxState, toEntries, cardLine, gridHtml, gridRows, attachmentPath, attachmentPaths, attachmentsLine };
 });

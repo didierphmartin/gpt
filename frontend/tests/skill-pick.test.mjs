@@ -89,3 +89,13 @@ test('attachmentPaths gives same-name documents distinct paths, in order', () =>
     '/scratch/attachments/a (2).docx', '/scratch/attachments/a.docx', '/scratch/attachments/a (3).docx']);
   assert.deepEqual(S.attachmentPaths([]), []);
 });
+test('openSection: servers by default, skills when the node has skills and no server', () => {
+  assert.equal(S.openSection({ skills: 0, servers: 0 }), 'servers');
+  assert.equal(S.openSection({ skills: 2, servers: 1 }), 'servers');
+  assert.equal(S.openSection({ skills: 1, servers: 0 }), 'skills');
+  assert.equal(S.openSection({ skills: 1, servers: 0, skillsHidden: true }), 'servers');
+  assert.equal(S.openSection({ skills: 1, servers: 0, open: 'servers' }), 'servers');
+  assert.equal(S.openSection({ skills: 0, servers: 3, open: 'skills' }), 'skills');
+  assert.equal(S.openSection({ skills: 0, servers: 3, open: 'skills', skillsHidden: true }), 'servers');
+  assert.equal(S.openSection(), 'servers');
+});
