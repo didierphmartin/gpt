@@ -15486,7 +15486,10 @@ class WorkflowEditor {
         // Skill result as node output: the last result a tool (backend node_output) or a script (/node-output/)
         // declared in a step, and the files upstream nodes declared, staged for this node's scripts.
         const nodeName = data.agent_name || data.name || `node ${dfId}`;
-        const stagedUpstream = this._wfStagedFor(dfId);
+        // The node's attached documents: files for its skill scripts, and one line telling the model where they are.
+        const attach = await this._wfNodeAttachments(dfId, node);
+        const stagedUpstream = { ...this._wfStagedFor(dfId), ...attach.files };
+        const stepInstructions = attach.line ? instructions + '\n\n' + attach.line : instructions;
         const usedSkills = new Set();   // checked skills already logged as "used X"
         // This step's conversation: the shared conversation (the history passed in, then the steps before)
         // plus this step's own tool rounds.
@@ -15519,7 +15522,7 @@ class WorkflowEditor {
                 stepHistory = [...shared];
                 const res = await this._wfRunStep({
                     dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
-                    inputText: stepInput, history: stepHistory, instructions, step, catalogue,
+                    inputText: stepInput, history: stepHistory, instructions: stepInstructions, step, catalogue,
                     stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills,
                     // Step 2+ keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
                     carryInput: k > 1,
@@ -15659,6 +15662,38 @@ class WorkflowEditor {
             console.warn('[wf-unit] skill load failed for', dirName, e);
             throw new Error(`skill "${dirName}" failed to load (${e?.message || e}) — the run_skill_script tool can't be offered, so this audit can't run.`);
         }
+    }
+
+    /**
+     * The node's attached documents as files for its skill scripts: {files: {path: Uint8Array}, line}.
+     * A document kept on the user's machine (storage 'local') is read through the local folder adapter; any other
+     * is fetched from the server. A document that cannot be read is skipped, with a log line naming it.
+     */
+    async _wfNodeAttachments(dfId, node) {
+        const docs = Array.isArray(node?.data?.documents) ? node.data.documents : [];
+        const files = {};
+        for (const doc of docs) {
+            const path = window.SkillPick.attachmentPath(doc.name);
+            try {
+                let buf;
+                if (doc.storage === 'local') {
+                    if (!this.localFsAdapter) await this.connectLocalStorage();
+                    if (!this.localFsAdapter) throw new Error('the local folder is not connected');
+                    buf = await this.localFsAdapter.readArrayBuffer('/' + doc.path);
+                } else {
+                    const nodeId = node.data.db_node_id;
+                    if (!nodeId || !this.currentWorkflowId) throw new Error('the node is not saved');
+                    const res = await fetch(`${this.apiBase}/workflows/${this.currentWorkflowId}/nodes/${nodeId}/documents/${encodeURIComponent(doc.id)}/content`,
+                        { headers: this.getAuthHeaders() });
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    buf = await res.arrayBuffer();
+                }
+                files[path] = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+            } catch (err) {
+                this._wfNodeLog(dfId, 'warn', `attached document ${doc.name} skipped: ${err?.message || err}`, 'warn');
+            }
+        }
+        return { files, line: window.SkillPick.attachmentsLine(Object.keys(files)) };
     }
 
     /**

@@ -490,6 +490,7 @@ function createRouteDispatcher(): \FastRoute\Dispatcher
         $r->post('/api/v1/workflows/{id:\d+}/nodes/{nodeId:\d+}/documents', ['AgentTeam:WorkflowController', 'uploadNodeDocument']);
         $r->post('/api/v1/workflows/{id:\d+}/nodes/{nodeId:\d+}/documents/metadata', ['AgentTeam:WorkflowController', 'saveDocumentMetadata']);
         $r->get('/api/v1/workflows/{id:\d+}/nodes/{nodeId:\d+}/documents', ['AgentTeam:WorkflowController', 'listNodeDocuments']);
+        $r->get('/api/v1/workflows/{id:\d+}/nodes/{nodeId:\d+}/documents/{docId}/content', ['AgentTeam:WorkflowController', 'downloadNodeDocument']);
         $r->delete('/api/v1/workflows/{id:\d+}/nodes/{nodeId:\d+}/documents/{docId}', ['AgentTeam:WorkflowController', 'deleteNodeDocument']);
 
         // Agent CRUD and execution

@@ -174,3 +174,53 @@ test('round budget exhausted in step 2 of 2 is named by the step', async () => {
     const res = await ed._runNodeAsChatUnit(n, 'a memo');
     assert.equal(res.output, "Error: step 2 (docx): did not finish within 2 rounds (raise the node's max_rounds setting if it needs more)");
 });
+
+const withDocs = (n, documents) => ({ ...n, data: { ...n.data, documents } });
+const bytesOf = (s) => new TextEncoder().encode(s).buffer;
+
+test('attached documents: staged for every script call of every step, and the instructions end with the line', async () => {
+    const { ed, bodies, runs } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
+        call('b', 'run_skill_script', { script: 'make.py' }), done('DOCX made'),
+    ] });
+    ed.localFsAdapter = { readArrayBuffer: async (p) => bytesOf('DOC:' + p) };
+    const n = withDocs(node([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]),
+        [{ id: 'd1', name: 'example-layout.docx', path: 'd1_example-layout.docx', storage: 'local' }]);
+    const res = await ed._runNodeAsChatUnit(n, 'a memo');
+    assert.equal(res.success, true);
+    assert.equal(runs.length, 2);
+    for (const r of runs) {
+        const f = r.inputFiles['/scratch/attachments/example-layout.docx'];
+        assert.equal(new TextDecoder().decode(f), 'DOC:/d1_example-layout.docx');
+    }
+    for (const b of bodies) assert.ok(b.system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/example-layout.docx'));
+});
+
+test('attached documents: a plain node gets the line; an unreadable one is skipped with a warn log', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
+    ed.localFsAdapter = { readArrayBuffer: async (p) => { if (p.includes('bad')) throw new Error('gone'); return bytesOf('x'); } };
+    const n = withDocs(node(undefined), [
+        { id: 'd1', name: 'a.txt', path: 'd1_a.txt', storage: 'local' },
+        { id: 'd2', name: 'bad.txt', path: 'd2_bad.txt', storage: 'local' },
+    ]);
+    await ed._runNodeAsChatUnit(n, 'hi');
+    assert.ok(bodies[0].system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/a.txt'));
+    const warn = ed.nodeExecutionData['3'].activity.find(a => a.level === 'warn');
+    assert.ok(/bad\.txt skipped: gone/.test(warn.message));
+});
+
+test('attached documents: a server document is fetched from the content route with the node\'s db id', async () => {
+    const { ed, ctx } = makeRunner(editorSrc, { skills: SKILLS, replies: [] });
+    const urls = [];
+    ctx.fetch = async (url) => { urls.push(url); return { ok: true, arrayBuffer: async () => bytesOf('SRV') }; };
+    const r = await ed._wfNodeAttachments('3', { data: { db_node_id: 41, documents: [{ id: 'doc_9', name: 'm.docx', path: 'workflow_docs/5/doc_9_m.docx' }] } });
+    assert.deepEqual(urls, ['/api/workflows/5/nodes/41/documents/doc_9/content']);
+    assert.equal(new TextDecoder().decode(r.files['/scratch/attachments/m.docx']), 'SRV');
+    assert.equal(r.line, 'Attached to this node: /scratch/attachments/m.docx');
+});
+
+test('no documents: no line, no files, bodies unchanged', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
+    await ed._runNodeAsChatUnit(node(undefined), 'hi');
+    assert.ok(!bodies[0].system_prompt.includes('Attached to this node'));
+});
