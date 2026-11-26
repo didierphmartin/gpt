@@ -671,6 +671,55 @@ class ChatController
     }
 
     /**
+     * Tool selection of the non-streaming turn (workflow runs use it).
+     * Without skill_catalogue / skill_step_done it is today's behaviour.
+     */
+    public static function regularTurnToolOptions(
+        ?array $skillMetadata,
+        array $availableSkills,
+        bool $catalogueOnly,
+        array $catalogue,
+        ?bool $stepScriptDone,
+        array $conversationHistory,
+        string $providerName,
+        array $mcpToolDefinitions,
+        int $mcpSkillMaxRounds
+    ): array {
+        if ($skillMetadata !== null) {
+            if (!empty($skillMetadata['uses_mcp']) || !empty($catalogue)) {
+                return self::skillTurnToolOptions(
+                    $skillMetadata, $conversationHistory, $providerName,
+                    $mcpToolDefinitions, $mcpSkillMaxRounds, $catalogue, $stepScriptDone
+                );
+            }
+            $hasPriorToolRound = false;
+            foreach ($conversationHistory as $h) {
+                if (($h['role'] ?? '') === 'tool') { $hasPriorToolRound = true; break; }
+                if (($h['role'] ?? '') === 'assistant' && !empty($h['tool_calls'])) { $hasPriorToolRound = true; break; }
+            }
+            $out = [
+                'tools' => [self::buildRunSkillScriptTool($skillMetadata), self::buildTaskTool()],
+                'skill_metadata' => $skillMetadata,
+            ];
+            if (!($stepScriptDone ?? $hasPriorToolRound)) {
+                $out['tool_choice'] = ['type' => 'function', 'function' => ['name' => 'run_skill_script']];
+            }
+            return $out;
+        }
+        if ($catalogueOnly && !empty($catalogue)) {
+            return self::catalogueTurnToolOptions($catalogue, $mcpToolDefinitions);
+        }
+        if (!empty($availableSkills)) {
+            $tools = array_values(array_filter([self::buildMultiSkillTool($availableSkills)]));
+            return [
+                'tools' => array_merge($tools, $mcpToolDefinitions),
+                'available_skills' => $availableSkills,
+            ];
+        }
+        return empty($mcpToolDefinitions) ? [] : ['tools' => $mcpToolDefinitions];
+    }
+
+    /**
      * A workflow node with only optional (checked) skills: the multi-skill
      * catalogue tools beside the MCP tools. Nothing is forced.
      */
@@ -1906,6 +1955,11 @@ class ChatController
                         : "only run_skill_script declared (MCP suppressed)")
                     . ". Skill: " . $skillMetadata['dir_name']
                     . " | tool_choice: " . json_encode($options['tool_choice'] ?? 'auto'));
+            } elseif ($this->catalogueOnly && !empty($this->skillCatalogue)) {
+                $options = array_merge($options, self::catalogueTurnToolOptions(
+                    $this->skillCatalogue,
+                    ($mcpToolsLoader && $mcpToolsLoader->hasTools()) ? $mcpToolsLoader->getToolDefinitions() : []
+                ));
             } elseif (!empty($availableSkills)) {
                 // Phase 6 multi-skill auto-routing: the model sees a pair
                 // of skill tools (discover_skill + run_skill_script) plus
@@ -2607,46 +2661,17 @@ class ChatController
             // B3 skill turns we suppress MCP tools to keep the input
             // small and the model's decision space narrow, and force
             // tool_choice when no tool round has run yet.
-            if ($skillMetadata !== null && !empty($skillMetadata['uses_mcp'])) {
-                $options = array_merge($options, self::skillTurnToolOptions(
-                    $skillMetadata,
-                    $conversationHistory,
-                    (string) ($provider ?? ''),
-                    ($mcpToolsLoader && $mcpToolsLoader->hasTools()) ? $mcpToolsLoader->getToolDefinitions() : [],
-                    $this->mcpSkillMaxRounds(),
-                    $this->skillCatalogue,
-                    $this->skillStepDone
-                ));
-            } elseif ($skillMetadata !== null) {
-                $skillTool = self::buildRunSkillScriptTool($skillMetadata);
-                $taskTool = self::buildTaskTool();
-                $options['tools'] = [$skillTool, $taskTool];
-                $options['skill_metadata'] = $skillMetadata;
-
-                $hasPriorToolRound = false;
-                foreach ($conversationHistory as $h) {
-                    if (($h['role'] ?? '') === 'tool') { $hasPriorToolRound = true; break; }
-                    if (($h['role'] ?? '') === 'assistant' && !empty($h['tool_calls'])) { $hasPriorToolRound = true; break; }
-                }
-                if (!$hasPriorToolRound) {
-                    $options['tool_choice'] = [
-                        'type' => 'function',
-                        'function' => ['name' => 'run_skill_script'],
-                    ];
-                }
-            } elseif (!empty($availableSkills)) {
-                $skillTool = self::buildMultiSkillTool($availableSkills);
-                $tools = array_values(array_filter([$skillTool]));
-                if ($mcpToolsLoader && $mcpToolsLoader->hasTools()) {
-                    $tools = array_merge($tools, $mcpToolsLoader->getToolDefinitions());
-                }
-                $options['tools'] = $tools;
-                $options['available_skills'] = $availableSkills;
-            } else {
-                if ($mcpToolsLoader && $mcpToolsLoader->hasTools()) {
-                    $options['tools'] = $mcpToolsLoader->getToolDefinitions();
-                }
-            }
+            $options = array_merge($options, self::regularTurnToolOptions(
+                $skillMetadata,
+                $availableSkills,
+                $this->catalogueOnly,
+                $this->skillCatalogue,
+                $this->skillStepDone,
+                $conversationHistory,
+                (string) ($provider ?? ''),
+                ($mcpToolsLoader && $mcpToolsLoader->hasTools()) ? $mcpToolsLoader->getToolDefinitions() : [],
+                $this->mcpSkillMaxRounds()
+            ));
 
             // Which tools this turn offers (workflow skill nodes debug through this line).
             error_log("[ChatController] turn tools: skill=" . ($skillMetadata['dir_name'] ?? '-')
