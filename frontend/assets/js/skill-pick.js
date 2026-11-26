@@ -1,0 +1,105 @@
+/**
+ * The rules for several skills per agent node: a node's `skills` list (numbered = run in that order, ✓ = offered
+ * to the model), the box a user types a number in, the card summary, the grid markup, and the attached-document
+ * paths. Pure; the editor (workflow-editor.js) does the DOM.
+ */
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) module.exports = factory();
+    else root.SkillPick = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+    const CHECK = 'check';
+
+    const toOrder = (v) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? n : null; };
+
+    /** A node's data -> Entry[]; the old single `bound_skill` reads as one entry numbered 1. */
+    function normalize(data) {
+        const d = data || {};
+        if (Array.isArray(d.skills)) {
+            const seen = new Set();
+            const out = [];
+            for (const s of d.skills) {
+                if (!s || typeof s.dir_name !== 'string' || !s.dir_name || seen.has(s.dir_name)) continue;
+                seen.add(s.dir_name);
+                out.push({ ...s, order: toOrder(s.order) });
+            }
+            return out;
+        }
+        const b = d.bound_skill;
+        if (b && typeof b.dir_name === 'string' && b.dir_name) return [{ ...b, order: 1 }];
+        return [];
+    }
+
+    const numbered = (entries) => (entries || []).filter((e) => e.order !== null).sort((a, b) => a.order - b.order);
+    const checked = (entries) => (entries || []).filter((e) => e.order === null);
+
+    /** The dir_names whose number another entry also has. */
+    function duplicateOrders(entries) {
+        const by = new Map();
+        for (const e of entries || []) if (e.order !== null) (by.get(e.order) || by.set(e.order, []).get(e.order)).push(e.dir_name);
+        const out = new Set();
+        for (const names of by.values()) if (names.length > 1) names.forEach((n) => out.add(n));
+        return out;
+    }
+
+    /** A box's next state (number | 'check' | null) after a click, a digit typed, or a clear. */
+    function nextBoxState(state, ev) {
+        switch (ev.type) {
+            case 'click': return state === null ? CHECK : null;
+            case 'clear': return null;
+            case 'digit':
+                if (typeof state === 'number' && state < 10) return state * 10 + ev.d;
+                return ev.d === 0 ? state : ev.d;
+            default: return state;
+        }
+    }
+
+    /** Box states -> entries: numbered ascending, then ticked in insertion order; empty boxes are left out. */
+    function toEntries(states, skillsByDir) {
+        const out = [];
+        for (const [dir_name, st] of states) {
+            if (st === null || st === undefined) continue;
+            const s = (skillsByDir && skillsByDir.get(dir_name)) || {};
+            out.push({ dir_name, name: s.name, id: s.id, source: s.source, order: st === CHECK ? null : toOrder(st) });
+        }
+        return [...numbered(out), ...checked(out)];
+    }
+
+    const circled = (n) => (n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : `(${n})`);
+
+    /** "① a → ② b · + c, d": numbered by rank, then the ticked ones. */
+    function cardLine(entries) {
+        const label = (e) => e.name || e.dir_name;
+        const run = numbered(entries).map((e, i) => `${circled(i + 1)} ${label(e)}`).join(' → ');
+        const rest = checked(entries).map(label).join(', ');
+        return [run, rest ? `+ ${rest}` : ''].filter(Boolean).join(' · ');
+    }
+
+    /** The two-column grid of skill boxes; a folder row is a full-width header. */
+    function gridHtml(rows, states, { esc, labels }) {
+        const badge = (cls, text) => `<span class="px-1 rounded text-xs ${cls}">${text}</span>`;
+        const dupes = labels.dupes || new Set();
+        return `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px;">${rows.map((r) => {
+            if (r.folder) return `<div class="text-xs font-semibold text-gray-500 uppercase mt-1" style="grid-column: 1 / -1;">${esc(r.label)}</div>`;
+            const st = states && states.has(r.key) ? states.get(r.key) : null;
+            const value = st === CHECK ? '✓' : (st === null ? '' : String(st));
+            const badges = [
+                r.missing ? badge('bg-red-100 text-red-700', labels.missing) : '',
+                dupes.has(r.key) ? badge('bg-red-100 text-red-700', labels.duplicate) : '',
+            ].join(' ');
+            return `<label class="flex items-center gap-2 px-1 py-0.5 hover:bg-gray-100 rounded cursor-pointer" style="min-width:0;" title="${esc(r.title ?? '')}">
+                    <input type="text" inputmode="numeric" class="skill-box text-center text-sm border border-gray-300 rounded" style="flex:none;width:2.25rem;height:1.5rem;cursor:pointer;caret-color:transparent;" data-skill="${esc(r.key)}" value="${esc(value)}" autocomplete="off">
+                    <span class="text-sm text-gray-800 truncate">${esc(r.label)}</span> ${badges}
+                </label>`;
+        }).join('')}</div>`;
+    }
+
+    /** Where an attached document sits in the node's scratch folder. */
+    function attachmentPath(name) {
+        const base = String(name || '').split(/[\/\\]/).pop().replace(/\0/g, '').replace(/^\.+/, '');
+        return '/scratch/attachments/' + (base || 'attachment');
+    }
+
+    const attachmentsLine = (paths) => (paths && paths.length ? 'Attached to this node: ' + paths.join(', ') : '');
+
+    return { normalize, numbered, checked, duplicateOrders, nextBoxState, toEntries, cardLine, gridHtml, attachmentPath, attachmentsLine };
+});
