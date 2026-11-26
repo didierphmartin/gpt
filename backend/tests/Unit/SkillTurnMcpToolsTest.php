@@ -207,4 +207,55 @@ final class SkillTurnMcpToolsTest extends TestCase
         $this->assertSame(['discover_skill', 'run_skill_script', 'mcp_codemap_list_programs', 'mcp_codemap_get_program'], self::names($o['tools']));
         $this->assertArrayNotHasKey('tool_choice', $o);
     }
+
+    /** What the provider receives: the turn's options through the workflow allow-list (tools_filter). */
+    private static function offered(array $opts, array $filter = []): array
+    {
+        $opts['tools_filter'] = $filter;
+        return self::names(\Quantis\AIPortfolioAssistant\AIPortfolioAssistant::resolveToolsForRequest(
+            [['name' => 'serpapi_search']], $opts['tools'] ?? [], $opts
+        ));
+    }
+
+    public function testCatalogueOnlyTurnSurvivesTheWorkflowFilter(): void
+    {
+        $o = ChatController::regularTurnToolOptions(null, self::CATALOGUE, true, self::CATALOGUE, null, [], 'claude', self::MCP, 40);
+        $this->assertSame(['discover_skill', 'run_skill_script'], self::offered($o));
+        $this->assertSame(['discover_skill', 'run_skill_script', 'mcp_codemap_get_program'], self::offered($o, ['mcp_codemap_get_program']));
+    }
+
+    public function testStepWithCatalogueTurnSurvivesTheWorkflowFilter(): void
+    {
+        $o = ChatController::regularTurnToolOptions(self::STEP, self::CATALOGUE, false, self::CATALOGUE, false, [], 'claude', self::MCP, 40);
+        $this->assertSame(['discover_skill', 'run_skill_script', 'Task'], self::offered($o));
+    }
+
+    public function testNoSkillTurnWithEmptyFilterHasNoSkillTools(): void
+    {
+        $o = ChatController::regularTurnToolOptions(null, [], false, [], null, [], 'claude', self::MCP, 40);
+        $this->assertSame([], self::offered($o));
+    }
+
+    public function testCatalogueSkillDescriptionsReachTheModel(): void
+    {
+        $cat = [
+            ['dir_name' => 'pdf', 'description' => 'Makes PDF files', 'scripts' => ['scripts/create.py'], 'uses_mcp' => false],
+            ['dir_name' => 'app-map', 'description' => 'Maps an app', 'scripts' => [], 'uses_mcp' => true],
+        ];
+        $o = ChatController::regularTurnToolOptions(null, $cat, true, $cat, null, [], 'claude', [], 40);
+        $byName = array_column($o['tools'], null, 'name');
+        // discover_skill lists the skills that work through MCP tools (they may have no script to list elsewhere);
+        $this->assertStringContainsString('app-map — Maps an app', $byName['discover_skill']['description']);
+        $this->assertSame(['pdf', 'app-map'], $byName['discover_skill']['input_schema']['properties']['dir_name']['enum']);
+        // run_skill_script's catalogue lists the script skills with their description.
+        $this->assertStringContainsString('pdf — Makes PDF files', $byName['run_skill_script']['description']);
+    }
+
+    public function testStepSkillHasADescriptionInTheCatalogue(): void
+    {
+        $o = ChatController::regularTurnToolOptions(self::STEP, self::CATALOGUE, false, self::CATALOGUE, false, [], 'claude', self::MCP, 40);
+        $run = $o['tools'][1]['description'];
+        $this->assertStringNotContainsString('docx — (no description)', $run);
+        $this->assertStringContainsString("docx — this step's skill", $run);
+    }
 }

@@ -639,7 +639,7 @@ class ChatController
     ): array {
         $stepEntry = [
             'dir_name'    => $skillMetadata['dir_name'],
-            'description' => '',
+            'description' => "this step's skill — its SKILL.md is already in your instructions",
             'scripts'     => $skillMetadata['scripts'] ?? [],
             'uses_mcp'    => !empty($skillMetadata['uses_mcp']),
         ];

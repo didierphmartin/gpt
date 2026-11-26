@@ -138,7 +138,9 @@ class AIPortfolioAssistant
      *    git history about Gemini dropping required fields when diluted;
      *  - tools_filter array (workflow node): EXACTLY the named tools from both
      *    sets, [] meaning no tools at all — plus a bound skill's own tools
-     *    (run_skill_script, Task) when skill_metadata is set.
+     *    (run_skill_script, Task) when skill_metadata is set, and the
+     *    catalogue's tools (discover_skill, run_skill_script) when
+     *    available_skills is set.
      */
     public static function resolveToolsForRequest(array $baseTools, array $callerTools, array $options): array
     {
@@ -148,6 +150,10 @@ class AIPortfolioAssistant
             // or a script skill on a node with no MCP tools gets no way to run its scripts.
             if (!empty($options['skill_metadata'])) {
                 $allow += ['run_skill_script' => true, 'Task' => true];
+            }
+            // A node's checked skills (a catalogue): the model reaches them through discover_skill + run_skill_script.
+            if (!empty($options['available_skills'])) {
+                $allow += ['discover_skill' => true, 'run_skill_script' => true];
             }
             return array_values(array_filter(
                 array_merge($baseTools, $callerTools),
