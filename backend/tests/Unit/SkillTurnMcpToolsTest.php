@@ -112,4 +112,59 @@ final class SkillTurnMcpToolsTest extends TestCase
         // Only scriptless skills: no run_skill_script at all.
         $this->assertNull(self::call('buildMultiSkillTool', [$skills[0]]));
     }
+
+    private const STEP = ['dir_name' => 'docx', 'scripts' => ['scripts/create.py'], 'uses_mcp' => false];
+    private const CATALOGUE = [['dir_name' => 'pdf', 'description' => 'PDF', 'scripts' => ['scripts/create.py'], 'uses_mcp' => false]];
+    private const RAN = [['role' => 'tool', 'name' => 'run_skill_script']];
+
+    public function testNoCatalogueKeepsTodaysOptions(): void
+    {
+        $this->assertSame(
+            ChatController::skillTurnToolOptions(self::STEP, [], 'claude', self::MCP, 40),
+            ChatController::skillTurnToolOptions(self::STEP, [], 'claude', self::MCP, 40, [], null)
+        );
+    }
+
+    public function testStepWithCatalogueDeclaresDiscoverAndEnumeratedRunScript(): void
+    {
+        $opts = ChatController::skillTurnToolOptions(self::STEP, [], 'claude', self::MCP, 40, self::CATALOGUE, false);
+        $this->assertSame(['discover_skill', 'run_skill_script', 'Task'], self::names($opts['tools']));
+        $run = $opts['tools'][1];
+        $this->assertSame(['docx', 'pdf'], $run['input_schema']['properties']['dir_name']['enum']);
+        $this->assertSame(self::CATALOGUE, $opts['available_skills']);
+        $this->assertSame(self::STEP, $opts['skill_metadata']);
+        $this->assertSame(['type' => 'function', 'function' => ['name' => 'run_skill_script']], $opts['tool_choice']);
+        $this->assertSame('required', ChatController::skillTurnToolOptions(self::STEP, [], 'grok', self::MCP, 40, self::CATALOGUE, false)['tool_choice']);
+    }
+
+    public function testStepScriptDoneStopsForcing(): void
+    {
+        $opts = ChatController::skillTurnToolOptions(self::STEP, [], 'claude', self::MCP, 40, self::CATALOGUE, true);
+        $this->assertArrayNotHasKey('tool_choice', $opts);
+    }
+
+    public function testStepScriptDoneFalseForcesDespiteEarlierRounds(): void
+    {
+        $opts = ChatController::skillTurnToolOptions(self::STEP, self::RAN, 'claude', self::MCP, 40, self::CATALOGUE, false);
+        $this->assertArrayHasKey('tool_choice', $opts);
+        // Unknown (null): the history scan decides, as today.
+        $this->assertArrayNotHasKey('tool_choice', ChatController::skillTurnToolOptions(self::STEP, self::RAN, 'claude', self::MCP, 40, self::CATALOGUE, null));
+    }
+
+    public function testMcpStepWithCatalogueKeepsMcpToolsAndAuto(): void
+    {
+        $meta = ['dir_name' => 'app-map', 'scripts' => [], 'uses_mcp' => true];
+        $opts = ChatController::skillTurnToolOptions($meta, [], 'claude', self::MCP, 40, self::CATALOGUE, false);
+        $this->assertSame(['discover_skill', 'run_skill_script', 'Task', 'mcp_codemap_list_programs', 'mcp_codemap_get_program'], self::names($opts['tools']));
+        $this->assertArrayNotHasKey('tool_choice', $opts);
+        $this->assertSame(40, $opts['max_tool_rounds']);
+    }
+
+    public function testCatalogueOnlyTurnKeepsMcpToolsAndNeverForces(): void
+    {
+        $opts = ChatController::catalogueTurnToolOptions(self::CATALOGUE, self::MCP);
+        $this->assertSame(['discover_skill', 'run_skill_script', 'mcp_codemap_list_programs', 'mcp_codemap_get_program'], self::names($opts['tools']));
+        $this->assertArrayNotHasKey('tool_choice', $opts);
+        $this->assertSame(self::CATALOGUE, $opts['available_skills']);
+    }
 }
