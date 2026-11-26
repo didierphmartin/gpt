@@ -14632,6 +14632,9 @@ class WorkflowEditor {
         // Render any existing documents attached to nodes
         this.renderAllNodeDocuments(nodes, idMap);
 
+        // Each agent card's skill line ("① a → ② b · + c"), from the loaded node data.
+        Object.values(idMap).forEach((id) => this._refreshNodeSkills(id));
+
         // Badges LAST, once the edges exist. Every node arrives before any
         // connection does, so the nodeCreated recompute sees an out-degree of
         // zero for all of them and hides every badge; without this pass a
@@ -20786,35 +20789,19 @@ class WorkflowEditor {
                         </div>
 
                         ${this.editingNodeId ? `
-                        <!-- Skills Tab Content (hidden by default) -->
+                        <!-- Skills Tab Content (hidden by default): numbered skills run in order, checked ones are offered to the model -->
                         <div id="skills-tab-content" class="tab-content hidden">
-                            <div class="space-y-3">
-                                <p class="text-xs text-gray-600">
-                                    Bind this node to a skill from your library. The node will use the
-                                    skill's content at run time — there's no need to copy or edit the
-                                    text here. Edit the skill itself in the Skills sidebar to update
-                                    every node that uses it.
-                                </p>
-
-                                <!-- Currently bound skill (chip). Hidden when none. -->
-                                <div id="node-skill-chip" class="hidden flex items-center justify-between gap-2 px-3 py-2 bg-blue-50 border border-blue-200 rounded">
-                                    <div class="flex items-center gap-2 min-w-0">
-                                        <span>🎯</span>
-                                        <div class="min-w-0">
-                                            <div id="node-skill-chip-name" class="text-sm font-medium text-blue-900 truncate"></div>
-                                            <div id="node-skill-chip-meta" class="text-[11px] text-blue-700/80 truncate"></div>
-                                        </div>
-                                    </div>
-                                    <button type="button" id="node-skill-chip-clear" class="text-blue-700 hover:bg-blue-100 rounded px-2 py-0.5 text-sm" title="Unbind skill">✕</button>
+                            <div class="space-y-2">
+                                <div id="node-skills-error" class="hidden px-3 py-2 rounded border border-red-300 bg-red-50 text-sm font-bold text-red-700"></div>
+                                <p class="text-sm text-gray-600">${tf('skills.help')}</p>
+                                <div class="flex items-center justify-between">
+                                    <label id="node-skills-header" class="text-sm font-medium text-gray-700"></label>
+                                    <button type="button" id="node-skills-clear" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
                                 </div>
-
-                                <!-- Picker: search + tree -->
-                                <div>
-                                    <input id="node-skill-picker-search" type="text" placeholder="Search skills…"
-                                           class="w-full text-sm border border-gray-300 rounded px-2 py-1.5 mb-2">
-                                    <div id="node-skill-picker-tree" class="border border-gray-200 rounded p-1 max-h-72 overflow-auto bg-gray-50">
-                                        <div class="text-center text-gray-400 text-xs py-6">Loading skills…</div>
-                                    </div>
+                                <input id="node-skills-search" type="text" placeholder="${tf('skills.search')}"
+                                       class="w-full text-sm border border-gray-300 rounded px-2 py-1.5">
+                                <div id="node-skills-grid" class="border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
+                                    <div class="text-center text-gray-400 text-sm py-6">${tf('skills.loading')}</div>
                                 </div>
                             </div>
                         </div>
@@ -21090,45 +21077,8 @@ class WorkflowEditor {
             this.switchAgentModalTab('logs');
         });
 
-        // Skills tab: tree-style skill picker. The user picks a skill
-        // from the library and the node binds to it by reference (not
-        // by copying its content). The bound skill is stored on
-        // this._boundSkill until saveAgent reads it. Folder-backed
-        // skills are selectable: the browser-driven engine reads them
-        // off the local FS (worker pool) at run time.
-        // Caveat: folder-backed skills require the editor to be open
-        // when the workflow runs, so they can't be used by scheduled
-        // (cron-triggered) executions.
-        const pickerTree = document.getElementById('node-skill-picker-tree');
-        const chipClearBtn = document.getElementById('node-skill-chip-clear');
-        if (pickerTree && window.skillsManager) {
-            this._skillPickerHandle = window.skillsManager.renderPickerInto(pickerTree, {
-                searchInputId: 'node-skill-picker-search',
-                onSelect: (skill) => this._setNodeBoundSkill(skill),
-            });
-        }
-        if (chipClearBtn) {
-            chipClearBtn.addEventListener('click', () => this._setNodeBoundSkill(null));
-        }
-        // Pre-populate from existing node data:
-        //   - new shape: node.data.bound_skill = { id, source, dir_name?, name }
-        //   - legacy shape: node.data.skill_content (string) → no chip; user
-        //     re-binds when they next edit. We don't auto-resolve legacy
-        //     content into a chip because we don't know which library
-        //     skill it came from (or whether it ever was one).
-        try {
-            const drawflowNodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
-            const nodeData = this.editingNodeId
-                ? (drawflowNodes[String(this.editingNodeId)]?.data || {})
-                : {};
-            if (nodeData.bound_skill && nodeData.bound_skill.id) {
-                const cached = nodeData.bound_skill;
-                // Folder-backed skills (source='local') have string ids like
-                // Filesystem skills only — DB skills no longer exist. The
-                // cached binding is authoritative for the picker highlight.
-                this._setNodeBoundSkill(cached, /*silent*/ true);
-            }
-        } catch (_) {}
+        // Skills tab: a grid of boxes, a number = run in that order, ✓ = the model may use it.
+        this._initNodeSkillsTab();
 
         // Skills tab: save — always applies to agent; optionally saves to library
         // Merge strategy help button
@@ -21494,49 +21444,98 @@ class WorkflowEditor {
         setTimeout(() => notification.remove(), 3000);
     }
 
-    /**
-     * Set (or clear) the node's bound skill. Updates the chip in the
-     * Skills tab and stashes the selection on `this._boundSkill` for
-     * saveAgent to pick up. When `silent` is true we don't show a
-     * toast — used during initial pre-population.
-     */
-    _setNodeBoundSkill(skill, silent = false) {
-        const chip = document.getElementById('node-skill-chip');
-        const nameEl = document.getElementById('node-skill-chip-name');
-        const metaEl = document.getElementById('node-skill-chip-meta');
-        if (!skill) {
-            this._boundSkill = null;
-            if (chip) chip.classList.add('hidden');
-            this._skillPickerHandle?.markSelected?.(null);
-            return;
-        }
-        // Normalize what we actually need to persist: just enough to
-        // re-fetch / re-display. We deliberately avoid persisting the
-        // skill_content here — that's the whole point: the library is
-        // the source of truth.
-        this._boundSkill = {
-            id: skill.id ?? null,
-            source: skill.source || 'db',
-            dir_name: skill.dir_name || null,
-            name: skill.name || '',
-            description: skill.description || '',
+    /** Library skills (and the node's saved entries as a fallback) by dir_name: what an entry records. */
+    _skillByDir() {
+        const by = new Map((this._skillNodeEntries || []).map((e) => [e.dir_name, { name: e.name, id: e.id, source: e.source }]));
+        for (const s of window.skillsManager?.skills || []) if (s?.dir_name) by.set(s.dir_name, { name: s.name, id: s.id, source: s.source });
+        return by;
+    }
+
+    /** Fill the Skills tab from the node's data and wire its boxes; `this._skillStates` holds the boxes until Save. */
+    _initNodeSkillsTab() {
+        const grid = document.getElementById('node-skills-grid');
+        this._skillStates = null;
+        this._skillNodeEntries = null;
+        if (!grid || !this.editingNodeId || !window.SkillPick) return;
+        const SP = window.SkillPick;
+        const nodeData = this.editor?.drawflow?.drawflow?.Home?.data?.[String(this.editingNodeId)]?.data || {};
+        this._skillNodeEntries = SP.normalize(nodeData);
+        const states = this._skillStates = new Map(this._skillNodeEntries.map((e) => [e.dir_name, e.order === null ? 'check' : e.order]));
+        const search = document.getElementById('node-skills-search');
+        const change = (key, ev) => {
+            states.set(key, SP.nextBoxState(states.has(key) ? states.get(key) : null, ev));
+            this._renderNodeSkillsGrid();
+            grid.querySelector(`.skill-box[data-skill="${CSS.escape(key)}"]`)?.focus();
         };
-        if (chip) chip.classList.remove('hidden');
-        if (nameEl) nameEl.textContent = skill.name || '(unnamed skill)';
-        if (metaEl) {
-            const parts = [];
-            if (skill.source === 'local') parts.push('folder-backed');
-            else parts.push('library');
-            if (skill.description) parts.push(skill.description.slice(0, 80));
-            metaEl.textContent = parts.join(' · ');
+        grid.addEventListener('click', (e) => {
+            const box = e.target.closest?.('.skill-box');
+            if (box) { e.preventDefault(); change(box.dataset.skill, { type: 'click' }); }
+        });
+        grid.addEventListener('keydown', (e) => {
+            const box = e.target.closest?.('.skill-box');
+            if (!box || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (/^[0-9]$/.test(e.key)) { e.preventDefault(); change(box.dataset.skill, { type: 'digit', d: Number(e.key) }); }
+            else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); change(box.dataset.skill, { type: 'clear' }); }
+            else if (e.key.length === 1) e.preventDefault();   // the box only takes a number
+        });
+        search?.addEventListener('input', () => this._renderNodeSkillsGrid());
+        document.getElementById('node-skills-clear')?.addEventListener('click', () => {
+            for (const k of states.keys()) states.set(k, null);
+            this._renderNodeSkillsGrid();
+        });
+        this._renderNodeSkillsGrid();
+        if (window.skillsManager && !window.skillsManager.skills?.length) {
+            Promise.resolve(window.skillsManager.loadTree()).catch(() => {}).then(() => {
+                if (this._skillStates === states) this._renderNodeSkillsGrid();
+            });
         }
-        // Keep the tree's selection highlight in sync with the chip
-        // so users see exactly which skill is bound, including after
-        // form re-opens or workflow reload (silent path).
-        this._skillPickerHandle?.markSelected?.(skill.id ?? null);
-        if (!silent && typeof this.showSkillNotification === 'function') {
-            this.showSkillNotification(`Bound to skill: ${skill.name || ''}`);
+    }
+
+    /** Redraw the Skills tab's grid, header count and duplicate warning from `this._skillStates`. */
+    _renderNodeSkillsGrid() {
+        const grid = document.getElementById('node-skills-grid');
+        const states = this._skillStates;
+        if (!grid || !states) return;
+        const SP = window.SkillPick;
+        const tf = (k, p) => this.t('workflow.agentForm.skills.' + k, p);
+        const esc = (v) => this.escapeHtml(String(v ?? ''));
+        const byDir = this._skillByDir();
+        const entries = SP.toEntries(states, byDir);
+        const dupes = SP.duplicateOrders(entries);
+        const header = document.getElementById('node-skills-header');
+        if (header) header.textContent = tf('header', { n: SP.numbered(entries).length, m: SP.checked(entries).length });
+        if (!dupes.size) this._showNodeSkillsError('');
+        const rows = SP.gridRows(window.skillsManager?.skills || [],
+            [...states.keys()].map((k) => ({ dir_name: k, name: byDir.get(k)?.name })),
+            document.getElementById('node-skills-search')?.value || '');
+        grid.innerHTML = rows.length
+            ? SP.gridHtml(rows, states, { esc, labels: { missing: tf('missing'), duplicate: tf('duplicate'), dupes } })
+            : `<div class="text-center text-gray-500 text-sm py-6">${esc(tf('empty'))}</div>`;
+    }
+
+    _showNodeSkillsError(message) {
+        const el = document.getElementById('node-skills-error');
+        if (!el) return;
+        el.textContent = message;
+        el.classList.toggle('hidden', !message);
+    }
+
+    /** The card's skill line under the agent node's body: "① a → ② b · + c"; hidden when the node has no skills. */
+    _refreshNodeSkills(nodeId) {
+        const card = document.querySelector(`#node-${nodeId} .workflow-node`);
+        const data = this.editor?.drawflow?.drawflow?.Home?.data?.[String(nodeId)]?.data;
+        if (!card || !data || !window.SkillPick) return;
+        const entries = window.SkillPick.normalize(data);
+        let line = card.querySelector('.node-skills');
+        if (!entries.length) { line?.remove(); return; }
+        if (!line) {
+            line = document.createElement('div');
+            line.className = 'node-skills';
+            const body = card.querySelector('.node-body');
+            if (body) body.after(line); else card.appendChild(line);
         }
+        line.textContent = window.SkillPick.cardLine(entries);
+        line.title = entries.map((e) => `${e.order === null ? '✓' : e.order} ${e.name || e.dir_name} (${e.dir_name})`).join('\n');
     }
 
     /**
@@ -23045,6 +23044,15 @@ Based on the analysis...
             }
         }
 
+        // Skills tab: numbered skills need distinct numbers; the warning sits at the top of the tab.
+        const skillEntries = this._skillStates && this.editingNodeId ? window.SkillPick.toEntries(this._skillStates, this._skillByDir()) : null;
+        if (skillEntries && window.SkillPick.duplicateOrders(skillEntries).size) {
+            this._renderNodeSkillsGrid();
+            this._showNodeSkillsError(this.t('workflow.agentForm.skills.duplicateNumbers'));
+            this.switchAgentModalTab('skills');
+            return;
+        }
+
         // Collect form data
         const agentData = {
             id: this.editingAgent?.id || null,
@@ -23054,17 +23062,9 @@ Based on the analysis...
             provider: document.getElementById('agent-provider-select')?.value || '',
             model: document.getElementById('agent-model-input')?.value?.trim() || '',
             instructions: document.getElementById('agent-instructions-input')?.value || '',
-            // Workflow nodes now BIND to a skill in the library rather
-            // than carrying inline skill_content. The runner resolves
-            // bound_skill at execution time. We keep `skill_content`
-            // empty so legacy back-end paths that still read it just
-            // see no inline override; the bound_skill is the source.
-            bound_skill: this._boundSkill ? {
-                id: this._boundSkill.id,
-                source: this._boundSkill.source,
-                dir_name: this._boundSkill.dir_name,
-                name: this._boundSkill.name,
-            } : null,
+            // Workflow nodes reference library skills (numbered = run in order, null order = the model may use it);
+            // the runner resolves them at execution time. `skill_content` stays empty (legacy inline override).
+            skills: skillEntries,
             skill_content: '',
             tools: this._agentFormSelectedTools(),
             settings: {
@@ -23192,11 +23192,6 @@ Based on the analysis...
                         model: agentData.model,
                         instructions: agentData.instructions,
                         skill_content: agentData.skill_content,
-                        // Persist the picker's binding. agentData.bound_skill
-                        // can be null (user explicitly unbound) — write the
-                        // explicit null so saveAgent overrides any stale
-                        // bound_skill carried in via the spread.
-                        bound_skill: agentData.bound_skill,
                         tools: agentData.tools,
                         settings: agentData.settings,
                         isTemplate: false,
@@ -23208,6 +23203,11 @@ Based on the analysis...
                         // Disabled flag for node-level skip
                         disabled: agentData.disabled
                     };
+                    // The Skills tab writes `skills`; the old single `bound_skill` (carried in by the spread) goes.
+                    if (agentData.skills) {
+                        newNodeData.skills = agentData.skills;
+                        delete newNodeData.bound_skill;
+                    }
                     // Playbook node: linked by playbook_id, no copy of the text.
                     if (isPlaybookNode) {
                         Object.assign(newNodeData, {
@@ -23251,6 +23251,7 @@ Based on the analysis...
                         } catch (_) { /* cosmetics must never block persistence */ }
                     } else {
                         this.updateAgentNodeVisual(this.editingNodeId, agentData, newNodeData);
+                        this._refreshNodeSkills(this.editingNodeId);
                     }
 
                     // Grey the node out on the canvas when disabled (mirrors ingestion pattern).

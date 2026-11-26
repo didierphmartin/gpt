@@ -987,6 +987,17 @@ svg.connection.selected .main-path,
     overflow-wrap: anywhere;
 }
 
+/* An agent card's skills: "① a → ② b · + c" under the body (full list in the tooltip) */
+.workflow-node .node-skills {
+    padding: 4px 14px 8px;
+    font-size: 12px;
+    color: #475569;
+    background: #fafbfc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* Start node */
 .workflow-node.start-node {
     cursor: pointer;

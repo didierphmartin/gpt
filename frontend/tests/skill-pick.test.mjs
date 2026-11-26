@@ -58,3 +58,24 @@ test('gridHtml', () => {
   assert.match(h, /MISSING/);
   assert.equal((h.match(/DUP/g) || []).length, 1);
 });
+
+const lib = [
+  { dir_name: 'pdf', name: 'PDF', description: 'make a pdf', group: null },
+  { dir_name: 'office/docx', name: 'DOCX', description: 'word files', group: 'office' },
+  { dir_name: 'office/xlsx', name: 'XLSX', description: 'sheets', group: 'office' },
+  { dir_name: 'agents/plan', name: 'Plan', description: 'plans', category: 'agents' },
+];
+test('gridRows: top-level skills first, then a folder header per group, then missing entries', () => {
+  const rows = S.gridRows(lib, ['gone', 'pdf'], '');
+  assert.deepEqual(rows.map((r) => r.folder ? '#' + r.label : r.key + (r.missing ? '!' : '')),
+    ['pdf', '#agents', 'agents/plan', '#office', 'office/docx', 'office/xlsx', 'gone!']);
+  assert.equal(rows.find((r) => r.key === 'office/docx').title, 'office/docx — word files');
+});
+test('gridRows: a search keeps matching rows and their folder header only', () => {
+  const rows = S.gridRows(lib, [], 'SHEET');
+  assert.deepEqual(rows.map((r) => r.folder ? '#' + r.label : r.key), ['#office', 'office/xlsx']);
+});
+test('gridRows: a missing entry shows its saved name', () => {
+  const rows = S.gridRows([], [{ dir_name: 'gone', name: 'Gone skill' }], '');
+  assert.deepEqual(rows, [{ key: 'gone', label: 'Gone skill', title: 'gone', missing: true }]);
+});
