@@ -126,3 +126,51 @@ test('skipSkills (a swarm handoff turn) skips the numbered skills and keeps the 
     assert.equal(bodies[0].skill_metadata, null);
     assert.equal(bodies[0].skill_catalogue[0].dir_name, 'pdf');
 });
+
+test('step 2\'s later rounds keep its message: user turn after step 1\'s turns, no adjacent assistant turns', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
+        call('b', 'run_skill_script', { script: 'make.py' }), done('DOCX made'),
+    ] });
+    const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]), 'a memo');
+    assert.equal(res.success, true);
+    // step 1 bodies unchanged: round 1 history = the tool round only, no user turn
+    assert.deepEqual(bodies[1].conversation_history.map(t => t.role), ['assistant', 'tool']);
+    // step 2 round 0: the message goes as `message`, not duplicated in history
+    assert.equal(bodies[2].message, 'HTML made');
+    assert.equal(bodies[2].conversation_history.filter(t => t.role === 'user' && t.content === 'HTML made').length, 0);
+    // step 2 round 1
+    const h = bodies[3].conversation_history;
+    assert.equal(bodies[3].message, '');
+    assert.deepEqual(h.map(t => t.role), ['user', 'assistant', 'tool', 'assistant', 'user', 'assistant', 'tool']);
+    assert.deepEqual([h[3].content, h[4].content], ['HTML made', 'HTML made']);
+    for (let i = 1; i < h.length; i++) assert.ok(!(h[i].role === 'assistant' && h[i - 1].role === 'assistant'), `adjacent assistant turns at ${i}`);
+});
+
+test('an HTTP error inside step 2 of 2 is named by the step; with one step it keeps today\'s text', async () => {
+    const httpErr = (editor) => {
+        const r = makeRunner(editorSrc, { skills: SKILLS, replies: [call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made')] });
+        const realFetch = r.ctx.fetch;
+        let n = 0;
+        r.ctx.fetch = async (u, o) => (++n > 2 ? { ok: false, status: 500, text: async () => '{"error":"provider down"}' } : realFetch(u, o));
+        return r;
+    };
+    const two = httpErr();
+    const res2 = await two.ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]), 'a memo');
+    assert.equal(res2.output, 'Error: step 2 (docx): provider down (HTTP 500)');
+    const one = makeRunner(editorSrc, { skills: SKILLS, replies: [] });
+    one.ctx.fetch = async () => ({ ok: false, status: 500, text: async () => '{"error":"provider down"}' });
+    const res1 = await one.ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }]), 'a memo');
+    assert.equal(res1.output, 'Error: provider down (HTTP 500)');
+});
+
+test('round budget exhausted in step 2 of 2 is named by the step', async () => {
+    const { ed } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
+        call('b', 'run_skill_script', { script: 'make.py' }), call('c', 'run_skill_script', { script: 'make.py' }),
+    ] });
+    const n = node([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]);
+    n.data.settings = { max_rounds: 2 };
+    const res = await ed._runNodeAsChatUnit(n, 'a memo');
+    assert.equal(res.output, "Error: step 2 (docx): did not finish within 2 rounds (raise the node's max_rounds setting if it needs more)");
+});
