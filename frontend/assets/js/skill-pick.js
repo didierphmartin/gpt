@@ -126,7 +126,23 @@
         return '/scratch/attachments/' + (base || 'attachment');
     }
 
+    // The paths of several documents, in order: a name already taken gets " (2)", " (3)"… before its extension,
+    // so two documents with the same name never land on one path (the second would replace the first).
+    function attachmentPaths(names) {
+        const taken = new Set((names || []).map(attachmentPath));
+        const seen = new Set();
+        return (names || []).map((name) => {
+            const p = attachmentPath(name);
+            if (!seen.has(p)) { seen.add(p); return p; }
+            const m = /^(.*?)(\.[^./]*)?$/.exec(p.slice('/scratch/attachments/'.length));
+            let i = 2, q;
+            do { q = `/scratch/attachments/${m[1]} (${i++})${m[2] || ''}`; } while (seen.has(q) || taken.has(q));
+            seen.add(q);
+            return q;
+        });
+    }
+
     const attachmentsLine = (paths) => (paths && paths.length ? 'Attached to this node: ' + paths.join(', ') : '');
 
-    return { normalize, numbered, checked, duplicateOrders, nextBoxState, toEntries, cardLine, gridHtml, gridRows, attachmentPath, attachmentsLine };
+    return { normalize, numbered, checked, duplicateOrders, nextBoxState, toEntries, cardLine, gridHtml, gridRows, attachmentPath, attachmentPaths, attachmentsLine };
 });
