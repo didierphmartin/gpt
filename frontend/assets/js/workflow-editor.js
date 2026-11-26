@@ -15344,9 +15344,6 @@ class WorkflowEditor {
             + (dispatchTargets?.length
                 ? '\n\n' + (isSwarmTurn ? this._wfSwarmHandoffPrompt(dispatchTargets) : this._wfDispatchPrompt(dispatchTargets))
                 : '');
-        // A swarm calls this once per hop; only the turn that answers has a
-        // deliverable, so the caller suppresses skills on the others (§6b).
-        const dirName = skipSkills ? null : (data.bound_skill?.dir_name || null);
         // A swarm shares one conversation across agents: the caller passes the
         // transcript in as the history behind this turn. What grows here is
         // only this turn's own tool rounds, so the caller does NOT take it back
@@ -15380,7 +15377,7 @@ class WorkflowEditor {
         this.nodeExecutionData[dfId].agentName = data.agent_name || data.name || null;
         const _startedAt = Date.now();
         this.nodeExecutionData[dfId].startTime = _startedAt;
-        let _inTok = 0, _outTok = 0;
+        const tok = { in: 0, out: 0 };   // tokens over every step of this node
         try { this.startNodeTimer(dfId, dfId); } catch (_) {}
         this.highlightNode(dfId, 'active', dfId, 'agent');
         this.updateModalInputOutput(dfId);
@@ -15440,34 +15437,26 @@ class WorkflowEditor {
 
         this._wfNodeLog(dfId, 'llm', `calling ${provider}${model ? ' (' + model + ')' : ''}`);
 
-        // Load the bound skill's body + scripts so the model can call it.
+        // The node's skills (window.SkillPick): numbered = steps run in order, each one a skill turn in a
+        // shared conversation; ✓ (checked) = a catalogue the model may discover and run during every turn.
+        // A swarm calls this once per hop; only the turn that answers has a deliverable, so the caller
+        // suppresses the numbered skills on the others (skipSkills) and the catalogue stays (§6b).
+        const skillEntries = window.SkillPick.normalize(data);
+        const stepEntries = skipSkills ? [] : window.SkillPick.numbered(skillEntries);
+        // A robot-owned workflow reads its skills as the robot sees them (skill store: public only in corporate).
+        const asRobot = !!this.currentWorkflowIsRobot;
+
+        // Load every numbered skill's body + scripts before the first LLM call.
         // If a node is BOUND to a skill but we can't load it, the backend will
         // never offer the run_skill_script tool — the agent then runs "blind"
         // and typically hallucinates or apologizes while still reporting
         // success (green). Capture that as a hard failure with an actionable
         // reason instead of silently dropping the tool.
-        let skillContent = null, skillMetadata = null, skillLoadError = null;
-        if (dirName) {
-            if (!window.skillsFs) {
-                skillLoadError = `skill "${dirName}" requires the local skills folder, which isn't connected — the run_skill_script tool is unavailable, so this audit can't run. Connect the skills folder and re-run.`;
-            } else {
-                try {
-                    // A robot-owned workflow reads its skills as the robot sees them (skill store: public only in corporate).
-                    const asRobot = !!this.currentWorkflowIsRobot;
-                    skillContent = await window.skillsFs.getSkillContent(dirName, { asRobot });
-                    const scripts = await window.skillsFs.listSkillScripts(dirName, { asRobot });
-                    // `uses-mcp: true` in the frontmatter: the skill works through the node's MCP tools. Without the
-                    // flag the backend offers only run_skill_script and the model fakes the MCP calls (as chat.js sends it).
-                    // getSkillContent returns the body only, so read the frontmatter from the whole SKILL.md.
-                    const skillMd = await window.skillsFs.getSkillFile(dirName, 'SKILL.md', { asRobot });
-                    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(skillMd || ''));
-                    const usesMcp = !!fm && /^uses-mcp:\s*["']?true["']?\s*$/mi.test(fm[1]);
-                    skillMetadata = { dir_name: dirName, scripts, uses_mcp: usesMcp };
-                } catch (e) {
-                    skillLoadError = `skill "${dirName}" failed to load (${e?.message || e}) — the run_skill_script tool can't be offered, so this audit can't run.`;
-                    console.warn('[wf-unit] skill load failed for', dirName, e);
-                }
-            }
+        const steps = [];
+        let skillLoadError = null;
+        for (const e of stepEntries) {
+            try { steps.push(await this._wfLoadSkill(e.dir_name, { asRobot })); }
+            catch (err) { skillLoadError = String(err?.message || err); break; }
         }
 
         // Fail fast: don't call the LLM without the tool it depends on.
@@ -15483,84 +15472,60 @@ class WorkflowEditor {
             return { success: false, output: 'Error: ' + skillLoadError, history: conversationHistory };
         }
 
-        // Rounds of client tool calls per node. A skill node runs its scripts round after round (a converter does
+        // A checked skill is an offer, not a step: one that fails to load is dropped, with a log line.
+        const catalogue = [];
+        for (const e of window.SkillPick.checked(skillEntries)) {
+            try { catalogue.push(await this._wfLoadSkill(e.dir_name, { asRobot })); }
+            catch (err) { this._wfNodeLog(dfId, 'error', `optional skill dropped: ${err?.message || err}`, 'error'); }
+        }
+
+        // Rounds of client tool calls per step. A skill node runs its scripts round after round (a converter does
         // about two per work item), so it gets more; a node setting `max_rounds` overrides either default.
         const _maxRoundsSetting = Number(data.settings?.max_rounds);
-        const MAX_ROUNDS = _maxRoundsSetting > 0 ? Math.floor(_maxRoundsSetting) : (dirName ? 200 : 8);
+        const MAX_ROUNDS = _maxRoundsSetting > 0 ? Math.floor(_maxRoundsSetting) : ((steps.length || catalogue.length) ? 200 : 8);
         // Skill result as node output: the last result a tool (backend node_output) or a script (/node-output/)
-        // declared in this node, and the files upstream nodes declared, staged for this node's scripts.
-        let declared = null;
-        let stepFailedAfter = false;   // a script failed after something was declared
+        // declared in a step, and the files upstream nodes declared, staged for this node's scripts.
         const nodeName = data.agent_name || data.name || `node ${dfId}`;
         const stagedUpstream = this._wfStagedFor(dfId);
+        const usedSkills = new Set();   // checked skills already logged as "used X"
+        // This step's conversation: the shared conversation (the history passed in, then the steps before)
+        // plus this step's own tool rounds.
+        let stepHistory = conversationHistory;
+        const failNode = (output, logText = output) => {
+            const nd = this.nodeExecutionData[dfId];
+            nd.output = output;
+            nd.outputFiles = null;          // a failure after a declaration forwards the error, not the files
+            nd.declared = null;
+            nd.success = false;
+            nd.inputTokens = tok.in; nd.outputTokens = tok.out; nd.totalTokens = tok.in + tok.out;
+            nd.executionTime = Date.now() - _startedAt;
+            try { this.stopNodeTimer(dfId); } catch (_) {}
+            this._wfNodeLog(dfId, 'error', logText, 'error');
+            this.highlightNode(dfId, 'error', dfId, 'agent');
+            this.updateModalInputOutput(dfId);
+            return { success: false, output, history: stepHistory };
+        };
         try {
-            for (let round = 0; round < MAX_ROUNDS; round++) {
-                const body = {
-                    message: round === 0 ? inputText : '',
-                    conversation_history: conversationHistory,
-                    streaming: false,
-                    provider,
-                    model,
-                    system_prompt: instructions,
-                    skill_content: skillContent,
-                    skill_metadata: skillMetadata,
-                };
-                // Per-node overrides from the agent form (source of truth over
-                // backend provider-config defaults). Omitted when unset so the
-                // backend falls back to its default.
-                // Exact allow-list: the node's selected tools, [] = none (never "all").
-                body.tools = nodeTools || [];
-                // Workflow nodes run memory-free: no memory in the prompt, no post-response extraction.
-                body.memory = false;
-                // Ask the backend to echo what it actually sent (Context tab).
-                body.return_context = true;
-                body.node_output = true;     // a tool's declared result may become this node's output
-                // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
-                if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
-                if (dispatchTargets?.length) body.client_tools = [this._wfDispatchTool(dispatchTargets, handoffStyle)];
-                if (nodeMaxTokens != null) body.max_tokens = nodeMaxTokens;
-                if (nodeTemperature != null) body.temperature = nodeTemperature;
-                const resp = await fetch(`${this.apiBase}/chat`, {
-                    method: 'POST',
-                    headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
-                    credentials: 'include',
-                    body: JSON.stringify(body),
+            const n = steps.length;
+            let shared = conversationHistory;
+            let stepInput = inputText;
+            let staged = stagedUpstream;
+            // No numbered skill: one plain turn (step null), with the catalogue if any.
+            for (let k = 1; k <= Math.max(n, 1); k++) {
+                const step = n ? steps[k - 1] : null;
+                if (n > 1) this._wfNodeLog(dfId, 'skill', window.SkillSteps.stepLog(k, n, step.dir_name));
+                stepHistory = [...shared];
+                const res = await this._wfRunStep({
+                    dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
+                    inputText: stepInput, history: stepHistory, instructions, step, catalogue,
+                    stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills,
                 });
-                if (!resp.ok) {
-                    // Surface the backend's ACTUAL error, not just the status code. /chat returns a
-                    // JSON error body ({error:{message}} / {error} / {message} / {detail}) or plain
-                    // text; a bare "chat HTTP 500" hides the real cause (provider message, timeout,
-                    // context-length, etc.). Read it, extract the message, cap the length.
-                    let detail = '';
-                    try {
-                        const errText = await resp.text();
-                        try {
-                            const j = JSON.parse(errText);
-                            detail = (j && (j.error?.message || j.message || (typeof j.error === 'string' ? j.error : '') || j.detail)) || errText;
-                        } catch { detail = errText; }
-                    } catch { /* body unreadable */ }
-                    detail = String(detail || '').trim().replace(/\s+/g, ' ').slice(0, 600);
-                    // Lead with the human-readable cause (the backend now humanizes provider
-                    // errors — rate limit / auth / billing / context / overload); keep the HTTP
-                    // code as a trailing hint for debugging instead of a scary "HTTP 500" prefix.
-                    throw new Error(detail ? `${detail} (HTTP ${resp.status})` : `Request failed (HTTP ${resp.status})`);
-                }
-                const r = await resp.json();
-                if (r.node_output) { declared = window.NodeOutput.fromBackend(r.node_output); stepFailedAfter = false; }
-                if (r.context && typeof r.context === 'object') {
-                    this.nodeExecutionData[dfId].llmContext.push(r.context);
-                    this.updateModalInputOutput(dfId);
-                }
-                const _u = r.usage || {};
-                _inTok += (_u.input_tokens ?? _u.prompt_tokens ?? 0);
-                _outTok += (_u.output_tokens ?? _u.completion_tokens ?? 0);
 
-                if (r.pending_client_tool_call && dispatchTargets?.length
-                    && (r.pending_tool_calls || []).some(c => c?.name === 'route_to')) {
-                    const route = this._wfResolveRoute(r.pending_tool_calls, dispatchTargets);
+                if (res.route !== undefined) {
+                    const route = res.route;
                     const nd = this.nodeExecutionData[dfId];
                     nd.executionTime = Date.now() - _startedAt;
-                    nd.inputTokens = _inTok; nd.outputTokens = _outTok;
+                    nd.inputTokens = tok.in; nd.outputTokens = tok.out;
                     try { this.stopNodeTimer(dfId); } catch (_) {}
                     if (!route) {
                         const names = dispatchTargets.map(t => t.name).join(', ');
@@ -15569,7 +15534,7 @@ class WorkflowEditor {
                         this._wfNodeLog(dfId, 'error', nd.output, 'error');
                         this.highlightNode(dfId, 'error', dfId, 'agent');
                         this.updateModalInputOutput(dfId);
-                        return { success: false, output: nd.output, history: conversationHistory };
+                        return { success: false, output: nd.output, history: stepHistory };
                     }
                     // The target receives the dispatcher's ORIGINAL input (+ notes),
                     // not the dispatcher's prose — the batch analog of transferring the caller.
@@ -15578,219 +15543,372 @@ class WorkflowEditor {
                     this._wfNodeLog(dfId, 'routing', `routed to ${route.name}${route.notes ? ' — ' + route.notes : ''}`);
                     this.highlightNode(dfId, 'completed', dfId, 'agent');
                     this.updateModalInputOutput(dfId);
-                    return { success: true, output: nd.output, route, history: conversationHistory };
+                    return { success: true, output: nd.output, route, history: stepHistory };
                 }
-                if (r.pending_client_tool_call) {
-                    const calls = Array.isArray(r.pending_tool_calls) ? r.pending_tool_calls : [];
-                    const assistantText = r.assistant_text || r.text || '';
-                    this._wfNodeLog(dfId, 'llm', 'model requested run_skill_script');
-                    // Round-level diagnostics. A stop/finish reason of
-                    // max_tokens/length proves the model's tool-call payload was
-                    // CUT OFF at the output cap — the usual cause of a
-                    // stringified, unparseable input_files (a huge HTML body).
-                    const _roundOut = (r.usage?.output_tokens ?? r.usage?.completion_tokens ?? 0);
-                    const _stopReason = r.stop_reason || r.finish_reason || null;
-                    if (_stopReason && /max_tokens|length/i.test(_stopReason)) {
-                        this._wfNodeLog(dfId, 'llm', `⚠ model output TRUNCATED at the token cap (stop_reason=${_stopReason}, ${_roundOut} out tok) — the tool payload is incomplete; ask the model for a smaller document or raise max output tokens`, 'error');
-                    }
-                    console.log(`[wf-unit] round ${round}: tool_calls=${calls.length}, out_tok=${_roundOut}, stop_reason=${_stopReason ?? 'n/a'}, assistant_text_len=${assistantText.length}`);
-                    // Run each skill (pool), collect results, then build the
-                    // continuation turns via the SHARED helper so the provider
-                    // format (Gemini thought_signature, etc.) matches chat exactly.
-                    const roundResults = [];
-                    for (const c of calls) {
-                        const input = c.input || {};
-                        // WHICH skill to run is the model's choice: a
-                        // consolidator node bound to (say) the `html` skill may
-                        // legitimately call a DIFFERENT skill's script
-                        // (e.g. GEO/geo-report/gather_audits.py). So
-                        // input.dir_name wins; the node's bound dirName is only
-                        // a fallback when the model omits it. The runner
-                        // (resolveSkillDir) maps a bare leaf like "geo-report"
-                        // to its real group path "GEO/geo-report", so either
-                        // form the model passes resolves correctly.
-                        this._wfNodeLog(dfId, 'skill', `running skill ${input.dir_name || dirName}`);
-                        // Stage the model's input_files into the run. This is
-                        // essential for
-                        // skills that read a model-authored file, e.g.
-                        // html/create.py reading `-i /scratch/in.html`. Without
-                        // it those files never reach Pyodide and the script
-                        // fails every round ("file staging" errors → the node
-                        // loops to MAX_ROUNDS and returns nothing usable). Merge
-                        // with any /scratch files pre-stashed at workflow start;
-                        // stashed entries win (binary docs the LLM can't resend).
-                        // Reuse chat's proven input_files recovery instead of a
-                        // naive JSON.parse. Claude emits input_files
-                        // inconsistently (object / over-escaped JSON string /
-                        // raw content); chat's _coerceInputFiles handles all
-                        // three (the over-escape pass is what salvages large
-                        // mis-escaped HTML payloads). Single source of truth so
-                        // chat and the workflow runner can't drift.
-                        const _argvForFiles = Array.isArray(input.argv) ? input.argv : [];
-                        const llmInputFilesObj = window.chatApp?._coerceInputFiles
-                            ? window.chatApp._coerceInputFiles(input.input_files, _argvForFiles)
-                            : ((input.input_files && typeof input.input_files === 'object') ? input.input_files : {});
-                        const stashed = { ...stagedUpstream, ...(this._scratchFileContents || {}) };
-                        const mergedInputFiles = { ...llmInputFilesObj, ...stashed };
-                        const finalInputFiles = Object.keys(mergedInputFiles).length > 0 ? mergedInputFiles : null;
-                        // Staging visibility: which files (and byte sizes) we're
-                        // writing before the script runs — the single most useful
-                        // signal when a script reports a missing -i input.
-                        const _fileSummary = Object.entries(mergedInputFiles).map(([p, v]) => {
-                            const size = typeof v === 'string' ? v.length : (v?.byteLength ?? 0);
-                            return `${p} (${size}B)`;
-                        });
-                        if (_fileSummary.length) {
-                            this._wfNodeLog(dfId, 'skill', `staging ${_fileSummary.length} input file(s): ${_fileSummary.join(', ')}`);
-                        } else {
-                            // No usable files — report EXACTLY what the model sent
-                            // so we can tell "absent" from "string/truncated".
-                            const raw = input.input_files;
-                            const shape = raw == null ? 'absent (model omitted the input_files key)'
-                                : typeof raw === 'string' ? `a string of len ${raw.length} that failed to parse → likely TRUNCATED mid-payload`
-                                : typeof raw === 'object' ? `an object with keys [${Object.keys(raw).join(', ')}]`
-                                : typeof raw;
-                            this._wfNodeLog(dfId, 'skill', `no usable input_files for ${input.script || '(no script)'} — model sent ${shape}`, 'error');
-                            // For the string case, log head + tail so the cutoff
-                            // is visible directly — a truncated HTML payload ends
-                            // mid-tag instead of with a closing brace/quote.
-                            if (typeof raw === 'string') {
-                                console.warn('[wf-unit] unparseable input_files string\n  HEAD:', raw.slice(0, 200), '\n  TAIL:', raw.slice(-200));
-                            }
-                        }
-                        console.log('[wf-unit] run_skill_script →', {
-                            dir: input.dir_name || dirName, script: input.script, argv: input.argv,
-                            inputFilesType: typeof input.input_files,
-                            inputFilesKeys: (input.input_files && typeof input.input_files === 'object') ? Object.keys(input.input_files) : null,
-                            inputFilesStrLen: typeof input.input_files === 'string' ? input.input_files.length : null,
-                            assistantTextLen: (assistantText || '').length,
-                            readOutputs: input.read_outputs,
-                        });
-                        const result = await this._runSkillPooledOrMain({
-                            dirName: input.dir_name || dirName,
-                            script: input.script,
-                            argv: Array.isArray(input.argv) ? input.argv : [],
-                            inputFiles: finalInputFiles,
-                            readOutputs: Array.isArray(input.read_outputs) && input.read_outputs.length ? input.read_outputs : null,
-                        });
-                        const _exit = result?.exitCode ?? 0;
-                        const _stderr = (result?.stderr || '').trim();
-                        if (_exit === 0) {
-                            const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
-                            if (fromScript) { declared = fromScript; stepFailedAfter = false; }
-                        } else if (declared) {
-                            stepFailedAfter = true;
-                        }
-                        this._wfNodeLog(dfId, 'skill', _exit === 0
-                            ? `skill finished (exit 0)`
-                            : `skill FAILED (exit ${_exit})${_stderr ? ': ' + _stderr.slice(0, 300) : ''}`,
-                            _exit === 0 ? 'info' : 'error');
-                        console.log('[wf-unit] skill result ←', {
-                            exit: _exit, stdoutHead: (result?.stdout || '').slice(0, 200),
-                            stderrHead: _stderr.slice(0, 500), outputKeys: Object.keys(result?.outputs || {}),
-                        });
-                        // Capture a renderable artifact (HTML/Markdown) so the
-                        // Output node shows the actual generated file — e.g. the
-                        // html skill's /outputs/*.html — instead of only the
-                        // model's prose summary. The browser-driven path never
-                        // did this, which is why the Output node looked
-                        // misleading. Last renderable artifact wins.
-                        try {
-                            let _artifact = window.chatApp?._selectArtifactFromOutputs?.(result?.outputs);
-                            // Binary fallback: docx/pptx/xlsx/pdf come back as
-                            // bytes (not strings), so the renderable selector
-                            // skips them. Capture the last binary output as a
-                            // downloadable artifact so the Output node can offer
-                            // it as a file card.
-                            if (!_artifact) _artifact = this._pickBinaryArtifact(result?.outputs);
-                            if (_artifact) {
-                                this.lastProducedArtifact = { dirName: input.dir_name || dirName, ..._artifact };
-                            }
-                        } catch (e) {
-                            console.warn('[wf-unit] artifact selection failed:', e);
-                        }
-                        this.nodeExecutionData[dfId].logs.push({
-                            dirName: input.dir_name || dirName, script: input.script || '',
-                            argv: Array.isArray(input.argv) ? input.argv : [],
-                            exitCode: result?.exitCode ?? 0, stdout: result?.stdout || '',
-                            logMessages: result?.stderr || '', durationMs: Math.round(result?.durationMs ?? 0),
-                        });
-                        const outs = {};
-                        for (const [p, v] of Object.entries(result?.outputs || {})) {
-                            outs[p] = (typeof v === 'string') ? (v.length > 2000 ? v.slice(0, 2000) + ' …[truncated]' : v)
-                                : `[binary ${v?.byteLength ?? 0} bytes]`;
-                        }
-                        roundResults.push({
-                            call: c,
-                            toolResultPayload: {
-                                success: (result?.exitCode ?? 0) === 0,
-                                output: { exit_code: result?.exitCode ?? 0, stdout: result?.stdout || '', log_messages: result?.stderr || '', outputs: outs },
-                            },
-                        });
-                        this.updateModalInputOutput(dfId);
-                    }
-                    const { assistantTurn, toolResultTurns } =
-                        window.AgentTurn.buildToolRoundTurns(roundResults, assistantText, r.assistant_reasoning || '');
-                    conversationHistory.push(assistantTurn, ...toolResultTurns);
+
+                const { finalText, declared, stepFailedAfter, calls, r } = res;
+                // An agent that returns empty text, or a final answer that is
+                // itself an error/refusal ("Error: …", "I don't have access to
+                // run_skill_script"), did NOT provide real content — mark it
+                // failed (red) so the node state matches reality instead of a
+                // misleading green.
+                const llmFailed = this._wfOutputLooksFailed(finalText);
+                const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
+                    errorText: finalText, llmText: finalText, nodeName });
+                const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
+                const last = k >= n;
+                // A numbered step is done when its own script exited 0 (a ✓ skill's run does not count), or for a
+                // skill without scripts / uses-mcp when the reply did not fail. A step that is not done, or an
+                // earlier step that failed, stops the node: later steps never run silently without it.
+                const done = !step || window.SkillSteps.stepDone({
+                    hasScripts: Array.isArray(step.scripts) && step.scripts.length > 0, usesMcp: !!step.uses_mcp,
+                    stepDir: step.dir_name, calls, finalFailed: failed,
+                });
+                if (!done || (!last && failed)) {
+                    const reason = failed
+                        ? (String(decision.output || '').replace(/^error:\s*/i, '').trim() || 'the model returned no usable content')
+                        : window.SkillSteps.stepFailReason({ stepDir: step.dir_name, calls });
+                    return failNode(window.SkillSteps.stepError(k, step.dir_name, reason));
+                }
+                if (!last) {
+                    // The next step reads this step's result as its message, in the same conversation; a declared
+                    // result reaches it as it reaches a next node (manifest text, files staged).
+                    shared = [...shared, { role: 'user', content: stepInput }, ...stepHistory.slice(shared.length),
+                        { role: 'assistant', content: finalText }];
+                    stepInput = decision.output;
+                    staged = { ...stagedUpstream, ...(decision.files ? window.NodeOutput.stage(nodeName, decision.files) : {}) };
+                    continue;
+                }
+
+                // The last step (or the plain turn) decides the node's output, files and success.
+                const nd = this.nodeExecutionData[dfId];
+                // Truncation: finish_reason 'length' means the model hit its
+                // max_tokens cap mid-generation, so trailing content is lost.
+                // This is how an assembling agent silently drops later inputs
+                // (e.g. a newspaper that renders topic 1 but gets cut off
+                // before topic 2). It's not a hard failure — there IS content
+                // — but it must be VISIBLE, not a clean green, so the user
+                // knows to raise the agent's Max Tokens.
+                const truncated = (r.finish_reason || r.stop_reason) === 'length';
+                nd.output = decision.output;
+                nd.outputFiles = decision.files;
+                nd.declared = decision.files ? declared : null;
+                nd.llmResponse = finalText;
+                nd.success = !failed;
+                nd.truncated = truncated;
+                nd.inputTokens = tok.in; nd.outputTokens = tok.out; nd.totalTokens = tok.in + tok.out;
+                nd.executionTime = Date.now() - _startedAt;
+                try { this.stopNodeTimer(dfId); } catch (_) {}
+                if (failed) {
+                    this._wfNodeLog(dfId, 'error', 'agent returned no usable content', 'error');
+                    this.highlightNode(dfId, 'error', dfId, 'agent');
+                } else if (truncated) {
+                    this._wfNodeLog(dfId, 'warn', `⚠ output truncated at max_tokens (${tok.out} tok) — later content was cut off. Raise this agent's Max Tokens.`, 'warn');
+                    this.highlightNode(dfId, 'warning', dfId, 'agent');
                 } else {
-                    const finalText = r.text || r.assistant_text || '';
-                    const nd = this.nodeExecutionData[dfId];
-                    // An agent that returns empty text, or a final answer that is
-                    // itself an error/refusal ("Error: …", "I don't have access to
-                    // run_skill_script"), did NOT provide real content — mark it
-                    // failed (red) so the node state matches reality instead of a
-                    // misleading green.
-                    const llmFailed = this._wfOutputLooksFailed(finalText);
-                    const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
-                        errorText: finalText, llmText: finalText, nodeName });
-                    const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
-                    // Truncation: finish_reason 'length' means the model hit its
-                    // max_tokens cap mid-generation, so trailing content is lost.
-                    // This is how an assembling agent silently drops later inputs
-                    // (e.g. a newspaper that renders topic 1 but gets cut off
-                    // before topic 2). It's not a hard failure — there IS content
-                    // — but it must be VISIBLE, not a clean green, so the user
-                    // knows to raise the agent's Max Tokens.
-                    const truncated = (r.finish_reason || r.stop_reason) === 'length';
-                    nd.output = decision.output;
-                    nd.outputFiles = decision.files;
-                    nd.declared = decision.files ? declared : null;
-                    nd.llmResponse = finalText;
-                    nd.success = !failed;
-                    nd.truncated = truncated;
-                    nd.inputTokens = _inTok; nd.outputTokens = _outTok; nd.totalTokens = _inTok + _outTok;
-                    nd.executionTime = Date.now() - _startedAt;
-                    try { this.stopNodeTimer(dfId); } catch (_) {}
-                    if (failed) {
-                        this._wfNodeLog(dfId, 'error', 'agent returned no usable content', 'error');
-                        this.highlightNode(dfId, 'error', dfId, 'agent');
-                    } else if (truncated) {
-                        this._wfNodeLog(dfId, 'warn', `⚠ output truncated at max_tokens (${_outTok} tok) — later content was cut off. Raise this agent's Max Tokens.`, 'warn');
-                        this.highlightNode(dfId, 'warning', dfId, 'agent');
-                    } else {
-                        this._wfNodeLog(dfId, 'done', `completed (${_inTok + _outTok} tok)`);
-                        this.highlightNode(dfId, 'completed', dfId, 'agent');
-                    }
-                    this.updateModalInputOutput(dfId);
-                    return { success: !failed, output: decision.output, declared: nd.declared, history: conversationHistory };
+                    this._wfNodeLog(dfId, 'done', `completed (${tok.in + tok.out} tok)`);
+                    this.highlightNode(dfId, 'completed', dfId, 'agent');
                 }
+                this.updateModalInputOutput(dfId);
+                return { success: !failed, output: decision.output, declared: nd.declared, history: stepHistory };
             }
-            throw new Error(`did not finish within ${MAX_ROUNDS} rounds (raise the node's max_rounds setting if it needs more)`);
         } catch (e) {
             const msg = String(e?.message || e);
-            const nd = this.nodeExecutionData[dfId];
-            nd.output = 'Error: ' + msg;
-            nd.outputFiles = null;          // a failure after a declaration forwards the error, not the files
-            nd.declared = null;
-            nd.success = false;
-            nd.inputTokens = _inTok; nd.outputTokens = _outTok; nd.totalTokens = _inTok + _outTok;
-            nd.executionTime = Date.now() - _startedAt;
-            try { this.stopNodeTimer(dfId); } catch (_) {}
-            this._wfNodeLog(dfId, 'error', msg, 'error');
-            this.highlightNode(dfId, 'error', dfId, 'agent');
-            this.updateModalInputOutput(dfId);
-            return { success: false, output: 'Error: ' + msg, history: conversationHistory };
+            return failNode('Error: ' + msg, msg);
         }
+    }
+
+    /**
+     * One skill of a node: SKILL.md body, scripts, `uses-mcp`, description. Throws the message the node shows
+     * when a numbered skill cannot be loaded (the run_skill_script tool could not be offered).
+     */
+    async _wfLoadSkill(dirName, { asRobot = false } = {}) {
+        if (!window.skillsFs) {
+            throw new Error(`skill "${dirName}" requires the local skills folder, which isn't connected — the run_skill_script tool is unavailable, so this audit can't run. Connect the skills folder and re-run.`);
+        }
+        try {
+            const content = await window.skillsFs.getSkillContent(dirName, { asRobot });
+            const scripts = await window.skillsFs.listSkillScripts(dirName, { asRobot });
+            // `uses-mcp: true` in the frontmatter: the skill works through the node's MCP tools. Without the
+            // flag the backend offers only run_skill_script and the model fakes the MCP calls (as chat.js sends it).
+            // getSkillContent returns the body only, so read the frontmatter from the whole SKILL.md.
+            const skillMd = await window.skillsFs.getSkillFile(dirName, 'SKILL.md', { asRobot });
+            const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(skillMd || ''));
+            const usesMcp = !!fm && /^uses-mcp:\s*["']?true["']?\s*$/mi.test(fm[1]);
+            // The description is what a checked skill shows in the model's catalogue.
+            let description = '';
+            try {
+                const front = window.SkillFrontmatter?.split(String(skillMd || '')).front;
+                const f = front ? window.SkillFrontmatter.fields(front).find(x => x.key === 'description') : null;
+                if (f && typeof f.value === 'string') description = f.value.trim();
+            } catch (_) { /* no description: the catalogue shows the name only */ }
+            return { dir_name: dirName, content, scripts, uses_mcp: usesMcp, description };
+        } catch (e) {
+            console.warn('[wf-unit] skill load failed for', dirName, e);
+            throw new Error(`skill "${dirName}" failed to load (${e?.message || e}) — the run_skill_script tool can't be offered, so this audit can't run.`);
+        }
+    }
+
+    /**
+     * One step of a node run: the /chat round loop (client tool calls answered here) until the model replies.
+     * ctx: {dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
+     *       inputText, history (pushed onto), instructions, step|null, catalogue, stepIndex, stepCount,
+     *       stagedFiles, maxRounds, tok {in,out} (added to), usedSkills (Set)}.
+     * Returns {finalText, declared, stepFailedAfter, calls, r}, or {route} when a dispatcher called route_to
+     * (route null = no valid target). Throws on an HTTP error or when maxRounds runs out.
+     */
+    async _wfRunStep(ctx) {
+        const { dfId, step, catalogue, dispatchTargets } = ctx;
+        const conversationHistory = ctx.history;
+        const dirName = step ? step.dir_name : null;
+        const catalogueDirs = new Set(catalogue.map(s => s.dir_name));
+        const skillCatalogue = catalogue.map(s => ({ dir_name: s.dir_name, description: s.description, scripts: s.scripts, uses_mcp: s.uses_mcp }));
+        const markUsed = (dn) => {
+            if (!dn || dn === dirName || !catalogueDirs.has(dn) || ctx.usedSkills.has(dn)) return;
+            ctx.usedSkills.add(dn);
+            this._wfNodeLog(dfId, 'skill', `used ${dn}`);
+        };
+        let declared = null;
+        let stepFailedAfter = false;   // a script failed after something was declared
+        const runs = [];               // this step's script runs: [{dir_name (a ✓ skill, else null = the step's), exitCode, stderr}]
+        for (let round = 0; round < ctx.maxRounds; round++) {
+            const body = {
+                message: round === 0 ? ctx.inputText : '',
+                conversation_history: conversationHistory,
+                streaming: false,
+                provider: ctx.provider,
+                model: ctx.model,
+                system_prompt: ctx.instructions,
+                skill_content: step ? step.content : null,
+                skill_metadata: step ? { dir_name: step.dir_name, scripts: step.scripts, uses_mcp: step.uses_mcp } : null,
+            };
+            // Per-node overrides from the agent form (source of truth over
+            // backend provider-config defaults). Omitted when unset so the
+            // backend falls back to its default.
+            // Exact allow-list: the node's selected tools, [] = none (never "all").
+            body.tools = ctx.nodeTools || [];
+            // Workflow nodes run memory-free: no memory in the prompt, no post-response extraction.
+            body.memory = false;
+            // Ask the backend to echo what it actually sent (Context tab).
+            body.return_context = true;
+            body.node_output = true;     // a tool's declared result may become this node's output
+            // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
+            if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
+            if (dispatchTargets?.length) body.client_tools = [this._wfDispatchTool(dispatchTargets, ctx.handoffStyle)];
+            if (ctx.nodeMaxTokens != null) body.max_tokens = ctx.nodeMaxTokens;
+            if (ctx.nodeTemperature != null) body.temperature = ctx.nodeTemperature;
+            // The node's checked skills, offered through discover_skill + run_skill_script (never forced).
+            if (skillCatalogue.length) body.skill_catalogue = skillCatalogue;
+            // The step's own script was tried: lifts the forced run_skill_script (a ✓ skill's run does not).
+            if (step) body.skill_step_done = window.SkillSteps.stepAttempted({ stepDir: dirName, calls: runs });
+            const resp = await fetch(`${this.apiBase}/chat`, {
+                method: 'POST',
+                headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(body),
+            });
+            if (!resp.ok) {
+                // Surface the backend's ACTUAL error, not just the status code. /chat returns a
+                // JSON error body ({error:{message}} / {error} / {message} / {detail}) or plain
+                // text; a bare "chat HTTP 500" hides the real cause (provider message, timeout,
+                // context-length, etc.). Read it, extract the message, cap the length.
+                let detail = '';
+                try {
+                    const errText = await resp.text();
+                    try {
+                        const j = JSON.parse(errText);
+                        detail = (j && (j.error?.message || j.message || (typeof j.error === 'string' ? j.error : '') || j.detail)) || errText;
+                    } catch { detail = errText; }
+                } catch { /* body unreadable */ }
+                detail = String(detail || '').trim().replace(/\s+/g, ' ').slice(0, 600);
+                // Lead with the human-readable cause (the backend now humanizes provider
+                // errors — rate limit / auth / billing / context / overload); keep the HTTP
+                // code as a trailing hint for debugging instead of a scary "HTTP 500" prefix.
+                throw new Error(detail ? `${detail} (HTTP ${resp.status})` : `Request failed (HTTP ${resp.status})`);
+            }
+            const r = await resp.json();
+            if (r.node_output) { declared = window.NodeOutput.fromBackend(r.node_output); stepFailedAfter = false; }
+            if (r.context && typeof r.context === 'object') {
+                this.nodeExecutionData[dfId].llmContext.push(r.context);
+                this.updateModalInputOutput(dfId);
+            }
+            const _u = r.usage || {};
+            ctx.tok.in += (_u.input_tokens ?? _u.prompt_tokens ?? 0);
+            ctx.tok.out += (_u.output_tokens ?? _u.completion_tokens ?? 0);
+
+            if (r.pending_client_tool_call && dispatchTargets?.length
+                && (r.pending_tool_calls || []).some(c => c?.name === 'route_to')) {
+                return { route: this._wfResolveRoute(r.pending_tool_calls, dispatchTargets), r };
+            }
+            if (!r.pending_client_tool_call) {
+                return { finalText: r.text || r.assistant_text || '', declared, stepFailedAfter, calls: runs, r };
+            }
+            const calls = Array.isArray(r.pending_tool_calls) ? r.pending_tool_calls : [];
+            const assistantText = r.assistant_text || r.text || '';
+            if (calls.some(c => c?.name !== 'discover_skill')) this._wfNodeLog(dfId, 'llm', 'model requested run_skill_script');
+            // Round-level diagnostics. A stop/finish reason of
+            // max_tokens/length proves the model's tool-call payload was
+            // CUT OFF at the output cap — the usual cause of a
+            // stringified, unparseable input_files (a huge HTML body).
+            const _roundOut = (r.usage?.output_tokens ?? r.usage?.completion_tokens ?? 0);
+            const _stopReason = r.stop_reason || r.finish_reason || null;
+            if (_stopReason && /max_tokens|length/i.test(_stopReason)) {
+                this._wfNodeLog(dfId, 'llm', `⚠ model output TRUNCATED at the token cap (stop_reason=${_stopReason}, ${_roundOut} out tok) — the tool payload is incomplete; ask the model for a smaller document or raise max output tokens`, 'error');
+            }
+            console.log(`[wf-unit] round ${round}: tool_calls=${calls.length}, out_tok=${_roundOut}, stop_reason=${_stopReason ?? 'n/a'}, assistant_text_len=${assistantText.length}`);
+            // Run each skill (pool), collect results, then build the
+            // continuation turns via the SHARED helper so the provider
+            // format (Gemini thought_signature, etc.) matches chat exactly.
+            const roundResults = [];
+            for (const c of calls) {
+                const input = c.input || {};
+                // discover_skill over the checked skills is answered here: the skill's SKILL.md as the tool
+                // result. It never replaces the step's own skill (chat promotes it; a workflow step does not).
+                if (c?.name === 'discover_skill') {
+                    const dn = String(input.dir_name || '');
+                    const payload = window.SkillSteps.discoverResult({ catalogue, stepDir: dirName, dirName: dn });
+                    this._wfNodeLog(dfId, 'skill', payload.success ? `discover_skill ${dn}` : `discover_skill ${dn}: ${payload.error}`,
+                        payload.success ? 'info' : 'error');
+                    if (payload.success) markUsed(dn);
+                    roundResults.push({ call: c, toolResultPayload: payload });
+                    continue;
+                }
+                // WHICH skill to run is the model's choice: a
+                // consolidator node bound to (say) the `html` skill may
+                // legitimately call a DIFFERENT skill's script
+                // (e.g. GEO/geo-report/gather_audits.py). So
+                // input.dir_name wins; the node's bound dirName is only
+                // a fallback when the model omits it. The runner
+                // (resolveSkillDir) maps a bare leaf like "geo-report"
+                // to its real group path "GEO/geo-report", so either
+                // form the model passes resolves correctly.
+                this._wfNodeLog(dfId, 'skill', `running skill ${input.dir_name || dirName}`);
+                markUsed(input.dir_name);
+                // Stage the model's input_files into the run. This is
+                // essential for
+                // skills that read a model-authored file, e.g.
+                // html/create.py reading `-i /scratch/in.html`. Without
+                // it those files never reach Pyodide and the script
+                // fails every round ("file staging" errors → the node
+                // loops to MAX_ROUNDS and returns nothing usable). Merge
+                // with any /scratch files pre-stashed at workflow start;
+                // stashed entries win (binary docs the LLM can't resend).
+                // Reuse chat's proven input_files recovery instead of a
+                // naive JSON.parse. Claude emits input_files
+                // inconsistently (object / over-escaped JSON string /
+                // raw content); chat's _coerceInputFiles handles all
+                // three (the over-escape pass is what salvages large
+                // mis-escaped HTML payloads). Single source of truth so
+                // chat and the workflow runner can't drift.
+                const _argvForFiles = Array.isArray(input.argv) ? input.argv : [];
+                const llmInputFilesObj = window.chatApp?._coerceInputFiles
+                    ? window.chatApp._coerceInputFiles(input.input_files, _argvForFiles)
+                    : ((input.input_files && typeof input.input_files === 'object') ? input.input_files : {});
+                const stashed = { ...ctx.stagedFiles, ...(this._scratchFileContents || {}) };
+                const mergedInputFiles = { ...llmInputFilesObj, ...stashed };
+                const finalInputFiles = Object.keys(mergedInputFiles).length > 0 ? mergedInputFiles : null;
+                // Staging visibility: which files (and byte sizes) we're
+                // writing before the script runs — the single most useful
+                // signal when a script reports a missing -i input.
+                const _fileSummary = Object.entries(mergedInputFiles).map(([p, v]) => {
+                    const size = typeof v === 'string' ? v.length : (v?.byteLength ?? 0);
+                    return `${p} (${size}B)`;
+                });
+                if (_fileSummary.length) {
+                    this._wfNodeLog(dfId, 'skill', `staging ${_fileSummary.length} input file(s): ${_fileSummary.join(', ')}`);
+                } else {
+                    // No usable files — report EXACTLY what the model sent
+                    // so we can tell "absent" from "string/truncated".
+                    const raw = input.input_files;
+                    const shape = raw == null ? 'absent (model omitted the input_files key)'
+                        : typeof raw === 'string' ? `a string of len ${raw.length} that failed to parse → likely TRUNCATED mid-payload`
+                        : typeof raw === 'object' ? `an object with keys [${Object.keys(raw).join(', ')}]`
+                        : typeof raw;
+                    this._wfNodeLog(dfId, 'skill', `no usable input_files for ${input.script || '(no script)'} — model sent ${shape}`, 'error');
+                    // For the string case, log head + tail so the cutoff
+                    // is visible directly — a truncated HTML payload ends
+                    // mid-tag instead of with a closing brace/quote.
+                    if (typeof raw === 'string') {
+                        console.warn('[wf-unit] unparseable input_files string\n  HEAD:', raw.slice(0, 200), '\n  TAIL:', raw.slice(-200));
+                    }
+                }
+                console.log('[wf-unit] run_skill_script →', {
+                    dir: input.dir_name || dirName, script: input.script, argv: input.argv,
+                    inputFilesType: typeof input.input_files,
+                    inputFilesKeys: (input.input_files && typeof input.input_files === 'object') ? Object.keys(input.input_files) : null,
+                    inputFilesStrLen: typeof input.input_files === 'string' ? input.input_files.length : null,
+                    assistantTextLen: (assistantText || '').length,
+                    readOutputs: input.read_outputs,
+                });
+                const result = await this._runSkillPooledOrMain({
+                    dirName: input.dir_name || dirName,
+                    script: input.script,
+                    argv: Array.isArray(input.argv) ? input.argv : [],
+                    inputFiles: finalInputFiles,
+                    readOutputs: Array.isArray(input.read_outputs) && input.read_outputs.length ? input.read_outputs : null,
+                });
+                const _exit = result?.exitCode ?? 0;
+                const _stderr = (result?.stderr || '').trim();
+                runs.push({ dir_name: window.SkillSteps.runOwner(input.dir_name, catalogueDirs, dirName), exitCode: _exit, stderr: _stderr });
+                if (_exit === 0) {
+                    const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
+                    if (fromScript) { declared = fromScript; stepFailedAfter = false; }
+                } else if (declared) {
+                    stepFailedAfter = true;
+                }
+                this._wfNodeLog(dfId, 'skill', _exit === 0
+                    ? `skill finished (exit 0)`
+                    : `skill FAILED (exit ${_exit})${_stderr ? ': ' + _stderr.slice(0, 300) : ''}`,
+                    _exit === 0 ? 'info' : 'error');
+                console.log('[wf-unit] skill result ←', {
+                    exit: _exit, stdoutHead: (result?.stdout || '').slice(0, 200),
+                    stderrHead: _stderr.slice(0, 500), outputKeys: Object.keys(result?.outputs || {}),
+                });
+                // Capture a renderable artifact (HTML/Markdown) so the
+                // Output node shows the actual generated file — e.g. the
+                // html skill's /outputs/*.html — instead of only the
+                // model's prose summary. The browser-driven path never
+                // did this, which is why the Output node looked
+                // misleading. Last renderable artifact wins.
+                try {
+                    let _artifact = window.chatApp?._selectArtifactFromOutputs?.(result?.outputs);
+                    // Binary fallback: docx/pptx/xlsx/pdf come back as
+                    // bytes (not strings), so the renderable selector
+                    // skips them. Capture the last binary output as a
+                    // downloadable artifact so the Output node can offer
+                    // it as a file card.
+                    if (!_artifact) _artifact = this._pickBinaryArtifact(result?.outputs);
+                    if (_artifact) {
+                        this.lastProducedArtifact = { dirName: input.dir_name || dirName, ..._artifact };
+                    }
+                } catch (e) {
+                    console.warn('[wf-unit] artifact selection failed:', e);
+                }
+                this.nodeExecutionData[dfId].logs.push({
+                    dirName: input.dir_name || dirName, script: input.script || '',
+                    argv: Array.isArray(input.argv) ? input.argv : [],
+                    exitCode: result?.exitCode ?? 0, stdout: result?.stdout || '',
+                    logMessages: result?.stderr || '', durationMs: Math.round(result?.durationMs ?? 0),
+                });
+                const outs = {};
+                for (const [p, v] of Object.entries(result?.outputs || {})) {
+                    outs[p] = (typeof v === 'string') ? (v.length > 2000 ? v.slice(0, 2000) + ' …[truncated]' : v)
+                        : `[binary ${v?.byteLength ?? 0} bytes]`;
+                }
+                roundResults.push({
+                    call: c,
+                    toolResultPayload: {
+                        success: (result?.exitCode ?? 0) === 0,
+                        output: { exit_code: result?.exitCode ?? 0, stdout: result?.stdout || '', log_messages: result?.stderr || '', outputs: outs },
+                    },
+                });
+                this.updateModalInputOutput(dfId);
+            }
+            const { assistantTurn, toolResultTurns } =
+                window.AgentTurn.buildToolRoundTurns(roundResults, assistantText, r.assistant_reasoning || '');
+            conversationHistory.push(assistantTurn, ...toolResultTurns);
+        }
+        throw new Error(`did not finish within ${ctx.maxRounds} rounds (raise the node's max_rounds setting if it needs more)`);
     }
 
     // ---- Playbook node execution --------------------------------------------
@@ -17630,7 +17748,8 @@ class WorkflowEditor {
     _wfBuildContext(nodeId, nodes) {
         const ups = this._wfUpstreamIds(nodeId, nodes);
         const parts = [];
-        const plainAgent = !nodes[nodeId]?.data?.bound_skill?.dir_name;
+        // No numbered and no checked skill: a plain agent reads a declared result's view inline.
+        const plainAgent = window.SkillPick.normalize(nodes[nodeId]?.data).length === 0;
         for (const u of ups) {
             const dec = this._wfDeclared?.[u];
             const out = (dec && plainAgent)
@@ -18239,8 +18358,10 @@ class WorkflowEditor {
         // The answer exists; now let the agent that produced it run its skill,
         // with the full conversation behind it.
         const answerNode = answered != null ? this.editor.getNodeFromId(answered) : null;
-        if (status === 'completed' && answerNode?.data?.bound_skill?.dir_name) {
-            this._wfNodeLog(answered, 'skill', `running ${answerNode.data.bound_skill.dir_name} on the answer`);
+        // Its numbered skills run on the answer, in order (the step loop in _runNodeAsChatUnit).
+        const answerSteps = answerNode ? window.SkillPick.numbered(window.SkillPick.normalize(answerNode.data)) : [];
+        if (status === 'completed' && answerSteps.length) {
+            this._wfNodeLog(answered, 'skill', `running ${answerSteps.map(e => e.dir_name).join(', ')} on the answer`);
             // Same as in the loop: the returned `history` is this node's own
             // tool rounds, not the conversation, so it is not read back. The
             // skill turn refines the deliverable, so the answer entry already

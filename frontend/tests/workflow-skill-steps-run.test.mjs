@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+// The editor run of an agent node (_runNodeAsChatUnit) with a fake /chat and a fake skill runner:
+// the /chat bodies each step sends, the local discover_skill answer, the step order and the step error.
+const read = (f) => readFileSync(new URL('../assets/js/' + f, import.meta.url), 'utf8');
+const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'skill-steps.js'];
+
+export function makeRunner(editorSrc, { replies, scriptExit = () => 0, skills }) {
+    const bodies = [];
+    const runs = [];
+    const ctx = { console: { log() {}, warn() {}, error() {} }, document: { getElementById: () => null, querySelector: () => null } };
+    ctx.window = ctx;
+    ctx.self = ctx;
+    vm.createContext(ctx);
+    for (const f of LIBS) vm.runInContext(read(f), ctx);
+    vm.runInContext(editorSrc, ctx);
+    let i = 0;
+    ctx.fetch = async (url, opts) => {
+        const body = JSON.parse(opts.body);
+        bodies.push(body);
+        const r = replies[i++];
+        if (!r) throw new Error('no more fake replies');
+        return { ok: true, json: async () => (typeof r === 'function' ? r(body) : r) };
+    };
+    ctx.skillsFs = {
+        getSkillContent: async (d) => { if (!skills[d]) throw new Error('missing'); return skills[d].body; },
+        listSkillScripts: async (d) => skills[d].scripts,
+        getSkillFile: async (d) => skills[d].md,
+    };
+    const ed = Object.create(ctx.WorkflowEditor.prototype);
+    Object.assign(ed, {
+        apiBase: '/api', nodeExecutionData: {}, currentWorkflowId: 5, currentWorkflowIsRobot: false,
+        getAuthHeaders: () => ({}), startNodeTimer() {}, stopNodeTimer() {}, highlightNode() {}, updateModalInputOutput() {},
+        _wfDeclaredFrom: () => [], _wfStagedFor: () => ({}),
+        _runSkillPooledOrMain: async (a) => { runs.push(a); const exitCode = scriptExit(a, runs.length); return { exitCode, stdout: 'ok', stderr: exitCode ? 'bad input' : '', outputs: {} }; },
+    });
+    return { ed, bodies, runs, ctx };
+}
+
+const md = (dir, extra = '') => `---\nname: ${dir}\ndescription: Makes ${dir} files\n${extra}---\nBODY ${dir}`;
+const SKILLS = {
+    html: { body: 'BODY html', scripts: ['create.py'], md: md('html') },
+    docx: { body: 'BODY docx', scripts: ['make.py'], md: md('docx') },
+    pdf: { body: 'BODY pdf', scripts: ['pdf.py'], md: md('pdf') },
+};
+const call = (id, name, input) => ({ pending_client_tool_call: true, pending_tool_calls: [{ id, name, input }], assistant_text: '' });
+const done = (text) => ({ text, usage: { input_tokens: 1, output_tokens: 1 } });
+const node = (skills) => ({ id: 3, data: { agent_name: 'Writer', instructions: 'Be brief.', provider: 'openai', skills } });
+const editorSrc = read('workflow-editor.js');
+
+test('two numbered skills run in order in one conversation; step 2 gets step 1\'s result', async () => {
+    const { ed, bodies, runs } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
+        call('b', 'run_skill_script', { script: 'make.py' }), done('DOCX made'),
+    ] });
+    const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'docx', order: 2 }, { dir_name: 'html', order: 1 }]), 'a memo');
+    assert.equal(res.success, true);
+    assert.equal(res.output, 'DOCX made');
+    assert.deepEqual(runs.map(r => r.dirName), ['html', 'docx']);
+    assert.deepEqual(bodies.map(b => [b.skill_metadata.dir_name, b.skill_step_done, b.message]),
+        [['html', false, 'a memo'], ['html', true, ''], ['docx', false, 'HTML made'], ['docx', true, '']]);
+    assert.equal(bodies[0].skill_catalogue, undefined);
+    const h = bodies[2].conversation_history;
+    assert.deepEqual([h[0].role, h[0].content], ['user', 'a memo']);
+    assert.deepEqual([h[h.length - 1].role, h[h.length - 1].content], ['assistant', 'HTML made']);
+    const acts = ed.nodeExecutionData['3'].activity.map(a => a.message);
+    assert.ok(acts.includes('step 1/2 html') && acts.includes('step 2/2 docx'));
+});
+
+test('a failing step 2 stops the node with the named step error', async () => {
+    const { ed } = makeRunner(editorSrc, { skills: SKILLS, scriptExit: (a) => (a.dirName === 'docx' ? 1 : 0), replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
+        call('b', 'run_skill_script', { script: 'make.py' }), done('Sorry, the conversion did not work out.'),
+    ] });
+    const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]), 'a memo');
+    assert.equal(res.success, false);
+    assert.equal(res.output, 'Error: step 2 (docx): script exited 1: bad input');
+});
+
+test('a checked skill is a catalogue: discover_skill is answered locally and never replaces the step', async () => {
+    const { ed, bodies, runs } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { dir_name: 'docx', script: 'make.py' }),
+        call('b', 'discover_skill', { dir_name: 'pdf' }),
+        call('c', 'run_skill_script', { dir_name: 'pdf', script: 'pdf.py' }),
+        call('d', 'discover_skill', { dir_name: 'nope' }),
+        done('both made'),
+    ] });
+    const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'docx', order: 1 }, { dir_name: 'pdf', order: null }]), 'memo + pdf');
+    assert.equal(res.success, true);
+    assert.deepEqual(runs.map(r => r.dirName), ['docx', 'pdf']);
+    assert.deepEqual(bodies[0].skill_catalogue, [{ dir_name: 'pdf', description: 'Makes pdf files', scripts: ['pdf.py'], uses_mcp: false }]);
+    assert.ok(bodies.every(b => b.skill_metadata.dir_name === 'docx' && b.skill_content === 'BODY docx'));
+    const discoverTurn = bodies[2].conversation_history.find(t => t.role === 'tool' && t.name === 'discover_skill');
+    assert.equal(JSON.parse(discoverTurn.content).skill_md, 'BODY pdf');
+    const unknown = bodies[4].conversation_history.filter(t => t.role === 'tool' && t.name === 'discover_skill').pop();
+    assert.equal(JSON.parse(unknown.content).success, false);
+    const acts = ed.nodeExecutionData['3'].activity.map(a => a.message);
+    assert.equal(acts.filter(m => m === 'used pdf').length, 1);
+});
+
+test('only checked skills: one plain turn with the catalogue, nothing forced', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain answer')] });
+    const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'pdf', order: null }]), 'hi');
+    assert.equal(res.output, 'plain answer');
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].skill_metadata, null);
+    assert.equal('skill_step_done' in bodies[0], false);
+    assert.equal(bodies[0].skill_catalogue[0].dir_name, 'pdf');
+});
+
+test('a node without skills sends no skill fields', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
+    await ed._runNodeAsChatUnit(node(undefined), 'hi');
+    assert.equal(bodies[0].skill_metadata, null);
+    assert.equal(bodies[0].skill_content, null);
+    assert.equal('skill_catalogue' in bodies[0], false);
+    assert.equal('skill_step_done' in bodies[0], false);
+});
+
+test('skipSkills (a swarm handoff turn) skips the numbered skills and keeps the catalogue', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('handoff text')] });
+    await ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }, { dir_name: 'pdf', order: null }]), 'hi', { skipSkills: true });
+    assert.equal(bodies[0].skill_metadata, null);
+    assert.equal(bodies[0].skill_catalogue[0].dir_name, 'pdf');
+});
