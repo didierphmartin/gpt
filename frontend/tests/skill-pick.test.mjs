@@ -79,3 +79,13 @@ test('gridRows: a missing entry shows its saved name', () => {
   const rows = S.gridRows([], [{ dir_name: 'gone', name: 'Gone skill' }], '');
   assert.deepEqual(rows, [{ key: 'gone', label: 'Gone skill', title: 'gone', missing: true }]);
 });
+
+test('attachmentPaths gives same-name documents distinct paths, in order', () => {
+  assert.deepEqual(S.attachmentPaths(['a.docx', 'b.pdf', 'a.docx', 'dir/a.docx', 'README', 'README']), [
+    '/scratch/attachments/a.docx', '/scratch/attachments/b.pdf', '/scratch/attachments/a (2).docx',
+    '/scratch/attachments/a (3).docx', '/scratch/attachments/README', '/scratch/attachments/README (2)']);
+  // a real "a (2).docx" is not overwritten by a generated one
+  assert.deepEqual(S.attachmentPaths(['a (2).docx', 'a.docx', 'a.docx']), [
+    '/scratch/attachments/a (2).docx', '/scratch/attachments/a.docx', '/scratch/attachments/a (3).docx']);
+  assert.deepEqual(S.attachmentPaths([]), []);
+});

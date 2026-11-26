@@ -6,7 +6,7 @@ import vm from 'node:vm';
 // The editor run of an agent node (_runNodeAsChatUnit) with a fake /chat and a fake skill runner:
 // the /chat bodies each step sends, the local discover_skill answer, the step order and the step error.
 const read = (f) => readFileSync(new URL('../assets/js/' + f, import.meta.url), 'utf8');
-const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'skill-steps.js'];
+const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'skill-steps.js', 'decision-routing.js'];
 
 export function makeRunner(editorSrc, { replies, scriptExit = () => 0, skills }) {
     const bodies = [];
@@ -34,7 +34,7 @@ export function makeRunner(editorSrc, { replies, scriptExit = () => 0, skills })
     Object.assign(ed, {
         apiBase: '/api', nodeExecutionData: {}, currentWorkflowId: 5, currentWorkflowIsRobot: false,
         getAuthHeaders: () => ({}), startNodeTimer() {}, stopNodeTimer() {}, highlightNode() {}, updateModalInputOutput() {},
-        _wfDeclaredFrom: () => [], _wfStagedFor: () => ({}),
+        _wfDeclaredFrom: () => [], _wfStagedFor: () => ({}), _wfDecisionList: { default: null, providers: [] },
         _runSkillPooledOrMain: async (a) => { runs.push(a); const exitCode = scriptExit(a, runs.length); return { exitCode, stdout: 'ok', stderr: exitCode ? 'bad input' : '', outputs: {} }; },
     });
     return { ed, bodies, runs, ctx };
@@ -196,10 +196,10 @@ test('attached documents: staged for every script call of every step, and the in
     for (const b of bodies) assert.ok(b.system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/example-layout.docx'));
 });
 
-test('attached documents: a plain node gets the line; an unreadable one is skipped with a warn log', async () => {
+test('attached documents: a node with only checked skills gets the line; an unreadable one is skipped with a warn log', async () => {
     const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
     ed.localFsAdapter = { readArrayBuffer: async (p) => { if (p.includes('bad')) throw new Error('gone'); return bytesOf('x'); } };
-    const n = withDocs(node(undefined), [
+    const n = withDocs(node([{ dir_name: 'pdf', order: null }]), [
         { id: 'd1', name: 'a.txt', path: 'd1_a.txt', storage: 'local' },
         { id: 'd2', name: 'bad.txt', path: 'd2_bad.txt', storage: 'local' },
     ]);
@@ -223,4 +223,59 @@ test('no documents: no line, no files, bodies unchanged', async () => {
     const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
     await ed._runNodeAsChatUnit(node(undefined), 'hi');
     assert.ok(!bodies[0].system_prompt.includes('Attached to this node'));
+});
+
+test('attached documents: a node without skills reads none and sends today\'s body', async () => {
+    const plain = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
+    await plain.ed._runNodeAsChatUnit(node(undefined), 'hi');
+    const { ed, bodies, ctx } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
+    let reads = 0;
+    ed.localFsAdapter = { readArrayBuffer: async () => { reads++; return bytesOf('x'); } };
+    ed.connectLocalStorage = async () => { throw new Error('must not connect'); };
+    const n = withDocs(node(undefined), [{ id: 'd1', name: 'a.txt', path: 'd1_a.txt', storage: 'local' }, { id: 'd2', name: 'b.txt', path: 'd2_b.txt' }]);
+    await ed._runNodeAsChatUnit(n, 'hi');
+    assert.equal(reads, 0);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(bodies[0], plain.bodies[0]);
+});
+
+test('attached documents: two documents with the same name get distinct paths', async () => {
+    const { ed } = makeRunner(editorSrc, { skills: SKILLS, replies: [] });
+    ed.localFsAdapter = { readArrayBuffer: async (p) => bytesOf('DOC:' + p) };
+    const r = await ed._wfNodeAttachments('3', { data: { documents: [
+        { id: 'd1', name: 'm.docx', path: 'd1_m.docx', storage: 'local' },
+        { id: 'd2', name: 'm.docx', path: 'd2_m.docx', storage: 'local' },
+    ] } });
+    assert.equal(new TextDecoder().decode(r.files['/scratch/attachments/m.docx']), 'DOC:/d1_m.docx');
+    assert.equal(new TextDecoder().decode(r.files['/scratch/attachments/m (2).docx']), 'DOC:/d2_m.docx');
+    assert.equal(r.line, 'Attached to this node: /scratch/attachments/m.docx, /scratch/attachments/m (2).docx');
+});
+
+const TARGETS = [{ id: '7', name: 'Billing' }, { id: '8', name: 'Support' }];
+const dispatcher = (skills) => ({ id: 3, data: { agent_name: 'Router', instructions: 'Route it.', provider: 'openai', agent_type: 'dispatcher', settings: { routing_mode: 'llm' }, skills } });
+const route = (target) => ({ pending_client_tool_call: true, pending_tool_calls: [{ id: 'r', name: 'route_to', input: { target } }], assistant_text: '' });
+
+test('dispatcher with two numbered skills: route_to is offered only on the last step, so step 1 cannot skip step 2', async () => {
+    const { ed, bodies, runs } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
+        call('b', 'run_skill_script', { script: 'make.py' }), route('Billing'),
+    ] });
+    const res = await ed._runNodeAsChatUnit(dispatcher([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]), 'a memo', { dispatchTargets: TARGETS });
+    assert.equal(res.success, true);
+    assert.equal(res.route.name, 'Billing');
+    assert.deepEqual(runs.map(r => r.dirName), ['html', 'docx']);
+    assert.deepEqual(bodies.map(b => [b.skill_metadata.dir_name, 'client_tools' in b]),
+        [['html', false], ['html', false], ['docx', true], ['docx', true]]);
+    assert.equal(bodies[2].client_tools[0].name, 'route_to');
+});
+
+test('dispatcher with one numbered skill or none: route_to on every round, as today', async () => {
+    const one = makeRunner(editorSrc, { skills: SKILLS, replies: [call('a', 'run_skill_script', { script: 'create.py' }), route('Support')] });
+    const r1 = await one.ed._runNodeAsChatUnit(dispatcher([{ dir_name: 'html', order: 1 }]), 'q', { dispatchTargets: TARGETS });
+    assert.equal(r1.route.name, 'Support');
+    assert.ok(one.bodies.every(b => b.client_tools?.[0]?.name === 'route_to'));
+    const none = makeRunner(editorSrc, { skills: SKILLS, replies: [route('Billing')] });
+    const r0 = await none.ed._runNodeAsChatUnit(dispatcher(undefined), 'q', { dispatchTargets: TARGETS });
+    assert.equal(r0.route.name, 'Billing');
+    assert.equal(JSON.stringify(none.bodies[0].client_tools), JSON.stringify([none.ed._wfDispatchTool(TARGETS, 'dispatch')]));
 });

@@ -15487,7 +15487,8 @@ class WorkflowEditor {
         // declared in a step, and the files upstream nodes declared, staged for this node's scripts.
         const nodeName = data.agent_name || data.name || `node ${dfId}`;
         // The node's attached documents: files for its skill scripts, and one line telling the model where they are.
-        const attach = await this._wfNodeAttachments(dfId, node);
+        // Only a node with a skill (numbered or ✓) has a script to read them; any other node sends today's body.
+        const attach = (steps.length || catalogue.length) ? await this._wfNodeAttachments(dfId, node) : { files: {}, line: '' };
         const stagedUpstream = { ...this._wfStagedFor(dfId), ...attach.files };
         const stepInstructions = attach.line ? instructions + '\n\n' + attach.line : instructions;
         const usedSkills = new Set();   // checked skills already logged as "used X"
@@ -15672,8 +15673,9 @@ class WorkflowEditor {
     async _wfNodeAttachments(dfId, node) {
         const docs = Array.isArray(node?.data?.documents) ? node.data.documents : [];
         const files = {};
-        for (const doc of docs) {
-            const path = window.SkillPick.attachmentPath(doc.name);
+        const paths = window.SkillPick.attachmentPaths(docs.map(d => d.name));
+        for (const [i, doc] of docs.entries()) {
+            const path = paths[i];
             try {
                 let buf;
                 if (doc.storage === 'local') {
@@ -15709,6 +15711,9 @@ class WorkflowEditor {
         const { dfId, step, catalogue, dispatchTargets } = ctx;
         const conversationHistory = ctx.history;
         const dirName = step ? step.dir_name : null;
+        // route_to only on the last numbered step (or the plain turn): a route returns from the node, so offered
+        // earlier it would skip the later steps.
+        const offerRoute = !!dispatchTargets?.length && ctx.stepIndex >= Math.max(ctx.stepCount, 1);
         const catalogueDirs = new Set(catalogue.map(s => s.dir_name));
         const skillCatalogue = catalogue.map(s => ({ dir_name: s.dir_name, description: s.description, scripts: s.scripts, uses_mcp: s.uses_mcp }));
         const markUsed = (dn) => {
@@ -15742,7 +15747,7 @@ class WorkflowEditor {
             body.node_output = true;     // a tool's declared result may become this node's output
             // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
             if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
-            if (dispatchTargets?.length) body.client_tools = [this._wfDispatchTool(dispatchTargets, ctx.handoffStyle)];
+            if (offerRoute) body.client_tools = [this._wfDispatchTool(dispatchTargets, ctx.handoffStyle)];
             if (ctx.nodeMaxTokens != null) body.max_tokens = ctx.nodeMaxTokens;
             if (ctx.nodeTemperature != null) body.temperature = ctx.nodeTemperature;
             // The node's checked skills, offered through discover_skill + run_skill_script (never forced).
@@ -15784,7 +15789,7 @@ class WorkflowEditor {
             ctx.tok.in += (_u.input_tokens ?? _u.prompt_tokens ?? 0);
             ctx.tok.out += (_u.output_tokens ?? _u.completion_tokens ?? 0);
 
-            if (r.pending_client_tool_call && dispatchTargets?.length
+            if (r.pending_client_tool_call && offerRoute
                 && (r.pending_tool_calls || []).some(c => c?.name === 'route_to')) {
                 return { route: this._wfResolveRoute(r.pending_tool_calls, dispatchTargets), r };
             }
