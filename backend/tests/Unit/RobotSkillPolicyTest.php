@@ -90,6 +90,14 @@ final class RobotSkillPolicyTest extends TestCase
         $this->assertContains(['path' => 'ghost', 'owner_id' => 0, 'owner_name' => '', 'missing' => true], $this->policy()->privateSkills(self::WF));
     }
 
+    public function test_a_private_skill_only_checked_on_a_node_is_refused_too(): void
+    {
+        $this->db->exec('DELETE FROM workflow_nodes WHERE workflow_id = ' . self::WF);
+        $this->db->prepare('INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (?, ?, ?)')
+            ->execute([self::WF, 'agent', json_encode(['type' => 'agent', 'skills' => [['dir_name' => 'tools/secret', 'order' => null]]])]);
+        $this->assertSame($this->secret(), $this->policy()->privateSkills(self::WF));
+    }
+
     public function test_none_in_individual(): void
     {
         $this->assertSame([], $this->policy('individual')->privateSkills(self::WF));

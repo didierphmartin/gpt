@@ -16,6 +16,9 @@
  */
 (function (global) {
     const HOP_BUDGET = 25;
+    // The skills rules live in skill-pick.js (a script tag in the page, a require under node).
+    // Resolved at call time: in the page this file loads before skill-pick.js.
+    const skillPick = () => (typeof module !== 'undefined' && module.exports) ? require('./skill-pick.js') : global.SkillPick;
 
     // Mirrors PHP's trim()/rtrim() default charlist (" \t\n\r\0\x0B", ASCII
     // only). JS's native .trim() and /\s/ are Unicode-aware and also strip
@@ -146,7 +149,9 @@
             const colleagues = handoffs.map(h => ({ name: nameOf(h), role: roleOf(h) }));
             const own = String(nodes[id].config?.instructions ?? '');
             const guide = colleagues.length ? handoffGuide(colleagues) : '';
-            const skill = nodes[id].config?.bound_skill;
+            const SP = skillPick();
+            const picked = SP.normalize(nodes[id].config);
+            const skills = [...SP.numbered(picked), ...SP.checked(picked)];
             // PHP's rtrim() default charlist is " \t\n\r\0\x0B" (ASCII only).
             // Strip the identical fixed set here, never JS's Unicode-aware
             // \s (which also eats U+00A0 NBSP and would diverge from PHP).
@@ -157,9 +162,9 @@
                 // spreading a string splits it into characters, neither of which
                 // the PHP twin does.
                 tools: Array.isArray(nodes[id].config?.tools) ? [...nodes[id].config.tools] : [],
-                // Presence, not truthiness: PHP treats the string "0" as false
-                // and JS does not.
-                skills: (skill !== null && skill !== undefined && skill !== '' && skill !== false) ? [skill] : [],
+                // The node's whole normalised skills list (numbered, then checked);
+                // the PHP twin is WorkflowGraphAnalyzer::skillEntries.
+                skills,
                 handoffs,
             };
         }
