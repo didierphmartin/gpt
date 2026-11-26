@@ -21467,14 +21467,17 @@ class WorkflowEditor {
             this._renderNodeSkillsGrid();
             grid.querySelector(`.skill-box[data-skill="${CSS.escape(key)}"]`)?.focus();
         };
+        // A click on the box or on the skill's name toggles ✓ (like the servers grid); preventDefault stops the
+        // label from forwarding a second click to the box.
         grid.addEventListener('click', (e) => {
-            const box = e.target.closest?.('.skill-box');
+            const box = e.target.closest?.('label')?.querySelector('.skill-box');
             if (box) { e.preventDefault(); change(box.dataset.skill, { type: 'click' }); }
         });
         grid.addEventListener('keydown', (e) => {
             const box = e.target.closest?.('.skill-box');
             if (!box || e.ctrlKey || e.metaKey || e.altKey) return;
-            if (/^[0-9]$/.test(e.key)) { e.preventDefault(); change(box.dataset.skill, { type: 'digit', d: Number(e.key) }); }
+            if (e.key === ' ') { e.preventDefault(); change(box.dataset.skill, { type: 'click' }); }
+            else if (/^[0-9]$/.test(e.key)) { e.preventDefault(); change(box.dataset.skill, { type: 'digit', d: Number(e.key) }); }
             else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); change(box.dataset.skill, { type: 'clear' }); }
             else if (e.key.length === 1) e.preventDefault();   // the box only takes a number
         });
@@ -21511,6 +21514,12 @@ class WorkflowEditor {
         grid.innerHTML = rows.length
             ? SP.gridHtml(rows, states, { esc, labels: { missing: tf('missing'), duplicate: tf('duplicate'), dupes } })
             : `<div class="text-center text-gray-500 text-sm py-6">${esc(tf('empty'))}</div>`;
+    }
+
+    /** `bound_skill` for readers that know only one skill: the first numbered entry, or null. */
+    _boundSkillMirror(entries) {
+        const first = window.SkillPick.numbered(entries)[0];
+        return first ? { id: first.id, source: first.source, dir_name: first.dir_name, name: first.name } : null;
     }
 
     _showNodeSkillsError(message) {
@@ -23065,6 +23074,8 @@ Based on the analysis...
             // Workflow nodes reference library skills (numbered = run in order, null order = the model may use it);
             // the runner resolves them at execution time. `skill_content` stays empty (legacy inline override).
             skills: skillEntries,
+            // Mirror for code still on main (it reads only `bound_skill`): the first numbered skill, or null.
+            ...(skillEntries ? { bound_skill: this._boundSkillMirror(skillEntries) } : {}),
             skill_content: '',
             tools: this._agentFormSelectedTools(),
             settings: {
@@ -23203,10 +23214,11 @@ Based on the analysis...
                         // Disabled flag for node-level skip
                         disabled: agentData.disabled
                     };
-                    // The Skills tab writes `skills`; the old single `bound_skill` (carried in by the spread) goes.
+                    // The Skills tab writes `skills` plus the `bound_skill` mirror (first numbered skill, or null)
+                    // that production code on main still reads.
                     if (agentData.skills) {
                         newNodeData.skills = agentData.skills;
-                        delete newNodeData.bound_skill;
+                        newNodeData.bound_skill = agentData.bound_skill;
                     }
                     // Playbook node: linked by playbook_id, no copy of the text.
                     if (isPlaybookNode) {
