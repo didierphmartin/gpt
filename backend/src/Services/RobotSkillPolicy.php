@@ -95,10 +95,8 @@ final class RobotSkillPolicy
     {
         $cfg = json_decode($config, true);
         $dirs = [];
-        foreach (is_array($cfg) ? WorkflowGraphAnalyzer::skillsFromConfig($cfg) : [] as $s) {
-            if (isset($s['dir'])) {
-                $dirs[] = $s['dir'];
-            }
+        foreach (is_array($cfg) ? WorkflowGraphAnalyzer::skillEntries($cfg) : [] as $s) {
+            $dirs[] = trim($s['dir_name']);
         }
         return $dirs;
     }
