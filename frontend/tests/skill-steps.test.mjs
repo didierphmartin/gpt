@@ -52,3 +52,20 @@ test('discoverResult: the step\'s own skill is already loaded, not replaced', ()
   assert.equal(r.success, true);
   assert.equal(r.skill_md, undefined);
 });
+
+test('stepFailReason: the last own script failure, or never run', () => {
+  assert.equal(S.stepFailReason({ stepDir: 'docx', calls: [] }), 'its script was not run');
+  assert.equal(S.stepFailReason({ stepDir: 'docx', calls: [{ dir_name: 'pdf', exitCode: 0 }] }), 'its script was not run');
+  assert.equal(S.stepFailReason({ stepDir: 'docx', calls: [{ dir_name: 'docx', exitCode: 1, stderr: 'boom' }] }), 'script exited 1: boom');
+  assert.equal(S.stepFailReason({ stepDir: 'docx', calls: [{ exitCode: 2 }] }), 'script exited 2');
+});
+
+test('runOwner: only a checked skill\'s dir_name is kept; anything else is the step\'s own run', () => {
+  const cat = new Set(['pdf']);
+  assert.equal(S.runOwner('pdf', cat, 'docx'), 'pdf');
+  assert.equal(S.runOwner('docx', cat, 'docx'), null);
+  assert.equal(S.runOwner(undefined, cat, 'docx'), null);
+  // the single-skill tool has no dir_name enum: a model naming another folder (or the leaf of a grouped skill) is the step's
+  assert.equal(S.runOwner('GEO/geo-report', cat, 'html'), null);
+  assert.equal(S.runOwner('pdf', cat, 'pdf'), null);
+});
