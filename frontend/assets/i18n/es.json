@@ -1585,6 +1585,16 @@
         "duration": "Duración",
         "tokens": "Tokens",
         "cost": "Costo"
+      },
+      "skills": {
+        "help": "Las skills numeradas se ejecutan en ese orden. Las skills con ✓ quedan a criterio del modelo.",
+        "header": "Skills ({{n}} en orden, {{m}} que el modelo puede usar)",
+        "search": "Buscar skills…",
+        "loading": "Cargando skills…",
+        "empty": "Aún no hay skills en tu biblioteca.",
+        "missing": "no está en la biblioteca",
+        "duplicate": "número repetido",
+        "duplicateNumbers": "Dos skills tienen el mismo número. Da a cada skill numerada su propio número y guarda."
       }
     },
     "storage": {

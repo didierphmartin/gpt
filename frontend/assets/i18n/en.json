@@ -1585,6 +1585,16 @@
         "duration": "Duration",
         "tokens": "Tokens",
         "cost": "Cost"
+      },
+      "skills": {
+        "help": "Numbered skills run in that order. ✓ skills are left to the model.",
+        "header": "Skills ({{n}} in order, {{m}} the model may use)",
+        "search": "Search skills…",
+        "loading": "Loading skills…",
+        "empty": "No skills in your library yet.",
+        "missing": "not in library",
+        "duplicate": "same number",
+        "duplicateNumbers": "Two skills have the same number. Give each numbered skill its own number, then save."
       }
     },
     "storage": {

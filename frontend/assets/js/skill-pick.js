@@ -93,6 +93,33 @@
         }).join('')}</div>`;
     }
 
+    /**
+     * The grid's rows: top-level skills, then a folder header per group, then a `missing` row for every node skill
+     * (dir_name string or entry) the library lacks. `query` filters by name, dir_name or description.
+     */
+    function gridRows(library, nodeSkills, query) {
+        const q = String(query || '').trim().toLowerCase();
+        const hit = (...parts) => !q || parts.some((p) => String(p || '').toLowerCase().includes(q));
+        const byName = (a, b) => String(a.name || a.dir_name).localeCompare(String(b.name || b.dir_name));
+        const groups = new Map();
+        for (const s of library || []) {
+            if (!s || !s.dir_name || !hit(s.name, s.dir_name, s.description)) continue;
+            const g = s.group || s.category || '';
+            (groups.get(g) || groups.set(g, []).get(g)).push(s);
+        }
+        const row = (s) => ({ key: s.dir_name, label: s.name || s.dir_name, title: s.description ? `${s.dir_name} — ${s.description}` : s.dir_name });
+        const rows = (groups.get('') || []).sort(byName).map(row);
+        for (const g of [...groups.keys()].filter(Boolean).sort()) rows.push({ folder: true, label: g }, ...groups.get(g).sort(byName).map(row));
+        const known = new Set((library || []).map((s) => s && s.dir_name));
+        for (const n of nodeSkills || []) {
+            const e = typeof n === 'string' ? { dir_name: n } : (n || {});
+            if (!e.dir_name || known.has(e.dir_name) || !hit(e.name, e.dir_name)) continue;
+            known.add(e.dir_name);
+            rows.push({ key: e.dir_name, label: e.name || e.dir_name, title: e.dir_name, missing: true });
+        }
+        return rows;
+    }
+
     /** Where an attached document sits in the node's scratch folder. */
     function attachmentPath(name) {
         const base = String(name || '').split(/[\/\\]/).pop().replace(/\0/g, '').replace(/^\.+/, '');
@@ -101,5 +128,5 @@
 
     const attachmentsLine = (paths) => (paths && paths.length ? 'Attached to this node: ' + paths.join(', ') : '');
 
-    return { normalize, numbered, checked, duplicateOrders, nextBoxState, toEntries, cardLine, gridHtml, attachmentPath, attachmentsLine };
+    return { normalize, numbered, checked, duplicateOrders, nextBoxState, toEntries, cardLine, gridHtml, gridRows, attachmentPath, attachmentsLine };
 });
