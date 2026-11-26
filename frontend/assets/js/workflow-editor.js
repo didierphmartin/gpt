@@ -20878,15 +20878,15 @@ class WorkflowEditor {
                                  (_setAgentAccordion); the merge settings stay below it. -->
                             <div id="agent-tools-column" class="flex flex-col">
                                 <div id="agent-acc-servers" class="flex flex-col flex-1">
-                                    <div class="flex items-center justify-between mb-2">
-                                        <button type="button" data-acc="servers" class="agent-acc-head flex items-center gap-1 text-sm font-medium text-gray-700 hover:text-gray-900" aria-expanded="true">
+                                    <div class="agent-acc-bar flex items-center justify-between mb-2 px-3 py-2 rounded-md" style="background:#374151;color:#fff;">
+                                        <button type="button" data-acc="servers" class="agent-acc-head flex-1 flex items-center gap-2 text-left text-sm font-semibold" style="color:#fff;" aria-expanded="true">
                                             <span class="agent-acc-chevron" aria-hidden="true">▾</span>
-                                            <span>${tf('mcpServers')} <span class="text-gray-500">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('serversSelectedSuffix')})</span></span>
+                                            <span>${tf('mcpServers')} <span style="opacity:.85;font-weight:400;">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('serversSelectedSuffix')})</span></span>
                                         </button>
                                         <div class="agent-acc-actions flex gap-2">
-                                            <button type="button" id="tools-select-all" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsSelectAll')}</button>
-                                            <span class="text-gray-300">|</span>
-                                            <button type="button" id="tools-select-none" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
+                                            <button type="button" id="tools-select-all" class="text-sm underline hover:opacity-80" style="color:#fff;">${tf('toolsSelectAll')}</button>
+                                            <span style="opacity:.6;">|</span>
+                                            <button type="button" id="tools-select-none" class="text-sm underline hover:opacity-80" style="color:#fff;">${tf('toolsClear')}</button>
                                         </div>
                                     </div>
                                     <div id="tools-content" class="agent-acc-body flex-1 border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
@@ -20896,13 +20896,13 @@ class WorkflowEditor {
                                 ${this.editingNodeId ? `
                                 <!-- Skills: numbered skills run in order, checked ones are offered to the model -->
                                 <div id="agent-acc-skills" class="flex flex-col mt-2">
-                                    <div class="flex items-center justify-between mb-2">
-                                        <button type="button" data-acc="skills" class="agent-acc-head flex items-center gap-1 text-sm font-medium text-gray-700 hover:text-gray-900" aria-expanded="false">
+                                    <div class="agent-acc-bar flex items-center justify-between mb-2 px-3 py-2 rounded-md" style="background:#374151;color:#fff;">
+                                        <button type="button" data-acc="skills" class="agent-acc-head flex-1 flex items-center gap-2 text-left text-sm font-semibold" style="color:#fff;" aria-expanded="false">
                                             <span class="agent-acc-chevron" aria-hidden="true">▸</span>
                                             <span id="node-skills-header"></span>
                                         </button>
                                         <div class="agent-acc-actions flex gap-2 hidden">
-                                            <button type="button" id="node-skills-clear" class="text-sm text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
+                                            <button type="button" id="node-skills-clear" class="text-sm underline hover:opacity-80" style="color:#fff;">${tf('toolsClear')}</button>
                                         </div>
                                     </div>
                                     <div class="agent-acc-body space-y-2 hidden">
@@ -21686,6 +21686,9 @@ class WorkflowEditor {
             section.querySelector('.agent-acc-body')?.classList.toggle('hidden', !on);
             section.querySelector('.agent-acc-actions')?.classList.toggle('hidden', !on);
             section.classList.toggle('flex-1', on);
+            // Solid bar: blue for the open section, dark grey for the closed one (white text on both).
+            const bar = section.querySelector('.agent-acc-bar');
+            if (bar) bar.style.background = on ? '#2563eb' : '#374151';
             const head = section.querySelector('.agent-acc-head');
             if (head) head.setAttribute('aria-expanded', String(on));
             const chev = section.querySelector('.agent-acc-chevron');
