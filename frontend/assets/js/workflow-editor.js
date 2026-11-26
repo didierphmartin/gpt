@@ -15505,20 +15505,24 @@ class WorkflowEditor {
             this.updateModalInputOutput(dfId);
             return { success: false, output, history: stepHistory };
         };
+        const n = steps.length;
+        let current = null;             // the step running now: {k, dir} (names a step error)
         try {
-            const n = steps.length;
             let shared = conversationHistory;
             let stepInput = inputText;
             let staged = stagedUpstream;
             // No numbered skill: one plain turn (step null), with the catalogue if any.
             for (let k = 1; k <= Math.max(n, 1); k++) {
                 const step = n ? steps[k - 1] : null;
+                current = step ? { k, dir: step.dir_name } : null;
                 if (n > 1) this._wfNodeLog(dfId, 'skill', window.SkillSteps.stepLog(k, n, step.dir_name));
                 stepHistory = [...shared];
                 const res = await this._wfRunStep({
                     dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
                     inputText: stepInput, history: stepHistory, instructions, step, catalogue,
                     stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills,
+                    // Step 2+ keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
+                    carryInput: k > 1,
                 });
 
                 if (res.route !== undefined) {
@@ -15573,8 +15577,11 @@ class WorkflowEditor {
                 if (!last) {
                     // The next step reads this step's result as its message, in the same conversation; a declared
                     // result reaches it as it reaches a next node (manifest text, files staged).
-                    shared = [...shared, { role: 'user', content: stepInput }, ...stepHistory.slice(shared.length),
-                        { role: 'assistant', content: finalText }];
+                    // This step's turns: its message (already there when _wfRunStep carried it), its tool rounds,
+                    // its reply.
+                    const turns = stepHistory.slice(shared.length);
+                    if (turns[0]?.role !== 'user') turns.unshift({ role: 'user', content: stepInput });
+                    shared = [...shared, ...turns, { role: 'assistant', content: finalText }];
                     stepInput = decision.output;
                     staged = { ...stagedUpstream, ...(decision.files ? window.NodeOutput.stage(nodeName, decision.files) : {}) };
                     continue;
@@ -15614,6 +15621,11 @@ class WorkflowEditor {
             }
         } catch (e) {
             const msg = String(e?.message || e);
+            // Several steps: name the step that failed (HTTP/provider error, round budget).
+            if (n > 1 && current) {
+                const out = window.SkillSteps.stepError(current.k, current.dir, msg);
+                return failNode(out);
+            }
             return failNode('Error: ' + msg, msg);
         }
     }
@@ -15653,7 +15665,8 @@ class WorkflowEditor {
      * One step of a node run: the /chat round loop (client tool calls answered here) until the model replies.
      * ctx: {dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
      *       inputText, history (pushed onto), instructions, step|null, catalogue, stepIndex, stepCount,
-     *       stagedFiles, maxRounds, tok {in,out} (added to), usedSkills (Set)}.
+     *       stagedFiles, maxRounds, tok {in,out} (added to), usedSkills (Set), carryInput (step 2+: push inputText
+     *       as a user turn before the first tool round)}.
      * Returns {finalText, declared, stepFailedAfter, calls, r}, or {route} when a dispatcher called route_to
      * (route null = no valid target). Throws on an HTTP error or when maxRounds runs out.
      */
@@ -15906,6 +15919,9 @@ class WorkflowEditor {
             }
             const { assistantTurn, toolResultTurns } =
                 window.AgentTurn.buildToolRoundTurns(roundResults, assistantText, r.assistant_reasoning || '');
+            // Step 2+: its message goes into the conversation before its first tool round, so later rounds
+            // (message '') still show it and the turns alternate (step k-1's reply, user, assistant tool call).
+            if (round === 0 && ctx.carryInput) conversationHistory.push({ role: 'user', content: ctx.inputText });
             conversationHistory.push(assistantTurn, ...toolResultTurns);
         }
         throw new Error(`did not finish within ${ctx.maxRounds} rounds (raise the node's max_rounds setting if it needs more)`);
