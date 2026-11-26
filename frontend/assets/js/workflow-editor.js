@@ -20983,6 +20983,7 @@ class WorkflowEditor {
                              visible section in step with the Type dropdown. -->
                         <div id="documentation-tab-content" class="tab-content hidden">
                             ${this._agentTypeDocPanels(agent.agent_type || 'worker')}
+                            ${window.AgentFormGuide ? window.AgentFormGuide.html((k) => this.t(k)) : ''}
                         </div>
 
                         <div id="mcp-servers-tab-content" class="tab-content hidden">
@@ -21241,6 +21242,18 @@ class WorkflowEditor {
         document.getElementById('agent-type-select')?.addEventListener('change', () => {
             this._syncAgentTypeDoc();
         });
+        // The guide's contents links and "Back to contents": scroll the form body to the section (no URL hash).
+        document.getElementById('documentation-tab-content')?.addEventListener('click', (e) => {
+            const btn = e.target.closest?.('[data-guide-target]');
+            const target = btn && document.getElementById(btn.dataset.guideTarget);
+            if (!target) return;
+            e.preventDefault();
+            let box = target.parentElement;
+            while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+            if (!box) { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+            const top = box.scrollTop + target.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+            box.scrollTo({ top, behavior: 'smooth' });
+        });
         this._wirePlaybookFacet();
         this._wireRoutingMode();
         document.getElementById('tab-input')?.addEventListener('click', () => {
@@ -21375,7 +21388,7 @@ class WorkflowEditor {
         const box = 'border border-gray-200 rounded-lg bg-white p-4 text-sm text-gray-700 leading-relaxed';
         const h = 'font-semibold text-gray-900 mb-2';
         const sub = 'font-semibold text-gray-900 mt-4 mb-1';
-        const note = 'mt-3 rounded border-l-4 border-blue-500 bg-blue-50 p-3 text-xs text-blue-900';
+        const note = 'mt-3 rounded border-l-4 border-blue-500 bg-blue-50 p-3 text-sm text-blue-900';
         const docs = {
             worker: `
                 <p class="${h}">⚙️ Worker</p>
@@ -21383,21 +21396,28 @@ class WorkflowEditor {
                 wired into it, runs once with its own provider, model and system prompt, and its
                 reply becomes this node's output.</p>
                 <p class="${sub}">What it can use</p>
-                <p>Any MCP tools you attach, and any skills you bind. Skills are <b>not</b>
-                optional: each one runs as a mandatory step after the agent's own turn, in order,
-                each transforming the previous result. If a skill produces a file, that file
-                becomes the node output instead of the model's prose.</p>
+                <p>The functions of the MCP servers you tick, and the skills you set in the
+                Skills section of Settings. A skill with a <b>number</b> is a step: all numbered
+                skills run, in ascending order (1, 3, 7 runs as 1 → 3 → 7), in one conversation;
+                each step reads the previous step's result and the last step's result is the
+                node's output. A step that fails stops the node with
+                <code>Error: step k (skill): reason</code> and the later steps do not run. A skill
+                with a <b>✓</b> is offered to the model, which decides whether, when and how often
+                to use it, during every step (or during its own turn when no skill is numbered).
+                If a skill's script declares a result (files), that result becomes the node's
+                output instead of the model's prose.</p>
                 <p class="${sub}">Where it runs</p>
-                <p>In the interpreter, by the backend. In a compiled workflow, by the Python
-                runner on your machine.</p>`,
+                <p>The model is called through the backend. Skill scripts run in your browser, so
+                a node with skills runs from the editor's Run or in a compiled program; scheduled,
+                event-triggered, API and robot runs stop at such a node. A compiled workflow runs
+                in the Python runner on your machine.</p>`,
             standard: `
-                <p class="${h}">💬 Standard</p>
-                <p>The same single-turn agent as a Worker, without the workflow-specific framing.
-                Use it for a node that answers in its own voice rather than producing an artefact
-                for the next stage.</p>
-                <p class="${sub}">When to prefer Worker</p>
-                <p>If the node's output feeds another node, choose Worker: its input framing
-                labels each upstream contribution, which is what downstream agents rely on.</p>`,
+                <p class="${h}">🤖 Standard</p>
+                <p>In a workflow, a Standard node runs exactly like a Worker: one turn with its
+                own provider, model and system prompt, the same MCP servers and skills rules, and
+                its input built the same way from the nodes wired into it. The type is a label
+                for people reading the workflow: use it for a node that answers in its own voice
+                rather than producing an artefact for the next stage.</p>`,
             dispatcher: `
                 <p class="${h}">🔀 Dispatcher</p>
                 <p>Routes instead of answering. Its outgoing edges are a <b>menu</b>, not a
@@ -21415,16 +21435,20 @@ class WorkflowEditor {
                     <li><b>A decision model</b> (one option per provider your admin has set up) —
                     that provider only; the model is never called, so this node's provider, model,
                     sampling settings, system prompt and skills are hidden and unused. It routes
-                    only when it is sure: when the request names no branch ("hello"), when its
-                    confidence is below the <b>Minimum confidence</b>, or when there is no key, the
-                    provider is not in your plan or the call fails, the run stops at this node with
-                    "did not route", naming the provider and the reason, and none of its branches
-                    run. It never falls back to another provider or to the model. The chosen child
-                    receives the request with no notes, because a decision model writes nothing.</li>
+                    only when it is sure. When the request names no branch ("hello") or its
+                    confidence is below the <b>Minimum confidence</b>, the request goes to the
+                    <b>Catch-all branch</b> if you chose one; otherwise the run stops at this node
+                    as not classified. When there is no key, the provider is not in your plan or
+                    the call fails, the run stops at this node with "did not route", naming the
+                    provider and the reason, and none of its branches run. It never falls back to
+                    another provider or to the model. The chosen child receives the request with
+                    no notes, because a decision model writes nothing.</li>
                     <li><b>LLM</b> — the model only; no decision model is asked. The model reads the
                     request, picks a branch with <code>route_to</code> and can write notes for
                     the child. Choose it when a request can reasonably go more than one way
-                    ("upgrade me to the annual plan": Sales or Billing) or the child needs notes.</li>
+                    ("upgrade me to the annual plan": Sales or Billing) or the child needs notes.
+                    A dispatcher with numbered skills runs them first and picks the branch on the
+                    last step.</li>
                     <li><b>Default</b> — the first decision model your plan allows, else the model.
                     A dispatcher saved before this choice existed runs the same way.</li>
                 </ul>
