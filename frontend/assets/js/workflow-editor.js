@@ -20822,6 +20822,28 @@ class WorkflowEditor {
                                         </select>
                                         <p class="text-xs text-gray-500 mt-1">${tf('thinkingHint')}</p>
                                     </div>
+                                    <!-- Input Merge Strategy lives here (right of Thinking) except on dispatchers, where
+                                         _placeMergeStrategy() moves it beside "Save as template". -->
+                                    ${this.editingNodeId || this.pendingTemplateNodeId ? `
+                                    <div id="agent-merge-slot-sampling">
+                                        <div id="agent-merge-block">
+                                            <div class="flex items-center gap-2 mb-1">
+                                                <span style="color: #db2777;">⨃</span>
+                                                <span class="text-sm font-medium text-gray-700">${tf('inputMergeStrategy')}</span>
+                                            </div>
+                                            <div class="flex items-center gap-2">
+                                                <select id="agent-merge-strategy-select" style="width: 160px;" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 text-sm">
+                                            <option value="labeled" ${(agent.merge_strategy || 'labeled') === 'labeled' ? 'selected' : ''}>${tf('mergeStrategies.labeled')}</option>
+                                            <option value="numbered" ${agent.merge_strategy === 'numbered' ? 'selected' : ''}>${tf('mergeStrategies.numbered')}</option>
+                                            <option value="concatenate" ${agent.merge_strategy === 'concatenate' ? 'selected' : ''}>${tf('mergeStrategies.concatenate')}</option>
+                                            <option value="xml" ${agent.merge_strategy === 'xml' ? 'selected' : ''}>${tf('mergeStrategies.xml')}</option>
+                                            <option value="json" ${agent.merge_strategy === 'json' ? 'selected' : ''}>${tf('mergeStrategies.json')}</option>
+                                        </select>
+                                        <button type="button" id="merge-strategy-help-btn" class="merge-help-btn" title="${tf('mergeStrategyHelpTitle')}">?</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    ` : ''}
                                     <div id="agent-writes-block" class="${agent.agent_type === 'playbook' ? '' : 'hidden'}">
                                         <label class="flex items-center gap-2 cursor-pointer">
                                             <input type="checkbox" id="agent-writes-enabled" class="w-4 h-4 text-blue-600 rounded" ${agent.settings?.writes_enabled !== false ? 'checked' : ''}>
@@ -20849,7 +20871,7 @@ class WorkflowEditor {
 
                                 <!-- Save as Template (shown when editing workflow node) -->
                                 ${this.editingNodeId || this.pendingTemplateNodeId ? `
-                                <div class="border-t border-gray-200 pt-4 mt-2">
+                                <div class="border-t border-gray-200 pt-4 mt-2 grid grid-cols-2 gap-3 items-start">
                                     <label class="flex items-center gap-3 cursor-pointer">
                                         <input type="checkbox" id="save-as-template-checkbox" class="w-4 h-4 text-green-600 rounded focus:ring-green-500">
                                         <div>
@@ -20857,6 +20879,7 @@ class WorkflowEditor {
                                             <p class="text-xs text-gray-500">${tf('saveAsTemplateDesc')}</p>
                                         </div>
                                     </label>
+                                    <div id="agent-merge-slot-template" class="hidden"></div>
                                 </div>
                                 ` : ''}
 
@@ -20917,25 +20940,7 @@ class WorkflowEditor {
                                 </div>
                                 ` : ''}
 
-                                <!-- Merge Settings (shown when editing workflow node) -->
-                                ${this.editingNodeId || this.pendingTemplateNodeId ? `
-                                <div class="border-t border-gray-200 pt-3 mt-3">
-                                    <div class="flex items-center gap-2 mb-2">
-                                        <span style="color: #db2777;">⨃</span>
-                                        <span class="text-sm font-medium text-gray-700">${tf('inputMergeStrategy')}</span>
-                                    </div>
-                                    <div class="flex items-center gap-2">
-                                        <select id="agent-merge-strategy-select" style="width: 160px;" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 text-sm">
-                                            <option value="labeled" ${(agent.merge_strategy || 'labeled') === 'labeled' ? 'selected' : ''}>${tf('mergeStrategies.labeled')}</option>
-                                            <option value="numbered" ${agent.merge_strategy === 'numbered' ? 'selected' : ''}>${tf('mergeStrategies.numbered')}</option>
-                                            <option value="concatenate" ${agent.merge_strategy === 'concatenate' ? 'selected' : ''}>${tf('mergeStrategies.concatenate')}</option>
-                                            <option value="xml" ${agent.merge_strategy === 'xml' ? 'selected' : ''}>${tf('mergeStrategies.xml')}</option>
-                                            <option value="json" ${agent.merge_strategy === 'json' ? 'selected' : ''}>${tf('mergeStrategies.json')}</option>
-                                        </select>
-                                        <button type="button" id="merge-strategy-help-btn" class="merge-help-btn" title="${tf('mergeStrategyHelpTitle')}">?</button>
-                                    </div>
-                                </div>
-                                ` : ''}
+
                             </div>
                         </div>
                         </div><!-- End Settings Tab Content -->
@@ -22239,6 +22244,20 @@ Based on the analysis...
         sel.value = current;
     }
 
+    /** Input Merge Strategy: right of "Save as template" on a dispatcher, right of Thinking otherwise (one control, moved). */
+    _placeMergeStrategy(isDispatcher) {
+        const block = document.getElementById('agent-merge-block');
+        const sampling = document.getElementById('agent-merge-slot-sampling');
+        const template = document.getElementById('agent-merge-slot-template');
+        if (!block || !sampling || !template) return;
+        const slot = isDispatcher ? template : sampling;
+        if (block.parentElement !== slot) slot.appendChild(block);
+        // Playbooks never merged inputs through this setting (it lived in their hidden right column).
+        block.classList.toggle('hidden', document.getElementById('agent-type-select')?.value === 'playbook');
+        sampling.classList.toggle('hidden', slot !== sampling);
+        template.classList.toggle('hidden', slot !== template);
+    }
+
     /** What shows for the Routing choice; decision models never read the model settings, prompt or skills. */
     _applyRoutingVisibility() {
         const tf = (k, p) => this.t('workflow.agentForm.' + k, p);
@@ -22256,6 +22275,7 @@ Based on the analysis...
         document.getElementById('tab-system-prompt')?.classList.toggle('hidden', decision);
         const isPb = document.getElementById('agent-type-select')?.value === 'playbook';
         document.getElementById('agent-acc-skills')?.classList.toggle('hidden', decision || isPb);
+        this._placeMergeStrategy(isDisp);
         this._setAgentAccordion(this._agentAccOpen);
         const hint = document.getElementById('agent-routing-hint');
         if (hint) hint.textContent = decision ? tf('routingDecisionHint', { provider: label }) : tf('routingLlmHint');
