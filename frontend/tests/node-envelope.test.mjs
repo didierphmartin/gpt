@@ -92,3 +92,10 @@ test('tabModel lists text, data and files; nothing for no envelope', () => {
     assert.deepEqual(E.tabModel(null), []);
     assert.deepEqual(E.tabModel({}), []);
 });
+
+test('a top-level file named data.json is refused: it is where stage() writes data', () => {
+    const f = (name) => ({ files: [{ name, ref: 'node-output:/x.json', type: 'application/json' }] });
+    assert.match(E.validate(f('data.json')).error, /data\.json.*reserved/);
+    assert.match(E.validate({ data: { a: 1 }, ...f('data.json') }).error, /data\.json.*reserved/);
+    assert.equal(E.validate(f('sub/data.json')).ok, true);     // only the top level collides
+});
