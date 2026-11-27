@@ -254,18 +254,15 @@ final class GraphWorkflowRunnerCodeNodeTest extends TestCase
         self::assertStringContainsString('mailbox down', (string) $rows[0]['error_message']);
     }
 
-    public function testADisabledCodeNodeNeitherDrainsNorGoesQuiet(): void
+    public function testACodeNodeWithADisabledFlagRunsLikeAnyOther(): void
     {
-        $out = $this->run_("def run(input, call_tool):\n    return {'route': 'idle', 'output': 'x'}\n", ['work', 'idle'],
+        // "Disable execution" is removed: an old workflow's flag is ignored and the node runs.
+        $out = $this->run_("def run(input, call_tool):\n    return {'route': 'work', 'output': 'ran'}\n", ['work', 'idle'],
             [], ['disabled' => true]);
         self::assertTrue($out['success'], $out['error'] ?? '');
-        self::assertFalse($out['quiet']);
-        self::assertFalse($out['drain'], 'a disabled code node must not make the scheduler re-run the workflow');
+        self::assertStringContainsString('ran', (string) json_encode($out['node_outputs'][2]));
+        self::assertNotSame('disabled node', $out['node_outputs'][2]['output'] ?? null);
         self::assertArrayHasKey(3, $out['node_outputs'], 'the downstream Output ran');
-        $rows = $this->rows();
-        self::assertCount(1, $rows);
-        self::assertSame('completed', $rows[0]['status']);
-        self::assertCount(1, $this->runLogs());
     }
 
     public function testSwitchedOffCodeNodesFailTheRun(): void

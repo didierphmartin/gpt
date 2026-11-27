@@ -182,16 +182,14 @@ test('a failed code node fails the run and keeps the row', async () => {
   assert.ok(String(rows[0].error_message).includes('mailbox down'));
 });
 
-test('a disabled code node neither drains nor goes quiet', async () => {
-  const { out, rows, logs } = await run("def run(input, call_tool):\n    return {'route': 'idle', 'output': 'x'}\n", ['work', 'idle'],
+test('a code node with a disabled flag runs like any other', async () => {
+  // "Disable execution" is removed: an old workflow's flag is ignored and the node runs.
+  const { out } = await run("def run(input, call_tool):\n    return {'route': 'work', 'output': 'ran'}\n", ['work', 'idle'],
     { nodeConfig: { disabled: true } });
   assert.equal(out.success, true, out.error);
-  assert.equal(out.quiet, false);
-  assert.equal(out.drain, false, 'a disabled code node must not make the scheduler re-run the workflow');
+  assert.ok(JSON.stringify(out.node_outputs[2]).includes('ran'));
+  assert.notEqual(out.node_outputs[2].output, 'disabled node');
   assert.ok(3 in out.node_outputs, 'the downstream Output ran');
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].status, 'completed');
-  assert.equal(logs.length, 1);
 });
 
 test('switched-off code nodes fail the run', async () => {

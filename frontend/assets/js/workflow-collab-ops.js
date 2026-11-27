@@ -10,7 +10,7 @@
 (function (root) {
     'use strict';
 
-    const META_FIELDS = ['currentWorkflowName', 'currentWorkflowDescription', 'orchestration', 'mlflowTracing',
+    const META_FIELDS = ['currentWorkflowName', 'currentWorkflowDescription', 'orchestration', 'mlflowTracing', 'debugMode',
         'outputStorageEnabled', 'outputFolder', 'scheduleEnabled'];
     // Per-client values in node data that must never travel or count as a change.
     const LOCAL_DATA_KEYS = ['db_node_id'];
