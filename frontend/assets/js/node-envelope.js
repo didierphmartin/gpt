@@ -87,6 +87,8 @@
             for (const f of a.files) {
                 if (!f || typeof f !== 'object') return { ok: false, error: 'each file must be {name, ref, type}' };
                 if (!validName(f.name)) return { ok: false, error: `invalid name "${f.name}" (relative path, no "..", no empty segment, no leading "/", no "\\")` };
+                // stage() writes `data` to <sender>/data.json: a file of that name would overwrite it or be overwritten.
+                if (f.name === 'data.json') return { ok: false, error: 'the file name "data.json" is reserved for data (pass it as data, or rename the file)' };
                 const r = parseRef(f.ref);
                 if (r.error) return { ok: false, error: r.error };
                 env.files.push({ name: f.name, ref: String(f.ref), type: String(f.type || '') });
