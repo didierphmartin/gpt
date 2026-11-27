@@ -95,7 +95,8 @@ test('a pass_on with data and a node-output file becomes the envelope', async ()
     assert.equal(res.envelope.files.length, 1);
     assert.deepEqual([res.envelope.files[0].name, res.envelope.files[0].content], ['r.json', '{"r":1}']);
     assert.deepEqual(plain(toolResult(bodies[2])), { success: true, passed: { data: ['a'], files: ['r.json'] } });
-    assert.equal(res.output, 'done');                         // no text passed: the reply is the text
+    assert.equal(res.output, 'done');                         // no text passed: the reply is shown...
+    assert.ok(!res.envelope.text);                            // ...but never passed on
     assert.equal(ed.nodeExecutionData['3'].envelope, res.envelope);
 });
 
@@ -220,4 +221,17 @@ test('an empty reply after a pass_on is not a failure: the passed text is the ou
     const res = await ed._runNodeAsChatUnit(node(undefined), 'go');
     assert.equal(res.success, true);
     assert.equal(res.output, 'the result');
+});
+
+test('a sender that passed only data: the receiver\'s block has no text line and never the reply', async () => {
+    const r = makeRunner({ replies: [call('p', 'pass_on', { data: { k: 1 } }), done('A reply'), done('B done')] });
+    const out = await runGraph(r, graph({}));
+    assert.equal(r.bodies[2].message, 'Input from node "A":\ndata: {"k":1} (also in /scratch/input/A/data.json)');
+    assert.equal(out.node_outputs['2'], 'A reply');            // shown on A, not passed on
+});
+
+test('an empty pass_on: the receiver gets nothing from the sender, not its reply', async () => {
+    const r = makeRunner({ replies: [call('p', 'pass_on', {}), done('A reply'), done('B done')] });
+    await runGraph(r, graph({}));
+    assert.ok(!r.bodies[2].message.includes('A reply'), r.bodies[2].message);
 });

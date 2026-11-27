@@ -15616,7 +15616,8 @@ class WorkflowEditor {
                 // text only. The text is what the node shows (and an Output node reads); the next node reads the
                 // envelope (_wfBuildContext). A failed node passes nothing on.
                 const envelope = failed ? null : this._wfEnvelopeOf(decision.files ? declared : null, handoff.passOn, finalText);
-                nd.output = failed ? decision.output : envelope.text;
+                // Shown on the node (and read by an Output node): the passed text, else the reply.
+                nd.output = failed ? decision.output : (envelope.text || finalText);
                 nd.envelope = envelope;
                 nd.outputFiles = decision.files;
                 nd.declared = decision.files ? declared : null;
@@ -16064,10 +16065,14 @@ class WorkflowEditor {
         return bytes;
     }
 
-    /** What a node passes on: its declared result merged with its last pass_on; without either, the reply as text. */
+    /**
+     * What a node passes on: its declared result merged with its last pass_on; without either, the reply as text.
+     * With either, the reply is never passed on (only what pass_on passes reaches the next node).
+     */
     _wfEnvelopeOf(declared, passOn, finalText) {
-        const env = (declared || passOn) ? window.NodeEnvelope.merge(declared, passOn) : {};
-        if (!env.text) env.text = String(finalText ?? '');
+        if (!declared && !passOn) return { text: String(finalText ?? '') };
+        const env = window.NodeEnvelope.merge(declared, passOn);
+        if (!env.text) delete env.text;
         if (Array.isArray(env.files) && !env.files.length) delete env.files;
         return env;
     }
@@ -17921,7 +17926,9 @@ class WorkflowEditor {
                 parts.push(window.NodeEnvelope.inputBlock(name, env) + (view != null ? `\n\n${dec.view}:\n${view}` : ''));
                 continue;
             }
-            const out = this._wfOutputs?.[u];
+            // Text only: what the sender passed (never its reply when it called pass_on); a node without an
+            // envelope (code, playbook, a routed dispatcher) passes its output text, as today.
+            const out = env ? (env.text || '') : this._wfOutputs?.[u];
             if (out == null || out === '') continue;
             if (this._wfNodeKind(u, nodes) === 'start') { parts.push(out); continue; }
             parts.push(`## ${name}\n${out}`);
