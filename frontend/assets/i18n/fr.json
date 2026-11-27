@@ -2130,7 +2130,13 @@
     },
     "debugMode": {
       "label": "Mode débogage",
-      "help": "Pour le débogage : la sortie de chaque nœud est conservée, et vous choisissez, nœud par nœud, s'il s'exécute ou réutilise sa dernière sortie."
+      "help": "Pour le débogage : la sortie de chaque nœud est conservée, et vous choisissez, nœud par nœud, s'il s'exécute ou réutilise sa dernière sortie.",
+      "reuseLabel": "Réutiliser la dernière sortie",
+      "reuseHelp": "Mode débogage : ce nœud ne s'exécute pas ; sa dernière sortie conservée est transmise comme s'il l'avait produite.",
+      "switchRun": "Exécuter",
+      "switchReuse": "Réutiliser",
+      "switchTitle": "Mode débogage : exécuter ce nœud ou réutiliser sa dernière sortie",
+      "reusedFrom": "Réutilisé depuis l'exécution du {{date}}"
     },
     "swarmAttachWarn": "Les documents attachés à Start ne sont pas encore transmis aux agents de l'essaim — mettez ce dont ils ont besoin dans le prompt.",
     "swarmCanvas": {

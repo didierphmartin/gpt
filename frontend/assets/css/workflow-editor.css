@@ -3402,3 +3402,44 @@ body.collab-guest #new-workflow-btn,
 body.collab-guest #sidebar-export-workflow-btn,
 body.collab-guest #sidebar-import-workflow-btn,
 body.collab-guest #workflows-list { display: none !important; }
+
+/* Debug mode (docs/superpowers/specs/2026-11-27-reuse-last-output-design.md).
+   A node that reused its last output: blue outline and a ↺ badge instead of the green ✓. */
+.drawflow .drawflow-node.node-completed.node-reused .workflow-node,
+#drawflow .drawflow-node.node-completed.node-reused .workflow-node {
+    border: 2px solid #3b82f6 !important;
+    box-shadow:
+        0 0 0 1px rgba(59, 130, 246, 0.8),
+        0 0 0 4px rgba(59, 130, 246, 0.35),
+        0 0 0 8px rgba(59, 130, 246, 0.15) !important;
+}
+.drawflow-node.node-completed.node-reused .workflow-node::after,
+#drawflow .drawflow-node.node-completed.node-reused .workflow-node::after {
+    content: '↺';
+    background: #3b82f6;
+}
+
+/* The card's Run / Reuse switch: shown only when the workflow is in debug mode. */
+.node-reuse-switch {
+    display: none;
+    align-items: center;
+    gap: 2px;
+    padding: 0 6px;
+    height: 18px;
+    border: 1px solid #d1d5db;
+    border-radius: 9px;
+    background: #f9fafb;
+    color: #374151;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.wf-debug-mode .node-reuse-switch { display: inline-flex; }
+.node-reuse-switch.on {
+    border-color: #3b82f6;
+    background: #dbeafe;
+    color: #1d4ed8;
+}
+.wf-debug-mode .workflow-node.node-reuse-on { outline: 1px dashed #3b82f6; outline-offset: 2px; }

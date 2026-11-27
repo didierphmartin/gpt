@@ -2130,7 +2130,13 @@
     },
     "debugMode": {
       "label": "Debug mode",
-      "help": "For debugging: every node's output is kept, and you choose per node whether it runs or reuses its last output."
+      "help": "For debugging: every node's output is kept, and you choose per node whether it runs or reuses its last output.",
+      "reuseLabel": "Reuse last output",
+      "reuseHelp": "Debug mode: this node does not run; its last kept output is passed on as if it had produced it.",
+      "switchRun": "Run",
+      "switchReuse": "Reuse",
+      "switchTitle": "Debug mode: run this node, or reuse its last output",
+      "reusedFrom": "Reused from the run of {{date}}"
     },
     "swarmAttachWarn": "Documents attached to Start are not delivered to swarm agents yet — put what they need in the prompt.",
     "swarmCanvas": {
