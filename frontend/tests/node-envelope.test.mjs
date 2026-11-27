@@ -88,7 +88,7 @@ test('tabModel lists text, data and files; nothing for no envelope', () => {
     assert.deepEqual(m.map(s => [s.title, s.kind]), [['Text', 'text'], ['Data', 'json'], ['Files', 'files']]);
     assert.equal(m[0].value, 'hi');
     assert.equal(m[1].value, '{\n  "a": 1\n}');
-    assert.deepEqual(m[2].value, [{ name: 'a.txt', type: 'text/plain', size: 3, ref: 'node-output:/a' }]);
+    assert.deepEqual(m[2].value, [{ name: 'a.txt', type: 'text/plain', size: 3, ref: 'node-output:/a', content: 'abc' }]);
     assert.deepEqual(E.tabModel(null), []);
     assert.deepEqual(E.tabModel({}), []);
 });
