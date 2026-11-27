@@ -1082,7 +1082,7 @@ class LangGraphGenerator
             // tool): the main agent runs, then each skill runs on its result and the last
             // skill's produced deliverable becomes the node output. Surface the ordered
             // skill bindings; skill_content is NO LONGER appended to the prompt. Mirrors ADK.
-            $skills = \AgentTeam\Services\WorkflowGraphAnalyzer::skillsFromConfig($cfg);
+            $skills = \AgentTeam\Services\WorkflowGraphAnalyzer::compilerSkills($cfg);
 
             // HTML-output nudge. Some agent/skill prompts (e.g. the GEO report
             // consolidator) ask for a "production-quality HTML file". In the

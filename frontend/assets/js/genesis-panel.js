@@ -229,6 +229,8 @@
         if (typeof g === 'string') { try { g = JSON.parse(g); } catch (_) { g = {}; } }
         const nodes = (g.nodes || []).map((n) => {
             const cfg = n.config || {};
+            const picked = window.SkillPick.normalize(cfg);
+            const first = picked.filter((e) => e.order !== null && e.order !== undefined).sort((a, b) => a.order - b.order)[0];
             return {
                 id: String(n.id),
                 type: n.node_type || n.type || 'agent',
@@ -236,7 +238,8 @@
                 provider: cfg.agent_provider || cfg.provider || '',
                 model: cfg.model || '',
                 instructions: cfg.instructions || cfg.systemPrompt || '',
-                skill: (cfg.bound_skill && cfg.bound_skill.dir_name) || '',
+                skill: (first && first.dir_name) || '',
+                skills: picked.map((e) => e.dir_name),
                 // Full node fidelity — the browser engine sends these per
                 // node; omitting them made snapshot agents run with default
                 // token caps (shorter outputs) and without their MCP tools.

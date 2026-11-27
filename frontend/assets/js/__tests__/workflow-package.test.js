@@ -855,3 +855,13 @@ assert.strictEqual(WP.safeFileName('a/b: c?'), 'a_b_c');
   assert.deepStrictEqual(Object.keys(e.files), ['mcps/f/.env.example']);
   console.log('hostSourceFiles: ok');
 }
+
+// several skills per node: every numbered or checked skill counts
+{
+  const multi = [{ id: '1', node_type: 'agent', config: { skills: [{ dir_name: 'a', order: 1 }, { dir_name: 'b', order: null }], bound_skill: { dir_name: 'a' } } }];
+  assert.deepStrictEqual(WP.collectDependencies(multi, {}).skills, ['a', 'b']);
+  assert.deepStrictEqual(plainObj(WP.missingByNode(multi, { skills: ['a'] })), { '1': ['skill:b'] });
+  const legacy = [{ id: '2', node_type: 'agent', config: { bound_skill: { dir_name: 'old' } } }];
+  assert.deepStrictEqual(WP.collectDependencies(legacy, {}).skills, ['old']);
+  assert.deepStrictEqual(plainObj(WP.missingByNode(legacy, { skills: [] })), { '2': ['skill:old'] });
+}

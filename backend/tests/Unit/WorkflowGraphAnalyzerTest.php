@@ -82,7 +82,7 @@ class WorkflowGraphAnalyzerTest extends TestCase
         $a = \AgentTeam\Services\WorkflowGraphAnalyzer::analyzeGraph($graph);
         // analyzeGraph is structural; skills come from the config-aware path. Assert the helper directly:
         $skills = \AgentTeam\Services\WorkflowGraphAnalyzer::skillsFromConfig($graph['nodes'][1]['config']);
-        $this->assertSame([['dir' => 'GEO/geo-report']], $skills);
+        $this->assertSame([['dir' => 'GEO/geo-report', 'order' => 1]], $skills);
     }
 
     public function testLegacyInlineSkillContentBecomesInlineEntry(): void

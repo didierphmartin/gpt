@@ -1809,7 +1809,6 @@ class ChatController:
         # when it names no mcp_* tool, skip the (remote-DB) MCP load entirely —
         # the definitions would be filtered out anyway.
         mcpToolsLoader = None
-        snapshotExecutor = assistant.getToolsManager()  # what the Context view reports as offered tools
         wantsMcp = toolsFilter is None or [t for t in _arr_values(toolsFilter) if str(t).startswith('mcp_')] != []
         try:
             if wantsMcp:
@@ -2130,7 +2129,9 @@ class ChatController:
                     # PHP array union: leftmost key wins.
                     {**{'max_tokens': pCfg.get('max_tokens'), 'temperature': pCfg.get('temperature')},
                      **options, 'system_prompt': effectiveSystemPrompt},
-                    options['tools'] if options.get('tools') is not None else (snapshotExecutor.getToolDefinitions() if snapshotExecutor else []),
+                    # Exactly the list the assistant hands the provider (a workflow node's filter applied).
+                    AIPortfolioAssistant.resolveToolsForRequest(
+                        assistant.getToolsManager().getToolDefinitions(), options.get('tools') or [], options),
                     conversationHistory,
                     message,
                 )
@@ -2645,7 +2646,6 @@ class ChatController:
         # Load MCP tools. A workflow node's selection is an exact allow-list:
         # when it names no mcp_* tool, skip the (remote-DB) MCP load entirely.
         mcpToolsLoader = None
-        snapshotExecutor = assistant.getToolsManager()  # what the Context tab reports as offered tools
         wantsMcp = toolsFilter is None or [t for t in _arr_values(toolsFilter) if str(t).startswith('mcp_')] != []
         try:
             if wantsMcp:
@@ -2667,7 +2667,6 @@ class ChatController:
                     filteredExecutor.setAllowedTools(toolsFilter)
                     executor = filteredExecutor
                     error_log("[ChatController] Tool filter applied: " + ', '.join(str(t) for t in _arr_values(toolsFilter)))
-                snapshotExecutor = executor
 
                 llmManager = assistant.getLLMManager()
                 for providerName in self._getEnabledProviderKeys():
@@ -2679,7 +2678,6 @@ class ChatController:
                 baseToolsManager = assistant.getToolsManager()
                 filteredExecutor = FilteredToolsExecutor(baseToolsManager)
                 filteredExecutor.setAllowedTools(toolsFilter)
-                snapshotExecutor = filteredExecutor
 
                 llmManager = assistant.getLLMManager()
                 for providerName in self._getEnabledProviderKeys():
@@ -2854,7 +2852,9 @@ class ChatController:
                     # PHP array union: leftmost key wins.
                     {**{'max_tokens': pCfg.get('max_tokens'), 'temperature': pCfg.get('temperature')},
                      **options, 'system_prompt': effectiveSystemPrompt},
-                    options['tools'] if options.get('tools') is not None else (snapshotExecutor.getToolDefinitions() if snapshotExecutor else []),
+                    # Exactly the list the assistant hands the provider (a workflow node's filter applied).
+                    AIPortfolioAssistant.resolveToolsForRequest(
+                        assistant.getToolsManager().getToolDefinitions(), options.get('tools') or [], options),
                     conversationHistory,
                     message,
                 )

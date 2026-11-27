@@ -10189,9 +10189,10 @@ class WorkflowEditor {
                 <div class="storage-config-header"><h3>⚙️ <span data-title-name>${this.escapeHtml(d.name || 'Code')}</span> <span style="font-weight:400;font-size:0.8em;opacity:0.7;">— ${this.escapeHtml(node ? this.t('codeLibrary.nodeTitle') : this.t('codeLibrary.componentTitle'))}</span></h3><button class="storage-config-close" data-act="close">×</button></div>
                 <div data-f="link" class="text-xs text-gray-600" style="padding:4px 16px;display:none;"></div>
                 <div class="flex border-b border-gray-200" style="padding:0 16px;">
-                    ${tab('settings', 'Settings')}${tab('args', 'Arguments')}${tab('code', 'Code')}${tab('servers', 'MCP Servers')}${tab('srvsettings', this.escapeHtml(this.t('workflow.serverSettings.title')))}${tab('tools', 'Tools')}${tab('input', 'Input')}${tab('output', 'Output')}${tab('logs', 'Logs')}
+                    ${window.CodeNodeGuide ? tab('documentation', this.escapeHtml(this.t('workflow.agentForm.tabs.documentation'))) : ''}${tab('settings', 'Settings')}${tab('args', 'Arguments')}${tab('code', 'Code')}${tab('servers', 'MCP Servers')}${tab('srvsettings', this.escapeHtml(this.t('workflow.serverSettings.title')))}${tab('tools', 'Tools')}${tab('input', 'Input')}${tab('output', 'Output')}${tab('logs', 'Logs')}
                 </div>
                 <div class="storage-config-body" style="overflow:auto;flex:1;">
+                    ${window.CodeNodeGuide ? pane('documentation', window.CodeNodeGuide.html((k) => this.t(k))) : ''}
                     ${pane('settings', `<div class="storage-config-grid">
                         <div class="storage-config-folder full"><label>Name</label><input data-f="name" type="text"></div>
                         <div data-f="descwrap" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('codeLibrary.description'))}</label><input data-f="description" type="text"></div>
@@ -10248,6 +10249,8 @@ class WorkflowEditor {
             if (b.dataset.tab === 'tools') renderTools();
         }));
         showTab('settings');
+        // The code node guide (Documentation tab): page switches and section links.
+        this._wireGuideClicks(overlay.querySelector('[data-pane="documentation"]'));
         // Values are set through the DOM, never interpolated into attributes: escapeHtml leaves
         // quotes alone, so a name like Poll "prod" would be cut short (or inject an attribute).
         f('name').value = d.name || 'Code';
@@ -14632,6 +14635,9 @@ class WorkflowEditor {
         // Render any existing documents attached to nodes
         this.renderAllNodeDocuments(nodes, idMap);
 
+        // Each agent card's skill line ("① a → ② b · + c"), from the loaded node data.
+        Object.values(idMap).forEach((id) => this._refreshNodeSkills(id));
+
         // Badges LAST, once the edges exist. Every node arrives before any
         // connection does, so the nodeCreated recompute sees an out-degree of
         // zero for all of them and hides every badge; without this pass a
@@ -15341,9 +15347,6 @@ class WorkflowEditor {
             + (dispatchTargets?.length
                 ? '\n\n' + (isSwarmTurn ? this._wfSwarmHandoffPrompt(dispatchTargets) : this._wfDispatchPrompt(dispatchTargets))
                 : '');
-        // A swarm calls this once per hop; only the turn that answers has a
-        // deliverable, so the caller suppresses skills on the others (§6b).
-        const dirName = skipSkills ? null : (data.bound_skill?.dir_name || null);
         // A swarm shares one conversation across agents: the caller passes the
         // transcript in as the history behind this turn. What grows here is
         // only this turn's own tool rounds, so the caller does NOT take it back
@@ -15377,7 +15380,7 @@ class WorkflowEditor {
         this.nodeExecutionData[dfId].agentName = data.agent_name || data.name || null;
         const _startedAt = Date.now();
         this.nodeExecutionData[dfId].startTime = _startedAt;
-        let _inTok = 0, _outTok = 0;
+        const tok = { in: 0, out: 0 };   // tokens over every step of this node
         try { this.startNodeTimer(dfId, dfId); } catch (_) {}
         this.highlightNode(dfId, 'active', dfId, 'agent');
         this.updateModalInputOutput(dfId);
@@ -15437,34 +15440,26 @@ class WorkflowEditor {
 
         this._wfNodeLog(dfId, 'llm', `calling ${provider}${model ? ' (' + model + ')' : ''}`);
 
-        // Load the bound skill's body + scripts so the model can call it.
+        // The node's skills (window.SkillPick): numbered = steps run in order, each one a skill turn in a
+        // shared conversation; ✓ (checked) = a catalogue the model may discover and run during every turn.
+        // A swarm calls this once per hop; only the turn that answers has a deliverable, so the caller
+        // suppresses the numbered skills on the others (skipSkills) and the catalogue stays (§6b).
+        const skillEntries = window.SkillPick.normalize(data);
+        const stepEntries = skipSkills ? [] : window.SkillPick.numbered(skillEntries);
+        // A robot-owned workflow reads its skills as the robot sees them (skill store: public only in corporate).
+        const asRobot = !!this.currentWorkflowIsRobot;
+
+        // Load every numbered skill's body + scripts before the first LLM call.
         // If a node is BOUND to a skill but we can't load it, the backend will
         // never offer the run_skill_script tool — the agent then runs "blind"
         // and typically hallucinates or apologizes while still reporting
         // success (green). Capture that as a hard failure with an actionable
         // reason instead of silently dropping the tool.
-        let skillContent = null, skillMetadata = null, skillLoadError = null;
-        if (dirName) {
-            if (!window.skillsFs) {
-                skillLoadError = `skill "${dirName}" requires the local skills folder, which isn't connected — the run_skill_script tool is unavailable, so this audit can't run. Connect the skills folder and re-run.`;
-            } else {
-                try {
-                    // A robot-owned workflow reads its skills as the robot sees them (skill store: public only in corporate).
-                    const asRobot = !!this.currentWorkflowIsRobot;
-                    skillContent = await window.skillsFs.getSkillContent(dirName, { asRobot });
-                    const scripts = await window.skillsFs.listSkillScripts(dirName, { asRobot });
-                    // `uses-mcp: true` in the frontmatter: the skill works through the node's MCP tools. Without the
-                    // flag the backend offers only run_skill_script and the model fakes the MCP calls (as chat.js sends it).
-                    // getSkillContent returns the body only, so read the frontmatter from the whole SKILL.md.
-                    const skillMd = await window.skillsFs.getSkillFile(dirName, 'SKILL.md', { asRobot });
-                    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(skillMd || ''));
-                    const usesMcp = !!fm && /^uses-mcp:\s*["']?true["']?\s*$/mi.test(fm[1]);
-                    skillMetadata = { dir_name: dirName, scripts, uses_mcp: usesMcp };
-                } catch (e) {
-                    skillLoadError = `skill "${dirName}" failed to load (${e?.message || e}) — the run_skill_script tool can't be offered, so this audit can't run.`;
-                    console.warn('[wf-unit] skill load failed for', dirName, e);
-                }
-            }
+        const steps = [];
+        let skillLoadError = null;
+        for (const e of stepEntries) {
+            try { steps.push(await this._wfLoadSkill(e.dir_name, { asRobot })); }
+            catch (err) { skillLoadError = String(err?.message || err); break; }
         }
 
         // Fail fast: don't call the LLM without the tool it depends on.
@@ -15480,84 +15475,68 @@ class WorkflowEditor {
             return { success: false, output: 'Error: ' + skillLoadError, history: conversationHistory };
         }
 
-        // Rounds of client tool calls per node. A skill node runs its scripts round after round (a converter does
+        // A checked skill is an offer, not a step: one that fails to load is dropped, with a log line.
+        const catalogue = [];
+        for (const e of window.SkillPick.checked(skillEntries)) {
+            try { catalogue.push(await this._wfLoadSkill(e.dir_name, { asRobot })); }
+            catch (err) { this._wfNodeLog(dfId, 'error', `optional skill dropped: ${err?.message || err}`, 'error'); }
+        }
+
+        // Rounds of client tool calls per step. A skill node runs its scripts round after round (a converter does
         // about two per work item), so it gets more; a node setting `max_rounds` overrides either default.
         const _maxRoundsSetting = Number(data.settings?.max_rounds);
-        const MAX_ROUNDS = _maxRoundsSetting > 0 ? Math.floor(_maxRoundsSetting) : (dirName ? 200 : 8);
+        const MAX_ROUNDS = _maxRoundsSetting > 0 ? Math.floor(_maxRoundsSetting) : ((steps.length || catalogue.length) ? 200 : 8);
         // Skill result as node output: the last result a tool (backend node_output) or a script (/node-output/)
-        // declared in this node, and the files upstream nodes declared, staged for this node's scripts.
-        let declared = null;
-        let stepFailedAfter = false;   // a script failed after something was declared
+        // declared in a step, and the files upstream nodes declared, staged for this node's scripts.
         const nodeName = data.agent_name || data.name || `node ${dfId}`;
-        const stagedUpstream = this._wfStagedFor(dfId);
+        // The node's attached documents: files for its skill scripts, and one line telling the model where they are.
+        // Only a node with a skill (numbered or ✓) has a script to read them; any other node sends today's body.
+        const attach = (steps.length || catalogue.length) ? await this._wfNodeAttachments(dfId, node) : { files: {}, line: '' };
+        const stagedUpstream = { ...this._wfStagedFor(dfId), ...attach.files };
+        const stepInstructions = attach.line ? instructions + '\n\n' + attach.line : instructions;
+        const usedSkills = new Set();   // checked skills already logged as "used X"
+        // This step's conversation: the shared conversation (the history passed in, then the steps before)
+        // plus this step's own tool rounds.
+        let stepHistory = conversationHistory;
+        const failNode = (output, logText = output) => {
+            const nd = this.nodeExecutionData[dfId];
+            nd.output = output;
+            nd.outputFiles = null;          // a failure after a declaration forwards the error, not the files
+            nd.declared = null;
+            nd.success = false;
+            nd.inputTokens = tok.in; nd.outputTokens = tok.out; nd.totalTokens = tok.in + tok.out;
+            nd.executionTime = Date.now() - _startedAt;
+            try { this.stopNodeTimer(dfId); } catch (_) {}
+            this._wfNodeLog(dfId, 'error', logText, 'error');
+            this.highlightNode(dfId, 'error', dfId, 'agent');
+            this.updateModalInputOutput(dfId);
+            return { success: false, output, history: stepHistory };
+        };
+        const n = steps.length;
+        let current = null;             // the step running now: {k, dir} (names a step error)
         try {
-            for (let round = 0; round < MAX_ROUNDS; round++) {
-                const body = {
-                    message: round === 0 ? inputText : '',
-                    conversation_history: conversationHistory,
-                    streaming: false,
-                    provider,
-                    model,
-                    system_prompt: instructions,
-                    skill_content: skillContent,
-                    skill_metadata: skillMetadata,
-                };
-                // Per-node overrides from the agent form (source of truth over
-                // backend provider-config defaults). Omitted when unset so the
-                // backend falls back to its default.
-                // Exact allow-list: the node's selected tools, [] = none (never "all").
-                body.tools = nodeTools || [];
-                // Workflow nodes run memory-free: no memory in the prompt, no post-response extraction.
-                body.memory = false;
-                // Ask the backend to echo what it actually sent (Context tab).
-                body.return_context = true;
-                body.node_output = true;     // a tool's declared result may become this node's output
-                // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
-                if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
-                if (dispatchTargets?.length) body.client_tools = [this._wfDispatchTool(dispatchTargets, handoffStyle)];
-                if (nodeMaxTokens != null) body.max_tokens = nodeMaxTokens;
-                if (nodeTemperature != null) body.temperature = nodeTemperature;
-                const resp = await fetch(`${this.apiBase}/chat`, {
-                    method: 'POST',
-                    headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
-                    credentials: 'include',
-                    body: JSON.stringify(body),
+            let shared = conversationHistory;
+            let stepInput = inputText;
+            let staged = stagedUpstream;
+            // No numbered skill: one plain turn (step null), with the catalogue if any.
+            for (let k = 1; k <= Math.max(n, 1); k++) {
+                const step = n ? steps[k - 1] : null;
+                current = step ? { k, dir: step.dir_name } : null;
+                if (n > 1) this._wfNodeLog(dfId, 'skill', window.SkillSteps.stepLog(k, n, step.dir_name));
+                stepHistory = [...shared];
+                const res = await this._wfRunStep({
+                    dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
+                    inputText: stepInput, history: stepHistory, instructions: stepInstructions, step, catalogue,
+                    stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills,
+                    // Step 2+ keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
+                    carryInput: k > 1,
                 });
-                if (!resp.ok) {
-                    // Surface the backend's ACTUAL error, not just the status code. /chat returns a
-                    // JSON error body ({error:{message}} / {error} / {message} / {detail}) or plain
-                    // text; a bare "chat HTTP 500" hides the real cause (provider message, timeout,
-                    // context-length, etc.). Read it, extract the message, cap the length.
-                    let detail = '';
-                    try {
-                        const errText = await resp.text();
-                        try {
-                            const j = JSON.parse(errText);
-                            detail = (j && (j.error?.message || j.message || (typeof j.error === 'string' ? j.error : '') || j.detail)) || errText;
-                        } catch { detail = errText; }
-                    } catch { /* body unreadable */ }
-                    detail = String(detail || '').trim().replace(/\s+/g, ' ').slice(0, 600);
-                    // Lead with the human-readable cause (the backend now humanizes provider
-                    // errors — rate limit / auth / billing / context / overload); keep the HTTP
-                    // code as a trailing hint for debugging instead of a scary "HTTP 500" prefix.
-                    throw new Error(detail ? `${detail} (HTTP ${resp.status})` : `Request failed (HTTP ${resp.status})`);
-                }
-                const r = await resp.json();
-                if (r.node_output) { declared = window.NodeOutput.fromBackend(r.node_output); stepFailedAfter = false; }
-                if (r.context && typeof r.context === 'object') {
-                    this.nodeExecutionData[dfId].llmContext.push(r.context);
-                    this.updateModalInputOutput(dfId);
-                }
-                const _u = r.usage || {};
-                _inTok += (_u.input_tokens ?? _u.prompt_tokens ?? 0);
-                _outTok += (_u.output_tokens ?? _u.completion_tokens ?? 0);
 
-                if (r.pending_client_tool_call && dispatchTargets?.length
-                    && (r.pending_tool_calls || []).some(c => c?.name === 'route_to')) {
-                    const route = this._wfResolveRoute(r.pending_tool_calls, dispatchTargets);
+                if (res.route !== undefined) {
+                    const route = res.route;
                     const nd = this.nodeExecutionData[dfId];
                     nd.executionTime = Date.now() - _startedAt;
-                    nd.inputTokens = _inTok; nd.outputTokens = _outTok;
+                    nd.inputTokens = tok.in; nd.outputTokens = tok.out;
                     try { this.stopNodeTimer(dfId); } catch (_) {}
                     if (!route) {
                         const names = dispatchTargets.map(t => t.name).join(', ');
@@ -15566,7 +15545,7 @@ class WorkflowEditor {
                         this._wfNodeLog(dfId, 'error', nd.output, 'error');
                         this.highlightNode(dfId, 'error', dfId, 'agent');
                         this.updateModalInputOutput(dfId);
-                        return { success: false, output: nd.output, history: conversationHistory };
+                        return { success: false, output: nd.output, history: stepHistory };
                     }
                     // The target receives the dispatcher's ORIGINAL input (+ notes),
                     // not the dispatcher's prose — the batch analog of transferring the caller.
@@ -15575,219 +15554,420 @@ class WorkflowEditor {
                     this._wfNodeLog(dfId, 'routing', `routed to ${route.name}${route.notes ? ' — ' + route.notes : ''}`);
                     this.highlightNode(dfId, 'completed', dfId, 'agent');
                     this.updateModalInputOutput(dfId);
-                    return { success: true, output: nd.output, route, history: conversationHistory };
+                    return { success: true, output: nd.output, route, history: stepHistory };
                 }
-                if (r.pending_client_tool_call) {
-                    const calls = Array.isArray(r.pending_tool_calls) ? r.pending_tool_calls : [];
-                    const assistantText = r.assistant_text || r.text || '';
-                    this._wfNodeLog(dfId, 'llm', 'model requested run_skill_script');
-                    // Round-level diagnostics. A stop/finish reason of
-                    // max_tokens/length proves the model's tool-call payload was
-                    // CUT OFF at the output cap — the usual cause of a
-                    // stringified, unparseable input_files (a huge HTML body).
-                    const _roundOut = (r.usage?.output_tokens ?? r.usage?.completion_tokens ?? 0);
-                    const _stopReason = r.stop_reason || r.finish_reason || null;
-                    if (_stopReason && /max_tokens|length/i.test(_stopReason)) {
-                        this._wfNodeLog(dfId, 'llm', `⚠ model output TRUNCATED at the token cap (stop_reason=${_stopReason}, ${_roundOut} out tok) — the tool payload is incomplete; ask the model for a smaller document or raise max output tokens`, 'error');
-                    }
-                    console.log(`[wf-unit] round ${round}: tool_calls=${calls.length}, out_tok=${_roundOut}, stop_reason=${_stopReason ?? 'n/a'}, assistant_text_len=${assistantText.length}`);
-                    // Run each skill (pool), collect results, then build the
-                    // continuation turns via the SHARED helper so the provider
-                    // format (Gemini thought_signature, etc.) matches chat exactly.
-                    const roundResults = [];
-                    for (const c of calls) {
-                        const input = c.input || {};
-                        // WHICH skill to run is the model's choice: a
-                        // consolidator node bound to (say) the `html` skill may
-                        // legitimately call a DIFFERENT skill's script
-                        // (e.g. GEO/geo-report/gather_audits.py). So
-                        // input.dir_name wins; the node's bound dirName is only
-                        // a fallback when the model omits it. The runner
-                        // (resolveSkillDir) maps a bare leaf like "geo-report"
-                        // to its real group path "GEO/geo-report", so either
-                        // form the model passes resolves correctly.
-                        this._wfNodeLog(dfId, 'skill', `running skill ${input.dir_name || dirName}`);
-                        // Stage the model's input_files into the run. This is
-                        // essential for
-                        // skills that read a model-authored file, e.g.
-                        // html/create.py reading `-i /scratch/in.html`. Without
-                        // it those files never reach Pyodide and the script
-                        // fails every round ("file staging" errors → the node
-                        // loops to MAX_ROUNDS and returns nothing usable). Merge
-                        // with any /scratch files pre-stashed at workflow start;
-                        // stashed entries win (binary docs the LLM can't resend).
-                        // Reuse chat's proven input_files recovery instead of a
-                        // naive JSON.parse. Claude emits input_files
-                        // inconsistently (object / over-escaped JSON string /
-                        // raw content); chat's _coerceInputFiles handles all
-                        // three (the over-escape pass is what salvages large
-                        // mis-escaped HTML payloads). Single source of truth so
-                        // chat and the workflow runner can't drift.
-                        const _argvForFiles = Array.isArray(input.argv) ? input.argv : [];
-                        const llmInputFilesObj = window.chatApp?._coerceInputFiles
-                            ? window.chatApp._coerceInputFiles(input.input_files, _argvForFiles)
-                            : ((input.input_files && typeof input.input_files === 'object') ? input.input_files : {});
-                        const stashed = { ...stagedUpstream, ...(this._scratchFileContents || {}) };
-                        const mergedInputFiles = { ...llmInputFilesObj, ...stashed };
-                        const finalInputFiles = Object.keys(mergedInputFiles).length > 0 ? mergedInputFiles : null;
-                        // Staging visibility: which files (and byte sizes) we're
-                        // writing before the script runs — the single most useful
-                        // signal when a script reports a missing -i input.
-                        const _fileSummary = Object.entries(mergedInputFiles).map(([p, v]) => {
-                            const size = typeof v === 'string' ? v.length : (v?.byteLength ?? 0);
-                            return `${p} (${size}B)`;
-                        });
-                        if (_fileSummary.length) {
-                            this._wfNodeLog(dfId, 'skill', `staging ${_fileSummary.length} input file(s): ${_fileSummary.join(', ')}`);
-                        } else {
-                            // No usable files — report EXACTLY what the model sent
-                            // so we can tell "absent" from "string/truncated".
-                            const raw = input.input_files;
-                            const shape = raw == null ? 'absent (model omitted the input_files key)'
-                                : typeof raw === 'string' ? `a string of len ${raw.length} that failed to parse → likely TRUNCATED mid-payload`
-                                : typeof raw === 'object' ? `an object with keys [${Object.keys(raw).join(', ')}]`
-                                : typeof raw;
-                            this._wfNodeLog(dfId, 'skill', `no usable input_files for ${input.script || '(no script)'} — model sent ${shape}`, 'error');
-                            // For the string case, log head + tail so the cutoff
-                            // is visible directly — a truncated HTML payload ends
-                            // mid-tag instead of with a closing brace/quote.
-                            if (typeof raw === 'string') {
-                                console.warn('[wf-unit] unparseable input_files string\n  HEAD:', raw.slice(0, 200), '\n  TAIL:', raw.slice(-200));
-                            }
-                        }
-                        console.log('[wf-unit] run_skill_script →', {
-                            dir: input.dir_name || dirName, script: input.script, argv: input.argv,
-                            inputFilesType: typeof input.input_files,
-                            inputFilesKeys: (input.input_files && typeof input.input_files === 'object') ? Object.keys(input.input_files) : null,
-                            inputFilesStrLen: typeof input.input_files === 'string' ? input.input_files.length : null,
-                            assistantTextLen: (assistantText || '').length,
-                            readOutputs: input.read_outputs,
-                        });
-                        const result = await this._runSkillPooledOrMain({
-                            dirName: input.dir_name || dirName,
-                            script: input.script,
-                            argv: Array.isArray(input.argv) ? input.argv : [],
-                            inputFiles: finalInputFiles,
-                            readOutputs: Array.isArray(input.read_outputs) && input.read_outputs.length ? input.read_outputs : null,
-                        });
-                        const _exit = result?.exitCode ?? 0;
-                        const _stderr = (result?.stderr || '').trim();
-                        if (_exit === 0) {
-                            const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
-                            if (fromScript) { declared = fromScript; stepFailedAfter = false; }
-                        } else if (declared) {
-                            stepFailedAfter = true;
-                        }
-                        this._wfNodeLog(dfId, 'skill', _exit === 0
-                            ? `skill finished (exit 0)`
-                            : `skill FAILED (exit ${_exit})${_stderr ? ': ' + _stderr.slice(0, 300) : ''}`,
-                            _exit === 0 ? 'info' : 'error');
-                        console.log('[wf-unit] skill result ←', {
-                            exit: _exit, stdoutHead: (result?.stdout || '').slice(0, 200),
-                            stderrHead: _stderr.slice(0, 500), outputKeys: Object.keys(result?.outputs || {}),
-                        });
-                        // Capture a renderable artifact (HTML/Markdown) so the
-                        // Output node shows the actual generated file — e.g. the
-                        // html skill's /outputs/*.html — instead of only the
-                        // model's prose summary. The browser-driven path never
-                        // did this, which is why the Output node looked
-                        // misleading. Last renderable artifact wins.
-                        try {
-                            let _artifact = window.chatApp?._selectArtifactFromOutputs?.(result?.outputs);
-                            // Binary fallback: docx/pptx/xlsx/pdf come back as
-                            // bytes (not strings), so the renderable selector
-                            // skips them. Capture the last binary output as a
-                            // downloadable artifact so the Output node can offer
-                            // it as a file card.
-                            if (!_artifact) _artifact = this._pickBinaryArtifact(result?.outputs);
-                            if (_artifact) {
-                                this.lastProducedArtifact = { dirName: input.dir_name || dirName, ..._artifact };
-                            }
-                        } catch (e) {
-                            console.warn('[wf-unit] artifact selection failed:', e);
-                        }
-                        this.nodeExecutionData[dfId].logs.push({
-                            dirName: input.dir_name || dirName, script: input.script || '',
-                            argv: Array.isArray(input.argv) ? input.argv : [],
-                            exitCode: result?.exitCode ?? 0, stdout: result?.stdout || '',
-                            logMessages: result?.stderr || '', durationMs: Math.round(result?.durationMs ?? 0),
-                        });
-                        const outs = {};
-                        for (const [p, v] of Object.entries(result?.outputs || {})) {
-                            outs[p] = (typeof v === 'string') ? (v.length > 2000 ? v.slice(0, 2000) + ' …[truncated]' : v)
-                                : `[binary ${v?.byteLength ?? 0} bytes]`;
-                        }
-                        roundResults.push({
-                            call: c,
-                            toolResultPayload: {
-                                success: (result?.exitCode ?? 0) === 0,
-                                output: { exit_code: result?.exitCode ?? 0, stdout: result?.stdout || '', log_messages: result?.stderr || '', outputs: outs },
-                            },
-                        });
-                        this.updateModalInputOutput(dfId);
-                    }
-                    const { assistantTurn, toolResultTurns } =
-                        window.AgentTurn.buildToolRoundTurns(roundResults, assistantText, r.assistant_reasoning || '');
-                    conversationHistory.push(assistantTurn, ...toolResultTurns);
+
+                const { finalText, declared, stepFailedAfter, calls, r } = res;
+                // An agent that returns empty text, or a final answer that is
+                // itself an error/refusal ("Error: …", "I don't have access to
+                // run_skill_script"), did NOT provide real content — mark it
+                // failed (red) so the node state matches reality instead of a
+                // misleading green.
+                const llmFailed = this._wfOutputLooksFailed(finalText);
+                const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
+                    errorText: finalText, llmText: finalText, nodeName });
+                const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
+                const last = k >= n;
+                // A numbered step is done when its own script exited 0 (a ✓ skill's run does not count), or for a
+                // skill without scripts / uses-mcp when the reply did not fail. A step that is not done, or an
+                // earlier step that failed, stops the node: later steps never run silently without it.
+                const done = !step || window.SkillSteps.stepDone({
+                    hasScripts: Array.isArray(step.scripts) && step.scripts.length > 0, usesMcp: !!step.uses_mcp,
+                    stepDir: step.dir_name, calls, finalFailed: failed,
+                });
+                if (!done || (!last && failed)) {
+                    const reason = failed
+                        ? (String(decision.output || '').replace(/^error:\s*/i, '').trim() || 'the model returned no usable content')
+                        : window.SkillSteps.stepFailReason({ stepDir: step.dir_name, calls });
+                    return failNode(window.SkillSteps.stepError(k, step.dir_name, reason));
+                }
+                if (!last) {
+                    // The next step reads this step's result as its message, in the same conversation; a declared
+                    // result reaches it as it reaches a next node (manifest text, files staged).
+                    // This step's turns: its message (already there when _wfRunStep carried it), its tool rounds,
+                    // its reply.
+                    const turns = stepHistory.slice(shared.length);
+                    if (turns[0]?.role !== 'user') turns.unshift({ role: 'user', content: stepInput });
+                    shared = [...shared, ...turns, { role: 'assistant', content: finalText }];
+                    stepInput = decision.output;
+                    staged = { ...stagedUpstream, ...(decision.files ? window.NodeOutput.stage(nodeName, decision.files) : {}) };
+                    continue;
+                }
+
+                // The last step (or the plain turn) decides the node's output, files and success.
+                const nd = this.nodeExecutionData[dfId];
+                // Truncation: finish_reason 'length' means the model hit its
+                // max_tokens cap mid-generation, so trailing content is lost.
+                // This is how an assembling agent silently drops later inputs
+                // (e.g. a newspaper that renders topic 1 but gets cut off
+                // before topic 2). It's not a hard failure — there IS content
+                // — but it must be VISIBLE, not a clean green, so the user
+                // knows to raise the agent's Max Tokens.
+                const truncated = (r.finish_reason || r.stop_reason) === 'length';
+                nd.output = decision.output;
+                nd.outputFiles = decision.files;
+                nd.declared = decision.files ? declared : null;
+                nd.llmResponse = finalText;
+                nd.success = !failed;
+                nd.truncated = truncated;
+                nd.inputTokens = tok.in; nd.outputTokens = tok.out; nd.totalTokens = tok.in + tok.out;
+                nd.executionTime = Date.now() - _startedAt;
+                try { this.stopNodeTimer(dfId); } catch (_) {}
+                if (failed) {
+                    this._wfNodeLog(dfId, 'error', 'agent returned no usable content', 'error');
+                    this.highlightNode(dfId, 'error', dfId, 'agent');
+                } else if (truncated) {
+                    this._wfNodeLog(dfId, 'warn', `⚠ output truncated at max_tokens (${tok.out} tok) — later content was cut off. Raise this agent's Max Tokens.`, 'warn');
+                    this.highlightNode(dfId, 'warning', dfId, 'agent');
                 } else {
-                    const finalText = r.text || r.assistant_text || '';
-                    const nd = this.nodeExecutionData[dfId];
-                    // An agent that returns empty text, or a final answer that is
-                    // itself an error/refusal ("Error: …", "I don't have access to
-                    // run_skill_script"), did NOT provide real content — mark it
-                    // failed (red) so the node state matches reality instead of a
-                    // misleading green.
-                    const llmFailed = this._wfOutputLooksFailed(finalText);
-                    const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
-                        errorText: finalText, llmText: finalText, nodeName });
-                    const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
-                    // Truncation: finish_reason 'length' means the model hit its
-                    // max_tokens cap mid-generation, so trailing content is lost.
-                    // This is how an assembling agent silently drops later inputs
-                    // (e.g. a newspaper that renders topic 1 but gets cut off
-                    // before topic 2). It's not a hard failure — there IS content
-                    // — but it must be VISIBLE, not a clean green, so the user
-                    // knows to raise the agent's Max Tokens.
-                    const truncated = (r.finish_reason || r.stop_reason) === 'length';
-                    nd.output = decision.output;
-                    nd.outputFiles = decision.files;
-                    nd.declared = decision.files ? declared : null;
-                    nd.llmResponse = finalText;
-                    nd.success = !failed;
-                    nd.truncated = truncated;
-                    nd.inputTokens = _inTok; nd.outputTokens = _outTok; nd.totalTokens = _inTok + _outTok;
-                    nd.executionTime = Date.now() - _startedAt;
-                    try { this.stopNodeTimer(dfId); } catch (_) {}
-                    if (failed) {
-                        this._wfNodeLog(dfId, 'error', 'agent returned no usable content', 'error');
-                        this.highlightNode(dfId, 'error', dfId, 'agent');
-                    } else if (truncated) {
-                        this._wfNodeLog(dfId, 'warn', `⚠ output truncated at max_tokens (${_outTok} tok) — later content was cut off. Raise this agent's Max Tokens.`, 'warn');
-                        this.highlightNode(dfId, 'warning', dfId, 'agent');
-                    } else {
-                        this._wfNodeLog(dfId, 'done', `completed (${_inTok + _outTok} tok)`);
-                        this.highlightNode(dfId, 'completed', dfId, 'agent');
-                    }
-                    this.updateModalInputOutput(dfId);
-                    return { success: !failed, output: decision.output, declared: nd.declared, history: conversationHistory };
+                    this._wfNodeLog(dfId, 'done', `completed (${tok.in + tok.out} tok)`);
+                    this.highlightNode(dfId, 'completed', dfId, 'agent');
                 }
+                this.updateModalInputOutput(dfId);
+                return { success: !failed, output: decision.output, declared: nd.declared, history: stepHistory };
             }
-            throw new Error(`did not finish within ${MAX_ROUNDS} rounds (raise the node's max_rounds setting if it needs more)`);
         } catch (e) {
             const msg = String(e?.message || e);
-            const nd = this.nodeExecutionData[dfId];
-            nd.output = 'Error: ' + msg;
-            nd.outputFiles = null;          // a failure after a declaration forwards the error, not the files
-            nd.declared = null;
-            nd.success = false;
-            nd.inputTokens = _inTok; nd.outputTokens = _outTok; nd.totalTokens = _inTok + _outTok;
-            nd.executionTime = Date.now() - _startedAt;
-            try { this.stopNodeTimer(dfId); } catch (_) {}
-            this._wfNodeLog(dfId, 'error', msg, 'error');
-            this.highlightNode(dfId, 'error', dfId, 'agent');
-            this.updateModalInputOutput(dfId);
-            return { success: false, output: 'Error: ' + msg, history: conversationHistory };
+            // Several steps: name the step that failed (HTTP/provider error, round budget).
+            if (n > 1 && current) {
+                const out = window.SkillSteps.stepError(current.k, current.dir, msg);
+                return failNode(out);
+            }
+            return failNode('Error: ' + msg, msg);
         }
+    }
+
+    /**
+     * One skill of a node: SKILL.md body, scripts, `uses-mcp`, description. Throws the message the node shows
+     * when a numbered skill cannot be loaded (the run_skill_script tool could not be offered).
+     */
+    async _wfLoadSkill(dirName, { asRobot = false } = {}) {
+        if (!window.skillsFs) {
+            throw new Error(`skill "${dirName}" requires the local skills folder, which isn't connected — the run_skill_script tool is unavailable, so this audit can't run. Connect the skills folder and re-run.`);
+        }
+        try {
+            const content = await window.skillsFs.getSkillContent(dirName, { asRobot });
+            const scripts = await window.skillsFs.listSkillScripts(dirName, { asRobot });
+            // `uses-mcp: true` in the frontmatter: the skill works through the node's MCP tools. Without the
+            // flag the backend offers only run_skill_script and the model fakes the MCP calls (as chat.js sends it).
+            // getSkillContent returns the body only, so read the frontmatter from the whole SKILL.md.
+            const skillMd = await window.skillsFs.getSkillFile(dirName, 'SKILL.md', { asRobot });
+            const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(skillMd || ''));
+            const usesMcp = !!fm && /^uses-mcp:\s*["']?true["']?\s*$/mi.test(fm[1]);
+            // The description is what a checked skill shows in the model's catalogue.
+            let description = '';
+            try {
+                const front = window.SkillFrontmatter?.split(String(skillMd || '')).front;
+                const f = front ? window.SkillFrontmatter.fields(front).find(x => x.key === 'description') : null;
+                if (f && typeof f.value === 'string') description = f.value.trim();
+            } catch (_) { /* no description: the catalogue shows the name only */ }
+            return { dir_name: dirName, content, scripts, uses_mcp: usesMcp, description };
+        } catch (e) {
+            console.warn('[wf-unit] skill load failed for', dirName, e);
+            throw new Error(`skill "${dirName}" failed to load (${e?.message || e}) — the run_skill_script tool can't be offered, so this audit can't run.`);
+        }
+    }
+
+    /**
+     * The node's attached documents as files for its skill scripts: {files: {path: Uint8Array}, line}.
+     * A document kept on the user's machine (storage 'local') is read through the local folder adapter; any other
+     * is fetched from the server. A document that cannot be read is skipped, with a log line naming it.
+     */
+    async _wfNodeAttachments(dfId, node) {
+        const docs = Array.isArray(node?.data?.documents) ? node.data.documents : [];
+        const files = {};
+        const paths = window.SkillPick.attachmentPaths(docs.map(d => d.name));
+        for (const [i, doc] of docs.entries()) {
+            const path = paths[i];
+            try {
+                let buf;
+                if (doc.storage === 'local') {
+                    if (!this.localFsAdapter) await this.connectLocalStorage();
+                    if (!this.localFsAdapter) throw new Error('the local folder is not connected');
+                    buf = await this.localFsAdapter.readArrayBuffer('/' + doc.path);
+                } else {
+                    const nodeId = node.data.db_node_id;
+                    if (!nodeId || !this.currentWorkflowId) throw new Error('the node is not saved');
+                    const res = await fetch(`${this.apiBase}/workflows/${this.currentWorkflowId}/nodes/${nodeId}/documents/${encodeURIComponent(doc.id)}/content`,
+                        { headers: this.getAuthHeaders() });
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    buf = await res.arrayBuffer();
+                }
+                files[path] = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+            } catch (err) {
+                this._wfNodeLog(dfId, 'warn', `attached document ${doc.name} skipped: ${err?.message || err}`, 'warn');
+            }
+        }
+        return { files, line: window.SkillPick.attachmentsLine(Object.keys(files)) };
+    }
+
+    /**
+     * One step of a node run: the /chat round loop (client tool calls answered here) until the model replies.
+     * ctx: {dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
+     *       inputText, history (pushed onto), instructions, step|null, catalogue, stepIndex, stepCount,
+     *       stagedFiles, maxRounds, tok {in,out} (added to), usedSkills (Set), carryInput (step 2+: push inputText
+     *       as a user turn before the first tool round)}.
+     * Returns {finalText, declared, stepFailedAfter, calls, r}, or {route} when a dispatcher called route_to
+     * (route null = no valid target). Throws on an HTTP error or when maxRounds runs out.
+     */
+    async _wfRunStep(ctx) {
+        const { dfId, step, catalogue, dispatchTargets } = ctx;
+        const conversationHistory = ctx.history;
+        const dirName = step ? step.dir_name : null;
+        // route_to only on the last numbered step (or the plain turn): a route returns from the node, so offered
+        // earlier it would skip the later steps.
+        const offerRoute = !!dispatchTargets?.length && ctx.stepIndex >= Math.max(ctx.stepCount, 1);
+        const catalogueDirs = new Set(catalogue.map(s => s.dir_name));
+        const skillCatalogue = catalogue.map(s => ({ dir_name: s.dir_name, description: s.description, scripts: s.scripts, uses_mcp: s.uses_mcp }));
+        const markUsed = (dn) => {
+            if (!dn || dn === dirName || !catalogueDirs.has(dn) || ctx.usedSkills.has(dn)) return;
+            ctx.usedSkills.add(dn);
+            this._wfNodeLog(dfId, 'skill', `used ${dn}`);
+        };
+        let declared = null;
+        let stepFailedAfter = false;   // a script failed after something was declared
+        const runs = [];               // this step's script runs: [{dir_name (a ✓ skill, else null = the step's), exitCode, stderr}]
+        for (let round = 0; round < ctx.maxRounds; round++) {
+            const body = {
+                message: round === 0 ? ctx.inputText : '',
+                conversation_history: conversationHistory,
+                streaming: false,
+                provider: ctx.provider,
+                model: ctx.model,
+                system_prompt: ctx.instructions,
+                skill_content: step ? step.content : null,
+                skill_metadata: step ? { dir_name: step.dir_name, scripts: step.scripts, uses_mcp: step.uses_mcp } : null,
+            };
+            // Per-node overrides from the agent form (source of truth over
+            // backend provider-config defaults). Omitted when unset so the
+            // backend falls back to its default.
+            // Exact allow-list: the node's selected tools, [] = none (never "all").
+            body.tools = ctx.nodeTools || [];
+            // Workflow nodes run memory-free: no memory in the prompt, no post-response extraction.
+            body.memory = false;
+            // Ask the backend to echo what it actually sent (Context tab).
+            body.return_context = true;
+            body.node_output = true;     // a tool's declared result may become this node's output
+            // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
+            if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
+            if (offerRoute) body.client_tools = [this._wfDispatchTool(dispatchTargets, ctx.handoffStyle)];
+            if (ctx.nodeMaxTokens != null) body.max_tokens = ctx.nodeMaxTokens;
+            if (ctx.nodeTemperature != null) body.temperature = ctx.nodeTemperature;
+            // The node's checked skills, offered through discover_skill + run_skill_script (never forced).
+            if (skillCatalogue.length) body.skill_catalogue = skillCatalogue;
+            // The step's own script was tried: lifts the forced run_skill_script (a ✓ skill's run does not).
+            if (step) body.skill_step_done = window.SkillSteps.stepAttempted({ stepDir: dirName, calls: runs });
+            const resp = await fetch(`${this.apiBase}/chat`, {
+                method: 'POST',
+                headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(body),
+            });
+            if (!resp.ok) {
+                // Surface the backend's ACTUAL error, not just the status code. /chat returns a
+                // JSON error body ({error:{message}} / {error} / {message} / {detail}) or plain
+                // text; a bare "chat HTTP 500" hides the real cause (provider message, timeout,
+                // context-length, etc.). Read it, extract the message, cap the length.
+                let detail = '';
+                try {
+                    const errText = await resp.text();
+                    try {
+                        const j = JSON.parse(errText);
+                        detail = (j && (j.error?.message || j.message || (typeof j.error === 'string' ? j.error : '') || j.detail)) || errText;
+                    } catch { detail = errText; }
+                } catch { /* body unreadable */ }
+                detail = String(detail || '').trim().replace(/\s+/g, ' ').slice(0, 600);
+                // Lead with the human-readable cause (the backend now humanizes provider
+                // errors — rate limit / auth / billing / context / overload); keep the HTTP
+                // code as a trailing hint for debugging instead of a scary "HTTP 500" prefix.
+                throw new Error(detail ? `${detail} (HTTP ${resp.status})` : `Request failed (HTTP ${resp.status})`);
+            }
+            const r = await resp.json();
+            if (r.node_output) { declared = window.NodeOutput.fromBackend(r.node_output); stepFailedAfter = false; }
+            if (r.context && typeof r.context === 'object') {
+                this.nodeExecutionData[dfId].llmContext.push(r.context);
+                this.updateModalInputOutput(dfId);
+            }
+            const _u = r.usage || {};
+            ctx.tok.in += (_u.input_tokens ?? _u.prompt_tokens ?? 0);
+            ctx.tok.out += (_u.output_tokens ?? _u.completion_tokens ?? 0);
+
+            if (r.pending_client_tool_call && offerRoute
+                && (r.pending_tool_calls || []).some(c => c?.name === 'route_to')) {
+                return { route: this._wfResolveRoute(r.pending_tool_calls, dispatchTargets), r };
+            }
+            if (!r.pending_client_tool_call) {
+                return { finalText: r.text || r.assistant_text || '', declared, stepFailedAfter, calls: runs, r };
+            }
+            const calls = Array.isArray(r.pending_tool_calls) ? r.pending_tool_calls : [];
+            const assistantText = r.assistant_text || r.text || '';
+            if (calls.some(c => c?.name !== 'discover_skill')) this._wfNodeLog(dfId, 'llm', 'model requested run_skill_script');
+            // Round-level diagnostics. A stop/finish reason of
+            // max_tokens/length proves the model's tool-call payload was
+            // CUT OFF at the output cap — the usual cause of a
+            // stringified, unparseable input_files (a huge HTML body).
+            const _roundOut = (r.usage?.output_tokens ?? r.usage?.completion_tokens ?? 0);
+            const _stopReason = r.stop_reason || r.finish_reason || null;
+            if (_stopReason && /max_tokens|length/i.test(_stopReason)) {
+                this._wfNodeLog(dfId, 'llm', `⚠ model output TRUNCATED at the token cap (stop_reason=${_stopReason}, ${_roundOut} out tok) — the tool payload is incomplete; ask the model for a smaller document or raise max output tokens`, 'error');
+            }
+            console.log(`[wf-unit] round ${round}: tool_calls=${calls.length}, out_tok=${_roundOut}, stop_reason=${_stopReason ?? 'n/a'}, assistant_text_len=${assistantText.length}`);
+            // Run each skill (pool), collect results, then build the
+            // continuation turns via the SHARED helper so the provider
+            // format (Gemini thought_signature, etc.) matches chat exactly.
+            const roundResults = [];
+            for (const c of calls) {
+                const input = c.input || {};
+                // discover_skill over the checked skills is answered here: the skill's SKILL.md as the tool
+                // result. It never replaces the step's own skill (chat promotes it; a workflow step does not).
+                if (c?.name === 'discover_skill') {
+                    const dn = String(input.dir_name || '');
+                    const payload = window.SkillSteps.discoverResult({ catalogue, stepDir: dirName, dirName: dn });
+                    this._wfNodeLog(dfId, 'skill', payload.success ? `discover_skill ${dn}` : `discover_skill ${dn}: ${payload.error}`,
+                        payload.success ? 'info' : 'error');
+                    if (payload.success) markUsed(dn);
+                    roundResults.push({ call: c, toolResultPayload: payload });
+                    continue;
+                }
+                // WHICH skill to run is the model's choice: a
+                // consolidator node bound to (say) the `html` skill may
+                // legitimately call a DIFFERENT skill's script
+                // (e.g. GEO/geo-report/gather_audits.py). So
+                // input.dir_name wins; the node's bound dirName is only
+                // a fallback when the model omits it. The runner
+                // (resolveSkillDir) maps a bare leaf like "geo-report"
+                // to its real group path "GEO/geo-report", so either
+                // form the model passes resolves correctly.
+                this._wfNodeLog(dfId, 'skill', `running skill ${input.dir_name || dirName}`);
+                markUsed(input.dir_name);
+                // Stage the model's input_files into the run. This is
+                // essential for
+                // skills that read a model-authored file, e.g.
+                // html/create.py reading `-i /scratch/in.html`. Without
+                // it those files never reach Pyodide and the script
+                // fails every round ("file staging" errors → the node
+                // loops to MAX_ROUNDS and returns nothing usable). Merge
+                // with any /scratch files pre-stashed at workflow start;
+                // stashed entries win (binary docs the LLM can't resend).
+                // Reuse chat's proven input_files recovery instead of a
+                // naive JSON.parse. Claude emits input_files
+                // inconsistently (object / over-escaped JSON string /
+                // raw content); chat's _coerceInputFiles handles all
+                // three (the over-escape pass is what salvages large
+                // mis-escaped HTML payloads). Single source of truth so
+                // chat and the workflow runner can't drift.
+                const _argvForFiles = Array.isArray(input.argv) ? input.argv : [];
+                const llmInputFilesObj = window.chatApp?._coerceInputFiles
+                    ? window.chatApp._coerceInputFiles(input.input_files, _argvForFiles)
+                    : ((input.input_files && typeof input.input_files === 'object') ? input.input_files : {});
+                const stashed = { ...ctx.stagedFiles, ...(this._scratchFileContents || {}) };
+                const mergedInputFiles = { ...llmInputFilesObj, ...stashed };
+                const finalInputFiles = Object.keys(mergedInputFiles).length > 0 ? mergedInputFiles : null;
+                // Staging visibility: which files (and byte sizes) we're
+                // writing before the script runs — the single most useful
+                // signal when a script reports a missing -i input.
+                const _fileSummary = Object.entries(mergedInputFiles).map(([p, v]) => {
+                    const size = typeof v === 'string' ? v.length : (v?.byteLength ?? 0);
+                    return `${p} (${size}B)`;
+                });
+                if (_fileSummary.length) {
+                    this._wfNodeLog(dfId, 'skill', `staging ${_fileSummary.length} input file(s): ${_fileSummary.join(', ')}`);
+                } else {
+                    // No usable files — report EXACTLY what the model sent
+                    // so we can tell "absent" from "string/truncated".
+                    const raw = input.input_files;
+                    const shape = raw == null ? 'absent (model omitted the input_files key)'
+                        : typeof raw === 'string' ? `a string of len ${raw.length} that failed to parse → likely TRUNCATED mid-payload`
+                        : typeof raw === 'object' ? `an object with keys [${Object.keys(raw).join(', ')}]`
+                        : typeof raw;
+                    this._wfNodeLog(dfId, 'skill', `no usable input_files for ${input.script || '(no script)'} — model sent ${shape}`, 'error');
+                    // For the string case, log head + tail so the cutoff
+                    // is visible directly — a truncated HTML payload ends
+                    // mid-tag instead of with a closing brace/quote.
+                    if (typeof raw === 'string') {
+                        console.warn('[wf-unit] unparseable input_files string\n  HEAD:', raw.slice(0, 200), '\n  TAIL:', raw.slice(-200));
+                    }
+                }
+                console.log('[wf-unit] run_skill_script →', {
+                    dir: input.dir_name || dirName, script: input.script, argv: input.argv,
+                    inputFilesType: typeof input.input_files,
+                    inputFilesKeys: (input.input_files && typeof input.input_files === 'object') ? Object.keys(input.input_files) : null,
+                    inputFilesStrLen: typeof input.input_files === 'string' ? input.input_files.length : null,
+                    assistantTextLen: (assistantText || '').length,
+                    readOutputs: input.read_outputs,
+                });
+                const result = await this._runSkillPooledOrMain({
+                    dirName: input.dir_name || dirName,
+                    script: input.script,
+                    argv: Array.isArray(input.argv) ? input.argv : [],
+                    inputFiles: finalInputFiles,
+                    readOutputs: Array.isArray(input.read_outputs) && input.read_outputs.length ? input.read_outputs : null,
+                });
+                const _exit = result?.exitCode ?? 0;
+                const _stderr = (result?.stderr || '').trim();
+                runs.push({ dir_name: window.SkillSteps.runOwner(input.dir_name, catalogueDirs, dirName), exitCode: _exit, stderr: _stderr });
+                if (_exit === 0) {
+                    const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
+                    if (fromScript) { declared = fromScript; stepFailedAfter = false; }
+                } else if (declared) {
+                    stepFailedAfter = true;
+                }
+                this._wfNodeLog(dfId, 'skill', _exit === 0
+                    ? `skill finished (exit 0)`
+                    : `skill FAILED (exit ${_exit})${_stderr ? ': ' + _stderr.slice(0, 300) : ''}`,
+                    _exit === 0 ? 'info' : 'error');
+                console.log('[wf-unit] skill result ←', {
+                    exit: _exit, stdoutHead: (result?.stdout || '').slice(0, 200),
+                    stderrHead: _stderr.slice(0, 500), outputKeys: Object.keys(result?.outputs || {}),
+                });
+                // Capture a renderable artifact (HTML/Markdown) so the
+                // Output node shows the actual generated file — e.g. the
+                // html skill's /outputs/*.html — instead of only the
+                // model's prose summary. The browser-driven path never
+                // did this, which is why the Output node looked
+                // misleading. Last renderable artifact wins.
+                try {
+                    let _artifact = window.chatApp?._selectArtifactFromOutputs?.(result?.outputs);
+                    // Binary fallback: docx/pptx/xlsx/pdf come back as
+                    // bytes (not strings), so the renderable selector
+                    // skips them. Capture the last binary output as a
+                    // downloadable artifact so the Output node can offer
+                    // it as a file card.
+                    if (!_artifact) _artifact = this._pickBinaryArtifact(result?.outputs);
+                    if (_artifact) {
+                        this.lastProducedArtifact = { dirName: input.dir_name || dirName, ..._artifact };
+                    }
+                } catch (e) {
+                    console.warn('[wf-unit] artifact selection failed:', e);
+                }
+                this.nodeExecutionData[dfId].logs.push({
+                    dirName: input.dir_name || dirName, script: input.script || '',
+                    argv: Array.isArray(input.argv) ? input.argv : [],
+                    exitCode: result?.exitCode ?? 0, stdout: result?.stdout || '',
+                    logMessages: result?.stderr || '', durationMs: Math.round(result?.durationMs ?? 0),
+                });
+                const outs = {};
+                for (const [p, v] of Object.entries(result?.outputs || {})) {
+                    outs[p] = (typeof v === 'string') ? (v.length > 2000 ? v.slice(0, 2000) + ' …[truncated]' : v)
+                        : `[binary ${v?.byteLength ?? 0} bytes]`;
+                }
+                roundResults.push({
+                    call: c,
+                    toolResultPayload: {
+                        success: (result?.exitCode ?? 0) === 0,
+                        output: { exit_code: result?.exitCode ?? 0, stdout: result?.stdout || '', log_messages: result?.stderr || '', outputs: outs },
+                    },
+                });
+                this.updateModalInputOutput(dfId);
+            }
+            const { assistantTurn, toolResultTurns } =
+                window.AgentTurn.buildToolRoundTurns(roundResults, assistantText, r.assistant_reasoning || '');
+            // Step 2+: its message goes into the conversation before its first tool round, so later rounds
+            // (message '') still show it and the turns alternate (step k-1's reply, user, assistant tool call).
+            if (round === 0 && ctx.carryInput) conversationHistory.push({ role: 'user', content: ctx.inputText });
+            conversationHistory.push(assistantTurn, ...toolResultTurns);
+        }
+        throw new Error(`did not finish within ${ctx.maxRounds} rounds (raise the node's max_rounds setting if it needs more)`);
     }
 
     // ---- Playbook node execution --------------------------------------------
@@ -17627,7 +17807,8 @@ class WorkflowEditor {
     _wfBuildContext(nodeId, nodes) {
         const ups = this._wfUpstreamIds(nodeId, nodes);
         const parts = [];
-        const plainAgent = !nodes[nodeId]?.data?.bound_skill?.dir_name;
+        // No numbered and no checked skill: a plain agent reads a declared result's view inline.
+        const plainAgent = window.SkillPick.normalize(nodes[nodeId]?.data).length === 0;
         for (const u of ups) {
             const dec = this._wfDeclared?.[u];
             const out = (dec && plainAgent)
@@ -18236,8 +18417,10 @@ class WorkflowEditor {
         // The answer exists; now let the agent that produced it run its skill,
         // with the full conversation behind it.
         const answerNode = answered != null ? this.editor.getNodeFromId(answered) : null;
-        if (status === 'completed' && answerNode?.data?.bound_skill?.dir_name) {
-            this._wfNodeLog(answered, 'skill', `running ${answerNode.data.bound_skill.dir_name} on the answer`);
+        // Its numbered skills run on the answer, in order (the step loop in _runNodeAsChatUnit).
+        const answerSteps = answerNode ? window.SkillPick.numbered(window.SkillPick.normalize(answerNode.data)) : [];
+        if (status === 'completed' && answerSteps.length) {
+            this._wfNodeLog(answered, 'skill', `running ${answerSteps.map(e => e.dir_name).join(', ')} on the answer`);
             // Same as in the loop: the returned `history` is this node's own
             // tool rounds, not the conversation, so it is not read back. The
             // skill turn refines the deliverable, so the answer entry already
@@ -20478,25 +20661,24 @@ class WorkflowEditor {
                     <!-- Modal Body -->
                     <div class="flex-1 overflow-y-auto p-4">
                         <!-- Tab Bar -->
-                        <!-- Settings + System Prompt show in both modes (library + workflow node);
-                             remaining tabs are node-runtime concepts and stay workflow-only. -->
-                        <div class="flex border-b border-gray-200 mb-4">
+                        <!-- Documentation (first), Settings + System Prompt show in both modes (library + workflow node);
+                             remaining tabs are node-runtime concepts and stay workflow-only.
+                             Sticky: the tabs stay put while the content under them scrolls (pulled into the
+                             body's padding, opaque; -top-4 because a sticky element stops at the padding edge, which left a 16px gap above it). -->
+                        <div class="flex border-b border-gray-200 mb-4 sticky -top-4 z-20 bg-white -mx-4 -mt-4 px-4 pt-4">
+                            <button id="tab-documentation" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
+                                ${tf('tabs.documentation')}
+                            </button>
                             <button id="tab-settings" class="agent-modal-tab px-4 py-2 text-sm font-medium text-blue-600 border-b-2 border-blue-600 -mb-px">
                                 ${tf('tabs.settings')}
                             </button>
                             <button id="tab-system-prompt" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
                                 ${agent.agent_type === 'playbook' ? tf('tabs.playbook') : (tf('tabs.systemPrompt') || 'System Prompt')}
                             </button>
-                            <button id="tab-documentation" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
-                                ${tf('tabs.documentation')}
-                            </button>
                             <button id="tab-mcp-servers" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent ${agent.agent_type === 'playbook' ? '' : 'hidden'}">
                                 ${tf('tabs.mcpServers')}
                             </button>
                             ${(this.editingNodeId || agent.agent_type === 'playbook') ? `
-                            <button id="tab-skills" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
-                                ${tf('tabs.skills') || 'Skills'}
-                            </button>
                             <button id="tab-schema" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
                                 ${tf('tabs.outputSchema')}
                             </button>
@@ -20645,6 +20827,28 @@ class WorkflowEditor {
                                         </select>
                                         <p class="text-xs text-gray-500 mt-1">${tf('thinkingHint')}</p>
                                     </div>
+                                    <!-- Input Merge Strategy lives here (right of Thinking) except on dispatchers, where
+                                         _placeMergeStrategy() moves it beside "Save as template". -->
+                                    ${this.editingNodeId || this.pendingTemplateNodeId ? `
+                                    <div id="agent-merge-slot-sampling">
+                                        <div id="agent-merge-block">
+                                            <div class="flex items-center gap-2 mb-1">
+                                                <span style="color: #db2777;">⨃</span>
+                                                <span class="text-sm font-medium text-gray-700">${tf('inputMergeStrategy')}</span>
+                                            </div>
+                                            <div class="flex items-center gap-2">
+                                                <select id="agent-merge-strategy-select" style="width: 160px;" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 text-sm">
+                                            <option value="labeled" ${(agent.merge_strategy || 'labeled') === 'labeled' ? 'selected' : ''}>${tf('mergeStrategies.labeled')}</option>
+                                            <option value="numbered" ${agent.merge_strategy === 'numbered' ? 'selected' : ''}>${tf('mergeStrategies.numbered')}</option>
+                                            <option value="concatenate" ${agent.merge_strategy === 'concatenate' ? 'selected' : ''}>${tf('mergeStrategies.concatenate')}</option>
+                                            <option value="xml" ${agent.merge_strategy === 'xml' ? 'selected' : ''}>${tf('mergeStrategies.xml')}</option>
+                                            <option value="json" ${agent.merge_strategy === 'json' ? 'selected' : ''}>${tf('mergeStrategies.json')}</option>
+                                        </select>
+                                        <button type="button" id="merge-strategy-help-btn" class="merge-help-btn" title="${tf('mergeStrategyHelpTitle')}">?</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    ` : ''}
                                     <div id="agent-writes-block" class="${agent.agent_type === 'playbook' ? '' : 'hidden'}">
                                         <label class="flex items-center gap-2 cursor-pointer">
                                             <input type="checkbox" id="agent-writes-enabled" class="w-4 h-4 text-blue-600 rounded" ${agent.settings?.writes_enabled !== false ? 'checked' : ''}>
@@ -20672,7 +20876,7 @@ class WorkflowEditor {
 
                                 <!-- Save as Template (shown when editing workflow node) -->
                                 ${this.editingNodeId || this.pendingTemplateNodeId ? `
-                                <div class="border-t border-gray-200 pt-4 mt-2">
+                                <div class="border-t border-gray-200 pt-4 mt-2 grid grid-cols-2 gap-3 items-start">
                                     <label class="flex items-center gap-3 cursor-pointer">
                                         <input type="checkbox" id="save-as-template-checkbox" class="w-4 h-4 text-green-600 rounded focus:ring-green-500">
                                         <div>
@@ -20680,6 +20884,7 @@ class WorkflowEditor {
                                             <p class="text-xs text-gray-500">${tf('saveAsTemplateDesc')}</p>
                                         </div>
                                     </label>
+                                    <div id="agent-merge-slot-template" class="hidden"></div>
                                 </div>
                                 ` : ''}
 
@@ -20697,41 +20902,50 @@ class WorkflowEditor {
                                 ` : ''}
                             </div>
 
-                            <!-- Right Column: Tools -->
-                            <div class="flex flex-col">
-                                <div class="flex items-center justify-between mb-2">
-                                    <label class="text-sm font-medium text-gray-700">
-                                        ${tf('mcpServers')} <span class="text-xs text-gray-400">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('serversSelectedSuffix')})</span>
-                                    </label>
-                                    <div class="flex gap-2">
-                                        <button type="button" id="tools-select-all" class="text-xs text-blue-600 hover:text-blue-800">${tf('toolsSelectAll')}</button>
-                                        <span class="text-gray-300">|</span>
-                                        <button type="button" id="tools-select-none" class="text-xs text-blue-600 hover:text-blue-800">${tf('toolsClear')}</button>
+                            <!-- Right Column: an accordion, MCP servers / Skills, one section open at a time
+                                 (_setAgentAccordion); the merge settings stay below it. -->
+                            <div id="agent-tools-column" class="flex flex-col">
+                                <div id="agent-acc-servers" class="flex flex-col flex-1">
+                                    <div class="agent-acc-bar flex items-center justify-between mb-2 px-3 py-2 rounded-md" style="background:#374151;color:#fff;">
+                                        <button type="button" data-acc="servers" class="agent-acc-head flex-1 flex items-center gap-2 text-left text-sm font-semibold" style="color:#fff;" aria-expanded="true">
+                                            <span class="agent-acc-chevron" aria-hidden="true">▾</span>
+                                            <span>${tf('mcpServers')} <span style="opacity:.85;font-weight:400;">(<span id="tools-selected-count">${tickedServers.length}</span> ${tf('serversSelectedSuffix')})</span></span>
+                                        </button>
+                                        <div class="agent-acc-actions flex gap-2">
+                                            <button type="button" id="tools-select-all" class="text-sm underline hover:opacity-80" style="color:#fff;">${tf('toolsSelectAll')}</button>
+                                            <span style="opacity:.6;">|</span>
+                                            <button type="button" id="tools-select-none" class="text-sm underline hover:opacity-80" style="color:#fff;">${tf('toolsClear')}</button>
+                                        </div>
+                                    </div>
+                                    <div id="tools-content" class="agent-acc-body flex-1 border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
+                                        ${serversHTML}
                                     </div>
                                 </div>
-                                <div id="tools-content" class="flex-1 border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
-                                    ${serversHTML}
-                                </div>
-
-                                <!-- Merge Settings (shown when editing workflow node) -->
-                                ${this.editingNodeId || this.pendingTemplateNodeId ? `
-                                <div class="border-t border-gray-200 pt-3 mt-3">
-                                    <div class="flex items-center gap-2 mb-2">
-                                        <span style="color: #db2777;">⨃</span>
-                                        <span class="text-sm font-medium text-gray-700">${tf('inputMergeStrategy')}</span>
+                                ${this.editingNodeId ? `
+                                <!-- Skills: numbered skills run in order, checked ones are offered to the model -->
+                                <div id="agent-acc-skills" class="flex flex-col mt-2">
+                                    <div class="agent-acc-bar flex items-center justify-between mb-2 px-3 py-2 rounded-md" style="background:#374151;color:#fff;">
+                                        <button type="button" data-acc="skills" class="agent-acc-head flex-1 flex items-center gap-2 text-left text-sm font-semibold" style="color:#fff;" aria-expanded="false">
+                                            <span class="agent-acc-chevron" aria-hidden="true">▸</span>
+                                            <span id="node-skills-header"></span>
+                                        </button>
+                                        <div class="agent-acc-actions flex gap-2 hidden">
+                                            <button type="button" id="node-skills-clear" class="text-sm underline hover:opacity-80" style="color:#fff;">${tf('toolsClear')}</button>
+                                        </div>
                                     </div>
-                                    <div class="flex items-center gap-2">
-                                        <select id="agent-merge-strategy-select" style="width: 160px;" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 text-sm">
-                                            <option value="labeled" ${(agent.merge_strategy || 'labeled') === 'labeled' ? 'selected' : ''}>${tf('mergeStrategies.labeled')}</option>
-                                            <option value="numbered" ${agent.merge_strategy === 'numbered' ? 'selected' : ''}>${tf('mergeStrategies.numbered')}</option>
-                                            <option value="concatenate" ${agent.merge_strategy === 'concatenate' ? 'selected' : ''}>${tf('mergeStrategies.concatenate')}</option>
-                                            <option value="xml" ${agent.merge_strategy === 'xml' ? 'selected' : ''}>${tf('mergeStrategies.xml')}</option>
-                                            <option value="json" ${agent.merge_strategy === 'json' ? 'selected' : ''}>${tf('mergeStrategies.json')}</option>
-                                        </select>
-                                        <button type="button" id="merge-strategy-help-btn" class="merge-help-btn" title="${tf('mergeStrategyHelpTitle')}">?</button>
+                                    <div class="agent-acc-body space-y-2 hidden">
+                                        <div id="node-skills-error" class="hidden px-3 py-2 rounded border border-red-300 bg-red-50 text-sm font-bold text-red-700"></div>
+                                        <p class="text-sm text-gray-600">${tf('skills.help')}</p>
+                                        <input id="node-skills-search" type="text" placeholder="${tf('skills.search')}"
+                                               class="w-full text-sm border border-gray-300 rounded px-2 py-1.5">
+                                        <div id="node-skills-grid" class="border border-gray-200 rounded-lg overflow-y-auto bg-gray-50 p-2" style="max-height: 500px; min-height: 250px;">
+                                            <div class="text-center text-gray-400 text-sm py-6">${tf('skills.loading')}</div>
+                                        </div>
                                     </div>
                                 </div>
                                 ` : ''}
+
+
                             </div>
                         </div>
                         </div><!-- End Settings Tab Content -->
@@ -20769,6 +20983,9 @@ class WorkflowEditor {
                             <textarea id="agent-instructions-input" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 font-mono"
                                       placeholder="${agent.agent_type === 'playbook' ? tf('playbookPlaceholder') : tf('systemPromptPlaceholder')}"
                                       style="min-height: 500px; resize: vertical; line-height: 1.5;" ${pbUnloaded ? 'readonly' : ''}>${this.escapeHtml(agent.instructions || '')}</textarea>
+                            <!-- Non-playbook agents: the skill editor's markdown editor (_syncPromptEditor); the
+                                 hidden textarea above stays the value every save reads. -->
+                            <div id="agent-instructions-md" class="hidden" style="height: 60vh; min-height: 400px;"></div>
                         </div>
 
                         <!-- MCP Servers tab (playbook agents): the servers whose functions the playbook binds to -->
@@ -20778,47 +20995,14 @@ class WorkflowEditor {
                              _agentTypeDoc() owns the copy and _syncAgentTypeDoc() keeps the
                              visible section in step with the Type dropdown. -->
                         <div id="documentation-tab-content" class="tab-content hidden">
-                            ${this._agentTypeDocPanels(agent.agent_type || 'worker')}
+                            <!-- The agent guide, or the playbook guide for a playbook node (_syncAgentTypeDoc follows the Type). -->
+                            <div data-guide-for="agent">${window.AgentFormGuide ? window.AgentFormGuide.html((k) => this.t(k), { typeDoc: this._agentTypeDocPanels(agent.agent_type || 'worker') }) : this._agentTypeDocPanels(agent.agent_type || 'worker')}</div>
+                            ${window.PlaybookGuide ? `<div data-guide-for="playbook">${window.PlaybookGuide.html((k) => this.t(k))}</div>` : ''}
                         </div>
 
                         <div id="mcp-servers-tab-content" class="tab-content hidden">
                             <div id="agent-mcp-servers-display" class="border border-gray-200 rounded-lg bg-gray-50 p-4" style="min-height: 400px; max-height: 500px; overflow-y: auto;"></div>
                         </div>
-
-                        ${this.editingNodeId ? `
-                        <!-- Skills Tab Content (hidden by default) -->
-                        <div id="skills-tab-content" class="tab-content hidden">
-                            <div class="space-y-3">
-                                <p class="text-xs text-gray-600">
-                                    Bind this node to a skill from your library. The node will use the
-                                    skill's content at run time — there's no need to copy or edit the
-                                    text here. Edit the skill itself in the Skills sidebar to update
-                                    every node that uses it.
-                                </p>
-
-                                <!-- Currently bound skill (chip). Hidden when none. -->
-                                <div id="node-skill-chip" class="hidden flex items-center justify-between gap-2 px-3 py-2 bg-blue-50 border border-blue-200 rounded">
-                                    <div class="flex items-center gap-2 min-w-0">
-                                        <span>🎯</span>
-                                        <div class="min-w-0">
-                                            <div id="node-skill-chip-name" class="text-sm font-medium text-blue-900 truncate"></div>
-                                            <div id="node-skill-chip-meta" class="text-[11px] text-blue-700/80 truncate"></div>
-                                        </div>
-                                    </div>
-                                    <button type="button" id="node-skill-chip-clear" class="text-blue-700 hover:bg-blue-100 rounded px-2 py-0.5 text-sm" title="Unbind skill">✕</button>
-                                </div>
-
-                                <!-- Picker: search + tree -->
-                                <div>
-                                    <input id="node-skill-picker-search" type="text" placeholder="Search skills…"
-                                           class="w-full text-sm border border-gray-300 rounded px-2 py-1.5 mb-2">
-                                    <div id="node-skill-picker-tree" class="border border-gray-200 rounded p-1 max-h-72 overflow-auto bg-gray-50">
-                                        <div class="text-center text-gray-400 text-xs py-6">Loading skills…</div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        ` : ''}
 
                         ${(this.editingNodeId || agent.agent_type === 'playbook') ? `
                         <!-- Output Schema Tab Content (hidden by default) -->
@@ -21054,9 +21238,6 @@ class WorkflowEditor {
         document.getElementById('tab-system-prompt')?.addEventListener('click', () => {
             this.switchAgentModalTab('system-prompt');
         });
-        document.getElementById('tab-skills')?.addEventListener('click', () => {
-            this.switchAgentModalTab('skills');
-        });
         document.getElementById('tab-schema')?.addEventListener('click', () => {
             this.switchAgentModalTab('schema');
         });
@@ -21075,6 +21256,14 @@ class WorkflowEditor {
         document.getElementById('agent-type-select')?.addEventListener('change', () => {
             this._syncAgentTypeDoc();
         });
+        // The guides (agent / playbook, per Type): clicks switch pages and scroll to sections (_wireGuideClicks).
+        this._wireGuideClicks(document.getElementById('documentation-tab-content'), {
+            // "Change the type": the Type list lives on the Settings tab.
+            onChangeType: () => {
+                this.switchAgentModalTab('settings');
+                document.getElementById('agent-type-select')?.focus();
+            },
+        });
         this._wirePlaybookFacet();
         this._wireRoutingMode();
         document.getElementById('tab-input')?.addEventListener('click', () => {
@@ -21090,45 +21279,13 @@ class WorkflowEditor {
             this.switchAgentModalTab('logs');
         });
 
-        // Skills tab: tree-style skill picker. The user picks a skill
-        // from the library and the node binds to it by reference (not
-        // by copying its content). The bound skill is stored on
-        // this._boundSkill until saveAgent reads it. Folder-backed
-        // skills are selectable: the browser-driven engine reads them
-        // off the local FS (worker pool) at run time.
-        // Caveat: folder-backed skills require the editor to be open
-        // when the workflow runs, so they can't be used by scheduled
-        // (cron-triggered) executions.
-        const pickerTree = document.getElementById('node-skill-picker-tree');
-        const chipClearBtn = document.getElementById('node-skill-chip-clear');
-        if (pickerTree && window.skillsManager) {
-            this._skillPickerHandle = window.skillsManager.renderPickerInto(pickerTree, {
-                searchInputId: 'node-skill-picker-search',
-                onSelect: (skill) => this._setNodeBoundSkill(skill),
-            });
-        }
-        if (chipClearBtn) {
-            chipClearBtn.addEventListener('click', () => this._setNodeBoundSkill(null));
-        }
-        // Pre-populate from existing node data:
-        //   - new shape: node.data.bound_skill = { id, source, dir_name?, name }
-        //   - legacy shape: node.data.skill_content (string) → no chip; user
-        //     re-binds when they next edit. We don't auto-resolve legacy
-        //     content into a chip because we don't know which library
-        //     skill it came from (or whether it ever was one).
-        try {
-            const drawflowNodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
-            const nodeData = this.editingNodeId
-                ? (drawflowNodes[String(this.editingNodeId)]?.data || {})
-                : {};
-            if (nodeData.bound_skill && nodeData.bound_skill.id) {
-                const cached = nodeData.bound_skill;
-                // Folder-backed skills (source='local') have string ids like
-                // Filesystem skills only — DB skills no longer exist. The
-                // cached binding is authoritative for the picker highlight.
-                this._setNodeBoundSkill(cached, /*silent*/ true);
-            }
-        } catch (_) {}
+        // Skills (Settings tab, accordion beside the MCP servers): a grid of boxes, a number = run in that order,
+        // ✓ = the model may use it.
+        this._initNodeSkillsTab();
+        document.querySelectorAll('#agent-edit-modal .agent-acc-head').forEach((head) => {
+            head.addEventListener('click', () => this._setAgentAccordion(head.dataset.acc));
+        });
+        this._setAgentAccordion(null);
 
         // Skills tab: save — always applies to agent; optionally saves to library
         // Merge strategy help button
@@ -21241,7 +21398,7 @@ class WorkflowEditor {
         const box = 'border border-gray-200 rounded-lg bg-white p-4 text-sm text-gray-700 leading-relaxed';
         const h = 'font-semibold text-gray-900 mb-2';
         const sub = 'font-semibold text-gray-900 mt-4 mb-1';
-        const note = 'mt-3 rounded border-l-4 border-blue-500 bg-blue-50 p-3 text-xs text-blue-900';
+        const note = 'mt-3 rounded border-l-4 border-blue-500 bg-blue-50 p-3 text-sm text-blue-900';
         const docs = {
             worker: `
                 <p class="${h}">⚙️ Worker</p>
@@ -21249,21 +21406,28 @@ class WorkflowEditor {
                 wired into it, runs once with its own provider, model and system prompt, and its
                 reply becomes this node's output.</p>
                 <p class="${sub}">What it can use</p>
-                <p>Any MCP tools you attach, and any skills you bind. Skills are <b>not</b>
-                optional: each one runs as a mandatory step after the agent's own turn, in order,
-                each transforming the previous result. If a skill produces a file, that file
-                becomes the node output instead of the model's prose.</p>
+                <p>The functions of the MCP servers you tick, and the skills you set in the
+                Skills section of Settings. A skill with a <b>number</b> is a step: all numbered
+                skills run, in ascending order (1, 3, 7 runs as 1 → 3 → 7), in one conversation;
+                each step reads the previous step's result and the last step's result is the
+                node's output. A step that fails stops the node with
+                <code>Error: step k (skill): reason</code> and the later steps do not run. A skill
+                with a <b>✓</b> is offered to the model, which decides whether, when and how often
+                to use it, during every step (or during its own turn when no skill is numbered).
+                If a skill's script declares a result (files), that result becomes the node's
+                output instead of the model's prose.</p>
                 <p class="${sub}">Where it runs</p>
-                <p>In the interpreter, by the backend. In a compiled workflow, by the Python
-                runner on your machine.</p>`,
+                <p>The model is called through the backend. Skill scripts run in your browser, so
+                a node with skills runs from the editor's Run or in a compiled program; scheduled,
+                event-triggered, API and robot runs stop at such a node. A compiled workflow runs
+                in the Python runner on your machine.</p>`,
             standard: `
-                <p class="${h}">💬 Standard</p>
-                <p>The same single-turn agent as a Worker, without the workflow-specific framing.
-                Use it for a node that answers in its own voice rather than producing an artefact
-                for the next stage.</p>
-                <p class="${sub}">When to prefer Worker</p>
-                <p>If the node's output feeds another node, choose Worker: its input framing
-                labels each upstream contribution, which is what downstream agents rely on.</p>`,
+                <p class="${h}">🤖 Standard</p>
+                <p>In a workflow, a Standard node runs exactly like a Worker: one turn with its
+                own provider, model and system prompt, the same MCP servers and skills rules, and
+                its input built the same way from the nodes wired into it. The type is a label
+                for people reading the workflow: use it for a node that answers in its own voice
+                rather than producing an artefact for the next stage.</p>`,
             dispatcher: `
                 <p class="${h}">🔀 Dispatcher</p>
                 <p>Routes instead of answering. Its outgoing edges are a <b>menu</b>, not a
@@ -21281,16 +21445,20 @@ class WorkflowEditor {
                     <li><b>A decision model</b> (one option per provider your admin has set up) —
                     that provider only; the model is never called, so this node's provider, model,
                     sampling settings, system prompt and skills are hidden and unused. It routes
-                    only when it is sure: when the request names no branch ("hello"), when its
-                    confidence is below the <b>Minimum confidence</b>, or when there is no key, the
-                    provider is not in your plan or the call fails, the run stops at this node with
-                    "did not route", naming the provider and the reason, and none of its branches
-                    run. It never falls back to another provider or to the model. The chosen child
-                    receives the request with no notes, because a decision model writes nothing.</li>
+                    only when it is sure. When the request names no branch ("hello") or its
+                    confidence is below the <b>Minimum confidence</b>, the request goes to the
+                    <b>Catch-all branch</b> if you chose one; otherwise the run stops at this node
+                    as not classified. When there is no key, the provider is not in your plan or
+                    the call fails, the run stops at this node with "did not route", naming the
+                    provider and the reason, and none of its branches run. It never falls back to
+                    another provider or to the model. The chosen child receives the request with
+                    no notes, because a decision model writes nothing.</li>
                     <li><b>LLM</b> — the model only; no decision model is asked. The model reads the
                     request, picks a branch with <code>route_to</code> and can write notes for
                     the child. Choose it when a request can reasonably go more than one way
-                    ("upgrade me to the annual plan": Sales or Billing) or the child needs notes.</li>
+                    ("upgrade me to the annual plan": Sales or Billing) or the child needs notes.
+                    A dispatcher with numbered skills runs them first and picks the branch on the
+                    last step.</li>
                     <li><b>Default</b> — the first decision model your plan allows, else the model.
                     A dispatcher saved before this choice existed runs the same way.</li>
                 </ul>
@@ -21335,6 +21503,11 @@ class WorkflowEditor {
      */
     _syncAgentTypeDoc() {
         const type = document.getElementById('agent-type-select')?.value || 'worker';
+        // A playbook node has its own guide; every other type reads the agent guide.
+        const hasPbGuide = !!document.querySelector('#documentation-tab-content [data-guide-for="playbook"]');
+        document.querySelectorAll('#documentation-tab-content [data-guide-for]').forEach((el) => {
+            el.style.display = el.dataset.guideFor === (type === 'playbook' && hasPbGuide ? 'playbook' : 'agent') ? '' : 'none';
+        });
         const panels = document.querySelectorAll('[data-agent-doc]');
         if (!panels.length) return;
         let shown = false;
@@ -21353,7 +21526,6 @@ class WorkflowEditor {
     switchAgentModalTab(tabName) {
         const settingsTab = document.getElementById('tab-settings');
         const systemPromptTab = document.getElementById('tab-system-prompt');
-        const skillsTab = document.getElementById('tab-skills');
         const schemaTab = document.getElementById('tab-schema');
         const inputTab = document.getElementById('tab-input');
         const outputTab = document.getElementById('tab-output');
@@ -21367,7 +21539,6 @@ class WorkflowEditor {
         const docContent = document.getElementById('documentation-tab-content');
         const settingsContent = document.getElementById('settings-tab-content');
         const systemPromptContent = document.getElementById('system-prompt-tab-content');
-        const skillsContent = document.getElementById('skills-tab-content');
         const schemaContent = document.getElementById('schema-tab-content');
         const inputContent = document.getElementById('input-tab-content');
         const outputContent = document.getElementById('output-tab-content');
@@ -21379,13 +21550,13 @@ class WorkflowEditor {
         if (!settingsTab || !settingsContent) return;
 
         // Deactivate all tabs
-        [settingsTab, systemPromptTab, docTab, mcpTab, skillsTab, schemaTab, inputTab, outputTab, contextTab, statisticsTab, logsTab].filter(Boolean).forEach(tab => {
+        [settingsTab, systemPromptTab, docTab, mcpTab, schemaTab, inputTab, outputTab, contextTab, statisticsTab, logsTab].filter(Boolean).forEach(tab => {
             tab.classList.remove('text-blue-600', 'border-blue-600');
             tab.classList.add('text-gray-500', 'border-transparent');
         });
 
         // Hide all content
-        [settingsContent, systemPromptContent, docContent, mcpContent, skillsContent, schemaContent, inputContent, outputContent, contextContent, statisticsContent, logsContent].filter(Boolean).forEach(content => {
+        [settingsContent, systemPromptContent, docContent, mcpContent, schemaContent, inputContent, outputContent, contextContent, statisticsContent, logsContent].filter(Boolean).forEach(content => {
             content.classList.add('hidden');
         });
 
@@ -21398,6 +21569,8 @@ class WorkflowEditor {
             systemPromptTab.classList.add('text-blue-600', 'border-blue-600');
             systemPromptTab.classList.remove('text-gray-500', 'border-transparent');
             systemPromptContent.classList.remove('hidden');
+            // Mounted when first visible (a CodeMirror made in a hidden tab draws blank).
+            this._syncPromptEditor(document.getElementById('agent-type-select')?.value !== 'playbook');
         } else if (tabName === 'documentation' && docTab && docContent) {
             docTab.classList.add('text-blue-600', 'border-blue-600');
             docTab.classList.remove('text-gray-500', 'border-transparent');
@@ -21405,13 +21578,6 @@ class WorkflowEditor {
             // Re-sync on open, not only on change: the Type dropdown may have
             // moved while another tab was showing.
             this._syncAgentTypeDoc();
-        } else if (tabName === 'skills' && skillsTab && skillsContent) {
-            skillsTab.classList.add('text-blue-600', 'border-blue-600');
-            skillsTab.classList.remove('text-gray-500', 'border-transparent');
-            skillsContent.classList.remove('hidden');
-            this.populateSkillsPicker();
-            this.refreshSkillEditorPreviews();
-            this.populateSkillCategoryDropdown();
         } else if (tabName === 'schema' && schemaTab && schemaContent) {
             schemaTab.classList.add('text-blue-600', 'border-blue-600');
             schemaTab.classList.remove('text-gray-500', 'border-transparent');
@@ -21452,38 +21618,6 @@ class WorkflowEditor {
     }
 
     /**
-     * Populate the skill picker dropdown in the Skills tab
-     */
-    async populateSkillsPicker() {
-        const picker = document.getElementById('skill-picker');
-        if (!picker) return;
-
-        // Ensure skills are loaded
-        if (window.skillsManager) {
-            if (window.skillsManager.skills.length === 0) {
-                await window.skillsManager.loadTree();
-            }
-            const skills = window.skillsManager.getSkillsForPicker();
-            picker.innerHTML = `<option value="">-- ${this.t('skills.loadFromLibrary') || 'Load from Skill Library'} --</option>`;
-            if (skills.length === 0) {
-                picker.innerHTML += `<option value="" disabled>${this.t('skills.noSkillsAvailable') || 'No skills available'}</option>`;
-            } else {
-                for (const s of skills) {
-                    const catLabel = s.category ? ` [${s.category}]` : '';
-                    picker.innerHTML += `<option value="${s.id}">${this.escapeHtml(s.name)}${catLabel}</option>`;
-                }
-            }
-        }
-
-        // Reset preview
-        const preview = document.getElementById('skill-preview');
-        if (preview) preview.classList.add('hidden');
-        const loadBtn = document.getElementById('load-skill-btn');
-        if (loadBtn) loadBtn.disabled = true;
-        this._selectedSkill = null;
-    }
-
-    /**
      * Show a brief toast notification for skill operations
      */
     showSkillNotification(message) {
@@ -21494,106 +21628,138 @@ class WorkflowEditor {
         setTimeout(() => notification.remove(), 3000);
     }
 
-    /**
-     * Set (or clear) the node's bound skill. Updates the chip in the
-     * Skills tab and stashes the selection on `this._boundSkill` for
-     * saveAgent to pick up. When `silent` is true we don't show a
-     * toast — used during initial pre-population.
-     */
-    _setNodeBoundSkill(skill, silent = false) {
-        const chip = document.getElementById('node-skill-chip');
-        const nameEl = document.getElementById('node-skill-chip-name');
-        const metaEl = document.getElementById('node-skill-chip-meta');
-        if (!skill) {
-            this._boundSkill = null;
-            if (chip) chip.classList.add('hidden');
-            this._skillPickerHandle?.markSelected?.(null);
-            return;
-        }
-        // Normalize what we actually need to persist: just enough to
-        // re-fetch / re-display. We deliberately avoid persisting the
-        // skill_content here — that's the whole point: the library is
-        // the source of truth.
-        this._boundSkill = {
-            id: skill.id ?? null,
-            source: skill.source || 'db',
-            dir_name: skill.dir_name || null,
-            name: skill.name || '',
-            description: skill.description || '',
+    /** Library skills (and the node's saved entries as a fallback) by dir_name: what an entry records. */
+    _skillByDir() {
+        const by = new Map((this._skillNodeEntries || []).map((e) => [e.dir_name, { name: e.name, id: e.id, source: e.source }]));
+        for (const s of window.skillsManager?.skills || []) if (s?.dir_name) by.set(s.dir_name, { name: s.name, id: s.id, source: s.source });
+        return by;
+    }
+
+    /** Fill the Skills section (Settings tab) from the node's data and wire its boxes; `this._skillStates` holds the boxes until Save. */
+    _initNodeSkillsTab() {
+        const grid = document.getElementById('node-skills-grid');
+        this._skillStates = null;
+        this._skillNodeEntries = null;
+        if (!grid || !this.editingNodeId || !window.SkillPick) return;
+        const SP = window.SkillPick;
+        const nodeData = this.editor?.drawflow?.drawflow?.Home?.data?.[String(this.editingNodeId)]?.data || {};
+        this._skillNodeEntries = SP.normalize(nodeData);
+        const states = this._skillStates = new Map(this._skillNodeEntries.map((e) => [e.dir_name, e.order === null ? 'check' : e.order]));
+        const search = document.getElementById('node-skills-search');
+        const change = (key, ev) => {
+            states.set(key, SP.nextBoxState(states.has(key) ? states.get(key) : null, ev));
+            this._renderNodeSkillsGrid();
+            grid.querySelector(`.skill-box[data-skill="${CSS.escape(key)}"]`)?.focus();
         };
-        if (chip) chip.classList.remove('hidden');
-        if (nameEl) nameEl.textContent = skill.name || '(unnamed skill)';
-        if (metaEl) {
-            const parts = [];
-            if (skill.source === 'local') parts.push('folder-backed');
-            else parts.push('library');
-            if (skill.description) parts.push(skill.description.slice(0, 80));
-            metaEl.textContent = parts.join(' · ');
-        }
-        // Keep the tree's selection highlight in sync with the chip
-        // so users see exactly which skill is bound, including after
-        // form re-opens or workflow reload (silent path).
-        this._skillPickerHandle?.markSelected?.(skill.id ?? null);
-        if (!silent && typeof this.showSkillNotification === 'function') {
-            this.showSkillNotification(`Bound to skill: ${skill.name || ''}`);
-        }
-    }
-
-    /**
-     * Refresh the prompt/tools previews inside the skill editor section.
-     * Reads current values from the Settings tab fields.
-     */
-    refreshSkillEditorPreviews() {
-        const editorText = document.getElementById('skill-editor-text');
-        const toolsPreview = document.getElementById('skill-editor-tools-preview');
-
-        // Seed from the node's saved skill_content first, then fall back to instructions
-        if (editorText && !editorText.value.trim()) {
-            // Check if the node has a saved skill_content
-            if (this.editingNodeId) {
-                try {
-                    const drawflowNodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
-                    const nodeData = drawflowNodes[String(this.editingNodeId)]?.data || {};
-                    if (nodeData.skill_content) {
-                        editorText.value = nodeData.skill_content;
-                        return; // Don't overwrite with instructions
-                    }
-                } catch (_) {}
-            }
-            // Fall back to the Settings tab's instructions
-            const instructions = document.getElementById('agent-instructions-input')?.value || '';
-            if (instructions) editorText.value = instructions;
-        }
-
-        if (toolsPreview) {
-            const checked = this._agentFormSelectedTools();
-            if (checked.length > 0) {
-                toolsPreview.textContent = checked.join(', ');
-            } else {
-                toolsPreview.textContent = '(no tools selected)';
-            }
+        // A click on the box or on the skill's name toggles ✓ (like the servers grid); preventDefault stops the
+        // label from forwarding a second click to the box.
+        grid.addEventListener('click', (e) => {
+            const box = e.target.closest?.('label')?.querySelector('.skill-box');
+            if (box) { e.preventDefault(); change(box.dataset.skill, { type: 'click' }); }
+        });
+        grid.addEventListener('keydown', (e) => {
+            const box = e.target.closest?.('.skill-box');
+            if (!box || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.key === ' ') { e.preventDefault(); change(box.dataset.skill, { type: 'click' }); }
+            else if (/^[0-9]$/.test(e.key)) { e.preventDefault(); change(box.dataset.skill, { type: 'digit', d: Number(e.key) }); }
+            else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); change(box.dataset.skill, { type: 'clear' }); }
+            else if (e.key.length === 1) e.preventDefault();   // the box only takes a number
+        });
+        search?.addEventListener('input', () => this._renderNodeSkillsGrid());
+        document.getElementById('node-skills-clear')?.addEventListener('click', () => {
+            for (const k of states.keys()) states.set(k, null);
+            this._renderNodeSkillsGrid();
+        });
+        this._renderNodeSkillsGrid();
+        if (window.skillsManager && !window.skillsManager.skills?.length) {
+            Promise.resolve(window.skillsManager.loadTree()).catch(() => {}).then(() => {
+                if (this._skillStates === states) this._renderNodeSkillsGrid();
+            });
         }
     }
 
+    /** Redraw the Skills section's grid, header count and duplicate warning from `this._skillStates`. */
+    _renderNodeSkillsGrid() {
+        const grid = document.getElementById('node-skills-grid');
+        const states = this._skillStates;
+        if (!grid || !states) return;
+        const SP = window.SkillPick;
+        const tf = (k, p) => this.t('workflow.agentForm.skills.' + k, p);
+        const esc = (v) => this.escapeHtml(String(v ?? ''));
+        const byDir = this._skillByDir();
+        const entries = SP.toEntries(states, byDir);
+        const dupes = SP.duplicateOrders(entries);
+        const header = document.getElementById('node-skills-header');
+        if (header) header.textContent = tf('header', { n: SP.numbered(entries).length, m: SP.checked(entries).length });
+        if (!dupes.size) this._showNodeSkillsError('');
+        const rows = SP.gridRows(window.skillsManager?.skills || [],
+            [...states.keys()].map((k) => ({ dir_name: k, name: byDir.get(k)?.name })),
+            document.getElementById('node-skills-search')?.value || '');
+        grid.innerHTML = rows.length
+            ? SP.gridHtml(rows, states, { esc, labels: { missing: tf('missing'), duplicate: tf('duplicate'), dupes } })
+            : `<div class="text-center text-gray-500 text-sm py-6">${esc(tf('empty'))}</div>`;
+    }
+
+    /** `bound_skill` for readers that know only one skill: the first numbered entry, or null. */
+    _boundSkillMirror(entries) {
+        const first = window.SkillPick.numbered(entries)[0];
+        return first ? { id: first.id, source: first.source, dir_name: first.dir_name, name: first.name } : null;
+    }
+
     /**
-     * Populate the folder dropdown in the skill editor section. Skills are
-     * organized into group folders under <root>/skills/; an empty value
-     * means the skill sits at the top level.
+     * Open one section of the Settings tab's MCP servers / Skills accordion and close the other: `open` names it,
+     * null lets SkillPick.openSection pick the default. A hidden Skills section (playbook, decision dispatcher,
+     * library card) leaves the servers open alone.
      */
-    async populateSkillCategoryDropdown() {
-        const select = document.getElementById('save-skill-category');
-        if (!select || !window.skillsManager) return;
-
-        // Ensure folders are loaded.
-        if (window.skillsManager.folders.length === 0) {
-            await window.skillsManager.loadTree();
+    _setAgentAccordion(open) {
+        const skillsEl = document.getElementById('agent-acc-skills');
+        const which = window.SkillPick ? window.SkillPick.openSection({
+            open,
+            skillsHidden: !skillsEl || skillsEl.classList.contains('hidden'),
+            skills: (this._skillNodeEntries || []).length,
+            servers: document.querySelectorAll('#agent-edit-modal input.agent-server-checkbox:checked').length,
+        }) : 'servers';
+        this._agentAccOpen = which;
+        for (const key of ['servers', 'skills']) {
+            const section = document.getElementById('agent-acc-' + key);
+            if (!section) continue;
+            const on = which === key;
+            section.querySelector('.agent-acc-body')?.classList.toggle('hidden', !on);
+            section.querySelector('.agent-acc-actions')?.classList.toggle('hidden', !on);
+            section.classList.toggle('flex-1', on);
+            // Solid bar: blue for the open section, dark grey for the closed one (white text on both).
+            const bar = section.querySelector('.agent-acc-bar');
+            if (bar) bar.style.background = on ? '#2563eb' : '#374151';
+            const head = section.querySelector('.agent-acc-head');
+            if (head) head.setAttribute('aria-expanded', String(on));
+            const chev = section.querySelector('.agent-acc-chevron');
+            if (chev) chev.textContent = on ? '▾' : '▸';
         }
+    }
 
-        select.innerHTML = `<option value="">${this.t('skills.uncategorized') || 'Top level'}</option>`;
-        for (const folder of window.skillsManager.folders) {
-            const safe = this.escapeHtml(folder.name);
-            select.innerHTML += `<option value="${safe}">${safe}</option>`;
+    _showNodeSkillsError(message) {
+        const el = document.getElementById('node-skills-error');
+        if (!el) return;
+        el.textContent = message;
+        el.classList.toggle('hidden', !message);
+    }
+
+    /** The card's skill line under the agent node's body: "① a → ② b · + c"; hidden when the node has no skills. */
+    _refreshNodeSkills(nodeId) {
+        const card = document.querySelector(`#node-${nodeId} .workflow-node`);
+        const data = this.editor?.drawflow?.drawflow?.Home?.data?.[String(nodeId)]?.data;
+        if (!card || !data || !window.SkillPick) return;
+        const entries = window.SkillPick.normalize(data);
+        let line = card.querySelector('.node-skills');
+        if (!entries.length) { line?.remove(); return; }
+        if (!line) {
+            line = document.createElement('div');
+            line.className = 'node-skills';
+            const body = card.querySelector('.node-body');
+            if (body) body.after(line); else card.appendChild(line);
         }
+        line.textContent = window.SkillPick.cardLine(entries);
+        line.title = entries.map((e) => `${e.order === null ? '✓' : e.order} ${e.name || e.dir_name} (${e.dir_name})`).join('\n');
     }
 
     /**
@@ -22090,6 +22256,20 @@ Based on the analysis...
         sel.value = current;
     }
 
+    /** Input Merge Strategy: right of "Save as template" on a dispatcher, right of Thinking otherwise (one control, moved). */
+    _placeMergeStrategy(isDispatcher) {
+        const block = document.getElementById('agent-merge-block');
+        const sampling = document.getElementById('agent-merge-slot-sampling');
+        const template = document.getElementById('agent-merge-slot-template');
+        if (!block || !sampling || !template) return;
+        const slot = isDispatcher ? template : sampling;
+        if (block.parentElement !== slot) slot.appendChild(block);
+        // Playbooks never merged inputs through this setting (it lived in their hidden right column).
+        block.classList.toggle('hidden', document.getElementById('agent-type-select')?.value === 'playbook');
+        sampling.classList.toggle('hidden', slot !== sampling);
+        template.classList.toggle('hidden', slot !== template);
+    }
+
     /** What shows for the Routing choice; decision models never read the model settings, prompt or skills. */
     _applyRoutingVisibility() {
         const tf = (k, p) => this.t('workflow.agentForm.' + k, p);
@@ -22106,7 +22286,9 @@ Based on the analysis...
         document.getElementById('agent-decision-description-hint')?.classList.toggle('hidden', !decision);
         document.getElementById('tab-system-prompt')?.classList.toggle('hidden', decision);
         const isPb = document.getElementById('agent-type-select')?.value === 'playbook';
-        document.getElementById('tab-skills')?.classList.toggle('hidden', decision || isPb);
+        document.getElementById('agent-acc-skills')?.classList.toggle('hidden', decision || isPb);
+        this._placeMergeStrategy(isDisp);
+        this._setAgentAccordion(this._agentAccOpen);
         const hint = document.getElementById('agent-routing-hint');
         if (hint) hint.textContent = decision ? tf('routingDecisionHint', { provider: label }) : tf('routingLlmHint');
         const st = document.getElementById('agent-decision-key-status');
@@ -22288,6 +22470,92 @@ Based on the analysis...
     }
 
     /**
+     * A node guide's clicks (AgentFormGuide / PlaybookGuide / CodeNodeGuide, in the container given):
+     * data-guide-page switches the visible view of the guide clicked in (home or one page per tab),
+     * data-guide-target scrolls the form body to a section, data-guide-change-type calls onChangeType. No URL hash.
+     * A page opens at the top of the scrolling body; a section stops just below a sticky tab bar, if any.
+     */
+    _wireGuideClicks(container, { onChangeType = null } = {}) {
+        if (!container) return;
+        const scrollTo = (target, isPage) => {
+            let box = target.parentElement;
+            while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+            if (!box) { if (!isPage) target.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+            if (isPage) { box.scrollTo({ top: 0 }); return; }
+            const bar = box.querySelector(':scope > .sticky');
+            const barBottom = bar ? bar.getBoundingClientRect().bottom : box.getBoundingClientRect().top;
+            const top = box.scrollTop + target.getBoundingClientRect().top - barBottom - 8;
+            box.scrollTo({ top, behavior: 'smooth' });
+        };
+        container.addEventListener('click', (e) => {
+            if (e.target.closest?.('[data-guide-change-type]')) { onChangeType?.(); return; }
+            const btn = e.target.closest?.('[data-guide-page], [data-guide-target]');
+            const root = btn?.closest('[data-guide-root]');
+            if (!root) return;
+            e.preventDefault();
+            const page = btn.dataset.guidePage;
+            if (page) root.querySelectorAll('[data-guide-view]').forEach((v) => v.classList.toggle('ag-hidden', v.dataset.guideView !== page));
+            const target = btn.dataset.guideTarget
+                ? root.querySelector('#' + CSS.escape(btn.dataset.guideTarget))
+                : root.querySelector(`[data-guide-view="${page}"]`);
+            if (target) scrollTo(target, !btn.dataset.guideTarget);
+        });
+    }
+
+    /**
+     * The System Prompt tab's editor: the skill editor's (SkillMdEditor) — formatted when the prompt survives the
+     * round trip unchanged, else its markdown source pane, as the skill editor opens a file. The hidden textarea
+     * stays the value every save reads: each edit writes back into it, and _flushPromptEditor runs before a save.
+     * on=false (a playbook) puts the textarea back, synchronously. If the editor cannot load, the textarea stays.
+     */
+    async _syncPromptEditor(on) {
+        const ta = document.getElementById('agent-instructions-input');
+        const host = document.getElementById('agent-instructions-md');
+        if (!on || !ta || !host || !window.SkillMdEditor) {
+            this._flushPromptEditor();
+            if (this._promptEd) { this._promptEd.destroy(); this._promptEd = null; }
+            this._promptEdToken = null;
+            if (host) { host.replaceChildren(); host.classList.add('hidden'); }
+            return;
+        }
+        if (this._promptEdHost !== host) {             // a form removed without closeAgentEditModal left one behind
+            try { this._promptEd?.destroy(); } catch (_) { /* gone */ }
+            this._promptEd = null; this._promptEdToken = null; this._promptEdHost = host;
+        }
+        if (this._promptEd || this._promptEdToken) return;
+        if (document.getElementById('system-prompt-tab-content')?.classList.contains('hidden')) return;   // tab switch mounts it
+        const token = this._promptEdToken = {};
+        const SME = window.SkillMdEditor;
+        let ed = null;
+        try {
+            const text = ta.value;
+            const ok = (await SME.check(text)).ok;
+            if (this._promptEdToken !== token) return;
+            ed = ok ? SME.formattedAdapter() : SME.sourceAdapter();
+            host.classList.remove('hidden');
+            ta.classList.add('hidden');
+            await ed.mount(host, text);
+            if (this._promptEdToken !== token) { ed.destroy(); return; }
+            ed.onChange(() => { ta.value = ed.getText(); });
+            this._promptEd = ed;
+        } catch (e) {
+            console.warn('[workflow] system prompt editor unavailable, plain text box kept:', e);
+            try { ed?.destroy(); } catch (_) { /* gone */ }
+            if (this._promptEdToken === token) {
+                this._promptEdToken = null;
+                host.replaceChildren(); host.classList.add('hidden');
+                ta.classList.remove('hidden');
+            }
+        }
+    }
+
+    /** The markdown editor's text into the textarea now (its change event is debounced). */
+    _flushPromptEditor() {
+        const ta = document.getElementById('agent-instructions-input');
+        if (this._promptEd && ta) ta.value = this._promptEd.getText();
+    }
+
+    /**
      * The playbook facet of the agent form (library card AND playbook node):
      * Edit/Preview toggle, Validate (POST /playbooks/validate) with the same
      * report as before, no tool checklist / skills / schema (tools are
@@ -22299,9 +22567,10 @@ Based on the analysis...
             const pb = isPb();
             // Switching the type in the form: a playbook keeps its saved tools, an LLM agent saves its ticked servers.
             this._agentSavedIsPlaybook = pb;
-            document.getElementById('tools-content')?.closest('.flex-col')?.classList.toggle('hidden', pb);
+            document.getElementById('agent-tools-column')?.classList.toggle('hidden', pb);
             // A decision-routed dispatcher hides Skills too (_applyRoutingVisibility).
-            document.getElementById('tab-skills')?.classList.toggle('hidden', pb || this._formDecisionKey() !== null);
+            document.getElementById('agent-acc-skills')?.classList.toggle('hidden', pb || this._formDecisionKey() !== null);
+            this._setAgentAccordion(this._agentAccOpen);
             document.getElementById('tab-schema')?.classList.toggle('hidden', pb);
             document.getElementById('agent-writes-block')?.classList.toggle('hidden', !pb);
             document.getElementById('agent-pb-toolbar')?.classList.toggle('hidden', !pb);
@@ -22319,6 +22588,8 @@ Based on the analysis...
             } else if (pb) {
                 document.getElementById('agent-instructions-input')?.classList.remove('hidden');
             }
+            // A playbook keeps the plain textarea (+ Preview); any other agent gets the markdown editor.
+            this._syncPromptEditor(!pb);
         };
         applyVisibility();
         document.getElementById('agent-type-select')?.addEventListener('change', applyVisibility);
@@ -22860,6 +23131,7 @@ Based on the analysis...
 
     closeAgentEditModal() {
         const modal = document.getElementById('agent-edit-modal');
+        this._syncPromptEditor(false);
         if (modal) modal.remove();
         this.editingAgent = null;
         this.editingNodeId = null; // Clear node editing state
@@ -22985,6 +23257,7 @@ Based on the analysis...
     async saveAgent() {
         const modal = document.getElementById('agent-edit-modal');
         if (!modal) return;
+        this._flushPromptEditor();
 
         // Playbook-only form (Playbooks Library): the collection row is all there is to save.
         if (this._playbookFormOnly) {
@@ -23045,6 +23318,16 @@ Based on the analysis...
             }
         }
 
+        // Skills: numbered skills need distinct numbers; the warning sits at the top of the Skills section (Settings tab).
+        const skillEntries = this._skillStates && this.editingNodeId ? window.SkillPick.toEntries(this._skillStates, this._skillByDir()) : null;
+        if (skillEntries && window.SkillPick.duplicateOrders(skillEntries).size) {
+            this._renderNodeSkillsGrid();
+            this._showNodeSkillsError(this.t('workflow.agentForm.skills.duplicateNumbers'));
+            this.switchAgentModalTab('settings');
+            this._setAgentAccordion('skills');
+            return;
+        }
+
         // Collect form data
         const agentData = {
             id: this.editingAgent?.id || null,
@@ -23054,17 +23337,11 @@ Based on the analysis...
             provider: document.getElementById('agent-provider-select')?.value || '',
             model: document.getElementById('agent-model-input')?.value?.trim() || '',
             instructions: document.getElementById('agent-instructions-input')?.value || '',
-            // Workflow nodes now BIND to a skill in the library rather
-            // than carrying inline skill_content. The runner resolves
-            // bound_skill at execution time. We keep `skill_content`
-            // empty so legacy back-end paths that still read it just
-            // see no inline override; the bound_skill is the source.
-            bound_skill: this._boundSkill ? {
-                id: this._boundSkill.id,
-                source: this._boundSkill.source,
-                dir_name: this._boundSkill.dir_name,
-                name: this._boundSkill.name,
-            } : null,
+            // Workflow nodes reference library skills (numbered = run in order, null order = the model may use it);
+            // the runner resolves them at execution time. `skill_content` stays empty (legacy inline override).
+            skills: skillEntries,
+            // Mirror for code still on main (it reads only `bound_skill`): the first numbered skill, or null.
+            ...(skillEntries ? { bound_skill: this._boundSkillMirror(skillEntries) } : {}),
             skill_content: '',
             tools: this._agentFormSelectedTools(),
             settings: {
@@ -23192,11 +23469,6 @@ Based on the analysis...
                         model: agentData.model,
                         instructions: agentData.instructions,
                         skill_content: agentData.skill_content,
-                        // Persist the picker's binding. agentData.bound_skill
-                        // can be null (user explicitly unbound) — write the
-                        // explicit null so saveAgent overrides any stale
-                        // bound_skill carried in via the spread.
-                        bound_skill: agentData.bound_skill,
                         tools: agentData.tools,
                         settings: agentData.settings,
                         isTemplate: false,
@@ -23208,6 +23480,12 @@ Based on the analysis...
                         // Disabled flag for node-level skip
                         disabled: agentData.disabled
                     };
+                    // The Skills tab writes `skills` plus the `bound_skill` mirror (first numbered skill, or null)
+                    // that production code on main still reads.
+                    if (agentData.skills) {
+                        newNodeData.skills = agentData.skills;
+                        newNodeData.bound_skill = agentData.bound_skill;
+                    }
                     // Playbook node: linked by playbook_id, no copy of the text.
                     if (isPlaybookNode) {
                         Object.assign(newNodeData, {
@@ -23251,6 +23529,7 @@ Based on the analysis...
                         } catch (_) { /* cosmetics must never block persistence */ }
                     } else {
                         this.updateAgentNodeVisual(this.editingNodeId, agentData, newNodeData);
+                        this._refreshNodeSkills(this.editingNodeId);
                     }
 
                     // Grey the node out on the canvas when disabled (mirrors ingestion pattern).

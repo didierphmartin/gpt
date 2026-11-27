@@ -1585,6 +1585,351 @@
         "duration": "Durée",
         "tokens": "Tokens",
         "cost": "Coût"
+      },
+      "skills": {
+        "help": "Les skills numérotées s'exécutent dans cet ordre. Les skills cochées ✓ sont laissées au modèle.",
+        "header": "Skills ({{n}} dans l'ordre, {{m}} que le modèle peut utiliser)",
+        "search": "Rechercher des skills…",
+        "loading": "Chargement des skills…",
+        "empty": "Aucune skill dans votre bibliothèque pour l'instant.",
+        "missing": "absente de la bibliothèque",
+        "duplicate": "numéro en double",
+        "duplicateNumbers": "Deux skills ont le même numéro. Donnez à chaque skill numérotée son propre numéro, puis enregistrez."
+      },
+      "guide": {
+        "ui": {
+          "title": "Guide du nœud agent",
+          "subtitle": "Chaque onglet de ce formulaire : ce qu'il affiche et ce que vous pouvez régler.",
+          "topicsHeading": "Onglets du formulaire",
+          "tasksHeading": "Tâches courantes",
+          "typeHeading": "Ce que fait ce nœud",
+          "changeType": "Changer le type",
+          "topics": "Sujets",
+          "contents": "Sommaire",
+          "related": "À voir aussi",
+          "back": "← Retour aux sujets",
+          "shows": "Ce qu'il affiche",
+          "canSet": "Ce que vous pouvez régler",
+          "readOnly": "Rien à régler ici : cette partie est en lecture seule.",
+          "cols": {
+            "control": "Contrôle",
+            "does": "Ce qu'il fait",
+            "default": "Par défaut",
+            "reset": "Comment rétablir"
+          },
+          "shotMissing": "Capture de l'onglet {tab}"
+        },
+        "tasks": {
+          "order": "Exécuter plusieurs skills dans un ordre fixe",
+          "choose": "Laisser le modèle choisir quand utiliser une skill",
+          "example": "Donner un document d'exemple à une skill",
+          "model": "Changer le modèle ou sa température",
+          "cutoff": "Une réponse a été coupée : augmenter Tokens maximum",
+          "failed": "Comprendre pourquoi le nœud a échoué"
+        },
+        "pages": {
+          "settings": {
+            "title": "Paramètres",
+            "card": "Type, nom, modèle, température, tokens, serveurs MCP et skills.",
+            "lead": "Ce qu'est le nœud et comment il appelle le modèle, plus les serveurs MCP et les skills qu'il peut utiliser.",
+            "sections": {
+              "identity": {
+                "title": "Type, nom, description",
+                "shows": "<p>La colonne de gauche contient les paramètres de l'agent ; celle de droite, les serveurs MCP et les skills qu'il peut utiliser. Certains contrôles n'apparaissent que pour certains types ou seulement sur un nœud du workflow, comme indiqué. Le formulaire suit aussitôt le Type : Répartiteur affiche <b>Routage</b>. Choisir Playbook fait du nœud un nœud playbook, qui a son propre guide.</p>",
+                "rows": {
+                  "type": {
+                    "control": "Type",
+                    "does": "⚙️ Travailleur, 🤖 Standard ou 🔀 Répartiteur (voir la description dans l'onglet Documentation). 📖 Playbook fait du nœud un nœud playbook : ce guide laisse alors la place au guide des playbooks.",
+                    "default": "Travailleur (nouveau nœud)",
+                    "reset": "Choisissez Travailleur à nouveau."
+                  },
+                  "name": {
+                    "control": "Nom *",
+                    "does": "Le titre du nœud sur le canevas et dans ce formulaire. Un répartiteur trouve ses branches par leur nom : donnez à chaque nœud le sien.",
+                    "default": "—",
+                    "reset": "Obligatoire : il ne peut pas rester vide."
+                  },
+                  "description": {
+                    "control": "Description",
+                    "does": "Une phrase sur ce que fait l'agent. Pour un répartiteur routé par un modèle de décision, le modèle de décision la lit pour comprendre ce que décide le répartiteur.",
+                    "default": "Vide",
+                    "reset": "Videz le champ."
+                  }
+                }
+              },
+              "dispatcher": {
+                "title": "Répartiteur seulement",
+                "shows": "<p>Avec un modèle de décision, le formulaire masque Fournisseur, Modèle, les réglages d'échantillonnage, l'onglet Prompt système et les skills (aucun n'est utilisé) et affiche :</p><ul><li>L'état de la clé du fournisseur : définie (votre clé, celle de l'organisation ou celle du paquet) ou absente, avec l'endroit où l'ajouter (Paramètres → Clés API des LLM et de décision).</li><li>L'indication à côté de la liste Routage, qui explique le choix actuel.</li></ul><p>Sur le canevas, la branche fourre-tout porte l'étiquette <i>fourre-tout</i>, et un répartiteur qui n'en a pas affiche <i>⚠ pas de fourre-tout</i>.</p>",
+                "rows": {
+                  "routing": {
+                    "control": "Routage",
+                    "does": "Qui choisit la branche : <b>Par défaut (premier modèle de décision disponible)</b> ; une option par modèle de décision configuré par votre administrateur (signalée quand il n'est pas dans votre forfait ou est indisponible) ; ou <b>LLM</b> : le modèle choisit avec <code>route_to</code> et peut écrire des notes pour l'enfant.",
+                    "default": "Par défaut (premier modèle de décision disponible)",
+                    "reset": "Choisissez à nouveau cette option."
+                  },
+                  "minConfidence": {
+                    "control": "Confiance minimale",
+                    "does": "De 0 à 1. En dessous, ou quand la demande ne nomme aucune branche, la demande n'est pas classée.",
+                    "default": "0.60",
+                    "reset": "Remettez le curseur sur 0.60."
+                  },
+                  "catchAll": {
+                    "control": "Branche fourre-tout",
+                    "does": "La branche connectée qui reçoit toute demande qu'aucune branche ne couvre. <b>Aucune — les messages non classés arrêtent l'exécution</b> arrête plutôt l'exécution.",
+                    "default": "Aucune — les messages non classés arrêtent l'exécution",
+                    "reset": "Choisissez Aucune."
+                  }
+                }
+              },
+              "model": {
+                "title": "Modèle",
+                "shows": "<p>Le LLM qu'appelle ce nœud et la façon dont il échantillonne. Masqué pour un répartiteur routé par un modèle de décision (aucun modèle n'est appelé).</p>",
+                "rows": {
+                  "provider": {
+                    "control": "Fournisseur",
+                    "does": "Le fournisseur de LLM qu'appelle ce nœud.",
+                    "default": "—",
+                    "reset": "Choisissez-le à nouveau dans la liste."
+                  },
+                  "model": {
+                    "control": "Modèle",
+                    "does": "La liste des modèles suit le fournisseur ; votre modèle est conservé si le nouveau fournisseur le propose.",
+                    "default": "—",
+                    "reset": "Choisissez-le à nouveau dans la liste."
+                  },
+                  "temperature": {
+                    "control": "Température",
+                    "does": "Curseur de 0 à 1. Plus basse, des réponses plus prévisibles ; plus haute, plus variées.",
+                    "default": "0.7",
+                    "reset": "Remettez le curseur sur 0.7. Une valeur de 0 est actuellement enregistrée comme 0.7."
+                  },
+                  "maxTokens": {
+                    "control": "Tokens maximum",
+                    "does": "De 256 à 128000 : la réponse la plus longue que le modèle peut écrire. Quand une réponse est coupée à cette limite, l'onglet Journaux le signale : augmentez-la.",
+                    "default": "4096",
+                    "reset": "Saisissez 4096."
+                  },
+                  "thinking": {
+                    "control": "Réflexion",
+                    "does": "<b>Défaut (fournisseur)</b>, <b>Activée</b> ou <b>Désactivée</b>. Le mode de raisonnement de DeepSeek V4, GLM et Kimi K2 ; Désactivée répond plus vite.",
+                    "default": "Défaut (fournisseur)",
+                    "reset": "Choisissez Défaut (fournisseur)."
+                  }
+                }
+              },
+              "node": {
+                "title": "Sur un nœud du workflow",
+                "shows": "<p>Ces contrôles apparaissent sur un nœud du workflow. La Stratégie de fusion des entrées se place à droite de <b>Réflexion</b> ; sur un répartiteur, à droite de <b>Enregistrer comme modèle</b>.</p>",
+                "rows": {
+                  "saveTemplate": {
+                    "control": "Enregistrer comme modèle",
+                    "does": "Enregistre aussi cet agent dans votre liste d'agents pour le réutiliser. Un nœud créé à partir d'un agent de la bibliothèque reste lié à lui : Terminé met aussi à jour cet agent dans la bibliothèque.",
+                    "default": "Désactivé",
+                    "reset": "Décochez."
+                  },
+                  "disabled": {
+                    "control": "Désactiver l'exécution",
+                    "does": "Le nœud est ignoré à l'exécution du workflow et transmet <code>disabled node</code> ; il est grisé sur le canevas. L'effet est immédiat dès que vous cochez.",
+                    "default": "Désactivé",
+                    "reset": "Décochez."
+                  },
+                  "merge": {
+                    "control": "Stratégie de fusion des entrées",
+                    "does": "Comment les sorties de plusieurs nœuds reliés à celui-ci sont combinées en son entrée : <b>Étiqueté</b> (chacune sous le nom de sa source), <b>Numéroté</b>, <b>Concaténer</b> (sans étiquettes), <b>Balises XML</b> ou <b>JSON</b>. Le bouton <b>?</b> montre un exemple de chacune. S'applique aux exécutions sur le serveur (planifiées, API, robot) ; l'Exécuter de l'éditeur place toujours chaque entrée sous le nom de sa source.",
+                    "default": "Étiqueté",
+                    "reset": "Choisissez Étiqueté."
+                  }
+                }
+              },
+              "servers": {
+                "title": "Serveurs MCP",
+                "shows": "<p>La colonne de droite a deux sections, une seule ouverte à la fois : cliquez sur une barre pour l'ouvrir. La barre ouverte est bleue, la fermée gris foncé. Le formulaire s'ouvre sur Skills quand le nœud a des skills et aucun serveur coché, sinon sur Serveurs MCP.</p><p><b>Intégrées</b> contient les fonctions propres à l'application, <b>Autre MCP</b> les fonctions dont le serveur n'est pas dans votre liste, <b>Fonctions indisponibles</b> les fonctions enregistrées qui n'existent plus (décochez-la pour les retirer). Badges : <i>pas à vous</i>, <i>désactivé</i>, <i>simulé</i> ; un serveur <i>sans fonctions</i> ne peut pas être coché. Survolez un serveur pour voir son URL. La barre compte les serveurs sélectionnés.</p>",
+                "rows": {
+                  "serverBox": {
+                    "control": "Case de serveur",
+                    "does": "Cochée : l'agent reçoit toutes les fonctions de ce serveur.",
+                    "default": "Aucun",
+                    "reset": "Décochez-la."
+                  },
+                  "selectAll": {
+                    "control": "Tout sélectionner, Effacer",
+                    "does": "Cochent ou décochent tous les serveurs.",
+                    "default": "—",
+                    "reset": "Cliquez sur Effacer."
+                  }
+                }
+              },
+              "skills": {
+                "title": "Skills",
+                "shows": "<p>N'apparaît que sur un nœud du workflow et est masquée pour un répartiteur routé par un modèle de décision. Elle liste les skills de votre bibliothèque sur deux colonnes (les skills d'un groupe sous le nom de leur dossier). Chaque case contient un numéro, un ✓ ou rien. Survolez une skill pour voir le nom de son dossier et sa description. <i>pas dans la bibliothèque</i> signale une skill du nœud que votre bibliothèque n'a pas ; <i>même numéro</i> signale des skills qui partagent un numéro. Deux skills avec le même numéro bloquent Terminé et Enregistrer : le formulaire revient ici avec un message rouge jusqu'à ce que chaque skill numérotée ait son propre numéro. La barre indique <i>Skills (n dans l'ordre, m que le modèle peut utiliser)</i>.</p><p>Sur le canevas, le nœud liste ses skills sur une ligne : <code>① A → ② B · + C</code> signifie que A s'exécute, puis B, et que C est proposée au modèle.</p>",
+                "rows": {
+                  "number": {
+                    "control": "Case : un numéro",
+                    "does": "Saisissez un numéro (1 à 99) pour faire de la skill une étape. Toutes les skills numérotées s'exécutent, dans l'ordre croissant ; seul l'ordre compte (1, 3, 7 s'exécute comme 1 → 3 → 7).",
+                    "default": "Vide",
+                    "reset": "Retour arrière ou Suppr, ou cliquez sur la case remplie."
+                  },
+                  "check": {
+                    "control": "Case : ✓",
+                    "does": "Cliquez sur la case ou sur le nom de la skill (ou appuyez sur Espace) : la skill est proposée au modèle, qui décide de l'utiliser ou non.",
+                    "default": "Vide",
+                    "reset": "Cliquez à nouveau sur la case."
+                  },
+                  "search": {
+                    "control": "Rechercher des skills…",
+                    "does": "Filtre par nom, nom de dossier ou description.",
+                    "default": "Vide",
+                    "reset": "Videz le champ."
+                  },
+                  "clear": {
+                    "control": "Effacer",
+                    "does": "Vide toutes les cases.",
+                    "default": "—",
+                    "reset": "—"
+                  }
+                }
+              },
+              "run": {
+                "title": "Comment les skills s'exécutent",
+                "shows": "<p>Les skills numérotées sont les étapes du nœud, dans une seule conversation : chaque étape reçoit le prompt système du nœud plus les instructions de cette skill, et lit le résultat de l'étape précédente. Une étape est terminée quand le script de sa skill s'est exécuté sans erreur (pour une skill sans scripts, quand le modèle a répondu sans erreur). Une étape qui échoue arrête le nœud avec <code>Error: step k (skill): reason</code> ; les étapes suivantes ne s'exécutent pas. Les skills ✓ sont proposées pendant chaque étape (ou pendant l'unique tour du nœud quand aucune skill n'est numérotée). Le résultat de la dernière étape est la sortie du nœud.</p><p>Les scripts des skills s'exécutent dans votre navigateur : les exécutions planifiées, déclenchées par événement, par API et de robot s'arrêtent à un nœud qui a des skills.</p>"
+              },
+              "attach": {
+                "title": "Documents joints",
+                "shows": "<p>Les documents se joignent sur le canevas : déposez des fichiers sur le nœud, ou cliquez sur <i>Drop files or click to attach</i>. Un nœud avec des skills (numérotées ou ✓) les donne à ses scripts sous forme de fichiers dans <code>/scratch/attachments/&lt;nom du fichier&gt;</code> (un deuxième fichier de même nom reçoit « (2) »), et son prompt gagne une ligne : <code>Attached to this node: /scratch/attachments/…</code>. Une skill ne les utilise que si elle est écrite pour cela ; un nœud sans skills ne les reçoit pas.</p>"
+              }
+            }
+          },
+          "systemPrompt": {
+            "title": "Prompt système",
+            "card": "Les instructions que reçoit le modèle à chaque appel de ce nœud.",
+            "when": "Masqué pour un répartiteur routé par un modèle de décision",
+            "lead": "Les instructions que reçoit le modèle à chaque appel de ce nœud.",
+            "sections": {
+              "prompt": {
+                "title": "Prompt système",
+                "shows": "<p>Pour un Travailleur, un agent Standard ou un répartiteur routé par le LLM. L'entrée du nœud (les sorties des nœuds reliés à lui) arrive comme message ; une skill ajoute ses propres instructions quand elle s'exécute. L'onglet est masqué pour un répartiteur routé par un modèle de décision (aucun modèle n'est appelé).</p>",
+                "rows": {
+                  "prompt": {
+                    "control": "Prompt système (Instructions)",
+                    "does": "Les instructions envoyées au modèle à chaque appel de ce nœud. Dites ce que le nœud doit faire de son entrée et à quoi sa réponse doit ressembler.",
+                    "default": "Vide",
+                    "reset": "Effacez le texte."
+                  }
+                }
+              }
+            }
+          },
+          "schema": {
+            "title": "Schéma de sortie",
+            "card": "Force la réponse en champs JSON que les nœuds suivants peuvent tester.",
+            "when": "Nœuds de workflow",
+            "lead": "Faites répondre l'agent en JSON conforme à un schéma.",
+            "sections": {
+              "schema": {
+                "title": "Le schéma",
+                "shows": "<p>Apparaît quand vous modifiez un nœud du workflow. Force la réponse de l'agent à être du JSON conforme à un schéma, pour que les nœuds de condition et de switch en aval testent ses champs avec <code>field:path == value</code>. Un constructeur vide signifie aucun schéma : l'agent répond librement. Le schéma est stocké sur le nœud.</p><p>Le constructeur : <b>Constructeur de formulaire</b> pour définir les champs (<b>+ Ajouter un champ</b> ; nom, type, Obligatoire, description et limites selon le type ; ↑ ↓ pour réordonner ; champs imbriqués pour les objets), avec une liste de <b>Modèles</b> et un aperçu JSON en direct ; <b>JSON brut</b> pour modifier le schéma directement.</p>",
+                "rows": {
+                  "load": {
+                    "control": "Charger depuis la bibliothèque (facultatif)",
+                    "does": "Part d'un schéma enregistré (on vous demande avant de remplacer les champs que vous avez construits).",
+                    "default": "—",
+                    "reset": "—"
+                  },
+                  "strict": {
+                    "control": "Mode strict",
+                    "does": "Aucun champ autre que ceux que vous définissez n'est autorisé.",
+                    "default": "Activé",
+                    "reset": "Cochez-le."
+                  },
+                  "clear": {
+                    "control": "Effacer",
+                    "does": "Retire le schéma de ce nœud (on vous demande d'abord).",
+                    "default": "—",
+                    "reset": "—"
+                  },
+                  "saveLib": {
+                    "control": "📚 Enregistrer aussi ce schéma dans la bibliothèque",
+                    "does": "Avec Terminé, enregistre aussi une copie pour d'autres nœuds. Il faut un nom de schéma (lettres, chiffres, _ et - seulement) ; la description est facultative. Gérez les schémas enregistrés dans Paramètres du workflow → Bibliothèque de schémas.",
+                    "default": "Désactivé",
+                    "reset": "Décochez."
+                  }
+                }
+              }
+            }
+          },
+          "input": {
+            "title": "Contenu d'entrée",
+            "card": "Ce que ce nœud a reçu à la dernière exécution, et les fichiers qui lui ont été transmis.",
+            "when": "Après une exécution",
+            "lead": "Ce que ce nœud a reçu à la dernière exécution.",
+            "sections": {
+              "content": {
+                "title": "Contenu d'entrée de l'agent",
+                "shows": "<p>Apparaît sur un nœud du workflow. Lecture seule. Après une exécution, il affiche <b>Contenu d'entrée de l'agent</b> : l'entrée qu'a reçue ce nœud, construite à partir des sorties des nœuds reliés à lui (ou le prompt de l'utilisateur pour un nœud relié à Début). Avant toute exécution, il indique qu'il n'y a rien encore. Il se met à jour en direct pendant l'exécution du workflow.</p>"
+              },
+              "files": {
+                "title": "Fichiers reçus",
+                "shows": "<p>En dessous, <b>Reçu de &lt;nœud&gt;</b> liste les fichiers transmis par les nœuds en amont (avec l'aperçu d'une vue déclarée) ; cliquez sur un fichier pour le télécharger.</p>"
+              }
+            }
+          },
+          "output": {
+            "title": "Réponse de sortie",
+            "card": "Ce que ce nœud a transmis, ses fichiers et la réponse propre du modèle.",
+            "when": "Après une exécution",
+            "lead": "Ce que ce nœud a transmis aux nœuds suivants.",
+            "sections": {
+              "content": {
+                "title": "Réponse de sortie de l'agent",
+                "shows": "<p>Apparaît comme Contenu d'entrée. Lecture seule. Après une exécution, il affiche <b>Réponse de sortie de l'agent</b> : la sortie de ce nœud, c'est-à-dire ce que reçoivent les nœuds suivants. Pour un nœud en échec, elle contient l'erreur. Il se met à jour en direct pendant l'exécution du workflow.</p>"
+              },
+              "files": {
+                "title": "Fichiers et réponse du modèle",
+                "shows": "<p>Quand la skill du nœud a déclaré un résultat : <b>Aperçu : &lt;fichier&gt;</b> l'affiche, <b>Fichiers transmis au nœud suivant</b> liste les fichiers avec leur taille (cliquez sur l'un d'eux pour le télécharger), et <b>Réponse du LLM (non transmise)</b> contient le texte propre du modèle, que les nœuds suivants ne reçoivent pas.</p>"
+              }
+            }
+          },
+          "context": {
+            "title": "Contexte",
+            "card": "Exactement ce que le modèle a vu, tour par tour : prompt, outils, messages.",
+            "when": "Après une exécution",
+            "lead": "Ce que le backend a réellement envoyé au modèle.",
+            "sections": {
+              "rounds": {
+                "title": "Tours",
+                "shows": "<p>Apparaît comme Contenu d'entrée. Après une exécution, ce que le backend a réellement envoyé au modèle, un bloc par tour (le nœud rappelle le modèle après chaque appel d'outil) :</p><ul><li>L'en-tête : numéro de <b>Tour</b>, fournisseur · modèle, tokens estimés, max_tokens et température, et <i>mémoire</i> ou <i>skill</i> quand la mémoire ou les instructions d'une skill ont été incluses.</li><li><b>Prompt système</b> : le prompt système complet, instructions de skill comprises.</li><li><b>Outils proposés</b> : chaque outil que le modèle pouvait appeler à ce tour, avec sa source et sa description.</li><li><b>Messages</b> (fermé au départ) : la conversation envoyée, message par message.</li></ul><p>Ouvrez-le quand une réponse vous surprend : il montre ce que le modèle a vraiment vu.</p>"
+              }
+            }
+          },
+          "statistics": {
+            "title": "Statistiques",
+            "card": "Durée, tokens et coût estimé de la dernière exécution.",
+            "when": "Après une exécution",
+            "lead": "Durée, tokens et coût estimé de la dernière exécution.",
+            "sections": {
+              "numbers": {
+                "title": "Les chiffres",
+                "shows": "<p>Apparaît comme Contenu d'entrée. Après une exécution : l'état du nœud (<b>Terminé</b> ou <b>Échoué</b>), <b>Temps d'exécution</b>, <b>Tokens totaux</b>, <b>Tokens d'entrée</b> (envoyés au modèle), <b>Tokens de sortie</b> (générés par le modèle), <b>Coût estimé</b> selon la tarification centralisée par token (<i>Tarification non définie pour ce fournisseur</i> quand il n'y en a pas) et une barre <b>Distribution des tokens</b>. Les tokens de toutes les étapes et de tous les tours du nœud sont additionnés. Un répartiteur routé par un modèle de décision n'affiche aucun token (aucun appel au modèle).</p>"
+              }
+            }
+          },
+          "logs": {
+            "title": "Journaux",
+            "card": "Activité pas à pas, avertissements, erreurs et sortie des scripts de skills.",
+            "when": "Après une exécution · s'ouvre seul en cas d'échec",
+            "lead": "Ce qui s'est passé pendant la dernière exécution, pas à pas.",
+            "sections": {
+              "activity": {
+                "title": "Activité et erreurs",
+                "shows": "<p>Apparaît comme Contenu d'entrée, et s'ouvre de lui-même quand le nœud a échoué à la dernière exécution. Il se met à jour en direct pendant l'exécution du workflow.</p><ul><li>L'état : <b>Terminé</b>, <b>Échec</b> ou <b>En cours</b>, avec le nom du nœud. <b>✕ Fermer</b> ferme le formulaire.</li><li><b>Erreur</b> : pour un nœud en échec, le message d'erreur (pour une étape de skill : <code>Error: step k (skill): reason</code>).</li><li>L'activité, dans l'ordre chronologique : l'appel au modèle, chaque étape (<code>step 1/2 …</code>), chaque skill ✓ utilisée par le modèle (<code>used …</code>), les décisions de routage, les avertissements en ambre (p. ex. une réponse coupée à Tokens maximum) et les erreurs en rouge.</li><li>En bas : durée, tokens et coût.</li></ul>"
+              },
+              "skillRuns": {
+                "title": "Exécution de la skill",
+                "shows": "<p>Une boîte par exécution de script, avec la skill, le script et ses arguments, le code de sortie (vert quand il vaut 0) et la durée, ce que le script a affiché, et ses <i>messages de journal</i>.</p>"
+              }
+            }
+          }
+        }
       }
     },
     "storage": {
@@ -2016,6 +2361,463 @@
       "listTwice": "{{name}} figure deux fois",
       "noServers": "Aucun serveur coché. Cochez-en un dans Serveurs MCP pour voir ses paramètres ici.",
       "notSaved": "Les paramètres d'un serveur n'ont pas pu être enregistrés : voir l'onglet Paramètres des serveurs."
+    },
+    "playbookGuide": {
+      "ui": {
+        "title": "Guide du nœud playbook",
+        "subtitle": "Chaque onglet d'un nœud playbook : ce qu'il affiche et ce que vous pouvez régler."
+      },
+      "tasks": {
+        "write": "Écrire ou modifier le playbook",
+        "check": "Vérifier le playbook avant de l'exécuter",
+        "readOnly": "L'exécuter sans rien modifier (lecture seule)",
+        "fromJob": "Exécuter le playbook que nomme la tâche",
+        "approve": "Approuver ou refuser une étape",
+        "failed": "Envoyer les échecs vers un autre nœud"
+      },
+      "pages": {
+        "settings": {
+          "title": "Paramètres",
+          "card": "Type, nom, le modèle qui exécute le playbook, les actions d'écriture et la provenance du playbook.",
+          "lead": "Qui est le nœud, quel modèle exécute le playbook et quel playbook il exécute.",
+          "sections": {
+            "identity": {
+              "title": "Type, nom, description",
+              "shows": "<p>Un nœud playbook exécute sur le serveur un playbook de style Console : le modèle suit ses instructions pas à pas et appelle les fonctions MCP qu'elles nomment. Le formulaire n'a ni colonne de serveurs MCP ou de skills, ni onglet Schéma de sortie : le texte du playbook décide des fonctions utilisées.</p>",
+              "rows": {
+                "type": {
+                  "control": "Type",
+                  "does": "📖 Playbook. Choisir un autre type fait du nœud un nœud agent, qui a son propre guide.",
+                  "default": "Playbook (un nœud playbook)",
+                  "reset": "Choisissez de nouveau Playbook."
+                },
+                "name": {
+                  "control": "Nom *",
+                  "does": "Le titre du nœud sur le canevas et dans ce formulaire. Un nœud ajouté depuis un playbook prend le Titre du playbook.",
+                  "default": "—",
+                  "reset": "Obligatoire : il ne peut pas rester vide."
+                },
+                "description": {
+                  "control": "Description",
+                  "does": "Une phrase sur ce que fait le playbook, pour les personnes qui lisent le workflow.",
+                  "default": "Vide",
+                  "reset": "Videz le champ."
+                }
+              }
+            },
+            "model": {
+              "title": "Modèle",
+              "shows": "<p>Le LLM qui exécute le playbook et sa façon d'échantillonner.</p>",
+              "rows": {
+                "provider": {
+                  "control": "Fournisseur",
+                  "does": "Le fournisseur de LLM qu'appelle ce nœud.",
+                  "default": "—",
+                  "reset": "Choisissez-le à nouveau dans la liste."
+                },
+                "model": {
+                  "control": "Modèle",
+                  "does": "La liste des modèles suit le fournisseur ; votre modèle est conservé si le nouveau fournisseur le propose.",
+                  "default": "—",
+                  "reset": "Choisissez-le à nouveau dans la liste."
+                },
+                "temperature": {
+                  "control": "Température",
+                  "does": "Curseur de 0 à 1. Plus basse, des réponses plus prévisibles ; plus haute, plus variées.",
+                  "default": "0.7",
+                  "reset": "Remettez le curseur sur 0.7. Une valeur de 0 est actuellement enregistrée comme 0.7."
+                },
+                "maxTokens": {
+                  "control": "Tokens maximum",
+                  "does": "De 256 à 128000 : la réponse la plus longue que le modèle peut écrire. Quand une réponse est coupée à cette limite, l'onglet Journaux le signale : augmentez-la.",
+                  "default": "4096",
+                  "reset": "Saisissez 4096."
+                },
+                "thinking": {
+                  "control": "Réflexion",
+                  "does": "<b>Défaut (fournisseur)</b>, <b>Activée</b> ou <b>Désactivée</b>. Le mode de raisonnement de DeepSeek V4, GLM et Kimi K2 ; Désactivée répond plus vite.",
+                  "default": "Défaut (fournisseur)",
+                  "reset": "Choisissez Défaut (fournisseur)."
+                }
+              }
+            },
+            "playbook": {
+              "title": "Actions d'écriture et source du playbook",
+              "shows": "<p>Affiché pour un nœud playbook. Avec <b>Depuis le job (entrée)</b>, le nœud n'a pas de texte propre : il exécute le playbook publié dont la clé se trouve dans un champ du job entrant.</p>",
+              "rows": {
+                "writes": {
+                  "control": "Autoriser les actions d’écriture",
+                  "does": "Désactivée, le playbook s'exécute en lecture seule (pas de réinitialisation, de déverrouillage, de création…).",
+                  "default": "Activée",
+                  "reset": "Cochez-la."
+                },
+                "source": {
+                  "control": "Playbook",
+                  "does": "<b>Fixe (le playbook propre à ce nœud)</b> exécute le texte de l'onglet Playbook ; <b>Depuis le job (entrée)</b> exécute le playbook publié désigné par le job entrant.",
+                  "default": "Fixe",
+                  "reset": "Choisissez Fixe."
+                },
+                "jobField": {
+                  "control": "Champ du job contenant la clé du playbook",
+                  "does": "Le champ du job entrant qui contient la clé du playbook (Depuis le job seulement).",
+                  "default": "<code>playbook</code>",
+                  "reset": "Videz le champ : il est enregistré comme <code>playbook</code>."
+                }
+              }
+            }
+          }
+        },
+        "playbook": {
+          "title": "Playbook",
+          "card": "Le texte du playbook : ses sections, sa clé, Valider et Aperçu.",
+          "lead": "Le playbook qu'exécute ce nœud, tel qu'il est enregistré dans votre collection de playbooks.",
+          "sections": {
+            "text": {
+              "title": "Texte du playbook",
+              "shows": "<p>L'onglet s'appelle <b>Playbook</b> et contient <b>Playbook (texte Console)</b> : Titre, Déclencheur, Instructions, Outils utilisés, Actions utilisées… Les notes hors des sections sont conservées pour les personnes ; seules les sections parviennent au modèle. Une ligne indique quand d'autres nœuds utilisent le même playbook (le modifier le change partout). Quand la collection n'a pas pu se charger, le texte reste en lecture seule jusqu'à ce que <b>Réessayer</b> réussisse. Avec <b>Depuis le job (entrée)</b> (Paramètres), le nœud n'a pas de texte ici.</p>",
+              "rows": {
+                "key": {
+                  "control": "Clé",
+                  "does": "L'identifiant du playbook dans votre collection : minuscules, chiffres et tirets simples, jusqu'à 64 caractères. Elle suit le Titre tant que vous n'y écrivez pas ; une ligne rouge signale quand elle est invalide ou déjà prise.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "validate": {
+                  "control": "Valider",
+                  "does": "Vérifie le texte et affiche <b>✓ VALIDE</b> ou <b>✗ INVALIDE</b> avec un rapport. Les actions qu'il lie à des fonctions MCP cochent leurs serveurs dans l'onglet Serveurs MCP et sur le nœud.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "editPreview": {
+                  "control": "Modifier, Aperçu",
+                  "does": "Basculent entre le texte et une vue mise en forme.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "done": {
+                  "control": "Terminé",
+                  "does": "Enregistre le texte dans votre collection de playbooks.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            },
+            "collection": {
+              "title": "Playbooks partagés et la collection",
+              "shows": "<p>Le texte vit dans votre collection de playbooks, pas dans le nœud : tous les nœuds qui utilisent le même playbook exécutent le même texte, et une ligne au-dessus du texte indique combien de nœuds l'utilisent. Le modifier ici le change pour tous. Quand la collection ne peut pas être lue, le texte reste en lecture seule et un bouton <b>Réessayer</b> apparaît.</p>"
+            }
+          }
+        },
+        "mcpServers": {
+          "title": "Serveurs MCP",
+          "card": "Les serveurs et fonctions qu'utilise le texte du playbook (lecture seule).",
+          "lead": "Les serveurs MCP qu'utilise un playbook, déduits de son texte.",
+          "sections": {
+            "servers": {
+              "title": "Serveurs utilisés par le playbook",
+              "shows": "<p>Lecture seule : le texte du playbook décide des serveurs qu'il utilise. La grille liste vos serveurs MCP et coche ceux qu'utilisent les instructions liées du playbook ; en dessous, chaque serveur utilisé liste les fonctions appelées et l'instruction qui appelle chacune (← nom).</p><p>Après <b>Valider</b> (onglet Playbook), l'onglet reflète le texte en cours de modification ; avant, il montre les fonctions enregistrées avec le playbook. Pour cocher un serveur, liez une instruction à l'une de ses fonctions dans le texte du playbook. Avec <b>De la tâche (entrée)</b>, rien n'est coché : les serveurs ne sont connus qu'à l'arrivée d'une tâche.</p>"
+            }
+          }
+        },
+        "input": {
+          "title": "Contenu d'entrée",
+          "card": "Ce que le nœud a reçu lors de la dernière exécution.",
+          "when": "Après une exécution",
+          "lead": "La demande sur laquelle le playbook a travaillé lors de la dernière exécution.",
+          "sections": {
+            "content": {
+              "title": "Contenu d'entrée de l'agent",
+              "shows": "<p>Lecture seule. Après une exécution, il affiche l'entrée qu'a reçue ce nœud : les sorties des nœuds reliés à lui, ou le prompt de l'utilisateur pour un nœud relié à Début. Le playbook travaille sur cette demande. Avec <b>De la tâche (entrée)</b>, c'est la tâche, et son champ indiqué dans Paramètres contient la clé du playbook à exécuter. Avant toute exécution, il indique qu'il n'y a rien encore.</p>"
+            }
+          }
+        },
+        "output": {
+          "title": "Réponse de sortie",
+          "card": "Ce qu'a produit l'exécution du playbook et la sortie qu'il a prise.",
+          "when": "Après une exécution",
+          "lead": "Le récit de l’exécution, tel que le reçoit le nœud suivant.",
+          "sections": {
+            "content": {
+              "title": "Réponse de sortie de l'agent",
+              "shows": "<p>Lecture seule. La sortie du nœud est l'exécution telle que sa fenêtre de conversation l'a montrée : la demande, chaque étape avec les fonctions appelées et leurs résultats, et la réponse finale, sous un titre <code># Playbook:</code>. Le nœud suivant reçoit exactement ce texte. Une exécution qui n'a pas pu démarrer indique <code>Playbook failed:</code> et pourquoi.</p>"
+            },
+            "exits": {
+              "title": "Sorties terminé et échoué",
+              "shows": "<p>Un nœud playbook a deux sorties : <b>done</b> (sortie 1) quand le playbook a résolu la demande, <b>failed</b> (sortie 2) sinon. Seuls les nœuds reliés à la sortie prise s'exécutent ensuite, et une exécution échouée affiche le nœud en rouge. Reliez la sortie 2 à un nœud qui traite les échecs, comme une notification. Un ancien nœud playbook à une seule sortie exécute ses enfants dans les deux cas.</p>"
+            }
+          }
+        },
+        "context": {
+          "title": "Contexte",
+          "card": "Vide pour un playbook : voir la conversation de l'exécution.",
+          "when": "Rempli seulement par les nœuds agent",
+          "lead": "Où voir ce qu'a fait le modèle pendant une exécution de playbook.",
+          "sections": {
+            "rounds": {
+              "title": "Tours d'une exécution de playbook",
+              "shows": "<p>Un playbook s'exécute sur le serveur, qui parle au modèle tour après tour : cet onglet n'a donc aucun tour à montrer et indique qu'il n'y a rien encore. Suivez les étapes dans la fenêtre de conversation de l'exécution et dans l'onglet Journaux.</p>"
+            }
+          }
+        },
+        "statistics": {
+          "title": "Statistiques",
+          "card": "La durée de la dernière exécution.",
+          "when": "Après une exécution",
+          "lead": "Les chiffres de la dernière exécution.",
+          "sections": {
+            "numbers": {
+              "title": "Les chiffres",
+              "shows": "<p>Lecture seule. Après une exécution, le temps qu'a pris le nœud. Une exécution de playbook n'indique pas ici ses tokens.</p>"
+            }
+          }
+        },
+        "logs": {
+          "title": "Journaux",
+          "card": "L'activité de l'exécution et sa fenêtre de conversation.",
+          "when": "Après une exécution",
+          "lead": "Ce qui s'est passé pendant la dernière exécution, étape par étape.",
+          "sections": {
+            "activity": {
+              "title": "Activité et erreurs",
+              "shows": "<p>Lecture seule. Les lignes d'activité du nœud : le début de l'exécution du playbook, les étapes que signale le serveur et la fin avec le numéro d'exécution et son statut, ou l'erreur qui l'a arrêtée. Commencez ici pour savoir pourquoi une exécution a échoué.</p>"
+            },
+            "conversation": {
+              "title": "La fenêtre de conversation de l'exécution et les approbations",
+              "shows": "<p>Quand un nœud playbook démarre, une fenêtre de conversation s'ouvre et montre l'exécution en direct : la demande, l'activité des outils et la réponse. La fermer n'arrête pas l'exécution. Dans une conversation de workflow déjà à l'écran, le nœud écrit dans cette conversation.</p><p>Certaines étapes ont besoin d'une personne, et l'exécution attend une réponse :</p><ul><li>une approbation : <b>Approve</b> laisse l'étape continuer, <b>Deny</b> la refuse ;</li><li>une passation : faites ce que demande l'étape, puis cliquez sur <b>Done</b> (ou <b>Cancel</b>) ;</li><li>une question : tapez la réponse dans <b>Message</b> et cliquez sur <b>Submit</b>.</li></ul>"
+            }
+          }
+        }
+      }
+    },
+    "codeGuide": {
+      "ui": {
+        "title": "Guide du nœud de code",
+        "subtitle": "Chaque onglet d'un nœud de code : ce qu'il affiche et ce que vous pouvez régler."
+      },
+      "tasks": {
+        "route": "Envoyer l'exécution sur l'un de plusieurs chemins",
+        "callTool": "Appeler un outil MCP depuis le code",
+        "assistant": "Laisser l'Assistant IA écrire le code",
+        "reuse": "Réutiliser ce code dans d'autres workflows",
+        "placeholder": "Utiliser une valeur d'un nœud précédent",
+        "failed": "Découvrir pourquoi le nœud a échoué"
+      },
+      "pages": {
+        "settings": {
+          "title": "Settings",
+          "card": "Nom, sorties, délai, connexions et la bibliothèque.",
+          "lead": "Le nom du nœud, où va l'exécution après lui, et combien de temps il peut prendre.",
+          "sections": {
+            "node": {
+              "title": "Nom, sorties, délai",
+              "shows": "<p>Un nœud de code exécute une courte fonction Python, <code>run(input, call_tool)</code>, sans aucun modèle : la même entrée donne le même résultat. Il peut appeler les outils des serveurs MCP cochés dans MCP Servers. Ses sorties décident des nœuds qui s'exécutent après lui.</p>",
+              "rows": {
+                "name": {
+                  "control": "Name",
+                  "does": "Le titre du nœud sur le canevas et dans cette fenêtre. Le code peut le lire comme <code>NODE_NAME</code> (par exemple, une branche qui classe le courrier dans le dossier du même nom).",
+                  "default": "Code",
+                  "reset": "Retapez le nom."
+                },
+                "exits": {
+                  "control": "Exits",
+                  "does": "Les sorties du nœud, séparées par des virgules, dans l'ordre des connecteurs : la première est la sortie 1, et ainsi de suite. Noms : minuscules, chiffres et _, commençant par une lettre. Vide : une sortie vers le nœud suivant. Avec plusieurs sorties, le code renvoie <code>{\"route\": \"&lt;sortie&gt;\", \"output\": ...}</code> et seuls les nœuds de cette sortie s'exécutent. Une sortie nommée <code>error</code> reçoit les échecs (une exception ou un délai dépassé) au lieu d'arrêter l'exécution.",
+                  "default": "Vide (une sortie)",
+                  "reset": "Videz le champ."
+                },
+                "timeout": {
+                  "control": "Timeout (seconds)",
+                  "does": "Combien de temps le code peut s'exécuter avant d'être arrêté : de 1 à 300 secondes.",
+                  "default": "30",
+                  "reset": "Tapez 30."
+                }
+              }
+            },
+            "connect": {
+              "title": "Connexions",
+              "shows": "<p>Apparaît quand un serveur coché se connecte à un compte (une boîte mail, par exemple). Chacun de ces serveurs a un cadre : <b>Connecter</b> ouvre la session, puis le cadre indique quel compte est connecté ; <b>Reconnecter</b> quand le compte doit être reconnecté. Quand une organisation bloque la connexion par code, le cadre propose de se connecter dans le navigateur.</p>"
+            },
+            "library": {
+              "title": "Enregistrer, composants de bibliothèque",
+              "shows": "<p>Le code d'un nœud vit dans le nœud, ou dans un <b>composant de bibliothèque</b> partagé par plusieurs nœuds. Une ligne sous le titre indique quand le nœud est lié à un composant et combien de nœuds l'utilisent : enregistrer change alors le code pour tous. Si le composant n'existe plus, la ligne le dit, et Save donne au nœud sa propre copie du code.</p><p>Ouverte depuis la Bibliothèque de code, la fenêtre modifie le composant lui-même, avec une Description et <b>Fournit</b> : les noms que sa sortie donne aux nœuds suivants, utilisés là comme espaces réservés <code>{nom}</code>.</p>",
+              "rows": {
+                "save": {
+                  "control": "Save",
+                  "does": "Vérifie le code, les sorties et le délai, puis les enregistre sur le nœud (ou sur son composant). Un Save refusé dit pourquoi au bas de la fenêtre, quel que soit l'onglet.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "toLibrary": {
+                  "control": "Save to library",
+                  "does": "Enregistre le code du nœud comme composant de bibliothèque, pour que d'autres workflows le réutilisent.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "cancel": {
+                  "control": "Cancel",
+                  "does": "Ferme la fenêtre sans enregistrer.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            }
+          }
+        },
+        "args": {
+          "title": "Arguments",
+          "card": "Les valeurs que lit le code et les espaces réservés des nœuds précédents.",
+          "lead": "Des valeurs données au code sans le modifier.",
+          "sections": {
+            "values": {
+              "title": "Valeurs des arguments",
+              "shows": "<p>Le code lit ses arguments dans <code>ARGS</code>. L'onglet montre un champ par argument : ceux que déclare un composant de bibliothèque, sinon chaque clé de <code>ARGS</code> que lit le code. Un * rouge marque un argument obligatoire ; Save est refusé tant qu'il est vide. Un champ vide utilise la valeur par défaut, en gris. Ouvert depuis la Bibliothèque de code, cet onglet déclare les arguments : nom, description, valeur par défaut, obligatoire.</p>",
+              "rows": {
+                "field": {
+                  "control": "Le champ d'un argument",
+                  "does": "La valeur de ce nœud pour l'argument. Elle peut contenir des espaces réservés <code>{nom}</code>, remplacés quand le nœud s'exécute.",
+                  "default": "Vide (la valeur par défaut s'applique)",
+                  "reset": "Videz le champ."
+                }
+              }
+            },
+            "placeholders": {
+              "title": "Espaces réservés disponibles",
+              "shows": "<p>Les valeurs <code>{nom}</code> que fournissent les nœuds précédents (nœuds de code, composants de bibliothèque et options de Début ; un nœud qui produit du texte coupe la chaîne), chacune avec le nœud d'où elle vient. Cliquez sur l'une pour l'insérer dans le dernier champ utilisé. Un espace réservé qu'aucun nœud précédent ne fournit est enregistré avec un avertissement : le nœud échoue à l'exécution.</p><p>Quand le composant du nœud démarre un workflow (une option de Début), ses arguments de surveillance apparaissent aussi ici : ils sont enregistrés avec le composant, donc tous les workflows de cette option les partagent.</p>"
+            },
+            "call": {
+              "title": "Arguments d'un appel d'outil",
+              "shows": "<p>Quand le code fait l'appel d'outil d'un modèle, les arguments de cet appel apparaissent ici comme champs : changez une valeur et le code suit. Une fois les arguments modifiés dans le code lui-même, les champs indiquent de les changer là.</p>"
+            }
+          }
+        },
+        "code": {
+          "title": "Code",
+          "card": "Le code Python, écrit à la main ou par l'Assistant IA.",
+          "lead": "La fonction qu'exécute le nœud.",
+          "sections": {
+            "code": {
+              "title": "Le code",
+              "shows": "<p>Le code définit <code>run(input, call_tool)</code> :</p><ul><li><code>input</code> est ce qu'a produit le nœud parent (le prompt de Début s'il est relié à Début) : son texte, ou la valeur décodée si c'est du JSON. Avec plusieurs parents, un dict <code>{nom du parent: valeur}</code>.</li><li><code>call_tool(server, tool, args)</code> appelle un outil d'un serveur coché dans MCP Servers, le serveur écrit comme il apparaît en gris là-bas (son nom en minuscules, les autres caractères en _).</li><li>La valeur renvoyée est la sortie du nœud. Avec plusieurs sorties, renvoyez <code>{\"route\": \"&lt;sortie&gt;\", \"output\": ...}</code>.</li></ul><p>Ce qu'imprime le code apparaît dans Logs. Pour essayer le code, exécutez le workflow depuis Début.</p>",
+              "rows": {
+                "code": {
+                  "control": "Code — def run(input, call_tool)",
+                  "does": "Le code Python du nœud, avec les numéros de ligne à gauche.",
+                  "default": "Un passage direct : <code>return input</code>",
+                  "reset": "Remplacez-le par <code>return input</code>."
+                }
+              }
+            },
+            "assistant": {
+              "title": "Assistant IA",
+              "shows": "<p>Décrivez ce que doit faire le code : l'assistant écrit le code et ses sorties à partir de la documentation des outils des serveurs cochés. Sa proposition apparaît à côté du code actuel, avec les sorties qu'elle ajoute ou garde ; rien ne change tant que vous ne l'acceptez pas. Un outil que son serveur ne documente pas ne peut pas être utilisé, et l'assistant le dit ; quand il ne peut pas écrire le code, il dit pourquoi.</p>",
+              "rows": {
+                "request": {
+                  "control": "Demande",
+                  "does": "Ce que doit faire le code, avec vos mots.",
+                  "default": "Vide",
+                  "reset": "Videz le champ."
+                },
+                "model": {
+                  "control": "Modèle",
+                  "does": "Le modèle qui écrit le code.",
+                  "default": "Le modèle de votre fournisseur par défaut",
+                  "reset": "Choisissez de nouveau la valeur par défaut."
+                },
+                "submit": {
+                  "control": "Soumettre",
+                  "does": "Envoie la demande. <b>Arrêter</b> l'annule pendant qu'elle s'exécute.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "accept": {
+                  "control": "Accepter, Ignorer",
+                  "does": "<b>Accepter</b> place le code et les sorties proposés dans le formulaire ; c'est toujours Save qui les enregistre. <b>Ignorer</b> abandonne la proposition.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            }
+          }
+        },
+        "servers": {
+          "title": "MCP Servers",
+          "card": "Les serveurs que le code peut appeler.",
+          "lead": "Cochez les serveurs dont le code appelle les outils.",
+          "sections": {
+            "servers": {
+              "title": "Serveurs cochés",
+              "shows": "<p>Vos serveurs MCP, en cases à cocher. Le code peut appeler n'importe quel outil d'un serveur coché avec <code>call_tool(\"&lt;serveur&gt;\", \"&lt;outil&gt;\", {...})</code>, le serveur écrit comme il apparaît en gris. Badges : <i>not yours</i>, <i>disabled</i>, <i>mock</i>. Un serveur coché auparavant qui n'est plus dans votre liste reste affiché, pour que vous puissiez le décocher. Cocher un serveur met à jour Connexions, Paramètres du serveur, Tools et l'Assistant IA.</p>",
+              "rows": {
+                "box": {
+                  "control": "La case d'un serveur",
+                  "does": "Cochez-la pour que le code puisse appeler les outils de ce serveur.",
+                  "default": "Aucune cochée",
+                  "reset": "Décochez-la."
+                }
+              }
+            }
+          }
+        },
+        "srvsettings": {
+          "title": "Paramètres des serveurs",
+          "card": "Les paramètres privés des serveurs cochés.",
+          "when": "Pour les serveurs cochés qui déclarent des paramètres",
+          "lead": "Les clés et options dont ont besoin les serveurs cochés, enregistrées avec chaque serveur.",
+          "sections": {
+            "settings": {
+              "title": "Paramètres des serveurs",
+              "shows": "<p>Pour chaque serveur coché, les paramètres qu'il déclare (clés, adresses, options), enregistrés avec le serveur comme dans Paramètres → Serveurs MCP. Le nom de l'onglet affiche ⚠ tant qu'il manque un paramètre obligatoire à un serveur coché. Le Save de la fenêtre écrit les paramètres modifiés. Un serveur qui s'exécute ailleurs garde ses paramètres là-bas : ils ne peuvent pas être lus d'ici. <b>Modifier la liste des paramètres</b> ajoute, change ou retire les paramètres que déclare un serveur.</p>"
+            }
+          }
+        },
+        "tools": {
+          "title": "Tools",
+          "card": "Les outils de chaque serveur coché, avec leurs entrées et résultats.",
+          "when": "Pour les serveurs cochés",
+          "lead": "Ce que prennent et renvoient les outils des serveurs cochés.",
+          "sections": {
+            "tools": {
+              "title": "Outils des serveurs cochés",
+              "shows": "<p>Lecture seule. Pour chaque serveur coché, ce que dit son <code>tools/list</code> : le nom et la description de chaque outil, ses champs d'entrée et ses champs de résultat (* = obligatoire). Un outil sans description est marqué <i>undocumented</i> : l'Assistant IA ne peut pas l'utiliser. Rien ici n'appelle un outil.</p>"
+            }
+          }
+        },
+        "input": {
+          "title": "Input",
+          "card": "Ce que le nœud a reçu lors de la dernière exécution.",
+          "when": "Après une exécution",
+          "lead": "L'entrée de la dernière exécution.",
+          "sections": {
+            "content": {
+              "title": "Entrée de la dernière exécution",
+              "shows": "<p>Lecture seule. Après une exécution, ce qu'a reçu le nœud : le texte du parent (le prompt de Début s'il est relié à Début) ; avec plusieurs parents, le texte de chaque parent sous son nom. Avant toute exécution, il indique qu'il n'y a rien encore.</p>"
+            }
+          }
+        },
+        "output": {
+          "title": "Output",
+          "card": "Ce qu'a renvoyé le code lors de la dernière exécution.",
+          "when": "Après une exécution",
+          "lead": "La sortie de la dernière exécution, telle que la reçoivent les nœuds suivants.",
+          "sections": {
+            "content": {
+              "title": "Sortie de la dernière exécution",
+              "shows": "<p>Lecture seule. Après une exécution, la sortie du nœud : la valeur qu'a renvoyée <code>run</code> (sa partie <code>output</code> quand il a choisi une sortie), en texte. En cas d'échec, l'erreur ; par une sortie <code>error</code>, <code>{\"error\": ...}</code>.</p>"
+            }
+          }
+        },
+        "logs": {
+          "title": "Logs",
+          "card": "Chaque appel d'outil, le texte imprimé et la sortie prise.",
+          "when": "Après une exécution",
+          "lead": "Ce qu'a fait le code pendant la dernière exécution.",
+          "sections": {
+            "activity": {
+              "title": "Activité de la dernière exécution",
+              "shows": "<p>Lecture seule. Une ligne par appel d'outil (serveur, outil, arguments, ok ou échoué, durée), puis ce qu'a imprimé le code, puis la sortie prise, ou l'erreur qui a arrêté le nœud. Commencez ici pour savoir pourquoi un nœud a échoué.</p>"
+            }
+          }
+        }
+      }
     }
   },
   "robot": {

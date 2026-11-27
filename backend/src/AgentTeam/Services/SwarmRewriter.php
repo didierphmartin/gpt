@@ -203,7 +203,7 @@ class SwarmRewriter
             $own = (string) ($nodes[$id]['config']['instructions'] ?? '');
             $guide = $colleagues === [] ? '' : self::handoffGuide($colleagues);
 
-            $skills = $nodes[$id]['config']['bound_skill'] ?? null;
+            $nodeConfig = $nodes[$id]['config'] ?? [];
             // rtrim()'s default charlist is " \t\n\r\0\x0B" (ASCII only). The
             // JS twin strips the identical fixed set, never JS's Unicode-
             // aware \s (which also eats U+00A0 NBSP and would diverge here).
@@ -217,7 +217,7 @@ class SwarmRewriter
                 'tools' => self::toolList($nodes[$id]['config']['tools'] ?? null),
                 // Presence, not truthiness: PHP treats the string "0" as false
                 // and JS does not.
-                'skills' => self::hasSkill($skills) ? [$skills] : [],
+                'skills' => WorkflowGraphAnalyzer::skillEntries(is_array($nodeConfig) ? $nodeConfig : []),
                 'handoffs' => $handoffs,
             ];
         }
@@ -251,12 +251,6 @@ class SwarmRewriter
     private static function toolList(mixed $v): array
     {
         return is_array($v) && array_is_list($v) ? $v : [];
-    }
-
-    /** Presence, not truthiness — PHP's "0" is falsy and JS's is not. */
-    private static function hasSkill(mixed $v): bool
-    {
-        return $v !== null && $v !== '' && $v !== false;
     }
 
     public static function handoffGuide(array $colleagues): string

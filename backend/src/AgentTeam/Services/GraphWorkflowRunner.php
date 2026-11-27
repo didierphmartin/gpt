@@ -788,7 +788,7 @@ class GraphWorkflowRunner
             }
             $agentId = ($n['agent_id'] ?? null) ?: ($c['agent_id'] ?? null);
             $inline = trim((string) ($c['agent_name'] ?? '')) !== '' || trim((string) ($c['instructions'] ?? '')) !== ''
-                || trim((string) ($c['skill_content'] ?? '')) !== '' || !empty($c['bound_skill']);
+                || trim((string) ($c['skill_content'] ?? '')) !== '' || WorkflowGraphAnalyzer::skillEntries($c) !== [];
             if (!$agentId && !$inline) {
                 continue;
             }
@@ -858,7 +858,7 @@ class GraphWorkflowRunner
         // Node-level skill content: appended as a distinct "## Skill" section
         // to the system prompt at execution time (not stored on the agent
         // template). Resolution order:
-        //   1. bound_skill — a pointer to a filesystem-backed skill. The
+        //   1. skills (or the old bound_skill) — pointers to a filesystem-backed skill. The
         //      browser reads SKILL.md off the user's disk at workflow start
         //      and ships the body inline as $clientSkills, keyed by dir_name.
         //   2. skill_content — inline string kept for back-compat with
@@ -867,8 +867,9 @@ class GraphWorkflowRunner
         //  retired when skills consolidated to the filesystem.)
         self::assertBoundSkillRunnable($config, $this->clientSkills);
         $skillContent = '';
-        if (!empty($config['bound_skill']) && is_array($config['bound_skill'])) {
-            $dirName = (string) ($config['bound_skill']['dir_name'] ?? '');
+        $primarySkill = self::primarySkill($config);
+        if ($primarySkill !== null) {
+            $dirName = (string) $primarySkill['dir_name'];
             if ($dirName !== '' && isset($this->clientSkills[$dirName]) && is_array($this->clientSkills[$dirName])) {
                 $skillContent = (string) ($this->clientSkills[$dirName]['skill_content'] ?? '');
             }
@@ -1046,7 +1047,7 @@ class GraphWorkflowRunner
         $extraTools = [];
         $skillMetadata = null;
         $skillScripts = $this->getBoundSkillScripts($config);
-        $skillDirName = $config['bound_skill']['dir_name'] ?? null;
+        $skillDirName = self::primarySkill($config)['dir_name'] ?? null;
         if (!empty($skillScripts) && is_string($skillDirName) && $skillDirName !== '') {
             $skillMetadata = ['dir_name' => $skillDirName, 'scripts' => $skillScripts];
             $extraTools[] = $this->buildRunSkillScriptTool($skillMetadata);
@@ -1339,7 +1340,7 @@ class GraphWorkflowRunner
             'node_id'            => $nodeId,
             'provider'           => $provider,
             'model'              => $model,
-            'skill_dir'          => $config['bound_skill']['dir_name'] ?? null,
+            'skill_dir'          => self::primarySkill($config)['dir_name'] ?? null,
             'script'             => $sr['script'] ?? null,
             'argv'               => $sr['argv'] ?? [],
             'skill_exit_code'    => $out['exit_code'] ?? null,
@@ -1357,7 +1358,7 @@ class GraphWorkflowRunner
         // form can show them after the fact (the DB trace isn't read back by
         // the frontend). emitNodeEvent persists + streams.
         $this->emitNodeEvent('node_trace', $node, [
-            'skill_dir'          => $config['bound_skill']['dir_name'] ?? null,
+            'skill_dir'          => self::primarySkill($config)['dir_name'] ?? null,
             'skill_exit_code'    => $out['exit_code'] ?? null,
             'skill_stdout'       => $out['stdout'] ?? null,
             'skill_log_messages' => $out['log_messages'] ?? null,
@@ -1383,12 +1384,19 @@ class GraphWorkflowRunner
      */
     public static function assertBoundSkillRunnable(array $config, array $clientSkills): void
     {
-        $bs = $config['bound_skill'] ?? null;
-        $dir = is_array($bs) ? (string) ($bs['dir_name'] ?? '') : '';
-        if ($dir === '' || (isset($clientSkills[$dir]) && is_array($clientSkills[$dir]))) {
-            return;
+        // Numbered and checked skills alike: the first one the browser did not ship stops the run.
+        foreach (WorkflowGraphAnalyzer::skillEntries($config) as $e) {
+            $dir = $e['dir_name'];
+            if (!(isset($clientSkills[$dir]) && is_array($clientSkills[$dir]))) {
+                throw new \RuntimeException("Skill \"{$dir}\" can only run from the editor or in a compiled program: this run has no browser to run it.");
+            }
         }
-        throw new \RuntimeException("Skill \"{$dir}\" can only run from the editor or in a compiled program: this run has no browser to run it.");
+    }
+
+    /** The node's first skill entry (numbered steps first), or null when it has none. */
+    private static function primarySkill(array $config): ?array
+    {
+        return WorkflowGraphAnalyzer::skillEntries($config)[0] ?? null;
     }
 
     /**
@@ -1400,8 +1408,8 @@ class GraphWorkflowRunner
      */
     private function getBoundSkillScripts(array $config): array
     {
-        $bs = $config['bound_skill'] ?? null;
-        if (!is_array($bs) || ($bs['source'] ?? '') !== 'local') return [];
+        $bs = self::primarySkill($config);
+        if ($bs === null || ($bs['source'] ?? '') !== 'local') return [];
         $dir = $bs['dir_name'] ?? '';
         if (!is_string($dir) || $dir === '') return [];
         $entry = $this->clientSkills[$dir] ?? null;
@@ -2290,7 +2298,7 @@ class GraphWorkflowRunner
             // skill in a fan-out and loops empty tool-call rounds to the cap.
             $forceSkillFirstRound = false;
             $skillScripts = $this->getBoundSkillScripts($config);
-            $skillDirName = $config['bound_skill']['dir_name'] ?? null;
+            $skillDirName = self::primarySkill($config)['dir_name'] ?? null;
             if (!empty($skillScripts) && is_string($skillDirName) && $skillDirName !== '') {
                 $tools[] = $this->buildRunSkillScriptTool([
                     'dir_name' => $skillDirName,
@@ -2542,7 +2550,7 @@ class GraphWorkflowRunner
             $args = json_decode($args, true) ?: [];
         }
         $config = $node['config'] ?? [];
-        $dirName = $config['bound_skill']['dir_name'] ?? null;
+        $dirName = self::primarySkill($config)['dir_name'] ?? null;
 
         $this->nodeLog($node, 'info', 'skill',
             \AgentTeam\Services\NodeLogFormat::runningSkill($dirName ?? 'skill'),
