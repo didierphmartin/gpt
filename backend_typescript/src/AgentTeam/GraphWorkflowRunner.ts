@@ -900,11 +900,6 @@ export class GraphWorkflowRunner {
   ): Promise<any> {
     const nodeType = node.node_type;
 
-    if (!phpEmpty(node.config?.disabled)) {
-      this.nodeLog(node, 'info', 'done', 'disabled node — skipped');
-      return { type: nodeType, output: 'disabled node', success: true };
-    }
-
     switch (nodeType) {
       case 'agent':
         return this.executeAgentNode(node, userId, userPrompt, edges, executedNodes);
@@ -1906,31 +1901,6 @@ export class GraphWorkflowRunner {
 
       const agentId = node.agent_id ?? null;
       const config = node.config ?? {};
-
-      if (!phpEmpty(config.disabled)) {
-        const label = config.agent_name ?? config.name ?? 'Disabled';
-        this.emitNodeEvent('node_start', node, { input: '' });
-        this.nodeLog(node, 'info', 'done', 'disabled node — skipped');
-        results[nodeId] = {
-          type: 'agent',
-          agent_id: agentId,
-          agent_name: label,
-          input: '',
-          output: 'disabled node',
-          success: true,
-          usage: null,
-        };
-        this.emitNodeEvent('node_complete', node, {
-          agent_name: label,
-          success: true,
-          output: 'disabled node',
-          input_tokens: 0,
-          output_tokens: 0,
-          cost_usd: null,
-        });
-        this.parallelEmitted[nodeId] = true;
-        continue;
-      }
 
       GraphWorkflowRunner.assertBoundSkillRunnable(config, this.clientSkills);
 

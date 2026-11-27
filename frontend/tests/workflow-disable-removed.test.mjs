@@ -8,8 +8,8 @@ import { createRequire } from 'node:module';
 const src = readFileSync(new URL('../assets/js/workflow-editor.js', import.meta.url), 'utf8');
 const lang = (l) => JSON.parse(readFileSync(new URL(`../assets/i18n/${l}.json`, import.meta.url), 'utf8'));
 
-function editor() {
-    const ctx = { console: { log() {}, warn() {}, error() {} }, document: { getElementById: () => null, querySelector: () => null } };
+function editor(timers = false) {
+    const ctx = { ...(timers ? { setTimeout } : {}), console: { log() {}, warn() {}, error() {} }, document: { getElementById: () => null, querySelector: () => null } };
     ctx.window = ctx;
     ctx.WorkflowPackage = { stripSecrets: (nodes) => ({ nodes, stripped: [] }) };
     vm.createContext(ctx);
@@ -57,4 +57,21 @@ test('the guide row id is reuse', () => {
     const G = createRequire(import.meta.url)('../assets/js/agent-form-guide.js').agent;
     assert.ok(G.keys().some((k) => /\.rows\.reuse\.does$/.test(k)));
     assert.ok(!G.keys().some((k) => /\.rows\.disabled\./.test(k)));
+});
+
+test('the notice shows once per workflow per page session, the flag is dropped every time', () => {
+    const ed = editor(true);
+    const shown = [];
+    ed.showNotification = (m) => shown.push(m);
+    ed.t = (k, v) => `${k}:${v?.names}`;
+    ed.editor = null;
+    const graph = () => ({ nodes: [{ id: 1, type: 'agent', config: { agent_name: 'Writer', disabled: true } }], edges: [] });
+    const errs = [];
+    const imp = (id) => { ed.currentWorkflowId = id; try { ed.importGraphFromBackend(graph()); } catch (e) { errs.push(String(e)); } };
+    imp(5); imp(5);
+    assert.equal(shown.length, 1);
+    assert.match(shown[0], /Writer/);
+    imp(6);
+    assert.equal(shown.length, 2);
+    assert.deepEqual(errs.filter((e) => !/Drawflow|editor|addNode|undefined|null/i.test(e)), []);
 });
