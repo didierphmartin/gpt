@@ -6,6 +6,7 @@ const calls = { gather: [], build: [] };
 let store = {}, gatherError = null, requiresOf = {};
 global.window = {
     WorkflowPackage: WP,
+    SkillPick: require('../skill-pick.js'),
     skillsFs: { mode: async () => 'volume', readSkillFiles: async (d) => store[d] || {} },
     skillsImport: {
         filterSkillFiles: (f) => f,
@@ -27,6 +28,12 @@ const run = (dirs, readable = true, files = {}) => bundleSkills({ dirs, nodes, r
 (async () => {
     // missing skill: names the node and the skill
     await assert.rejects(run(['pdf']), (e) => /errSkillMissing/.test(e.message) && e.message.includes('"node":"Summarize"') && e.message.includes('"name":"pdf"'));
+    // a missing checked skill or a step-2 skill (config.skills, no bound_skill) also names its node
+    const multi = [{ id: '4', name: 'Writer', node_type: 'agent', config: { skills: [{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }, { dir_name: 'xlsx', order: null }] } }];
+    for (const d of ['docx', 'xlsx']) {
+        await assert.rejects(bundleSkills({ dirs: [d], nodes: multi, readable: true, t, files: {} }),
+            (e) => /errSkillMissing/.test(e.message) && e.message.includes('"node":"Writer"'));
+    }
     // unreadable (no folder access): an error, not a silent skip
     store = { pdf: { 'SKILL.md': enc('---\nname: pdf\n---\n') } };
     await assert.rejects(run(['pdf'], false), (e) => /errSkillUnreadable/.test(e.message) && e.message.includes('Summarize'));

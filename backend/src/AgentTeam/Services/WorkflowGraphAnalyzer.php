@@ -341,7 +341,7 @@ class WorkflowGraphAnalyzer
                 'max_tokens' => $ag['max_tokens'] ?? ($c['settings']['max_tokens'] ?? null),
                 'thinking' => $ag['thinking'] ?? ($c['settings']['thinking'] ?? null),
                 'tools' => array_values(array_map(fn($x) => (string) (is_array($x) ? ($x['name'] ?? '') : $x), $ag['tools'] ?? [])),
-                'skills' => array_map(fn($s) => $s['dir'] ?? (isset($s['inline']) ? 'inline skill' : 'skill'), $ag['skills'] ?? self::skillsFromConfig($c)),
+                'skills' => array_map(fn($s) => $s['dir'] ?? (isset($s['inline']) ? 'inline skill' : 'skill'), $ag['skills'] ?? self::compilerSkills($c)),
                 'dispatch' => [], 'playbook' => null,
                 'supported' => in_array($t, $runnable, true),
                 'parents' => array_map($label, $parents[$id] ?? []),
@@ -369,21 +369,90 @@ class WorkflowGraphAnalyzer
     }
 
     /**
-     * Ordered skill bindings for an agent node's config. Prefers the structured
-     * bound_skill (dir-backed, read live from disk at runtime); falls back to the
-     * legacy inline skill_content string. Returns [] when the node has no skill.
-     * Phase 1 supports one skill; the return is a list so N skills need no change.
+     * A node's skills as entries, numbered ones (ascending) then checked ones: the
+     * `skills` list when the config has one, else the old single `bound_skill` as
+     * step 1. Same rules as SkillPick.normalize (skill-pick.js): an entry without a
+     * string dir_name is dropped, the first of a repeated dir_name wins, `order` is a
+     * positive integer or null (checked).
+     *
+     * @return list<array>
+     */
+    public static function skillEntries(array $config): array
+    {
+        $out = [];
+        if (is_array($config['skills'] ?? null)) {
+            $seen = [];
+            foreach ($config['skills'] as $s) {
+                if (!is_array($s) || !is_string($s['dir_name'] ?? null) || $s['dir_name'] === '' || isset($seen[$s['dir_name']])) {
+                    continue;
+                }
+                $seen[$s['dir_name']] = true;
+                $s['order'] = self::skillOrder($s['order'] ?? null);
+                $out[] = $s;
+            }
+        } else {
+            $bs = $config['bound_skill'] ?? null;
+            if (is_array($bs) && is_string($bs['dir_name'] ?? null) && $bs['dir_name'] !== '') {
+                $bs['order'] = 1;
+                $out[] = $bs;
+            }
+        }
+        $numbered = array_values(array_filter($out, fn($e) => $e['order'] !== null));
+        usort($numbered, fn($x, $y) => $x['order'] <=> $y['order']);
+        return array_merge($numbered, array_values(array_filter($out, fn($e) => $e['order'] === null)));
+    }
+
+    /** JS Math.floor(Number(v)) kept when positive and finite, else null. */
+    private static function skillOrder(mixed $v): ?int
+    {
+        if (is_bool($v)) {
+            $v = (int) $v;
+        }
+        if (!is_int($v) && !is_float($v) && !(is_string($v) && is_numeric($v))) {
+            return null;
+        }
+        $n = floor((float) $v);
+        return is_finite($n) && $n > 0 && $n < PHP_INT_MAX ? (int) $n : null;
+    }
+
+    /**
+     * The numbered skill steps of an agent node, in run order: [['dir' => , 'order' => ], ...],
+     * or the legacy inline skill_content string as [['inline' => ]] when the node has no
+     * structured skills at all. Returns [] when it has neither.
      */
     public static function skillsFromConfig(array $config): array
     {
         $out = [];
-        $bs = $config['bound_skill'] ?? null;
-        if (is_array($bs) && trim((string) ($bs['dir_name'] ?? '')) !== '') {
-            $out[] = ['dir' => trim((string) $bs['dir_name'])];
-        } elseif (trim((string) ($config['skill_content'] ?? '')) !== '') {
+        foreach (self::skillEntries($config) as $e) {
+            if ($e['order'] !== null) {
+                $out[] = ['dir' => trim($e['dir_name']), 'order' => $e['order']];
+            }
+        }
+        if ($out === [] && self::skillEntries($config) === [] && trim((string) ($config['skill_content'] ?? '')) !== '') {
             $out[] = ['inline' => (string) $config['skill_content']];
         }
         return $out;
+    }
+
+    /** The checked (optional, model-chosen) skills of an agent node: [['dir' => ], ...]. */
+    public static function checkedSkillsFromConfig(array $config): array
+    {
+        $out = [];
+        foreach (self::skillEntries($config) as $e) {
+            if ($e['order'] === null) {
+                $out[] = ['dir' => trim($e['dir_name'])];
+            }
+        }
+        return $out;
+    }
+
+    /** skillsFromConfig() without `order`: the shape the compile generators emit (unchanged by this feature). */
+    public static function compilerSkills(array $config): array
+    {
+        return array_map(function ($s) {
+            unset($s['order']);
+            return $s;
+        }, self::skillsFromConfig($config));
     }
 
     // --------------------------------------------------------------------------
@@ -478,7 +547,7 @@ class WorkflowGraphAnalyzer
                                         ? $c['settings']['thinking'] : null),
                 'tools'            => array_values(array_map('strval', is_array($tools) ? $tools : [])),
                 'skill_content'    => (string) ($c['skill_content'] ?? ''),
-                'skills'           => self::skillsFromConfig($c),
+                'skills'           => self::compilerSkills($c),
                 'output_schema_id' => $c['output_schema_id'] ?? null,
                 'documents'        => $c['documents'] ?? [],
             ];

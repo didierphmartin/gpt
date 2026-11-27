@@ -2030,6 +2030,67 @@ class WorkflowController
     }
 
     /**
+     * GET /api/v1/workflows/{id}/nodes/{nodeId}/documents/{docId}/content
+     * The stored bytes of a document attached to a node, with its MIME type. The editor stages them as files
+     * for the node's skill scripts. Same access check as show(); a local-storage document is not on the server.
+     */
+    public function downloadNodeDocument(array $request): array
+    {
+        $userId = $request['user_id'] ?? 0;
+        $workflowId = (int) ($request['params']['id'] ?? 0);
+        $nodeId = (int) ($request['params']['nodeId'] ?? 0);
+        $docId = (string) ($request['params']['docId'] ?? '');
+        $notFound = ['success' => false, 'error' => 'Document not found', 'status_code' => 404];
+
+        if (!$userId) {
+            return ['success' => false, 'error' => 'Authentication required', 'status_code' => 401];
+        }
+        if (!$workflowId || !$nodeId || $docId === '') {
+            return ['success' => false, 'error' => 'Workflow ID, Node ID, and Document ID are required', 'status_code' => 400];
+        }
+        try {
+            if (!$this->workflowRepository->canUserAccess($userId, $workflowId, $this->ownership()->robotFor((int) $userId))) {
+                return $notFound;
+            }
+            $node = $this->graphRepository->getNode($nodeId);
+            if (!$node || (int) $node['workflow_id'] !== $workflowId) {
+                return $notFound;
+            }
+            foreach (($node['config']['documents'] ?? []) as $doc) {
+                if (($doc['id'] ?? null) !== $docId) {
+                    continue;
+                }
+                $bytes = $this->nodeDocumentStore((int) $userId)->read($doc);
+                if ($bytes === null) {
+                    return $notFound;
+                }
+                return [
+                    'success' => true,
+                    'raw_body' => $bytes,
+                    'headers' => [
+                        'Content-Type' => $doc['mimeType'] ?? 'application/octet-stream',
+                        'Content-Length' => (string) strlen($bytes),
+                    ],
+                    'status_code' => 200,
+                ];
+            }
+            return $notFound;
+        } catch (\Exception $e) {
+            return ['success' => false, 'error' => $e->getMessage(), 'status_code' => 500];
+        }
+    }
+
+    /** Reads a node document from this user's own storage (a test overrides it). */
+    protected function nodeDocumentStore(int $userId): \AgentTeam\Services\StartDocumentStore
+    {
+        return new \AgentTeam\Services\StartDocumentStore(
+            $this->getUserStorageFolder($userId),
+            fn() => $this->getUniversalFSAdapter($userId),
+            $this->config['storage_path'] ?? __DIR__ . '/../../../../storage'
+        );
+    }
+
+    /**
      * DELETE /api/v1/workflows/{id}/nodes/{nodeId}/documents/{docId}
      * Remove a document from a workflow node
      */

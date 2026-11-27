@@ -140,7 +140,9 @@
         const out = [];
         const wheelSession = {};   // one export Pyodide for all the skills of this package
         const nodeLabel = (dir) => {
-            const n = (nodes || []).find((x) => x.node_type === 'agent' && x.config && x.config.bound_skill && x.config.bound_skill.dir_name === dir);
+            // Every skill of a node (numbered or checked, or the old bound_skill), read at call time.
+            const n = (nodes || []).find((x) => x.node_type === 'agent' && x.config
+                && window.SkillPick.normalize(x.config).some((e) => e.dir_name === dir));
             const c = (n && n.config) || {};
             return (n && (n.name || n.label || c.name || c.title || n.id)) || '';
         };

@@ -90,6 +90,19 @@ final class GraphWorkflowRunnerSkillTest extends TestCase
         self::assertSame(self::MESSAGE, $rows[0]['error_message']);
     }
 
+    public function testACheckedOnlySkillIsRefusedTheSameWay(): void
+    {
+        $out = $this->run_(['skills' => [['dir_name' => 'pdf-tools', 'source' => 'local', 'order' => null]]]);
+        self::assertFalse($out['success']);
+        self::assertSame(self::MESSAGE, $out['error']);
+    }
+
+    public function testANumberedSkillsListIsRefusedTheSameWay(): void
+    {
+        $out = $this->run_(['skills' => [['dir_name' => 'pdf-tools', 'order' => 1]]]);
+        self::assertSame(self::MESSAGE, $out['error']);
+    }
+
     public function testALegacyInlineSkillContentDoesNotRescueIt(): void
     {
         $out = $this->run_(['bound_skill' => ['dir_name' => 'pdf-tools'], 'skill_content' => 'old inline body']);

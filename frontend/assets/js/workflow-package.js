@@ -8,6 +8,10 @@
 })(typeof self !== 'undefined' ? self : this, function () {
     const INGESTION_TYPES = ['loader', 'splitter', 'vectorstore'];
 
+    /** The skills rules live in skill-pick.js: resolved at call time (a script tag in the page, a require under node). */
+    const skillPick = () => (typeof module === 'object' && module.exports) ? require('./skill-pick.js') : window.SkillPick;
+    const nodeSkillDirs = (cfg) => skillPick().normalize(cfg).map((e) => e.dir_name).filter(Boolean);
+
     const isId = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
     const own = (o, k) => o !== null && o !== undefined && Object.prototype.hasOwnProperty.call(o, k);
     /** o[k] only when it is o's own property (package data may name "__proto__", "constructor" ...). */
@@ -117,8 +121,7 @@
             const type = node.node_type;
             const miss = [];
             if (type === 'agent') {
-                const dir = cfg.bound_skill && cfg.bound_skill.dir_name;
-                if (skills && dir && !skills.has(dir)) miss.push(`skill:${dir}`);
+                if (skills) for (const dir of nodeSkillDirs(cfg)) if (!skills.has(dir)) miss.push(`skill:${dir}`);
                 if (h.tools) for (const tool of cfg.tools || []) if (!(h.tools.get(tool) || []).length) miss.push(`tool:${tool}`);
             }
             if (type === 'code' && serverNames) {
@@ -153,7 +156,7 @@
             const type = node.node_type;
 
             if (type === 'agent') {
-                if (cfg.bound_skill && cfg.bound_skill.dir_name) skills.add(cfg.bound_skill.dir_name);
+                for (const dir of nodeSkillDirs(cfg)) skills.add(dir);
                 for (const tool of cfg.tools || []) {
                     // Agents store MCP tools as "mcp_<tool name>"; unprefixed names are built-in tools.
                     const isMcp = typeof tool === 'string' && tool.startsWith('mcp_');

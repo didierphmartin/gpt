@@ -243,7 +243,136 @@
         "skills_by_agent": {
           "2": [
             {
-              "dir_name": "html"
+              "dir_name": "html",
+              "order": 1
+            }
+          ],
+          "3": []
+        }
+      }
+    },
+    {
+      "name": "an agent's skills list is carried whole, numbered then checked",
+      "graph": {
+        "nodes": [
+          {
+            "id": "1",
+            "node_type": "start",
+            "config": {
+              "type": "start"
+            }
+          },
+          {
+            "id": "2",
+            "node_type": "",
+            "config": {
+              "type": "agent-template",
+              "agent_name": "A",
+              "agent_type": "standard",
+              "instructions": "A.",
+              "tools": [
+                "mcp_own_tool"
+              ],
+              "skills": [
+                {
+                  "dir_name": "p",
+                  "name": "P",
+                  "id": "3",
+                  "source": "local",
+                  "order": null
+                },
+                {
+                  "dir_name": "b",
+                  "name": "B",
+                  "id": "2",
+                  "source": "local",
+                  "order": "2"
+                },
+                {
+                  "dir_name": "a",
+                  "name": "A",
+                  "id": "1",
+                  "source": "local",
+                  "order": 1
+                },
+                {
+                  "dir_name": "a",
+                  "order": 5
+                },
+                {
+                  "name": "nodir",
+                  "order": 4
+                }
+              ]
+            }
+          },
+          {
+            "id": "3",
+            "node_type": "",
+            "config": {
+              "type": "agent-template",
+              "agent_name": "B",
+              "agent_type": "standard",
+              "instructions": "B."
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "1",
+            "to": "2"
+          },
+          {
+            "from": "1",
+            "to": "3"
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "agents": [
+          "2",
+          "3"
+        ],
+        "handoffs": [
+          [
+            "2",
+            "3"
+          ],
+          [
+            "3",
+            "2"
+          ]
+        ],
+        "entry": "2",
+        "tools_by_agent": {
+          "2": [
+            "mcp_own_tool"
+          ],
+          "3": []
+        },
+        "skills_by_agent": {
+          "2": [
+            {
+              "dir_name": "a",
+              "name": "A",
+              "id": "1",
+              "source": "local",
+              "order": 1
+            },
+            {
+              "dir_name": "b",
+              "name": "B",
+              "id": "2",
+              "source": "local",
+              "order": 2
+            },
+            {
+              "dir_name": "p",
+              "name": "P",
+              "id": "3",
+              "source": "local",
+              "order": null
             }
           ],
           "3": []

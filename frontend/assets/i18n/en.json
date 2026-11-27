@@ -1585,6 +1585,351 @@
         "duration": "Duration",
         "tokens": "Tokens",
         "cost": "Cost"
+      },
+      "skills": {
+        "help": "Numbered skills run in that order. ✓ skills are left to the model.",
+        "header": "Skills ({{n}} in order, {{m}} the model may use)",
+        "search": "Search skills…",
+        "loading": "Loading skills…",
+        "empty": "No skills in your library yet.",
+        "missing": "not in library",
+        "duplicate": "same number",
+        "duplicateNumbers": "Two skills have the same number. Give each numbered skill its own number, then save."
+      },
+      "guide": {
+        "ui": {
+          "title": "Agent node guide",
+          "subtitle": "Every tab of this form: what it shows and what you can set.",
+          "topicsHeading": "Form tabs",
+          "tasksHeading": "Common tasks",
+          "typeHeading": "What this node does",
+          "changeType": "Change the type",
+          "topics": "Topics",
+          "contents": "Contents",
+          "related": "Related",
+          "back": "← Back to topics",
+          "shows": "What it shows",
+          "canSet": "What you can set",
+          "readOnly": "Nothing to set here: this part is read-only.",
+          "cols": {
+            "control": "Control",
+            "does": "What it does",
+            "default": "Default",
+            "reset": "How to reset"
+          },
+          "shotMissing": "Screenshot of the {tab} tab"
+        },
+        "tasks": {
+          "order": "Run several skills in a fixed order",
+          "choose": "Let the model choose when to use a skill",
+          "example": "Give a skill an example document",
+          "model": "Change the model or its temperature",
+          "cutoff": "A reply was cut off: raise Max Tokens",
+          "failed": "Find out why the node failed"
+        },
+        "pages": {
+          "settings": {
+            "title": "Settings",
+            "card": "Type, name, model, temperature, tokens, MCP servers and skills.",
+            "lead": "What the node is and how it calls the model, plus the MCP servers and skills it can use.",
+            "sections": {
+              "identity": {
+                "title": "Type, name, description",
+                "shows": "<p>The left column holds the agent's settings; the right column holds the MCP servers and skills it can use. Some controls appear only for some types or only on a workflow node, as noted. The form follows the Type at once: Dispatcher shows <b>Routing</b>. Choosing Playbook turns the node into a playbook node, which has its own guide.</p>",
+                "rows": {
+                  "type": {
+                    "control": "Type",
+                    "does": "⚙️ Worker, 🤖 Standard or 🔀 Dispatcher (see the description on the Documentation tab). 📖 Playbook turns the node into a playbook node: this guide then gives way to the playbook guide.",
+                    "default": "Worker (new node)",
+                    "reset": "Pick Worker again."
+                  },
+                  "name": {
+                    "control": "Name *",
+                    "does": "The node's title on the canvas and in this form. A dispatcher finds its branches by name, so give each node its own.",
+                    "default": "—",
+                    "reset": "Required: it cannot be empty."
+                  },
+                  "description": {
+                    "control": "Description",
+                    "does": "One sentence on what the agent does. For a dispatcher routed by a decision model, the decision model reads it to understand what the dispatcher decides.",
+                    "default": "Empty",
+                    "reset": "Clear the field."
+                  }
+                }
+              },
+              "dispatcher": {
+                "title": "Dispatcher only",
+                "shows": "<p>With a decision model, the form hides Provider, Model, the sampling settings, the System Prompt tab and Skills (none of them is used) and shows:</p><ul><li>The provider's key status: set (your key, the organisation's or the package's) or missing, with where to add it (Settings → LLMs and Decision API Keys).</li><li>The hint beside the Routing list, which explains the current choice.</li></ul><p>On the canvas the catch-all branch carries a <i>catch-all</i> tag, and a dispatcher without one shows <i>⚠ no catch-all</i>.</p>",
+                "rows": {
+                  "routing": {
+                    "control": "Routing",
+                    "does": "Who picks the branch: <b>Default (first available decision model)</b>; one option per decision model your admin has set up (marked when it is not in your plan or unavailable); or <b>LLM</b>: the model picks with <code>route_to</code> and may write notes for the child.",
+                    "default": "Default (first available decision model)",
+                    "reset": "Choose that option again."
+                  },
+                  "minConfidence": {
+                    "control": "Minimum confidence",
+                    "does": "From 0 to 1. Below it, or when the request names no branch, the request is not classified.",
+                    "default": "0.60",
+                    "reset": "Slide back to 0.60."
+                  },
+                  "catchAll": {
+                    "control": "Catch-all branch",
+                    "does": "The connected branch that receives every request no branch fits. <b>None — unclassified messages stop the run</b> stops the run instead.",
+                    "default": "None — unclassified messages stop the run",
+                    "reset": "Choose None."
+                  }
+                }
+              },
+              "model": {
+                "title": "Model",
+                "shows": "<p>The LLM this node calls and how it samples. Hidden for a dispatcher routed by a decision model (no model is called).</p>",
+                "rows": {
+                  "provider": {
+                    "control": "Provider",
+                    "does": "The LLM provider this node calls.",
+                    "default": "—",
+                    "reset": "Pick it again in the list."
+                  },
+                  "model": {
+                    "control": "Model",
+                    "does": "The model list follows the provider; your model is kept when the new provider offers it.",
+                    "default": "—",
+                    "reset": "Pick it again in the list."
+                  },
+                  "temperature": {
+                    "control": "Temperature",
+                    "does": "Slider from 0 to 1. Lower gives more predictable answers, higher more varied ones.",
+                    "default": "0.7",
+                    "reset": "Slide back to 0.7. A value of 0 is currently saved as 0.7."
+                  },
+                  "maxTokens": {
+                    "control": "Max Tokens",
+                    "does": "256 to 128000: the longest reply the model may write. When a reply is cut at this limit, the Logs tab says so: raise it.",
+                    "default": "4096",
+                    "reset": "Type 4096."
+                  },
+                  "thinking": {
+                    "control": "Thinking",
+                    "does": "<b>Default (provider)</b>, <b>On</b> or <b>Off</b>. The reasoning mode of DeepSeek V4, GLM and Kimi K2; Off answers faster.",
+                    "default": "Default (provider)",
+                    "reset": "Choose Default (provider)."
+                  }
+                }
+              },
+              "node": {
+                "title": "On a workflow node",
+                "shows": "<p>These controls appear on a workflow node. Input Merge Strategy sits to the right of <b>Thinking</b>; on a dispatcher, to the right of <b>Save as template</b>.</p>",
+                "rows": {
+                  "saveTemplate": {
+                    "control": "Save as template",
+                    "does": "Also saves this agent to your agents list for reuse. A node made from a library agent stays linked to it: Done also updates that agent in the library.",
+                    "default": "Off",
+                    "reset": "Untick."
+                  },
+                  "disabled": {
+                    "control": "Disable execution",
+                    "does": "The node is skipped when the workflow runs and passes on <code>disabled node</code>; it is greyed on the canvas. It takes effect as soon as you tick it.",
+                    "default": "Off",
+                    "reset": "Untick."
+                  },
+                  "merge": {
+                    "control": "Input Merge Strategy",
+                    "does": "How the outputs of several nodes wired into this one are combined into its input: <b>Labeled</b> (each under its source's name), <b>Numbered</b>, <b>Concatenate</b> (no labels), <b>XML tags</b> or <b>JSON</b>. The <b>?</b> button shows an example of each. It applies to runs on the server (scheduled, API, robot); the editor's Run always puts each input under its source's name.",
+                    "default": "Labeled",
+                    "reset": "Choose Labeled."
+                  }
+                }
+              },
+              "servers": {
+                "title": "MCP servers",
+                "shows": "<p>The right column has two sections, one open at a time: click a bar to open it. The open bar is blue, the closed one dark grey. The form opens on Skills when the node has skills and no ticked server, otherwise on MCP servers.</p><p><b>Built-in</b> holds the app's own functions, <b>Other MCP</b> functions whose server is not in your list, <b>Unavailable functions</b> saved functions that no longer exist (untick it to drop them). Badges: <i>not yours</i>, <i>disabled</i>, <i>mock</i>; a server with <i>no functions</i> cannot be ticked. Hover a server to see its URL. The bar counts the selected servers.</p>",
+                "rows": {
+                  "serverBox": {
+                    "control": "Server box",
+                    "does": "Ticked: the agent gets all of that server's functions.",
+                    "default": "None",
+                    "reset": "Untick it."
+                  },
+                  "selectAll": {
+                    "control": "Select All, Clear",
+                    "does": "Tick or untick every server.",
+                    "default": "—",
+                    "reset": "Click Clear."
+                  }
+                }
+              },
+              "skills": {
+                "title": "Skills",
+                "shows": "<p>Appears only on a workflow node and is hidden for a dispatcher routed by a decision model. It lists the skills of your library in two columns (a group's skills under its folder name). Each box holds a number, a ✓ or nothing. Hover a skill to see its folder name and description. <i>not in library</i> marks a skill of the node that your library lacks; <i>same number</i> marks skills sharing one number. Two skills with the same number block Done and Save: the form comes back here with a red message until each numbered skill has its own number. The bar reads <i>Skills (n in order, m the model may use)</i>.</p><p>On the canvas the node lists its skills on one line: <code>① A → ② B · + C</code> means A runs, then B, and C is offered to the model.</p>",
+                "rows": {
+                  "number": {
+                    "control": "Box: a number",
+                    "does": "Type a number (1 to 99) to make the skill a step. All numbered skills run, in ascending order; only the order matters (1, 3, 7 runs as 1 → 3 → 7).",
+                    "default": "Empty",
+                    "reset": "Backspace or Delete, or click the filled box."
+                  },
+                  "check": {
+                    "control": "Box: ✓",
+                    "does": "Click the box or the skill's name (or press Space): the skill is offered to the model, which decides whether to use it.",
+                    "default": "Empty",
+                    "reset": "Click the box again."
+                  },
+                  "search": {
+                    "control": "Search skills…",
+                    "does": "Filters by name, folder name or description.",
+                    "default": "Empty",
+                    "reset": "Clear the field."
+                  },
+                  "clear": {
+                    "control": "Clear",
+                    "does": "Empties every box.",
+                    "default": "—",
+                    "reset": "—"
+                  }
+                }
+              },
+              "run": {
+                "title": "How skills run",
+                "shows": "<p>Numbered skills are the node's steps, in one conversation: each step gets the node's system prompt plus that skill's instructions, and reads the previous step's result. A step is done when its skill's script ran without error (for a skill without scripts, when the model replied without error). A step that fails stops the node with <code>Error: step k (skill): reason</code>; the later steps do not run. ✓ skills are offered during every step (or during the node's single turn when no skill is numbered). The last step's result is the node's output.</p><p>Skill scripts run in your browser: scheduled, event-triggered, API and robot runs stop at a node with skills.</p>"
+              },
+              "attach": {
+                "title": "Attached documents",
+                "shows": "<p>Documents are attached on the canvas: drop files on the node, or click <i>Drop files or click to attach</i>. A node with skills (numbered or ✓) gives them to its skill scripts as files in <code>/scratch/attachments/&lt;file name&gt;</code> (a second file with the same name gets “ (2)”), and its prompt gains one line: <code>Attached to this node: /scratch/attachments/…</code>. A skill uses them only when it is written to; a node without skills does not receive them.</p>"
+              }
+            }
+          },
+          "systemPrompt": {
+            "title": "System Prompt",
+            "card": "The instructions the model gets on every call of this node.",
+            "when": "Hidden for a dispatcher routed by a decision model",
+            "lead": "The instructions the model receives on every call of this node.",
+            "sections": {
+              "prompt": {
+                "title": "System Prompt",
+                "shows": "<p>For a Worker, a Standard agent or a dispatcher routed by the LLM. The node's input (the outputs of the nodes wired into it) arrives as the message; a skill adds its own instructions when it runs. The tab is hidden for a dispatcher routed by a decision model (no model is called).</p>",
+                "rows": {
+                  "prompt": {
+                    "control": "System Prompt (Instructions)",
+                    "does": "The instructions sent to the model on every call of this node. Say what the node must do with its input and what its answer must look like.",
+                    "default": "Empty",
+                    "reset": "Clear the text."
+                  }
+                }
+              }
+            }
+          },
+          "schema": {
+            "title": "Output Schema",
+            "card": "Force the answer into JSON fields that later nodes can test.",
+            "when": "Workflow nodes",
+            "lead": "Make the agent answer in JSON that fits a schema.",
+            "sections": {
+              "schema": {
+                "title": "The schema",
+                "shows": "<p>Appears when you edit a workflow node. Forces the agent's answer to be JSON that fits a schema, so that condition and switch nodes downstream can test its fields with <code>field:path == value</code>. An empty builder means no schema: the agent answers freely. The schema is stored on the node.</p><p>The builder: <b>Form Builder</b> to define fields (<b>+ Add field</b>; name, type, Required, description and limits for each type; ↑ ↓ to reorder; nested fields for objects), with a <b>Templates</b> list and a live JSON Preview; <b>Raw JSON</b> to edit the schema directly.</p>",
+                "rows": {
+                  "load": {
+                    "control": "Load from library (optional)",
+                    "does": "Start from a saved schema (you are asked before the fields you built are replaced).",
+                    "default": "—",
+                    "reset": "—"
+                  },
+                  "strict": {
+                    "control": "Strict mode",
+                    "does": "No fields other than the ones you define are allowed.",
+                    "default": "On",
+                    "reset": "Tick it."
+                  },
+                  "clear": {
+                    "control": "Clear",
+                    "does": "Removes the schema from this node (you are asked first).",
+                    "default": "—",
+                    "reset": "—"
+                  },
+                  "saveLib": {
+                    "control": "📚 Also save this schema to the library",
+                    "does": "On Done, also saves a copy for other nodes. It needs a schema name (letters, digits, _ and - only); the description is optional. Manage saved schemas in Workflow Settings → Schema Library.",
+                    "default": "Off",
+                    "reset": "Untick."
+                  }
+                }
+              }
+            }
+          },
+          "input": {
+            "title": "Input Content",
+            "card": "What this node received in the last run, and files passed to it.",
+            "when": "After a run",
+            "lead": "What this node received in the last run.",
+            "sections": {
+              "content": {
+                "title": "Agent Input Content",
+                "shows": "<p>Appears on a workflow node. Read-only. After a run it shows <b>Agent Input Content</b>: the input this node received, built from the outputs of the nodes wired into it (or the user's prompt for a node connected to Start). Before any run it says there is nothing yet. It updates live while the workflow runs.</p>"
+              },
+              "files": {
+                "title": "Received files",
+                "shows": "<p>Under it, <b>Received from &lt;node&gt;</b> lists the files that upstream nodes passed on (with the preview of a declared view); click a file to download it.</p>"
+              }
+            }
+          },
+          "output": {
+            "title": "Output Response",
+            "card": "What this node passed on, its files and the model's own reply.",
+            "when": "After a run",
+            "lead": "What this node passed on to the next nodes.",
+            "sections": {
+              "content": {
+                "title": "Agent Output Response",
+                "shows": "<p>Appears like Input Content. Read-only. After a run it shows <b>Agent Output Response</b>: this node's output, which is what the next nodes receive. For a failed node it holds the error. It updates live while the workflow runs.</p>"
+              },
+              "files": {
+                "title": "Files and the model's reply",
+                "shows": "<p>When the node's skill declared a result: <b>View: &lt;file&gt;</b> previews it, <b>Files passed to the next node</b> lists the files with their size (click one to download it), and <b>LLM reply (not forwarded)</b> holds the model's own text, which the next nodes do not receive.</p>"
+              }
+            }
+          },
+          "context": {
+            "title": "Context",
+            "card": "Exactly what the model saw, round by round: prompt, tools, messages.",
+            "when": "After a run",
+            "lead": "What the backend actually sent to the model.",
+            "sections": {
+              "rounds": {
+                "title": "Rounds",
+                "shows": "<p>Appears like Input Content. After a run, what the backend actually sent to the model, one block per round (the node calls the model again after each tool call):</p><ul><li>The header: <b>Round</b> number, provider · model, estimated tokens, max_tokens and temperature, and <i>memory</i> or <i>skill</i> when memory or a skill's instructions were included.</li><li><b>System prompt</b>: the full system prompt, skill instructions included.</li><li><b>Tools offered</b>: every tool the model could call in that round, with its source and description.</li><li><b>Messages</b> (closed at first): the conversation sent, message by message.</li></ul><p>Open it when an answer surprises you: it shows what the model really saw.</p>"
+              }
+            }
+          },
+          "statistics": {
+            "title": "Statistics",
+            "card": "Time, tokens and estimated cost of the last run.",
+            "when": "After a run",
+            "lead": "Time, tokens and estimated cost of the last run.",
+            "sections": {
+              "numbers": {
+                "title": "The numbers",
+                "shows": "<p>Appears like Input Content. After a run: the node's status (<b>Completed</b> or <b>Failed</b>), <b>Execution Time</b>, <b>Total Tokens</b>, <b>Input Tokens</b> (sent to the model), <b>Output Tokens</b> (generated by the model), <b>Estimated Cost</b> from the central per-token prices (<i>Pricing not set for this provider</i> when there are none) and a <b>Token Distribution</b> bar. The tokens of all of the node's steps and rounds are added up. A dispatcher routed by a decision model shows no tokens (no model call).</p>"
+              }
+            }
+          },
+          "logs": {
+            "title": "Logs",
+            "card": "Step-by-step activity, warnings, errors and skill script output.",
+            "when": "After a run · opens itself on failure",
+            "lead": "What happened during the last run, step by step.",
+            "sections": {
+              "activity": {
+                "title": "Activity and errors",
+                "shows": "<p>Appears like Input Content, and opens by itself when the node failed in the last run. It updates live while the workflow runs.</p><ul><li>The status: <b>Completed</b>, <b>Failed</b> or <b>Pending</b>, with the node's name. <b>✕ Close</b> closes the form.</li><li><b>Error</b>: for a failed node, the error message (for a skill step: <code>Error: step k (skill): reason</code>).</li><li>The activity, in time order: the model called, each step (<code>step 1/2 …</code>), each ✓ skill the model used (<code>used …</code>), routing decisions, warnings in amber (e.g. a reply cut at Max Tokens) and errors in red.</li><li>At the bottom: duration, tokens and cost.</li></ul>"
+              },
+              "skillRuns": {
+                "title": "Skill execution",
+                "shows": "<p>One box per script run, with the skill, the script and its arguments, the exit code (green when 0) and duration, what the script printed, and its <i>log messages</i>.</p>"
+              }
+            }
+          }
+        }
       }
     },
     "storage": {
@@ -2016,6 +2361,463 @@
       "listTwice": "{{name}} is listed twice",
       "noServers": "No server checked. Check one in MCP Servers to see its settings here.",
       "notSaved": "A server's settings could not be saved: see the Server settings tab."
+    },
+    "playbookGuide": {
+      "ui": {
+        "title": "Playbook node guide",
+        "subtitle": "Every tab of a playbook node: what it shows and what you can set."
+      },
+      "tasks": {
+        "write": "Write or change the playbook",
+        "check": "Check the playbook before running it",
+        "readOnly": "Run it without changing anything (read-only)",
+        "fromJob": "Run the playbook the job names",
+        "approve": "Approve or refuse a step",
+        "failed": "Send failures to another node"
+      },
+      "pages": {
+        "settings": {
+          "title": "Settings",
+          "card": "Type, name, the model that runs the playbook, write actions and where the playbook comes from.",
+          "lead": "Who the node is, which model runs the playbook, and which playbook it runs.",
+          "sections": {
+            "identity": {
+              "title": "Type, name, description",
+              "shows": "<p>A playbook node runs a Console-style playbook on the server: the model follows its instructions step by step and calls the MCP functions they name. The form has no MCP server or skill column and no Output Schema tab: the playbook text decides which functions are used.</p>",
+              "rows": {
+                "type": {
+                  "control": "Type",
+                  "does": "📖 Playbook. Choosing another type turns the node into an agent node, which has its own guide.",
+                  "default": "Playbook (a playbook node)",
+                  "reset": "Pick Playbook again."
+                },
+                "name": {
+                  "control": "Name *",
+                  "does": "The node's title on the canvas and in this form. A node added from a playbook takes the playbook's Title.",
+                  "default": "—",
+                  "reset": "Required: it cannot be empty."
+                },
+                "description": {
+                  "control": "Description",
+                  "does": "One sentence on what the playbook does, for the people reading the workflow.",
+                  "default": "Empty",
+                  "reset": "Clear the field."
+                }
+              }
+            },
+            "model": {
+              "title": "Model",
+              "shows": "<p>The LLM that runs the playbook and how it samples.</p>",
+              "rows": {
+                "provider": {
+                  "control": "Provider",
+                  "does": "The LLM provider this node calls.",
+                  "default": "—",
+                  "reset": "Pick it again in the list."
+                },
+                "model": {
+                  "control": "Model",
+                  "does": "The model list follows the provider; your model is kept when the new provider offers it.",
+                  "default": "—",
+                  "reset": "Pick it again in the list."
+                },
+                "temperature": {
+                  "control": "Temperature",
+                  "does": "Slider from 0 to 1. Lower gives more predictable answers, higher more varied ones.",
+                  "default": "0.7",
+                  "reset": "Slide back to 0.7. A value of 0 is currently saved as 0.7."
+                },
+                "maxTokens": {
+                  "control": "Max Tokens",
+                  "does": "256 to 128000: the longest reply the model may write. When a reply is cut at this limit, the Logs tab says so: raise it.",
+                  "default": "4096",
+                  "reset": "Type 4096."
+                },
+                "thinking": {
+                  "control": "Thinking",
+                  "does": "<b>Default (provider)</b>, <b>On</b> or <b>Off</b>. The reasoning mode of DeepSeek V4, GLM and Kimi K2; Off answers faster.",
+                  "default": "Default (provider)",
+                  "reset": "Choose Default (provider)."
+                }
+              }
+            },
+            "playbook": {
+              "title": "Write actions and playbook source",
+              "shows": "<p>Shown for a playbook node. With <b>From the job (input)</b>, the node has no text of its own: it runs the published playbook whose key is in a field of the incoming job.</p>",
+              "rows": {
+                "writes": {
+                  "control": "Allow write actions",
+                  "does": "When off, the playbook runs read-only (no resets, unlocks, creates…).",
+                  "default": "On",
+                  "reset": "Tick it."
+                },
+                "source": {
+                  "control": "Playbook",
+                  "does": "<b>Fixed (this node's own playbook)</b> runs the text of the Playbook tab; <b>From the job (input)</b> runs the published playbook named by the incoming job.",
+                  "default": "Fixed",
+                  "reset": "Choose Fixed."
+                },
+                "jobField": {
+                  "control": "Job field holding the playbook key",
+                  "does": "The field of the incoming job that holds the playbook key (From the job only).",
+                  "default": "<code>playbook</code>",
+                  "reset": "Clear the field: it is saved as <code>playbook</code>."
+                }
+              }
+            }
+          }
+        },
+        "playbook": {
+          "title": "Playbook",
+          "card": "The playbook text: its sections, its key, Validate and Preview.",
+          "lead": "The playbook this node runs, as saved in your playbook collection.",
+          "sections": {
+            "text": {
+              "title": "Playbook text",
+              "shows": "<p>The tab is named <b>Playbook</b> and holds <b>Playbook (Console text)</b>: Title, Trigger, Instructions, Tools used, Actions used… Notes outside the sections are kept for people; only the sections reach the model. A line says when other nodes use the same playbook (editing changes it everywhere). When the collection could not load, the text stays read-only until <b>Retry</b> succeeds. With <b>From the job (input)</b> (Settings), the node has no text here.</p>",
+              "rows": {
+                "key": {
+                  "control": "Key",
+                  "does": "The playbook's identifier in your collection: lowercase letters, digits and single hyphens, up to 64 characters. It follows the Title until you type in it; a red line says when it is invalid or already taken.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "validate": {
+                  "control": "Validate",
+                  "does": "Checks the text and shows <b>✓ VALID</b> or <b>✗ INVALID</b> with a report. The actions it binds to MCP functions tick their servers in the MCP Servers tab and on the node.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "editPreview": {
+                  "control": "Edit, Preview",
+                  "does": "Switch between the text and a formatted view.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "done": {
+                  "control": "Done",
+                  "does": "Saves the text to your playbook collection.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            },
+            "collection": {
+              "title": "Shared playbooks and the collection",
+              "shows": "<p>The text lives in your playbook collection, not in the node: every node that uses the same playbook runs the same text, and a line above the text says how many nodes use it. Editing it here changes it for all of them. When the collection cannot be read, the text stays read-only and a <b>Retry</b> button appears.</p>"
+            }
+          }
+        },
+        "mcpServers": {
+          "title": "MCP Servers",
+          "card": "The servers and functions the playbook text uses (read-only).",
+          "lead": "The MCP servers a playbook uses, worked out from its text.",
+          "sections": {
+            "servers": {
+              "title": "Servers used by the playbook",
+              "shows": "<p>Read-only: the playbook text decides which servers it uses. The grid lists your MCP servers and ticks the ones the playbook's bound instructions use; under it, each used server lists the functions called and the instruction calling each (← name).</p><p>After <b>Validate</b> (Playbook tab), the tab reflects the text being edited; before, it shows the functions saved with the playbook. To tick a server, bind an instruction to one of its functions in the playbook text. With <b>From the job (input)</b> nothing is ticked: the servers are known only when a job arrives.</p>"
+            }
+          }
+        },
+        "input": {
+          "title": "Input Content",
+          "card": "What the node received in the last run.",
+          "when": "After a run",
+          "lead": "The request the playbook worked on in the last run.",
+          "sections": {
+            "content": {
+              "title": "Agent Input Content",
+              "shows": "<p>Read-only. After a run it shows the input this node received: the outputs of the nodes wired into it, or the user's prompt for a node connected to Start. The playbook works on that request. With <b>From the job (input)</b>, it is the job, and its field named in Settings holds the key of the playbook to run. Before any run it says there is nothing yet.</p>"
+            }
+          }
+        },
+        "output": {
+          "title": "Output Response",
+          "card": "What the playbook run produced, and the exit it took.",
+          "when": "After a run",
+          "lead": "The story of the run, as the next node receives it.",
+          "sections": {
+            "content": {
+              "title": "Agent Output Response",
+              "shows": "<p>Read-only. The node's output is the run as its conversation window showed it: the request, each step with the functions called and their results, and the final answer, under a <code># Playbook:</code> heading. The next node receives exactly this text. A run that could not start says <code>Playbook failed:</code> and why.</p>"
+            },
+            "exits": {
+              "title": "Done and failed exits",
+              "shows": "<p>A playbook node has two exits: <b>done</b> (output 1) when the playbook resolved the request, <b>failed</b> (output 2) otherwise. Only the nodes wired to the exit taken run next, and a failed run shows the node in red. Wire output 2 to a node that handles failures, such as a notification. An older playbook node with a single output runs its children either way.</p>"
+            }
+          }
+        },
+        "context": {
+          "title": "Context",
+          "card": "Empty for a playbook: see the run’s conversation.",
+          "when": "Filled by agent nodes only",
+          "lead": "Where to see what the model did during a playbook run.",
+          "sections": {
+            "rounds": {
+              "title": "Rounds of a playbook run",
+              "shows": "<p>A playbook runs on the server, which talks to the model round after round, so this tab has no rounds to show and says there is nothing yet. Follow the steps in the run's conversation window and on the Logs tab.</p>"
+            }
+          }
+        },
+        "statistics": {
+          "title": "Statistics",
+          "card": "How long the last run took.",
+          "when": "After a run",
+          "lead": "The numbers of the last run.",
+          "sections": {
+            "numbers": {
+              "title": "The numbers",
+              "shows": "<p>Read-only. After a run, the time the node took. A playbook run does not report its token counts here.</p>"
+            }
+          }
+        },
+        "logs": {
+          "title": "Logs",
+          "card": "The run's activity and its conversation window.",
+          "when": "After a run",
+          "lead": "What happened during the last run, step by step.",
+          "sections": {
+            "activity": {
+              "title": "Activity and errors",
+              "shows": "<p>Read-only. The node's activity lines: the start of the playbook run, the steps the server reports, and the end with the run number and its status, or the error that stopped it. Start here to find out why a run failed.</p>"
+            },
+            "conversation": {
+              "title": "The run's conversation window and approvals",
+              "shows": "<p>When a playbook node starts, a conversation window opens and shows the run live: the request, the tool activity and the answer. Closing it does not stop the run. Inside a workflow conversation already on screen, the node writes into that conversation instead.</p><p>Some steps need a person, and the run waits until someone answers:</p><ul><li>an approval: <b>Approve</b> lets the step go ahead, <b>Deny</b> refuses it;</li><li>a hand-off: do what the step asks, then click <b>Done</b> (or <b>Cancel</b>);</li><li>a question: type the answer in <b>Message</b> and click <b>Submit</b>.</li></ul>"
+            }
+          }
+        }
+      }
+    },
+    "codeGuide": {
+      "ui": {
+        "title": "Code node guide",
+        "subtitle": "Every tab of a code node: what it shows and what you can set."
+      },
+      "tasks": {
+        "route": "Send the run down one of several paths",
+        "callTool": "Call an MCP tool from the code",
+        "assistant": "Let the AI Assistant write the code",
+        "reuse": "Reuse this code in other workflows",
+        "placeholder": "Use a value from an earlier node",
+        "failed": "Find out why the node failed"
+      },
+      "pages": {
+        "settings": {
+          "title": "Settings",
+          "card": "Name, exits, timeout, connections and the library.",
+          "lead": "What the node is called, where the run goes after it, and how long it may take.",
+          "sections": {
+            "node": {
+              "title": "Name, exits, timeout",
+              "shows": "<p>A code node runs a short Python function, <code>run(input, call_tool)</code>, with no model involved: the same input gives the same result. It can call the tools of the MCP servers checked in MCP Servers. Its exits decide which nodes run after it.</p>",
+              "rows": {
+                "name": {
+                  "control": "Name",
+                  "does": "The node's title on the canvas and in this window. The code can read it as <code>NODE_NAME</code> (for example, a branch filing mail into the folder named like it).",
+                  "default": "Code",
+                  "reset": "Type the name again."
+                },
+                "exits": {
+                  "control": "Exits",
+                  "does": "The node's exits, comma-separated, in connector order: the first is output 1, and so on. Names: lowercase letters, digits and _, starting with a letter. Empty: one exit to the next node. With several exits, the code returns <code>{\"route\": \"&lt;exit&gt;\", \"output\": ...}</code> and only the nodes on that exit run. An exit named <code>error</code> receives the failures (an exception or a timeout) instead of stopping the run.",
+                  "default": "Empty (one exit)",
+                  "reset": "Clear the field."
+                },
+                "timeout": {
+                  "control": "Timeout (seconds)",
+                  "does": "How long the code may run before it is stopped: 1 to 300 seconds.",
+                  "default": "30",
+                  "reset": "Type 30."
+                }
+              }
+            },
+            "connect": {
+              "title": "Connections",
+              "shows": "<p>Appears when a checked server signs in to an account (a mailbox, for example). Each such server gets a box: <b>Connect</b> signs in, then the box says which account is connected; <b>Reconnect</b> when the account must be connected again. When an organisation blocks code sign-in, the box offers to sign in in the browser instead.</p>"
+            },
+            "library": {
+              "title": "Saving, library components",
+              "shows": "<p>A node's code lives in the node, or in a <b>library component</b> shared by several nodes. A line under the title says when the node is linked to a component and how many nodes use it: saving then changes the code for all of them. If the component no longer exists, the line says so, and Save gives the node its own copy of the code.</p><p>Opened from the Code Library, the window edits the component itself, with a Description and <b>Provides</b>: the names its output gives the nodes after it, used there as <code>{name}</code> placeholders.</p>",
+              "rows": {
+                "save": {
+                  "control": "Save",
+                  "does": "Checks the code, the exits and the timeout, then saves them on the node (or on its component). A refused Save says why at the bottom of the window, whatever the tab.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "toLibrary": {
+                  "control": "Save to library",
+                  "does": "Saves the node's code as a library component, so other workflows can reuse it.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "cancel": {
+                  "control": "Cancel",
+                  "does": "Closes the window without saving.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            }
+          }
+        },
+        "args": {
+          "title": "Arguments",
+          "card": "The values the code reads, and placeholders from earlier nodes.",
+          "lead": "Values given to the code without changing it.",
+          "sections": {
+            "values": {
+              "title": "Argument values",
+              "shows": "<p>The code reads its arguments from <code>ARGS</code>. The tab shows one field per argument: the ones a library component declares, otherwise each <code>ARGS</code> key the code reads. A red * marks a required argument; Save is refused while one is empty. An empty field uses the default, shown in grey. Opened from the Code Library, this tab declares the arguments instead: name, description, default, required.</p>",
+              "rows": {
+                "field": {
+                  "control": "An argument's field",
+                  "does": "This node's value for the argument. It may contain <code>{name}</code> placeholders, replaced when the node runs.",
+                  "default": "Empty (the default applies)",
+                  "reset": "Clear the field."
+                }
+              }
+            },
+            "placeholders": {
+              "title": "Available placeholders",
+              "shows": "<p>The <code>{name}</code> values the nodes before this one provide (code nodes, library components and Start options; a node that outputs text ends the chain), each with the node it comes from. Click one to insert it in the last field you used. A placeholder that nothing before the node provides is saved with a warning: the node fails when it runs.</p><p>When the node's component starts a workflow (a Start option), its watch arguments appear here too: they are saved with the component, so every workflow on that option shares them.</p>"
+            },
+            "call": {
+              "title": "Arguments of a tool call",
+              "shows": "<p>When the code makes a template's tool call, that call's arguments appear here as fields: change a value and the code follows. Once the arguments are edited in the code itself, the fields say to change them there.</p>"
+            }
+          }
+        },
+        "code": {
+          "title": "Code",
+          "card": "The Python code, written by hand or by the AI Assistant.",
+          "lead": "The function the node runs.",
+          "sections": {
+            "code": {
+              "title": "The code",
+              "shows": "<p>The code defines <code>run(input, call_tool)</code>:</p><ul><li><code>input</code> is what the parent node produced (the Start prompt when wired to Start): its text, or the decoded value when it is JSON. With several parents, a dict <code>{parent name: value}</code>.</li><li><code>call_tool(server, tool, args)</code> calls a tool of a server checked in MCP Servers, the server written as shown in grey there (its name in lowercase, other characters as _).</li><li>The returned value is the node's output. With several exits, return <code>{\"route\": \"&lt;exit&gt;\", \"output\": ...}</code>.</li></ul><p>What the code prints appears in Logs. To try the code, run the workflow from Start.</p>",
+              "rows": {
+                "code": {
+                  "control": "Code — def run(input, call_tool)",
+                  "does": "The node's Python code, with line numbers on the left.",
+                  "default": "A pass-through: <code>return input</code>",
+                  "reset": "Replace it with <code>return input</code>."
+                }
+              }
+            },
+            "assistant": {
+              "title": "AI Assistant",
+              "shows": "<p>Describe what the code should do: the assistant writes the code and its exits from the documentation of the checked servers' tools. Its proposal appears beside the current code, with the exits it adds or keeps; nothing changes until you accept it. A tool its server does not document cannot be used, and the assistant says so; when it cannot write the code, it says why.</p>",
+              "rows": {
+                "request": {
+                  "control": "Request",
+                  "does": "What the code must do, in your words.",
+                  "default": "Empty",
+                  "reset": "Clear the field."
+                },
+                "model": {
+                  "control": "Model",
+                  "does": "The model that writes the code.",
+                  "default": "Your default provider's model",
+                  "reset": "Pick the default again."
+                },
+                "submit": {
+                  "control": "Submit",
+                  "does": "Sends the request. <b>Stop</b> cancels it while it runs.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "accept": {
+                  "control": "Accept, Discard",
+                  "does": "<b>Accept</b> puts the proposed code and exits in the form; Save still writes them. <b>Discard</b> drops the proposal.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            }
+          }
+        },
+        "servers": {
+          "title": "MCP Servers",
+          "card": "The servers the code may call.",
+          "lead": "Tick the servers whose tools the code calls.",
+          "sections": {
+            "servers": {
+              "title": "Checked servers",
+              "shows": "<p>Your MCP servers, as boxes. The code can call any tool of a checked server with <code>call_tool(\"&lt;server&gt;\", \"&lt;tool&gt;\", {...})</code>, the server written as shown in grey. Badges: <i>not yours</i>, <i>disabled</i>, <i>mock</i>. A server checked earlier that is no longer in your list still shows, so you can untick it. Ticking a server updates Connections, Server settings, Tools and the AI Assistant.</p>",
+              "rows": {
+                "box": {
+                  "control": "A server's box",
+                  "does": "Tick it to let the code call this server's tools.",
+                  "default": "None ticked",
+                  "reset": "Untick it."
+                }
+              }
+            }
+          }
+        },
+        "srvsettings": {
+          "title": "Server settings",
+          "card": "The private settings of the checked servers.",
+          "when": "For checked servers that declare settings",
+          "lead": "Keys and options the checked servers need, saved with each server.",
+          "sections": {
+            "settings": {
+              "title": "Server settings",
+              "shows": "<p>For each checked server, the settings it declares (keys, addresses, options), saved with the server as in Settings → MCP Servers. The tab name shows ⚠ while a checked server lacks a required setting. The window's Save writes the changed settings. A server that runs elsewhere keeps its settings there: they cannot be read from here. <b>Edit the settings list</b> adds, changes or removes the settings a server declares.</p>"
+            }
+          }
+        },
+        "tools": {
+          "title": "Tools",
+          "card": "Each checked server's tools, with their inputs and results.",
+          "when": "For checked servers",
+          "lead": "What the checked servers' tools take and return.",
+          "sections": {
+            "tools": {
+              "title": "Tools of the checked servers",
+              "shows": "<p>Read-only. For each checked server, what its <code>tools/list</code> says: each tool's name and description, its input fields and its result fields (* = required). A tool without a description is marked <i>undocumented</i>: the AI Assistant cannot use it. Nothing here calls a tool.</p>"
+            }
+          }
+        },
+        "input": {
+          "title": "Input",
+          "card": "What the node received in the last run.",
+          "when": "After a run",
+          "lead": "The input of the last run.",
+          "sections": {
+            "content": {
+              "title": "Input of the last run",
+              "shows": "<p>Read-only. After a run, what the node received: the parent's text (the Start prompt when wired to Start); with several parents, each parent's text under its name. Before any run it says there is nothing yet.</p>"
+            }
+          }
+        },
+        "output": {
+          "title": "Output",
+          "card": "What the code returned in the last run.",
+          "when": "After a run",
+          "lead": "The output of the last run, as the next nodes receive it.",
+          "sections": {
+            "content": {
+              "title": "Output of the last run",
+              "shows": "<p>Read-only. After a run, the node's output: the value <code>run</code> returned (its <code>output</code> part when it chose an exit), as text. On a failure, the error; through an <code>error</code> exit, <code>{\"error\": ...}</code>.</p>"
+            }
+          }
+        },
+        "logs": {
+          "title": "Logs",
+          "card": "Each tool call, the printed text and the exit taken.",
+          "when": "After a run",
+          "lead": "What the code did during the last run.",
+          "sections": {
+            "activity": {
+              "title": "Activity of the last run",
+              "shows": "<p>Read-only. One line per tool call (server, tool, arguments, ok or failed, time taken), then what the code printed, then the exit taken, or the error that stopped the node. Start here to find out why a node failed.</p>"
+            }
+          }
+        }
+      }
     }
   },
   "robot": {
