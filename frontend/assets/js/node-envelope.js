@@ -173,7 +173,7 @@
         if (e.text) out.push({ title: 'Text', kind: 'text', value: e.text });
         if (e.data !== undefined) out.push({ title: 'Data', kind: 'json', value: JSON.stringify(e.data, null, 2) });
         if (Array.isArray(e.files) && e.files.length) {
-            out.push({ title: 'Files', kind: 'files', value: e.files.map((f) => ({ name: f.name, type: f.type || '', size: sizeOf(f.content), ref: f.ref || '' })) });
+            out.push({ title: 'Files', kind: 'files', value: e.files.map((f) => ({ name: f.name, type: f.type || '', size: sizeOf(f.content), ref: f.ref || '', content: f.content })) });
         }
         return out;
     }

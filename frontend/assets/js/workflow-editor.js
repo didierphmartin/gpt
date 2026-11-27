@@ -22357,7 +22357,17 @@ Based on the analysis...
                     for (const f of part.value) {
                         const li = document.createElement('li');
                         const kb = f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`;
-                        li.textContent = [f.name, f.type, kb, f.ref].filter(Boolean).join(' · ');
+                        const rest = [f.type, kb, f.ref].filter(Boolean).join(' · ');
+                        if (f.content !== undefined && f.content !== null) {
+                            const a = document.createElement('a');
+                            a.href = URL.createObjectURL(new Blob([f.content], f.type ? { type: f.type } : {}));
+                            a.download = f.name.split('/').pop();
+                            a.textContent = f.name;
+                            li.appendChild(a);
+                            li.appendChild(document.createTextNode(` · ${rest}`));
+                        } else {
+                            li.textContent = [f.name, rest].filter(Boolean).join(' · ');
+                        }
                         list.appendChild(li);
                     }
                     box.appendChild(list);
