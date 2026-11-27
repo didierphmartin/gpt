@@ -315,13 +315,15 @@ Do not point it at the dev app's own `<SynergyAI>/mcps/` folder: its servers
 have macOS virtual environments, and the container refuses existing folders.
 
 Servers that read source code (codemap) see it read-only at `/sources` in the
-MCP container. By default that is an empty volume. Set `CODEMAP_SOURCES` to the
-absolute path of a folder holding the applications to analyse; on macOS it must
-be in Docker Desktop's shared paths (Settings → Resources → File sharing). Then
-use container paths in codemap, e.g. `CODEMAP_PROJECTS=carddemo=/sources/carddemo/app`:
+MCP container. By default that is the host folder `~/Documents/synergyAI/sources`;
+Docker creates it empty if it is missing. On macOS the folder must be in Docker
+Desktop's shared paths (`/Users` is shared by default). To use another folder,
+set `CODEMAP_SOURCES` to its absolute path, for example in a `.env` file next to
+`compose.yaml` (`~` is not expanded there). Then use container paths in codemap,
+e.g. `CODEMAP_PROJECTS=carddemo=/sources/carddemo/app`:
 
 ```bash
-CODEMAP_SOURCES=$HOME/Documents/synergyAI/sources docker compose up -d
+CODEMAP_SOURCES=/Users/you/code/my-apps docker compose up -d
 ```
 
 Back up the volume with:

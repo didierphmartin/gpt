@@ -126,9 +126,10 @@ services:
       # code, which must not be able to read the JWT secrets.
       - gpt-mcps-token:/run/mcps-token:ro
       # Source code that code-reading servers (codemap) index, read-only at /sources.
-      # Empty volume by default; CODEMAP_SOURCES=/abs/path bind-mounts a host folder
-      # (it must be in Docker Desktop's shared paths on macOS).
-      - ${CODEMAP_SOURCES:-gpt-sources}:/sources:ro
+      # Defaults to ~/Documents/synergyAI/sources (created empty if missing);
+      # CODEMAP_SOURCES=/abs/path overrides it (on macOS it must be in Docker Desktop's
+      # shared paths; /Users is shared by default).
+      - ${CODEMAP_SOURCES:-${HOME}/Documents/synergyAI/sources}:/sources:ro
     ports:
       - "127.0.0.1:${MCPS_PORT:-8790}:8790"
     healthcheck:
@@ -274,4 +275,3 @@ volumes:
   gpt-runs:
   gpt-collab:
   gpt-collab-secret:
-  gpt-sources:
