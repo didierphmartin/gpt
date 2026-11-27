@@ -8,7 +8,7 @@ import vm from 'node:vm';
 // explicit "Input from node" block; its scripts get the files and data.json. Same harness as
 // workflow-skill-steps-run.test.mjs (fake /chat, fake skill runner), plus a fake MCP client and a graph.
 const read = (f) => readFileSync(new URL('../assets/js/' + f, import.meta.url), 'utf8');
-const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'node-envelope.js', 'skill-steps.js', 'decision-routing.js'];
+const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'node-envelope.js', 'skill-steps.js', 'decision-routing.js', 'code-node.js'];
 const editorSrc = read('workflow-editor.js');
 
 function makeRunner({ replies, skills = {}, nodeOutput = () => null, servers = [], resources = {} }) {
@@ -234,4 +234,94 @@ test('an empty pass_on: the receiver gets nothing from the sender, not its reply
     const r = makeRunner({ replies: [call('p', 'pass_on', {}), done('A reply'), done('B done')] });
     await runGraph(r, graph({}));
     assert.ok(!r.bodies[2].message.includes('A reply'), r.bodies[2].message);
+});
+
+// A failed node stops the chain (spec goal A). highlightNode is recorded to see which nodes were skipped.
+const skippedIn = (r) => r.lit.filter(([, state]) => state === 'skipped').map(([id]) => String(id));
+const recording = (r) => { r.lit = []; r.ed.highlightNode = (id, state) => r.lit.push([id, state]); return r; };
+
+test('a failed node skips the nodes after it and the run names it', async () => {
+    const r = recording(makeRunner({ servers: [], replies: [
+        call('p', 'pass_on', { files: [{ name: 'm.json', ref: 'mcp-resource://codemap/codemap://x/m.json', type: 'application/json' }] }),
+    ] }));
+    const out = await runGraph(r, graph({}));
+    assert.equal(r.bodies.length, 1);                          // B never asked the model
+    assert.deepEqual(skippedIn(r).sort(), ['3', '4']);
+    assert.equal(r.ed.nodeExecutionData['3'].output, undefined);
+    assert.equal(out.node_outputs['3'], '');
+    assert.match(out.output, /^A failed: .*unknown MCP server/);
+    assert.equal(out.success, false);
+});
+
+test('a STOP: last line fails the node', async () => {
+    const r = recording(makeRunner({ replies: [done('Looked everywhere.\nSTOP: no index found\n'), done('never')] }));
+    const out = await runGraph(r, graph({}));
+    assert.equal(r.bodies.length, 1);
+    assert.ok(r.lit.some(([id, state]) => String(id) === '2' && state === 'error'));
+    assert.deepEqual(skippedIn(r).sort(), ['3', '4']);
+    assert.equal(r.ed.nodeExecutionData['2'].success, false);
+    assert.equal(r.ed._wfEnvelopes['2'], null);                // a failed node passes nothing on
+    assert.equal(out.output, 'A failed: STOP: no index found');
+    assert.equal(out.success, false);
+});
+
+test('a node with two parents is skipped when one failed', async () => {
+    // Start -> A, Start -> C; A -> B, C -> B; B -> Output. A stops, C succeeds: B is skipped.
+    const two = (id1, id2) => ({ connections: [{ node: String(id1) }, { node: String(id2) }] });
+    const nodes = {
+        1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: two(2, 5) } },
+        2: { id: 2, name: 'agent', data: { agent_name: 'A', instructions: 'INSTR_A', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(3) } },
+        5: { id: 5, name: 'agent', data: { agent_name: 'C', instructions: 'INSTR_C', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(3) } },
+        3: { id: 3, name: 'agent', data: { agent_name: 'B', instructions: 'INSTR_B', provider: 'openai' }, inputs: { input_1: two(2, 5) }, outputs: { output_1: conn(4) } },
+        4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(3) }, outputs: {} },
+    };
+    const reply = (b) => (b.system_prompt.includes('INSTR_A') ? done('STOP: bad input') : done('C ok'));
+    const r = recording(makeRunner({ replies: [reply, reply, reply] }));
+    const out = await runGraph(r, nodes);
+    assert.equal(r.bodies.length, 2);                          // A and C ran, B did not
+    assert.ok(!r.bodies.some(b => b.system_prompt.includes('INSTR_B')));
+    assert.deepEqual(skippedIn(r).sort(), ['3', '4']);
+    assert.equal(out.node_outputs['5'], 'C ok');
+    assert.equal(out.output, 'A failed: STOP: bad input');
+    assert.equal(out.success, false);
+});
+
+// Code and playbook nodes pass envelopes too (spec: they map their existing output to the same shape).
+const withMiddle = (data) => {
+    const nodes = graph({});
+    nodes[2] = { ...nodes[2], name: data.type, data };
+    return nodes;
+};
+
+test('a code node whose result is a JSON object passes it on as data', async () => {
+    const r = makeRunner({ replies: [done('B done')] });
+    r.ed._runNodeAsCodeUnit = async () => ({ ok: true, route: 'next', output_text: '{"n":2}', stdout: '', tool_calls: [] });
+    const out = await runGraph(r, withMiddle({ type: 'code', name: 'C', exits: ['next'] }));
+    assert.deepEqual(plain(r.ed._wfEnvelopes['2']), { data: { n: 2 } });
+    assert.equal(r.bodies[0].message, 'Input from node "C":\ndata: {"n":2} (also in /scratch/input/C/data.json)');
+    assert.equal(out.node_outputs['2'], '{"n":2}');            // what the node shows is unchanged
+    assert.equal(out.output, 'B done');
+});
+
+test('a code node whose result is text passes it on as text: the receiver\'s input is today\'s', async () => {
+    const r = makeRunner({ replies: [done('B done')] });
+    r.ed._runNodeAsCodeUnit = async () => ({ ok: true, route: 'next', output_text: 'plain result', stdout: '', tool_calls: [] });
+    await runGraph(r, withMiddle({ type: 'code', name: 'C', exits: ['next'] }));
+    assert.deepEqual(plain(r.ed._wfEnvelopes['2']), { text: 'plain result' });
+    assert.equal(r.bodies[0].message, '## C\nplain result');
+});
+
+test('a playbook node passes its text on as text', async () => {
+    const r = makeRunner({ replies: [done('B done')] });
+    r.ed._runNodeAsPlaybookUnit = async () => ({ success: true, output: 'pb text', exit: null });
+    await runGraph(r, withMiddle({ type: 'playbook', name: 'P' }));
+    assert.deepEqual(plain(r.ed._wfEnvelopes['2']), { text: 'pb text' });
+    assert.equal(r.bodies[0].message, '## P\npb text');
+});
+
+test('the start node passes the prompt, with no envelope', async () => {
+    const r = makeRunner({ replies: [done('A'), done('B')] });
+    await runGraph(r, graph({}));
+    assert.equal(r.ed._wfEnvelopes['1'], undefined);
+    assert.equal(r.bodies[0].message, 'the prompt');
 });

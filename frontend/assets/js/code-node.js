@@ -310,6 +310,29 @@
     }
 
     /**
+     * The run's answer when a node failed and the Output node was cut off: "<name> failed: <its first error line>"
+     * (a leading "Error: " dropped -- the word "failed" already says it).
+     */
+    function failureSummary(name, output) {
+        const first = String(output ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+        const line = first.replace(/^Error:\s*/, '');
+        return line ? `${name} failed: ${line}` : `${name} failed`;
+    }
+
+    /**
+     * What a code node passes on (NodeEnvelope shape): a result that is a JSON object -> `data` (the harness
+     * writes a dict result as its JSON text); anything else -> `text`, so the receiver reads it as today.
+     * An object larger than `limit` (NodeEnvelope.DATA_LIMIT) stays text.
+     */
+    function envelopeOf(outputText, limit = 262144) {
+        const text = String(outputText ?? '');
+        let v;
+        try { v = JSON.parse(text); } catch (_) { return { text }; }
+        if (!v || typeof v !== 'object' || Array.isArray(v) || text.length > limit) return { text };
+        return { data: v };
+    }
+
+    /**
      * Did the run succeed: nothing failed and nothing is left. An Output node that a code node's
      * routing cut off (an unwired exit) leaves the final output '' -- as compiled returns '' -- and
      * that is not a failure.
@@ -473,5 +496,5 @@
     }
 
     return { argFieldsFor, placeholderNames, upstreamProvides, argProblems, EXIT_RE, TEMPLATES, DEFAULT_TEMPLATE, slug, hasCall, readCallArgs, writeCallArgs, callTemplate, CONNECT_TOOLS, isConnectable, offersOrganization, showsOrganizationButton, toolJson, connectOrganization, parseExits, isPlain, exitsText, exitsLabel, validateConfig, exitForPort, portForExit, targetsForExit, parentsFor,
-             edgesFrom, exitTags, failureResult, routeAfter, runSucceeded, remapExits, normalizeConfig, runData, nodeArgs, runRequest, startAsCode };
+             edgesFrom, exitTags, failureResult, routeAfter, runSucceeded, failureSummary, envelopeOf, remapExits, normalizeConfig, runData, nodeArgs, runRequest, startAsCode };
 });
