@@ -219,3 +219,10 @@ def test_enabled_provider_keys_query_excludes_router_rows():
             seen.append(sql); return ['claude']
     ChatController(QDb([]), {})._getEnabledProviderKeys()
     assert "api_format <> 'router'" in seen[0] and 'api_format IS NULL' in seen[0]
+
+
+def test_sanitize_client_tools_keeps_pass_on():
+    # pass_on is the workflow node's typed handoff (answered in the browser); the allowlist used to drop it.
+    ct = ChatController.sanitizeClientTools([{'name': 'pass_on', 'description': 'Pass', 'input_schema': {'type': 'object', 'properties': {}}},
+                                             {'name': 'pass_on_x', 'input_schema': {'type': 'object'}}])
+    assert [t['name'] for t in ct] == ['pass_on']
