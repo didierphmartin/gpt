@@ -58,6 +58,20 @@ The files are available to the node's scripts in `/scratch/input/<sender>/`, and
 
 **When a node fails.** A node fails on an error, a failed result, a file reference that cannot be read, or a reply whose last non-empty line starts with `STOP:`. Every node after it is skipped (shown grey), and the run's result names the failed node: `<node name> failed: <error line>`.
 
+### Debug mode
+
+Debug mode is a workflow setting (**Workflow Settings**, off by default) for debugging a long workflow without re-running every node each time.
+
+- **What is kept.** While it is on, each node that ran and succeeded keeps its output (text, data and files) in the browser folder, under `outputs/.last-run/<workflow id>/<node>/`. A new run of the node replaces the previous one.
+- **Run / Reuse.** Each agent, code and playbook node gets a **Run / Reuse** switch, on the node and in its form. A node set to **Reuse** does not run: it passes on its kept output exactly as if it had produced it. It is shown blue with ↺ and `reused`, and its **Output** tab says when the output was produced.
+- **Nothing kept.** A **Reuse** node with no kept output fails with `no earlier output to reuse: run it once with Reuse off`, and the run stops there.
+- **Routing.** A reused node does not repeat its earlier routing: a dispatcher, or a node with several exits, passes its output to all its children.
+- **Debug mode off.** Every node runs, nothing is kept and the switches are hidden. The Run / Reuse choices stay saved with the workflow.
+- **Not affected.** Scheduled runs and compiled programs ignore debug mode.
+- **"Disable execution" is gone** for agent, code and playbook nodes: use **Reuse** instead. In an old workflow those nodes run again, and a one-time notice names them. Ingestion nodes keep their own **Disable execution**.
+
+**Example.** Node D fails at the end of a long chain. Turn on Debug mode and run once, so every node that succeeds keeps its output. Fix D, switch the nodes before it to **Reuse**, and run again: only D (and what follows it) runs, with the inputs the earlier nodes produced the first time.
+
 ## Debugging a run
 
 - Click a node after a run to see its **Input**, **Output** and **Logs**.
