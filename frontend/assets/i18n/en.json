@@ -95,7 +95,10 @@
     "infoBar": "Info bar",
     "topBar": "Top bar",
     "settings": "Settings",
-    "tips": "Tips & shortcuts"
+    "tips": "Tips & shortcuts",
+    "subtitle": "Every service of the application: what it does and how to use it.",
+    "topicsHeading": "Topics",
+    "shotMissing": "Screenshot of {topic}"
   },
   "onboarding": {
     "next": "Next →",
@@ -2817,6 +2820,44 @@
             "activity": {
               "title": "Activity of the last run",
               "shows": "<p>Read-only. One line per tool call (server, tool, arguments, ok or failed, time taken), then what the code printed, then the exit taken, or the error that stopped the node. Start here to find out why a node failed.</p>"
+            }
+          }
+        }
+      }
+    },
+    "workflowGuide": {
+      "ui": {
+        "heading": "How the workflow works"
+      },
+      "pages": {
+        "workflow": {
+          "title": "How the workflow runs",
+          "card": "The order of a run, the node types, the typed data passed from node to node, failures and compaction.",
+          "lead": "The rules every node follows in a run, whatever its type.",
+          "sections": {
+            "run": {
+              "title": "How a run goes",
+              "shows": "<p><b>Start</b> passes its prompt to the nodes linked to it. A node runs when all the nodes before it are done, and receives what each of them passed on. Only the nodes connected to Start run: a node left aside on the canvas is ignored.</p><p>The same canvas runs in three places:</p><ul><li><b>In the editor</b>: the browser runs the workflow node by node. This is where you design and debug.</li><li><b>On the server</b>: scheduled and event runs, and the runs of an activated workflow.</li><li><b>Compiled</b>: the generated Python runs on your computer through the local runner.</li></ul><p>Each node starts fresh: it does not see the conversations or the memory of the chat, only its instructions and what the nodes before it passed on.</p>"
+            },
+            "nodeTypes": {
+              "title": "The node types",
+              "shows": "<p>Besides <b>Start</b> and <b>Output</b> (which returns the answer), a workflow has four kinds of working nodes. Each one has its own guide in its Documentation tab.</p><ul><li><b>Agent</b>: an LLM call with its own instructions, model, MCP servers and skills. It passes its result on with <code>pass_on</code>.</li><li><b>Playbook</b>: an agent set to type <i>Playbook</i>. It follows a written procedure step by step, with gates that ask a person to approve, fill a form or take over. It ends on <i>done</i> or <i>failed</i>.</li><li><b>Decision</b> (Dispatcher): an agent set to type <i>Dispatcher</i>. It sends each request to exactly one of the branches connected after it, using an LLM or a decision model; the other branches are skipped.</li><li><b>Code</b>: Python <code>run(input, call_tool)</code> that calls MCP tools directly, with no LLM. It has named exits: only the nodes on the exit it takes run next.</li></ul>"
+            },
+            "passOn": {
+              "title": "Typed data passed to the next node",
+              "shows": "<p>A node's output is typed, like the parameters of a function. It has up to three parts, and nothing else is passed:</p><ul><li><code>text</code>: Markdown text, no limit.</li><li><code>data</code>: a JSON object, up to 256 KB.</li><li><code>files</code>: a list of files, each with a <code>name</code> (a relative path: no <code>..</code>, no leading <code>/</code>), a <code>ref</code> and a <code>type</code> (the media type, e.g. <code>application/json</code>).</li></ul><p>A file is passed by reference, not by content. Its <code>ref</code> uses one of two protocols; any other is refused: <code>mcp-resource://&lt;server&gt;/&lt;uri&gt;</code> (a file an MCP server holds) or <code>node-output:/&lt;path&gt;</code> (a file this node wrote).</p><p><b>An agent</b> calls the <code>pass_on(text, data, files)</code> tool; all three parts are optional and the last call wins. A reply without a <code>pass_on</code> call is passed as <code>text</code> only: nothing in the reply is read as data or files. Tools and scripts that declare files fill <code>files</code> by themselves. <b>A code node</b> passes a JSON-object result as <code>data</code>, anything else as <code>text</code>.</p>"
+            },
+            "receive": {
+              "title": "What the next node receives",
+              "shows": "<p>The app (never an LLM) writes one block per sending node, named after it, with the text, then the data and the files:</p><ul><li><code>Input from node \"A\":</code></li><li><code>data: {\"k\":1} (also in /scratch/input/A/data.json)</code></li><li><code>files (in /scratch/input/A/): model.json (application/json, 2 KB)</code></li></ul><p>The node's scripts find the files in <code>/scratch/input/&lt;sender&gt;/</code>, with the data in <code>data.json</code> next to them. After a run, the sender's <b>Output</b> tab shows what it passed and the receiver's <b>Input</b> tab shows what it received.</p>"
+            },
+            "failure": {
+              "title": "When a node fails",
+              "shows": "<p>A node fails on an error, a failed result, a file reference that cannot be read, or a reply whose last non-empty line starts with <code>STOP:</code>. Every node after it is skipped (shown grey), and the run's result names the failed node: <code>&lt;node name&gt; failed: &lt;error line&gt;</code>.</p><p>A decision node's unchosen branches, and the nodes on a code node's other exits, are also shown grey as skipped: they did not fail, they were not taken.</p>"
+            },
+            "compaction": {
+              "title": "When the conversation is compacted",
+              "shows": "<p>A node that calls tools in a loop (a skill working through many items, for example) sends its whole conversation to the model on every round, so each round would cost more than the last. To keep each round about one item's size, the editor compacts what it sends:</p><ul><li>The <b>last 3 rounds</b> (a tool call and its results) are sent in full.</li><li>In <b>older rounds</b>, a tool result over 2,000 characters keeps its first 300 characters, followed by a note that the rest was shown in an earlier round; long call arguments (such as files sent in) are replaced by a note of their size.</li><li>Never shortened: the node's input, the model's own text, tool names and ids, short results.</li></ul><p>Only what is sent is shortened: the node's conversation itself is kept whole. When rounds are compacted, the node's Activity log says so, e.g. <i>sent 3 full rounds, 12 compacted (41 KB instead of 610 KB)</i>. If the model needs an old result again, it runs the call again.</p>"
             }
           }
         }

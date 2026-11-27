@@ -95,7 +95,10 @@
     "infoBar": "Barre d'information",
     "topBar": "Barre supérieure",
     "settings": "Paramètres",
-    "tips": "Astuces et raccourcis"
+    "tips": "Astuces et raccourcis",
+    "subtitle": "Chaque service de l'application : ce qu'il fait et comment l'utiliser.",
+    "topicsHeading": "Sujets",
+    "shotMissing": "Capture d’écran de {topic}"
   },
   "onboarding": {
     "next": "Suivant →",
@@ -2817,6 +2820,44 @@
             "activity": {
               "title": "Activité de la dernière exécution",
               "shows": "<p>Lecture seule. Une ligne par appel d'outil (serveur, outil, arguments, ok ou échoué, durée), puis ce qu'a imprimé le code, puis la sortie prise, ou l'erreur qui a arrêté le nœud. Commencez ici pour savoir pourquoi un nœud a échoué.</p>"
+            }
+          }
+        }
+      }
+    },
+    "workflowGuide": {
+      "ui": {
+        "heading": "Comment fonctionne le flux de travail"
+      },
+      "pages": {
+        "workflow": {
+          "title": "Comment le flux de travail s'exécute",
+          "card": "L'ordre d'une exécution, les types de nœuds, les données typées passées d'un nœud à l'autre, les échecs et la compaction.",
+          "lead": "Les règles que suit chaque nœud dans une exécution, quel que soit son type.",
+          "sections": {
+            "run": {
+              "title": "Le déroulement d'une exécution",
+              "shows": "<p><b>Start</b> passe son prompt aux nœuds qui lui sont reliés. Un nœud s'exécute quand tous les nœuds qui le précèdent ont terminé, et reçoit ce que chacun lui a passé. Seuls les nœuds reliés à Start s'exécutent : un nœud laissé de côté sur le canevas est ignoré.</p><p>Le même canevas s'exécute à trois endroits :</p><ul><li><b>Dans l'éditeur</b> : le navigateur exécute le flux nœud par nœud. C'est là qu'on conçoit et qu'on débogue.</li><li><b>Sur le serveur</b> : les exécutions planifiées et sur événement, et celles d'un flux activé.</li><li><b>Compilé</b> : le Python généré s'exécute sur votre ordinateur par le runner local.</li></ul><p>Chaque nœud repart de zéro : il ne voit ni les conversations ni la mémoire du chat, seulement ses instructions et ce que les nœuds précédents lui ont passé.</p>"
+            },
+            "nodeTypes": {
+              "title": "Les types de nœuds",
+              "shows": "<p>En plus de <b>Start</b> et <b>Output</b> (qui renvoie la réponse), un flux a quatre sortes de nœuds de travail. Chacun a son propre guide dans son onglet Documentation.</p><ul><li><b>Agent</b> : un appel à un LLM avec ses propres instructions, son modèle, ses serveurs MCP et ses skills. Il passe son résultat avec <code>pass_on</code>.</li><li><b>Playbook</b> : un agent de type <i>Playbook</i>. Il suit une procédure écrite pas à pas, avec des points de contrôle qui demandent à une personne d'approuver, de remplir un formulaire ou de prendre le relais. Il se termine sur <i>done</i> ou <i>failed</i>.</li><li><b>Décision</b> (Dispatcher) : un agent de type <i>Dispatcher</i>. Il envoie chaque demande à exactement une des branches reliées après lui, avec un LLM ou un modèle de décision ; les autres branches sont sautées.</li><li><b>Code</b> : du Python <code>run(input, call_tool)</code> qui appelle directement des outils MCP, sans LLM. Il a des sorties nommées : seuls les nœuds de la sortie prise s'exécutent ensuite.</li></ul>"
+            },
+            "passOn": {
+              "title": "Les données typées passées au nœud suivant",
+              "shows": "<p>La sortie d'un nœud est typée, comme les paramètres d'une fonction. Elle a au plus trois parties, et rien d'autre n'est passé :</p><ul><li><code>text</code> : du texte Markdown, sans limite.</li><li><code>data</code> : un objet JSON, jusqu'à 256 Ko.</li><li><code>files</code> : une liste de fichiers, chacun avec un <code>name</code> (un chemin relatif : pas de <code>..</code>, pas de <code>/</code> au début), une <code>ref</code> et un <code>type</code> (le type de média, p. ex. <code>application/json</code>).</li></ul><p>Un fichier est passé par référence, pas par contenu. Sa <code>ref</code> utilise l'un de deux protocoles ; tout autre est refusé : <code>mcp-resource://&lt;serveur&gt;/&lt;uri&gt;</code> (un fichier que détient un serveur MCP) ou <code>node-output:/&lt;chemin&gt;</code> (un fichier écrit par ce nœud).</p><p><b>Un agent</b> appelle l'outil <code>pass_on(text, data, files)</code> ; les trois parties sont facultatives et le dernier appel l'emporte. Une réponse sans appel à <code>pass_on</code> est passée comme <code>text</code> seulement : rien dans la réponse n'est lu comme données ou fichiers. Les outils et scripts qui déclarent des fichiers remplissent <code>files</code> eux-mêmes. <b>Un nœud de code</b> passe un résultat objet JSON comme <code>data</code>, tout autre comme <code>text</code>.</p>"
+            },
+            "receive": {
+              "title": "Ce que reçoit le nœud suivant",
+              "shows": "<p>L'application (jamais un LLM) écrit un bloc par nœud émetteur, à son nom, avec le texte, puis les données et les fichiers :</p><ul><li><code>Input from node \"A\":</code></li><li><code>data: {\"k\":1} (also in /scratch/input/A/data.json)</code></li><li><code>files (in /scratch/input/A/): model.json (application/json, 2 KB)</code></li></ul><p>Les scripts du nœud trouvent les fichiers dans <code>/scratch/input/&lt;émetteur&gt;/</code>, avec les données dans <code>data.json</code> à côté. Après une exécution, l'onglet <b>Output</b> de l'émetteur montre ce qu'il a passé et l'onglet <b>Input</b> du récepteur ce qu'il a reçu.</p>"
+            },
+            "failure": {
+              "title": "Quand un nœud échoue",
+              "shows": "<p>Un nœud échoue sur une erreur, un résultat en échec, une référence de fichier illisible ou une réponse dont la dernière ligne non vide commence par <code>STOP:</code>. Tous les nœuds qui le suivent sont sautés (en gris), et le résultat de l'exécution nomme le nœud en échec : <code>&lt;nom du nœud&gt; failed: &lt;ligne d'erreur&gt;</code>.</p><p>Les branches non choisies d'un nœud de décision, et les nœuds des autres sorties d'un nœud de code, apparaissent aussi en gris comme sautés : ils n'ont pas échoué, ils n'ont pas été pris.</p>"
+            },
+            "compaction": {
+              "title": "Quand la conversation est compactée",
+              "shows": "<p>Un nœud qui appelle des outils en boucle (une skill qui traite de nombreux éléments, par exemple) envoie toute sa conversation au modèle à chaque tour, si bien que chaque tour coûterait plus que le précédent. Pour que chaque tour garde la taille d'un élément, l'éditeur compacte ce qu'il envoie :</p><ul><li>Les <b>3 derniers tours</b> (un appel d'outil et ses résultats) sont envoyés en entier.</li><li>Dans les <b>tours plus anciens</b>, un résultat de plus de 2 000 caractères garde ses 300 premiers caractères, suivis d'une note indiquant que le reste a été montré dans un tour précédent ; les longs arguments (comme des fichiers envoyés) sont remplacés par une note de leur taille.</li><li>Jamais raccourcis : l'entrée du nœud, le texte du modèle lui-même, les noms et ids d'outils, les résultats courts.</li></ul><p>Seul ce qui est envoyé est raccourci : la conversation du nœud est gardée entière. Quand des tours sont compactés, le journal Activité du nœud l'indique, p. ex. <i>sent 3 full rounds, 12 compacted (41 KB instead of 610 KB)</i>. Si le modèle a de nouveau besoin d'un ancien résultat, il refait l'appel.</p>"
             }
           }
         }

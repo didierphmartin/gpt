@@ -95,7 +95,10 @@
     "infoBar": "Barra de información",
     "topBar": "Barra superior",
     "settings": "Configuración",
-    "tips": "Consejos y atajos"
+    "tips": "Consejos y atajos",
+    "subtitle": "Cada servicio de la aplicación: qué hace y cómo usarlo.",
+    "topicsHeading": "Temas",
+    "shotMissing": "Captura de pantalla de {topic}"
   },
   "onboarding": {
     "next": "Siguiente →",
@@ -2817,6 +2820,44 @@
             "activity": {
               "title": "Actividad de la última ejecución",
               "shows": "<p>Solo lectura. Una línea por llamada a herramienta (servidor, herramienta, argumentos, ok o fallida, tiempo empleado), luego lo que imprimió el código y luego la salida tomada, o el error que detuvo el nodo. Empieza aquí para averiguar por qué falló un nodo.</p>"
+            }
+          }
+        }
+      }
+    },
+    "workflowGuide": {
+      "ui": {
+        "heading": "Cómo funciona el flujo de trabajo"
+      },
+      "pages": {
+        "workflow": {
+          "title": "Cómo se ejecuta el flujo de trabajo",
+          "card": "El orden de una ejecución, los tipos de nodo, los datos tipados que pasan de un nodo a otro, los fallos y la compactación.",
+          "lead": "Las reglas que sigue cada nodo en una ejecución, sea cual sea su tipo.",
+          "sections": {
+            "run": {
+              "title": "Cómo transcurre una ejecución",
+              "shows": "<p><b>Start</b> pasa su prompt a los nodos conectados a él. Un nodo se ejecuta cuando todos los nodos anteriores han terminado, y recibe lo que cada uno le pasó. Solo se ejecutan los nodos conectados a Start: un nodo apartado en el lienzo se ignora.</p><p>El mismo lienzo se ejecuta en tres lugares:</p><ul><li><b>En el editor</b>: el navegador ejecuta el flujo nodo por nodo. Aquí se diseña y se depura.</li><li><b>En el servidor</b>: las ejecuciones programadas y por evento, y las de un flujo activado.</li><li><b>Compilado</b>: el Python generado se ejecuta en su ordenador mediante el runner local.</li></ul><p>Cada nodo empieza de cero: no ve las conversaciones ni la memoria del chat, solo sus instrucciones y lo que le pasaron los nodos anteriores.</p>"
+            },
+            "nodeTypes": {
+              "title": "Los tipos de nodo",
+              "shows": "<p>Además de <b>Start</b> y <b>Output</b> (que devuelve la respuesta), un flujo tiene cuatro tipos de nodos de trabajo. Cada uno tiene su propia guía en su pestaña Documentación.</p><ul><li><b>Agente</b>: una llamada a un LLM con sus propias instrucciones, modelo, servidores MCP y skills. Pasa su resultado con <code>pass_on</code>.</li><li><b>Playbook</b>: un agente de tipo <i>Playbook</i>. Sigue un procedimiento escrito paso a paso, con puntos de control que piden a una persona aprobar, rellenar un formulario o tomar el relevo. Termina en <i>done</i> o <i>failed</i>.</li><li><b>Decisión</b> (Dispatcher): un agente de tipo <i>Dispatcher</i>. Envía cada solicitud a exactamente una de las ramas conectadas tras él, con un LLM o un modelo de decisión; las demás ramas se omiten.</li><li><b>Código</b>: Python <code>run(input, call_tool)</code> que llama directamente a herramientas MCP, sin LLM. Tiene salidas con nombre: solo se ejecutan después los nodos de la salida que toma.</li></ul>"
+            },
+            "passOn": {
+              "title": "Datos tipados pasados al nodo siguiente",
+              "shows": "<p>La salida de un nodo es tipada, como los parámetros de una función. Tiene hasta tres partes, y no se pasa nada más:</p><ul><li><code>text</code>: texto Markdown, sin límite.</li><li><code>data</code>: un objeto JSON, hasta 256 KB.</li><li><code>files</code>: una lista de archivos, cada uno con un <code>name</code> (una ruta relativa: sin <code>..</code> ni <code>/</code> inicial), una <code>ref</code> y un <code>type</code> (el tipo de medio, p. ej. <code>application/json</code>).</li></ul><p>Un archivo se pasa por referencia, no por contenido. Su <code>ref</code> usa uno de dos protocolos; cualquier otro se rechaza: <code>mcp-resource://&lt;servidor&gt;/&lt;uri&gt;</code> (un archivo que guarda un servidor MCP) o <code>node-output:/&lt;ruta&gt;</code> (un archivo que escribió este nodo).</p><p><b>Un agente</b> llama a la herramienta <code>pass_on(text, data, files)</code>; las tres partes son opcionales y gana la última llamada. Una respuesta sin llamada a <code>pass_on</code> se pasa solo como <code>text</code>: nada de la respuesta se lee como datos o archivos. Las herramientas y scripts que declaran archivos rellenan <code>files</code> por sí mismos. <b>Un nodo de código</b> pasa un resultado que es un objeto JSON como <code>data</code>, y cualquier otro como <code>text</code>.</p>"
+            },
+            "receive": {
+              "title": "Lo que recibe el nodo siguiente",
+              "shows": "<p>La aplicación (nunca un LLM) escribe un bloque por nodo emisor, con su nombre, con el texto, luego los datos y los archivos:</p><ul><li><code>Input from node \"A\":</code></li><li><code>data: {\"k\":1} (also in /scratch/input/A/data.json)</code></li><li><code>files (in /scratch/input/A/): model.json (application/json, 2 KB)</code></li></ul><p>Los scripts del nodo encuentran los archivos en <code>/scratch/input/&lt;emisor&gt;/</code>, con los datos en <code>data.json</code> al lado. Tras una ejecución, la pestaña <b>Output</b> del emisor muestra lo que pasó y la pestaña <b>Input</b> del receptor lo que recibió.</p>"
+            },
+            "failure": {
+              "title": "Cuando un nodo falla",
+              "shows": "<p>Un nodo falla por un error, un resultado fallido, una referencia de archivo ilegible o una respuesta cuya última línea no vacía empieza por <code>STOP:</code>. Todos los nodos posteriores se omiten (en gris), y el resultado de la ejecución nombra el nodo fallido: <code>&lt;nombre del nodo&gt; failed: &lt;línea de error&gt;</code>.</p><p>Las ramas no elegidas de un nodo de decisión, y los nodos de las otras salidas de un nodo de código, también aparecen en gris como omitidos: no fallaron, no se tomaron.</p>"
+            },
+            "compaction": {
+              "title": "Cuándo se compacta la conversación",
+              "shows": "<p>Un nodo que llama a herramientas en bucle (una skill que recorre muchos elementos, por ejemplo) envía toda su conversación al modelo en cada ronda, así que cada ronda costaría más que la anterior. Para que cada ronda tenga el tamaño de un elemento, el editor compacta lo que envía:</p><ul><li>Las <b>últimas 3 rondas</b> (una llamada a herramienta y sus resultados) se envían completas.</li><li>En las <b>rondas anteriores</b>, un resultado de más de 2.000 caracteres conserva sus 300 primeros caracteres, seguidos de una nota que indica que el resto se mostró en una ronda anterior; los argumentos largos (como archivos enviados) se sustituyen por una nota con su tamaño.</li><li>Nunca se acorta: la entrada del nodo, el texto del propio modelo, los nombres e ids de herramientas, los resultados cortos.</li></ul><p>Solo se acorta lo que se envía: la conversación del nodo se conserva entera. Cuando se compactan rondas, el registro Actividad del nodo lo indica, p. ej. <i>sent 3 full rounds, 12 compacted (41 KB instead of 610 KB)</i>. Si el modelo necesita de nuevo un resultado antiguo, vuelve a hacer la llamada.</p>"
             }
           }
         }

@@ -2,7 +2,7 @@
 
 Bienvenido a **GPT** — un espacio de trabajo para usar muchos proveedores de IA, y un arnés para diseñar workflows de agentes y compilarlos en código que se ejecuta en cualquier parte.
 
-Esta documentación recorre todos los servicios que ofrece la aplicación. Usa la barra lateral para saltar entre secciones.
+Esta documentación recorre todos los servicios que ofrece la aplicación. Elige un tema en la página de inicio; dentro de un tema, la columna lateral muestra sus secciones y los demás temas.
 
 ## Qué puedes hacer
 

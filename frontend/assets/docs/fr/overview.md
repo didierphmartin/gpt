@@ -2,7 +2,7 @@
 
 Bienvenue sur **GPT** — un espace de travail pour utiliser de nombreux fournisseurs d'IA, et un harnais pour concevoir des workflows d'agents et les compiler en code exécutable partout.
 
-Cette documentation présente l'ensemble des services offerts par l'application. Utilisez la barre latérale pour naviguer entre les sections.
+Cette documentation présente l'ensemble des services offerts par l'application. Choisissez un sujet sur la page d’accueil ; dans un sujet, la colonne de droite liste ses sections et les autres sujets.
 
 ## Ce que vous pouvez faire
 

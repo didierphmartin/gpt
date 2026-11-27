@@ -2,7 +2,7 @@
 
 Welcome to **GPT** — a workspace for working with many AI providers, and a harness for designing agent workflows and compiling them into code you can run anywhere.
 
-This documentation gives a tour of every service offered by the application. Use the sidebar to jump between sections.
+This documentation gives a tour of every service offered by the application. Pick a topic on the home page; inside a topic, the side column lists its sections and the other topics.
 
 ## What you can do
 

@@ -5,13 +5,16 @@
  * (CodeNodeGuide). This module owns the STRUCTURE (pages, sections, rows, tasks, related links, icons); i18n owns
  * every word, each guide under its own prefix, the labels they share (Contents, Related, table headings…) under
  * workflow.agentForm.guide.ui.*. The texts are HTML we author (never user data) with bare <p> <b> <i> <code> <ul><li>.
+ * Every guide also opens with the same "How the workflow works" topic (WORKFLOW below, texts under
+ * workflow.workflowGuide.*): how a run goes, the node types, the typed data passed between nodes, failures and
+ * compaction. It is a concept page: its sections have text only, no table.
  * Pure; the editor (workflow-editor.js) inserts the markup and handles the clicks: data-guide-page switches the
  * visible view of the guide clicked in, data-guide-target scrolls to an id. No link changes the URL.
  */
 (function (root, factory) {
     const guides = factory();
     if (typeof module === 'object' && module.exports) module.exports = guides;
-    else { root.AgentFormGuide = guides.agent; root.PlaybookGuide = guides.playbook; root.CodeNodeGuide = guides.code; }
+    else { root.AgentFormGuide = guides.agent; root.PlaybookGuide = guides.playbook; root.CodeNodeGuide = guides.code; root.GuideKit = guides.kit; }
 })(typeof self !== 'undefined' ? self : this, function () {
     /** The labels every guide shares (they live with the agent guide's texts). */
     const COMMON = 'workflow.agentForm.guide.';
@@ -32,7 +35,29 @@
         code: '<path d="M14 12l-8 8 8 8M26 12l8 8-8 8M22 8l-4 24"/>',
         key: '<circle cx="13" cy="20" r="6"/><path d="M19 20h16M30 20v6M35 20v4"/>',
         tools: '<path d="M24 6a8 8 0 0 0-9 11L6 26l4 4 9-9a8 8 0 0 0 11-9l-5 5-4-1-1-4z"/>',
+        chat: '<path d="M6 8h28v18H18l-7 6v-6H6z"/>',
+        check: '<circle cx="20" cy="20" r="14"/><path d="M13 20l5 5 9-10"/>',
+        compare: '<rect x="5" y="7" width="13" height="26" rx="2"/><rect x="22" y="7" width="13" height="26" rx="2"/><path d="M9 14h5M9 19h5M26 14h5M26 19h5"/>',
+        book: '<path d="M20 10c-4-3-9-3-14-2v24c5-1 10-1 14 2 4-3 9-3 14-2V8c-5-1-10-1-14 2zM20 10v24"/>',
+        spark: '<path d="M20 4l3.5 11.5L35 20l-11.5 3.5L20 35l-3.5-11.5L5 20l11.5-4.5z"/>',
+        folder: '<path d="M5 10h11l3 4h16v18H5z"/>',
+        info: '<circle cx="20" cy="20" r="14"/><path d="M20 18v10M20 12v1"/>',
+        bar: '<rect x="4" y="9" width="32" height="8" rx="2"/><path d="M8 25h24M8 31h16"/>',
+        bulb: '<path d="M14 26c-3-2-5-5-5-9a11 11 0 0 1 22 0c0 4-2 7-5 9v4H14zM15 34h10"/>',
+        home: '<path d="M5 19L20 6l15 13M9 16v18h22V16"/>',
+        flow: '<rect x="4" y="15" width="10" height="10" rx="2"/><rect x="26" y="5" width="10" height="10" rx="2"/><rect x="26" y="25" width="10" height="10" rx="2"/><path d="M14 20h5M19 20V10h7M19 20v10h7"/>',
     };
+
+    /** The workflow topic every node guide shares (same texts in each): read-only concept sections. */
+    const WORKFLOW = {
+        prefix: 'workflow.workflowGuide.', img: 'assets/images/workflow-guide/',
+        page: { id: 'workflow', icon: 'flow', concept: true,
+            sections: ['run', 'nodeTypes', 'passOn', 'receive', 'failure', 'compaction'].map((id) => ({ id, rows: [] })),
+            related: [{ page: 'input', section: 'content' }, { page: 'output', section: 'content' }, { page: 'logs', section: 'activity' }] },
+    };
+    const WORKFLOW_KEYS = ['ui.heading', 'pages.workflow.title', 'pages.workflow.card', 'pages.workflow.lead',
+        ...WORKFLOW.page.sections.flatMap((s) => [`pages.workflow.sections.${s.id}.title`, `pages.workflow.sections.${s.id}.shows`])]
+        .map((k) => WORKFLOW.prefix + k);
 
     const DOC_ICON = '<svg width="14" height="16" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1h7l3 3v11H2z"/></svg>';
     const PIC_ICON = '<svg width="34" height="28" viewBox="0 0 34 28" fill="none" stroke="#008f8e" stroke-width="2" aria-hidden="true"><rect x="1" y="1" width="32" height="26" rx="3"/><circle cx="10" cy="9" r="3"/><path d="M1 22l10-8 7 6 5-4 10 8"/></svg>';
@@ -119,6 +144,9 @@
      */
     function makeGuide({ prefix, id: ID, img: IMG, pages: PAGES, tasks: TASKS, typeBox = false }) {
         const PAGE_IDS = PAGES.map((p) => p.id);
+        // The shared workflow page first, then one page per tab; each page reads its texts under its own prefix.
+        const ALL_PAGES = [{ ...WORKFLOW.page, prefix: WORKFLOW.prefix, img: WORKFLOW.img }, ...PAGES];
+        const pfx = (pageId) => (ALL_PAGES.find((p) => p.id === pageId) || {}).prefix || prefix;
         const homeId = () => ID + 'home';
         const pageDomId = (p) => `${ID}page-${p}`;
         const sectionDomId = (p, s) => `${ID}${p}-${s}`;
@@ -138,19 +166,20 @@
                     for (const r of s.rows) for (const f of ['control', 'does', 'default', 'reset']) k.push(`pages.${p.id}.sections.${s.id}.rows.${r}.${f}`);
                 }
             }
-            return k.map((x) => prefix + x);
+            return [...k.map((x) => prefix + x), ...WORKFLOW_KEYS];
         };
 
         /** The guide's markup; `t(key)` returns the translated string for a full key; opts.typeDoc = the per-type description panels. */
         function html(t, opts) {
             const typeDoc = (opts && opts.typeDoc) || '';
             const tr = (k) => t(prefix + k);
+            const pt = (pageId, k) => t(pfx(pageId) + `pages.${pageId}.` + k);   // a page's own text
             const ui = (k) => t(COMMON + 'ui.' + k);
             const link = (attrs, text) => `<button type="button" ${attrs} class="ag-link">${text}</button>`;
             const pageLink = (p, text) => link(`data-guide-page="${p}"`, text);
             // A link to a page, or to a section of a page (switches the page, then scrolls to the section).
             const refLink = (ref) => {
-                const title = ref.section ? tr(`pages.${ref.page}.sections.${ref.section}.title`) : tr(`pages.${ref.page}.title`);
+                const title = pt(ref.page, ref.section ? `sections.${ref.section}.title` : 'title');
                 const attrs = `data-guide-page="${ref.page}"` + (ref.section ? ` data-guide-target="${sectionDomId(ref.page, ref.section)}"` : '');
                 return `<li>${DOC_ICON}${link(attrs, title)}</li>`;
             };
@@ -160,6 +189,12 @@
                     <svg viewBox="0 0 40 40" aria-hidden="true">${ICONS[p.icon]}</svg>
                     <span><span class="ag-tt">${tr(`pages.${p.id}.title`)}</span><span class="ag-tc">${tr(`pages.${p.id}.card`)}</span>${p.when ? `<span class="ag-when">${tr(`pages.${p.id}.when`)}</span>` : ''}</span>
                 </button>`).join('');
+            const wf = WORKFLOW.page;
+            const wfTopic = `
+                <button type="button" data-guide-page="${wf.id}" class="ag-link ag-topic" id="${ID}topic-${wf.id}">
+                    <svg viewBox="0 0 40 40" aria-hidden="true">${ICONS[wf.icon]}</svg>
+                    <span><span class="ag-tt">${pt(wf.id, 'title')}</span><span class="ag-tc">${pt(wf.id, 'card')}</span></span>
+                </button>`;
             const tasks = TASKS.map((x) => `<li>${DOC_ICON}${link(`data-guide-page="${x.page}" data-guide-target="${sectionDomId(x.page, x.section)}" id="${ID}task-${x.id}"`, tr(`tasks.${x.id}`))}</li>`).join('');
             const typeBoxHtml = typeBox ? `<div class="ag-box"><h4>${tr('ui.typeHeading')}</h4><div class="ag-typedoc">${typeDoc}</div>
                                 <button type="button" id="${ID}change-type" data-guide-change-type class="ag-btn">${tr('ui.changeType')}</button></div>` : '';
@@ -168,7 +203,8 @@
                 <div id="${homeId()}" data-guide-view="home">
                     <div class="ag-hero"><h1>${tr('ui.title')}<small>${tr('ui.subtitle')}</small></h1>${ILLUSTRATION}</div>
                     <div class="ag-body">
-                        <div><h2>${ui('topicsHeading')}</h2><div class="ag-grid">${topics}</div></div>
+                        <div><h2>${t(WORKFLOW.prefix + 'ui.heading')}</h2>${wfTopic}
+                            <h2 style="margin-top:22px">${ui('topicsHeading')}</h2><div class="ag-grid">${topics}</div></div>
                         <aside class="ag-side">
                             <div class="ag-box"><h4>${ui('tasksHeading')}</h4><ul>${tasks}</ul></div>
                             ${typeBoxHtml}
@@ -181,31 +217,32 @@
                     <tr><th>${ui('cols.control')}</th><th>${ui('cols.does')}</th><th>${ui('cols.default')}</th><th>${ui('cols.reset')}</th></tr>
                     ${s.rows.map((r) => {
                         const b = `pages.${p.id}.sections.${s.id}.rows.${r}.`;
-                        return `<tr id="${rowDomId(p.id, s.id, r)}"><td>${tr(b + 'control')}</td><td>${tr(b + 'does')}</td><td>${tr(b + 'default')}</td><td>${tr(b + 'reset')}</td></tr>`;
+                        return `<tr id="${rowDomId(p.id, s.id, r)}"><td>${t(pfx(p.id) + b + 'control')}</td><td>${t(pfx(p.id) + b + 'does')}</td><td>${t(pfx(p.id) + b + 'default')}</td><td>${t(pfx(p.id) + b + 'reset')}</td></tr>`;
                     }).join('')}
                 </table></div>`;
 
-            const pages = PAGES.map((p) => {
-                const title = tr(`pages.${p.id}.title`);
+            const pages = ALL_PAGES.map((p) => {
+                const title = pt(p.id, 'title');
+                // A concept page (the workflow one) is text only: no "What it shows" heading, no read-only line.
                 const sections = p.sections.map((s, i) => `
                     <section id="${sectionDomId(p.id, s.id)}">
-                        <h3>${i + 1}. ${tr(`pages.${p.id}.sections.${s.id}.title`)}</h3>
-                        <h4>${ui('shows')}</h4>
-                        <div class="ag-shows">${tr(`pages.${p.id}.sections.${s.id}.shows`)}</div>
-                        ${s.rows.length ? `<h4>${ui('canSet')}</h4>${rowsTable(p, s)}` : `<p class="ag-ro">${ui('readOnly')}</p>`}
+                        <h3>${i + 1}. ${pt(p.id, `sections.${s.id}.title`)}</h3>
+                        ${p.concept ? '' : `<h4>${ui('shows')}</h4>`}
+                        <div class="ag-shows">${pt(p.id, `sections.${s.id}.shows`)}</div>
+                        ${s.rows.length ? `<h4>${ui('canSet')}</h4>${rowsTable(p, s)}` : p.concept ? '' : `<p class="ag-ro">${ui('readOnly')}</p>`}
                     </section>`).join('');
-                const toc = p.sections.map((s) => `<li>${link(`data-guide-target="${sectionDomId(p.id, s.id)}"`, tr(`pages.${p.id}.sections.${s.id}.title`))}</li>`).join('');
+                const toc = p.sections.map((s) => `<li>${link(`data-guide-target="${sectionDomId(p.id, s.id)}"`, pt(p.id, `sections.${s.id}.title`))}</li>`).join('');
                 return `
                 <div id="${pageDomId(p.id)}" data-guide-view="${p.id}" class="ag-hidden">
                     <div class="ag-band">
                         <div>
                             <div class="ag-crumb">${pageLink('home', ui('topics'))} › ${title}</div>
                             <h1>${title}</h1>
-                            <p>${tr(`pages.${p.id}.lead`)}</p>
+                            <p>${pt(p.id, 'lead')}</p>
                         </div>
                         <div class="ag-shot">
                             <div class="ag-ph">${PIC_ICON}<span>${ui('shotMissing').replace('{tab}', title)}</span></div>
-                            <img src="${IMG}${p.id}.png" alt="" onerror="this.remove()">
+                            <img src="${p.img || IMG}${p.id}.png" alt="" onerror="this.remove()">
                         </div>
                     </div>
                     <div class="ag-body">
@@ -221,7 +258,7 @@
             return `<style>${style(ID)}</style><div id="${ID}root" data-guide-root class="mt-4 border border-gray-200 rounded-lg bg-white">${home}${pages}</div>`;
         }
 
-        return { PREFIX: prefix, ID, PAGES, PAGE_IDS, TASKS, keys, html, homeId, pageDomId, sectionDomId, rowDomId };
+        return { PREFIX: prefix, ID, PAGES, PAGE_IDS, ALL_PAGES, TASKS, keys, html, homeId, pageDomId, sectionDomId, rowDomId };
     }
 
     const agent = makeGuide({
@@ -359,5 +396,8 @@
         ],
     });
 
-    return { agent, playbook, code };
+    // The look, shared with the Help panel (documentation-panel.js): not a guide, so not enumerable.
+    const guides = { agent, playbook, code };
+    Object.defineProperty(guides, 'kit', { value: { style, ICONS, ILLUSTRATION, PIC_ICON, DOC_ICON }, enumerable: false });
+    return guides;
 });
