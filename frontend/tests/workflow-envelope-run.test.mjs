@@ -214,3 +214,10 @@ test('a swarm turn hands off in its conversation: no pass_on, no handoff line', 
     assert.equal('client_tools' in bodies[0], false);
     assert.ok(!bodies[0].system_prompt.includes(ctx.NodeEnvelope.INSTRUCTION_LINE));
 });
+
+test('an empty reply after a pass_on is not a failure: the passed text is the output', async () => {
+    const { ed } = makeRunner({ replies: [call('p', 'pass_on', { text: 'the result' }), done('')] });
+    const res = await ed._runNodeAsChatUnit(node(undefined), 'go');
+    assert.equal(res.success, true);
+    assert.equal(res.output, 'the result');
+});

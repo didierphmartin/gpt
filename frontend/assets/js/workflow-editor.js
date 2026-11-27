@@ -15569,7 +15569,9 @@ class WorkflowEditor {
                 // run_skill_script"), did NOT provide real content — mark it
                 // failed (red) so the node state matches reality instead of a
                 // misleading green.
-                const llmFailed = this._wfOutputLooksFailed(finalText);
+                // An empty reply after a pass_on is fine: what the node passes on is in the envelope.
+                const passedOn = !!handoff.passOn && !String(finalText || '').trim();
+                const llmFailed = !passedOn && this._wfOutputLooksFailed(finalText);
                 const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
                     errorText: finalText, llmText: finalText, nodeName });
                 const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
