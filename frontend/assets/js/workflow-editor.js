@@ -14319,6 +14319,7 @@ class WorkflowEditor {
                 // Playbook nodes read their text from the collection: load it once per workflow load.
                 if (workflowData.graph.nodes.some(n => (n.type || n.node_type || n.config?.type) === 'playbook')) await this._loadPlaybookCache();
                 this.importGraphFromBackend(workflowData.graph);
+                this.restoreNodeTimers();   // a redraw during or after a run keeps the finished nodes' times
                 this._refreshDecisionBadges().catch(() => {});
                 this._refreshMissingBadges().catch(() => {});
 
@@ -18689,6 +18690,7 @@ class WorkflowEditor {
         const _wfEndedByRoute = new Set(); // Output ids a code node's exit cut off (an unwired exit)
         const nodes = this.editor.drawflow.drawflow.Home.data;
         const ids = Object.keys(nodes);
+        this._nodeFinalTimes = null;   // this run's node times replace the last run's
         this._wfOutputs = {};
         this._wfDeclared = {};      // node id → its declared result (files), when it declared one
         this._wfEnvelopes = {};     // node id → what it passed on (NodeEnvelope: text, data, files)
@@ -19065,98 +19067,67 @@ class WorkflowEditor {
      * Start timer display on a node
      */
     startNodeTimer(nodeId, drawflowId = null) {
-        console.log('[WorkflowEditor] startNodeTimer called:', { nodeId, drawflowId, map: this.dbNodeToDrawflowMap });
-
-        // Ensure the per-node timer registry exists. The browser-driven run path
-        // (executeWorkflowInBrowser) never initializes this.executionState — only
-        // the SSE path does. Without this guard, the .set() below throws AFTER the
-        // interval is created, leaking an untracked interval that stopNodeTimer can
-        // never clear, so the node timer keeps incrementing forever after the agent
-        // finishes. Lazily create it so tracking always succeeds on every run path.
+        // Ensure the per-node timer registry exists (the browser-driven run path never initializes
+        // this.executionState; only the SSE path does).
         if (!this.executionState) this.executionState = {};
         if (!this.executionState.nodeTimers) this.executionState.nodeTimers = new Map();
-
-        // Find the node element using the same strategy as highlightNode
-        let nodeEl = null;
-
-        if (this.dbNodeToDrawflowMap && this.dbNodeToDrawflowMap[nodeId]) {
-            const mappedId = this.dbNodeToDrawflowMap[nodeId];
-            nodeEl = document.querySelector(`#node-${mappedId}`);
-            console.log('[WorkflowEditor] Found via map:', mappedId, nodeEl);
-        }
-        if (!nodeEl && drawflowId) {
-            nodeEl = document.querySelector(`#node-${drawflowId}`);
-            console.log('[WorkflowEditor] Found via drawflowId:', drawflowId, nodeEl);
-        }
-        if (!nodeEl && nodeId) {
-            nodeEl = document.querySelector(`#node-${nodeId}`);
-            console.log('[WorkflowEditor] Found via nodeId:', nodeId, nodeEl);
-        }
-
-        if (!nodeEl) {
-            console.warn('[WorkflowEditor] startNodeTimer: Node element not found');
-            return;
-        }
-
-        // Find the timer element
-        const timerEl = nodeEl.querySelector('.node-timer');
-        console.log('[WorkflowEditor] Timer element:', timerEl);
-
-        if (timerEl) {
-            timerEl.classList.add('node-timer-active');
-        } else {
-            console.warn('[WorkflowEditor] startNodeTimer: Timer element not found in node');
-        }
-
+        const prev = this.executionState.nodeTimers.get(nodeId);
+        if (prev) clearInterval(prev.interval);
+        const domId = this._nodeTimerDomId(nodeId, drawflowId);
         const startTime = Date.now();
+        // The canvas can be redrawn during a run (a save, the collaboration catch-up reload): the node's
+        // .node-timer is then a new element, or briefly none. Each tick writes to the element on the page now,
+        // so a redraw never freezes the counter, and a node not drawn when it starts is counted once it appears.
+        const paint = () => {
+            const el = this._nodeTimerEl(domId);
+            if (!el) return;
+            el.classList.add('node-timer-active');
+            el.textContent = this._formatTimer(Date.now() - startTime);
+        };
+        paint();
+        const interval = setInterval(paint, 100);
+        this.executionState.nodeTimers.set(nodeId, { interval, startTime, drawflowId: domId });
+    }
 
-        // Update timer every 100ms (always show minutes:seconds format)
-        const interval = setInterval(() => {
-            if (timerEl) {
-                timerEl.textContent = this._formatTimer(Date.now() - startTime);
-            }
-        }, 100);
+    /** The canvas id a timer writes to: the drawflow id of a db node id when the map knows it. */
+    _nodeTimerDomId(nodeId, drawflowId = null) {
+        const mapped = this.dbNodeToDrawflowMap && this.dbNodeToDrawflowMap[nodeId];
+        if (mapped != null && document.querySelector(`#node-${mapped}`)) return String(mapped);
+        return String(drawflowId != null ? drawflowId : nodeId);
+    }
 
-        // Store timer info per-node to support parallel execution. Keep the
-        // drawflowId + startTime so stopNodeTimer can compute the authoritative
-        // final duration and write it to the node's LIVE timer element (rather
-        // than relying on whatever the interval happened to write last, which
-        // could be a stale/re-rendered element left showing 0:00 — see the
-        // parallel-branch bug where a sibling node froze at 0:00).
-        this.executionState.nodeTimers.set(nodeId, { interval, timerEl, startTime, drawflowId: drawflowId || nodeId });
-        console.log('[WorkflowEditor] Timer started for node:', nodeId);
+    /** The node's timer element on the page now (null while the node is not drawn). */
+    _nodeTimerEl(domId) {
+        return document.querySelector(`#node-${domId} .node-timer`);
     }
 
     /**
-     * Stop timer display on a node (keeps final time visible)
+     * Stop timer display on a node (keeps final time visible, also after a redraw: see restoreNodeTimers)
      */
     stopNodeTimer(nodeId) {
-        // Get timer info for this specific node
         const timerInfo = this.executionState?.nodeTimers?.get(nodeId);
+        if (!timerInfo) return;
+        clearInterval(timerInfo.interval);
+        const text = this._formatTimer(Date.now() - timerInfo.startTime);
+        const el = this._nodeTimerEl(timerInfo.drawflowId);
+        if (el) {
+            el.textContent = text;
+            el.classList.remove('node-timer-active');
+        }
+        if (!this._nodeFinalTimes || this._nodeFinalTimes.workflowId !== this.currentWorkflowId) {
+            this._nodeFinalTimes = { workflowId: this.currentWorkflowId, times: {} };
+        }
+        this._nodeFinalTimes.times[timerInfo.drawflowId] = text;
+        this.executionState.nodeTimers.delete(nodeId);
+    }
 
-        if (timerInfo) {
-            // Clear the interval for this node
-            clearInterval(timerInfo.interval);
-
-            // Write the authoritative final duration. We recompute from the
-            // stored startTime instead of trusting the interval's last write,
-            // and we re-query the node's CURRENT .node-timer element so a stale
-            // reference (e.g. a re-rendered parallel-branch node) can't leave
-            // the display frozen at the template's 0:00.
-            const liveTimerEl =
-                (timerInfo.drawflowId != null
-                    ? document.querySelector(`#node-${timerInfo.drawflowId} .node-timer`)
-                    : null) || timerInfo.timerEl;
-
-            if (liveTimerEl) {
-                if (timerInfo.startTime != null) {
-                    liveTimerEl.textContent = this._formatTimer(Date.now() - timerInfo.startTime);
-                }
-                liveTimerEl.classList.remove('node-timer-active');
-            }
-
-            // Remove from map
-            this.executionState.nodeTimers.delete(nodeId);
+    /** After a redraw of the same workflow: finished nodes show their final time again (a fresh node shows 0:00). */
+    restoreNodeTimers() {
+        const ft = this._nodeFinalTimes;
+        if (!ft || ft.workflowId !== this.currentWorkflowId) return;
+        for (const [domId, text] of Object.entries(ft.times)) {
+            const el = this._nodeTimerEl(domId);
+            if (el) el.textContent = text;
         }
     }
 
