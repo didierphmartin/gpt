@@ -11,6 +11,8 @@ class ProviderException extends AIAssistantException
 {
     private ?string $provider = null;
     private ?int $httpStatusCode = null;
+    /** The message is written for the user (explained()): show it as is, do not reword it. */
+    private bool $explained = false;
 
     public function setProvider(string $provider): self
     {
@@ -57,6 +59,23 @@ class ProviderException extends AIAssistantException
         $exception->setProvider($provider);
         $exception->setHttpStatusCode(401);
         return $exception;
+    }
+
+    /**
+     * An API error whose message is already written for the user (what happened, what to do): used as is.
+     */
+    public static function explained(string $provider, string $message, int $statusCode = 500): self
+    {
+        $exception = new self($message, $statusCode);
+        $exception->setProvider($provider);
+        $exception->setHttpStatusCode($statusCode);
+        $exception->explained = true;
+        return $exception;
+    }
+
+    public function isExplained(): bool
+    {
+        return $this->explained;
     }
 
     /**
