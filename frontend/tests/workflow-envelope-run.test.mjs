@@ -401,3 +401,130 @@ test('the Input tab model lists what a sender passed', async () => {
     assert.deepEqual(plain(model[0].parts.map(p => p.kind)), ['text', 'json']);
     assert.equal(model[0].message, null);
 });
+
+// ---- Final-review fixes ----
+
+test('a file link downloads as application/octet-stream, never the type the model passed', () => {
+    const { ed, ctx } = makeRunner({ replies: [] });
+    const blobs = [];
+    const el = () => ({ style: {}, children: [], appendChild(c) { this.children.push(c); }, setAttribute() {}, insertAdjacentElement() {}, textContent: '' });
+    ctx.document = { getElementById: () => null, createElement: el, createTextNode: (t) => ({ t }) };
+    ctx.Blob = class { constructor(parts, opts) { blobs.push(opts); } };
+    ctx.URL = { createObjectURL: () => 'blob:x' };
+    ed.t = (k) => k;
+    const anchor = el();
+    ed._renderFilesBox('box', anchor, [{ title: null, parts: [{ kind: 'files', title: 'Files', value: [
+        { name: 'evil.html', type: 'text/html', size: 20, ref: 'node-output:/evil.html', content: '<script>x()</script>' },
+    ] }] }], null);
+    assert.equal(blobs.length, 1);
+    assert.equal(blobs[0].type, 'application/octet-stream');
+});
+
+// Start -> D (LLM dispatcher) -> X, Y
+const dispGraph = () => ({
+    1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: { connections: [{ node: '2' }] } } },
+    2: { id: 2, name: 'agent', data: { agent_name: 'D', instructions: 'INSTR_D', provider: 'openai', agent_type: 'dispatcher', settings: { routing_mode: 'llm' } },
+        inputs: { input_1: conn(1) }, outputs: { output_1: { connections: [{ node: '3' }, { node: '4' }] } } },
+    3: { id: 3, name: 'agent', data: { agent_name: 'X', instructions: 'INSTR_X', provider: 'openai' }, inputs: { input_1: conn(2) }, outputs: {} },
+    4: { id: 4, name: 'agent', data: { agent_name: 'Y', instructions: 'INSTR_Y', provider: 'openai' }, inputs: { input_1: conn(2) }, outputs: {} },
+});
+const byNode = (map) => (b) => { for (const [k, v] of Object.entries(map)) if (b.system_prompt.includes(k)) return typeof v === 'function' ? v(b) : v; throw new Error('unexpected'); };
+
+test('an LLM dispatcher that does not route keeps the fan-out: both branches run, the node shows its error', async () => {
+    const reply = byNode({ INSTR_D: call('r', 'route_to', { target: 'Nobody' }), INSTR_X: done('X ok'), INSTR_Y: done('Y ok') });
+    const r = recording(makeRunner({ replies: [reply, reply, reply] }));
+    const out = await runGraph(r, dispGraph());
+    assert.ok(r.bodies.some(b => b.system_prompt.includes('INSTR_X')));
+    assert.ok(r.bodies.some(b => b.system_prompt.includes('INSTR_Y')));
+    assert.deepEqual(skippedIn(r), []);
+    assert.equal(r.ed.nodeExecutionData['2'].success, false);
+    assert.match(r.ed.nodeExecutionData['2'].output, /did not route/);
+    assert.ok(r.lit.some(([id, state]) => String(id) === '2' && state === 'error'));
+    assert.equal(out.node_outputs['3'], 'X ok');
+});
+
+test('an LLM dispatcher that answers in prose (no route_to call) fans out as before', async () => {
+    const reply = byNode({ INSTR_D: done('I think X or Y.'), INSTR_X: done('X ok'), INSTR_Y: done('Y ok') });
+    const r = recording(makeRunner({ replies: [reply, reply, reply] }));
+    const out = await runGraph(r, dispGraph());
+    assert.deepEqual(skippedIn(r), []);
+    assert.equal(out.node_outputs['3'], 'X ok');
+    assert.equal(out.node_outputs['4'], 'Y ok');
+});
+
+test('a node run starts without the previous run\'s envelope and reply (route path)', async () => {
+    // The previous run of the same dispatcher ended with a STOP: reply; this run routes.
+    const nodes = dispGraph();
+    const targets = [{ id: 3, name: 'X' }, { id: 4, name: 'Y' }];
+    const { ed } = makeRunner({ replies: [done('Nothing fits.\nSTOP: no branch'), call('r', 'route_to', { target: 'X' })] });
+    await ed._runNodeAsChatUnit(nodes[2], 'go', { dispatchTargets: targets });
+    assert.ok(ed.nodeExecutionData['2'].llmResponse);
+    const res = await ed._runNodeAsChatUnit(nodes[2], 'go', { dispatchTargets: targets });
+    assert.equal(res.route.name, 'X');
+    assert.equal(ed.nodeExecutionData['2'].envelope, null);
+    assert.equal(ed.nodeExecutionData['2'].llmResponse, null);
+});
+
+test('a second graph run of a routing dispatcher is not failed by the first run\'s STOP: reply', async () => {
+    const r = makeRunner({ replies: [byNode({ INSTR_D: done('Nothing fits.\nSTOP: no branch') })] });
+    assert.equal((await runGraph(r, dispGraph())).success, false);
+    const second = byNode({ INSTR_D: call('r', 'route_to', { target: 'X' }), INSTR_X: done('X ok') });
+    const asked = [];
+    r.ctx.fetch = async (url, opts) => { const b = JSON.parse(opts.body); asked.push(b.system_prompt.slice(0, 7)); return { ok: true, json: async () => second(b) }; };
+    const out2 = await runGraph(r, dispGraph());
+    assert.equal(r.ed.nodeExecutionData['2'].success, true);
+    assert.equal(out2.node_outputs['3'], 'X ok');
+    assert.ok(!/failed/.test(out2.output));
+    assert.deepEqual(asked, ['INSTR_D', 'INSTR_X']);
+});
+
+const declaring = (calls) => ({
+    pending_client_tool_call: true, pending_tool_calls: calls, assistant_text: '',
+    node_output: { server: 'codemap', summary: 'exported', files: [
+        { path: 'm.json', uri: 'codemap://export/t/m.json', text: '{"m":1}' },
+        { path: 'l.json', uri: 'codemap://export/t/l.json', text: '{"l":2}' },
+    ] },
+});
+const relist = [
+    { name: 'm.json', ref: 'mcp-resource://codemap/codemap://export/t/m.json', type: 'application/json' },
+    { name: 'l.json', ref: 'mcp-resource://codemap/codemap://export/t/l.json', type: 'application/json' },
+];
+
+test('a pass_on re-listing declared files reuses their content: no MCP read', async () => {
+    const { ed, proxied } = makeRunner({ servers: [{ id: 4, name: 'codemap' }], replies: [
+        declaring([]), call('p', 'pass_on', { text: 'picked', files: relist }), done('ok'),
+    ] });
+    // The declaration arrives on a tool round; pass_on comes on the next one.
+    const res = await ed._runNodeAsChatUnit(node(undefined), 'go');
+    assert.equal(res.success, true, res.output);
+    assert.equal(proxied.length, 0);
+    assert.deepEqual(plain(res.envelope.files.map(f => [f.name, f.content])), [['m.json', '{"m":1}'], ['l.json', '{"l":2}']]);
+});
+
+test('a robot workflow (no user servers) re-listing a declared ref succeeds', async () => {
+    const { ed, proxied } = makeRunner({ servers: [], replies: [
+        declaring([{ id: 'p', name: 'pass_on', input: { files: [relist[0]] } }]), done('ok'),
+    ] });
+    const res = await ed._runNodeAsChatUnit(node(undefined), 'go');
+    assert.equal(res.success, true, res.output);
+    assert.equal(proxied.length, 0);
+    assert.equal(res.envelope.files[0].content, '{"m":1}');
+});
+
+test('a pass_on in the same round as the script that writes its node-output file succeeds', async () => {
+    const { ed, bodies } = makeRunner({ skills: SKILLS,
+        nodeOutput: () => ({ 'r.json': '{"r":1}' }),
+        replies: [
+            { pending_client_tool_call: true, assistant_text: '', pending_tool_calls: [
+                { id: 'p', name: 'pass_on', input: { files: [{ name: 'r.json', ref: 'node-output:/r.json', type: 'application/json' }] } },
+                { id: 'a', name: 'run_skill_script', input: { script: 'create.py' } },
+            ] },
+            done('done'),
+        ] });
+    const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }]), 'go');
+    assert.equal(res.success, true, res.output);
+    assert.deepEqual(plain(res.envelope.files.map(f => [f.name, f.content])), [['r.json', '{"r":1}']]);
+    // The tool results keep the order of the calls.
+    const tools = bodies[1].conversation_history.filter(t => t.role === 'tool').map(t => t.name);
+    assert.deepEqual(tools, ['pass_on', 'run_skill_script']);
+});

@@ -15363,6 +15363,10 @@ class WorkflowEditor {
 
         if (!this.nodeExecutionData[dfId]) this.nodeExecutionData[dfId] = {};
         this.nodeExecutionData[dfId].input = inputText;
+        // The previous run's envelope and reply must not show (Output tab) or be read (the STOP check) on a path
+        // that does not set them (route, halt, early failure).
+        this.nodeExecutionData[dfId].envelope = null;
+        this.nodeExecutionData[dfId].llmResponse = null;
         this.nodeExecutionData[dfId].inputDeclared = this._wfDeclaredFrom(dfId);   // files received, for the Input tab
         this.nodeExecutionData[dfId].inputEnvelopes = this._wfEnvelopesFrom(dfId);  // what each upstream passed on
         // A swarm announces "<name> holds the turn" on the node before calling
@@ -15551,7 +15555,8 @@ class WorkflowEditor {
                         this._wfNodeLog(dfId, 'error', nd.output, 'error');
                         this.highlightNode(dfId, 'error', dfId, 'agent');
                         this.updateModalInputOutput(dfId);
-                        return { success: false, output: nd.output, history: stepHistory };
+                        // unrouted: like the server's, exempt from the failure rule; the branches fan out as before.
+                        return { success: false, output: nd.output, unrouted: true, history: stepHistory };
                     }
                     // The target receives the dispatcher's ORIGINAL input (+ notes),
                     // not the dispatcher's prose — the batch analog of transferring the caller.
@@ -15834,13 +15839,16 @@ class WorkflowEditor {
             // continuation turns via the SHARED helper so the provider
             // format (Gemini thought_signature, etc.) matches chat exactly.
             const roundResults = [];
-            for (const c of calls) {
+            // pass_on calls are answered after the round's other calls, so a pass_on naming a node-output: file that
+            // a script in the same round writes finds it. The results are put back in call order below.
+            const isPassOn = (c) => c?.name === 'pass_on' && ctx.handoff?.offer;
+            for (const c of [...calls.filter(c => !isPassOn(c)), ...calls.filter(isPassOn)]) {
                 const input = c.input || {};
                 // pass_on is answered here: a valid call (its refs read) becomes what the node passes on, the
                 // last one winning; an invalid one goes back to the model to correct. A ref that cannot be read
                 // fails the node (thrown).
-                if (c?.name === 'pass_on' && ctx.handoff?.offer) {
-                    const res = await this._wfPassOn(dfId, input, ctx.handoff.scriptFiles);
+                if (isPassOn(c)) {
+                    const res = await this._wfPassOn(dfId, input, ctx.handoff.scriptFiles, declared);
                     if (res.envelope) ctx.handoff.passOn = res.envelope;
                     roundResults.push({ call: c, toolResultPayload: res.payload });
                     continue;
@@ -15988,6 +15996,7 @@ class WorkflowEditor {
                 });
                 this.updateModalInputOutput(dfId);
             }
+            roundResults.sort((a, b) => calls.indexOf(a.call) - calls.indexOf(b.call));
             const { assistantTurn, toolResultTurns } =
                 window.AgentTurn.buildToolRoundTurns(roundResults, assistantText, r.assistant_reasoning || '');
             // Step 2+: its message goes into the conversation before its first tool round, so later rounds
@@ -16002,9 +16011,10 @@ class WorkflowEditor {
      * A pass_on call: {payload, envelope?}. An invalid call (NodeEnvelope.validate) is refused in the payload so the
      * model can correct it. Each file ref is read to its content: `node-output:/<path>` from what this node's
      * scripts wrote in this run (scriptFiles), `mcp-resource://<server>/<uri>` through the MCP proxy. A ref that
-     * cannot be read throws: it fails the node.
+     * cannot be read throws: it fails the node. A ref this step already declared (`declared`, a tool's node_output
+     * or a script's /node-output/) reuses the declared content: no MCP read.
      */
-    async _wfPassOn(dfId, input, scriptFiles) {
+    async _wfPassOn(dfId, input, scriptFiles, declared = null) {
         const E = window.NodeEnvelope;
         const v = E.validate(input);
         if (!v.ok) {
@@ -16012,11 +16022,15 @@ class WorkflowEditor {
             return { payload: { success: false, error: v.error } };
         }
         const env = v.envelope;
+        const held = new Map();   // ref -> content of the files this step declared
+        if (declared && !declared.error) for (const f of E.fromDeclared(declared).files) held.set(f.ref, f.content);
         let servers = null;   // the user's MCP servers, read once per call
         for (const f of env.files || []) {
             const ref = E.parseRef(f.ref);
             try {
-                if (ref.protocol === 'node-output') {
+                if (held.has(f.ref)) {
+                    f.content = held.get(f.ref);
+                } else if (ref.protocol === 'node-output') {
                     if (!Object.prototype.hasOwnProperty.call(scriptFiles || {}, ref.path)) {
                         throw new Error(`this node's scripts wrote no /node-output/${ref.path} in this run`);
                     }
@@ -18789,7 +18803,9 @@ class WorkflowEditor {
                         // (spec goal A); a failed node passes nothing on and the nodes after it are skipped below.
                         const stopLine = res?.success === false ? null
                             : (window.NodeEnvelope.isStop(res?.output) || window.NodeEnvelope.isStop(this.nodeExecutionData[id]?.llmResponse));
-                        const failed = res?.success === false || !!stopLine;
+                        // An LLM dispatcher that did not route (res.unrouted) shows its error but keeps the pre-existing
+                        // fan-out (as GraphWorkflowRunner::failureOf): it does not stop the chain.
+                        const failed = (res?.success === false && !res?.unrouted) || !!stopLine;
                         this._wfOutputs[id] = res.output;
                         this._wfDeclared[id] = failed ? null : (res.declared || null);
                         // An agent's envelope comes with its result; a playbook passes its text.
@@ -18844,10 +18860,10 @@ class WorkflowEditor {
                         }
                         // A failed node stops the chain (_wfStopAfter): every node reachable from it is skipped.
                         if (failed) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, stopLine || res?.output));
-                        try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed }); } catch (_) {}
+                        try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed && !res?.unrouted }); } catch (_) {}
                         // _runNodeAsChatUnit already highlighted the node red on a
                         // soft failure (error/refusal text); reflect it in the run.
-                        if (failed) _wfHadError = true;
+                        if (failed || res?.unrouted) _wfHadError = true;
                         }
                         }
                     }
@@ -22360,7 +22376,9 @@ Based on the analysis...
                         const rest = [f.type, kb, f.ref].filter(Boolean).join(' · ');
                         if (f.content !== undefined && f.content !== null) {
                             const a = document.createElement('a');
-                            a.href = URL.createObjectURL(new Blob([f.content], f.type ? { type: f.type } : {}));
+                            // Always octet-stream: the type comes from the model, and a blob: URL has the app's
+                            // origin, so a text/html blob opened in a tab would run as an app page.
+                            a.href = URL.createObjectURL(new Blob([f.content], { type: 'application/octet-stream' }));
                             a.download = f.name.split('/').pop();
                             a.textContent = f.name;
                             li.appendChild(a);
