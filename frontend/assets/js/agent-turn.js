@@ -47,6 +47,73 @@
         },
 
         /**
+         * The history a workflow node sends: the last `keepRounds` tool rounds whole, older rounds with large
+         * tool results and large call arguments (e.g. input_files) in short form, so a node that loops over many
+         * items does not re-send every earlier item's bundle each round. Returns a new array; the input is not
+         * touched. User turns, assistant text, ids, names, signatures and reasoning are never changed.
+         */
+        compactForSend(history, { keepRounds = 3, maxChars = 2000 } = {}) {
+            const src = Array.isArray(history) ? history : [];
+            const HEAD = 300;
+            const kb = (n) => Math.ceil(n / 1024);
+            const headOf = (str) => str.slice(0, HEAD);
+            const shortResult = (str) => headOf(str) + `… [${kb(str.length)} KB omitted: shown in an earlier round; run the call again if you need it]`;
+            const shortArg = (str) => `[${kb(str.length)} KB sent in an earlier round]`;
+            const walk = (v, fn) => {
+                if (typeof v === 'string') return v.length > maxChars ? fn(v) : v;
+                if (Array.isArray(v)) return v.map(x => walk(x, fn));
+                if (v && typeof v === 'object') {
+                    const o = {};
+                    for (const k of Object.keys(v)) o[k] = walk(v[k], fn);
+                    return o;
+                }
+                return v;
+            };
+            const shorten = (str, fn, whole) => {
+                if (typeof str !== 'string' || str.length <= maxChars) return str;
+                try {
+                    const parsed = JSON.parse(str);
+                    if (parsed && typeof parsed === 'object') {
+                        const out = JSON.stringify(walk(parsed, fn));
+                        if (out.length < str.length) return out;
+                    }
+                } catch (e) { /* not JSON: shorten as plain text */ }
+                return whole(str);
+            };
+            const isRound = (t) => t && t.role === 'assistant' && Array.isArray(t.tool_calls) && t.tool_calls.length > 0;
+            const roundIdx = [];
+            src.forEach((t, i) => { if (isRound(t)) roundIdx.push(i); });
+            const oldRounds = roundIdx.slice(0, Math.max(0, roundIdx.length - keepRounds));
+            const oldIds = new Set();
+            oldRounds.forEach(i => src[i].tool_calls.forEach(c => oldIds.add(c.id)));
+            const oldAssistant = new Set(oldRounds);
+            const size = (t) => (typeof t.content === 'string' ? t.content.length : 0)
+                + (Array.isArray(t.tool_calls) ? t.tool_calls.reduce((n, c) => n + String(c.function?.arguments || '').length, 0) : 0);
+            let fullChars = 0, sentChars = 0, compacted = 0;
+            const changedRounds = new Set();
+            const roundOf = new Map();
+            oldRounds.forEach(i => src[i].tool_calls.forEach(c => roundOf.set(c.id, i)));
+            const out = src.map((t, i) => {
+                fullChars += size(t);
+                let r = t;
+                if (oldAssistant.has(i)) {
+                    const calls = t.tool_calls.map(c => {
+                        const a = shorten(c.function?.arguments, shortArg, shortArg);
+                        return a === c.function?.arguments ? c : { ...c, function: { ...c.function, arguments: a } };
+                    });
+                    if (calls.some((c, k) => c !== t.tool_calls[k])) { r = { ...t, tool_calls: calls }; changedRounds.add(i); }
+                } else if (t && t.role === 'tool' && oldIds.has(t.tool_call_id)) {
+                    const c = shorten(t.content, shortResult, shortResult);
+                    if (c !== t.content) { r = { ...t, content: c }; changedRounds.add(roundOf.get(t.tool_call_id)); }
+                }
+                sentChars += size(r);
+                return r;
+            });
+            compacted = changedRounds.size;
+            return { history: out, compacted, sentChars, fullChars };
+        },
+
+        /**
          * The turn's rounds so far plus this one (a new array): what a follow-up replays after the user
          * message, so the model keeps every earlier result of the same turn, not only the last round.
          */
