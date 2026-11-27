@@ -40,19 +40,20 @@ for (const [name, G] of Object.entries(GUIDES)) {
   test(`${name}: pages follow the tabs on screen`, () => assert.deepEqual(G.PAGE_IDS, TABS[name]));
 
   test(`${name}: tasks and related links point at real pages and sections`, () => {
-    const sec = (p, s) => G.PAGES.find((x) => x.id === p)?.sections.some((x) => x.id === s);
+    const sec = (p, s) => G.ALL_PAGES.find((x) => x.id === p)?.sections.some((x) => x.id === s);
     for (const t of G.TASKS) assert.ok(sec(t.page, t.section), `${t.id}`);
-    for (const p of G.PAGES) for (const r of p.related) assert.ok(r.section ? sec(r.page, r.section) : G.PAGE_IDS.includes(r.page), `${p.id} -> ${r.page}`);
+    for (const p of G.ALL_PAGES) for (const r of p.related) assert.ok(r.section ? sec(r.page, r.section) : G.PAGE_IDS.includes(r.page), `${p.id} -> ${r.page}`);
   });
 
   test(`${name}: html has a home, a page per tab, a section and a row id for everything`, () => {
     const out = G.html((k) => `[${k}]`, { typeDoc: '<i id="td">TYPEDOC</i>' });
     assert.ok(out.includes(`id="${G.homeId()}"`));
     assert.ok(out.includes('data-guide-root'));
-    for (const p of G.PAGES) {
+    for (const p of G.ALL_PAGES) {
       assert.ok(out.includes(`id="${G.pageDomId(p.id)}"`), p.id);
       assert.ok(out.includes(`data-guide-page="${p.id}"`), `topic ${p.id}`);
-      assert.ok(out.includes(`src="assets/images/${IMG[name]}/${p.id}.png"`), `screenshot ${p.id}`);
+      const img = p.id === 'workflow' ? 'workflow-guide' : IMG[name];
+      assert.ok(out.includes(`src="assets/images/${img}/${p.id}.png"`), `screenshot ${p.id}`);
       for (const s of p.sections) {
         assert.ok(out.includes(`id="${G.sectionDomId(p.id, s.id)}"`), `${p.id}/${s.id}`);
         assert.ok(out.includes(`data-guide-target="${G.sectionDomId(p.id, s.id)}"`), `contents link ${p.id}/${s.id}`);
@@ -88,7 +89,7 @@ test('the three guides have distinct ids and prefixes', () => {
 test('the agent guide is about the agent node: playbook texts only point to the playbook guide', () => {
   for (const l of ['en', 'es', 'fr']) {
     const j = lang(l);
-    const naming = GUIDES.agent.keys().filter((k) => /playbook/i.test(get(j, k)));
+    const naming = GUIDES.agent.keys().filter((k) => k.startsWith(GUIDES.agent.PREFIX) && /playbook/i.test(get(j, k)));
     assert.deepEqual(naming.sort(), ['workflow.agentForm.guide.pages.settings.sections.identity.rows.type.does',
       'workflow.agentForm.guide.pages.settings.sections.identity.shows'], l);
   }
@@ -102,3 +103,31 @@ test('workflow-editor.js uses all three guides and reads guide keys only through
   for (const g of ['AgentFormGuide', 'PlaybookGuide', 'CodeNodeGuide']) assert.ok(src.includes(`window.${g}.html(`), g);
   assert.ok(src.includes('data-guide-page') && src.includes('guideTarget'));
 });
+
+const WF = 'workflow.workflowGuide.';
+test('every guide opens with the same workflow topic, first on the home page', () => {
+  const html = (G) => G.html((k) => `[${k}]`);
+  for (const G of Object.values(GUIDES)) {
+    assert.equal(G.ALL_PAGES[0].id, 'workflow');
+    const out = html(G);
+    assert.ok(out.indexOf(`id="${G.ID}topic-workflow"`) < out.indexOf(`id="${G.ID}topic-settings"`), G.ID);
+    assert.ok(out.includes(`[${WF}pages.workflow.sections.passOn.shows]`) && out.includes(`[${WF}pages.workflow.sections.compaction.shows]`));
+  }
+  const wfKeys = (G) => G.keys().filter((k) => k.startsWith(WF)).sort();
+  assert.deepEqual(wfKeys(GUIDES.playbook), wfKeys(GUIDES.agent));
+  assert.deepEqual(wfKeys(GUIDES.code), wfKeys(GUIDES.agent));
+});
+
+for (const l of ['en', 'es', 'fr']) {
+  test(`${l}.json has no orphan workflow-topic key, and it covers typed data, compaction and the four node types`, () => {
+    const j = lang(l);
+    const have = leaves(get(j, WF.replace(/\.$/, ''))).map((k) => WF + k);
+    const known = new Set(GUIDES.agent.keys());
+    assert.deepEqual(have.filter((k) => !known.has(k)), []);
+    const pass = get(j, WF + 'pages.workflow.sections.passOn.shows');
+    for (const w of ['<code>text</code>', '<code>data</code>', '<code>files</code>', 'pass_on', 'mcp-resource://', 'node-output:/']) assert.ok(pass.includes(w), w);
+    assert.ok(get(j, WF + 'pages.workflow.sections.compaction.shows').includes('2'), 'compaction numbers');
+    const types = get(j, WF + 'pages.workflow.sections.nodeTypes.shows');
+    for (const w of ['Playbook', 'Dispatcher', 'run(input, call_tool)']) assert.ok(types.includes(w), w);
+  });
+}
