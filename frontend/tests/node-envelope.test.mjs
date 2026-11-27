@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+require('../assets/js/node-output.js');
+const E = require('../assets/js/node-envelope.js');
+
+test('validate text, data, size', () => {
+    assert.deepEqual(E.validate({ text: 'hi' }), { ok: true, envelope: { text: 'hi' } });
+    assert.match(E.validate({ data: [1] }).error, /data must be a JSON object/);
+    assert.match(E.validate({ data: { x: 'a'.repeat(262145) } }).error, /256 KB/);
+    assert.equal(E.validate({ data: { a: 1 } }).ok, true);
+});
+
+test('validate files', () => {
+    assert.match(E.validate({ files: [{ name: '../a', ref: 'node-output:/a', type: 'text/plain' }] }).error, /invalid name/);
+    for (const n of ['/a', 'a\\b', 'a//b', 'a/../b', '']) {
+        assert.match(E.validate({ files: [{ name: n, ref: 'node-output:/a', type: 't' }] }).error, /invalid name/, n);
+    }
+    assert.equal(E.validate({ files: [{ name: 'a', ref: 'https://x/a', type: 'text/plain' }] }).error,
+        'unsupported protocol "https" (allowed: mcp-resource, node-output)');
+    const ok = E.validate({ files: [{ name: 'd/a.txt', ref: 'node-output:/a', type: 'text/plain' }] });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.envelope.files[0].name, 'd/a.txt');
+});
+
+test('parseRef', () => {
+    assert.deepEqual(E.parseRef('mcp-resource://codemap/codemap://export/t1/model.json'),
+        { protocol: 'mcp-resource', server: 'codemap', uri: 'codemap://export/t1/model.json' });
+    assert.equal(E.parseRef('mcp-resource://Share%20Point/x').server, 'Share Point');
+    assert.deepEqual(E.parseRef('node-output:/a/b.json'), { protocol: 'node-output', path: 'a/b.json' });
+    assert.ok(E.parseRef('ftp://x').error);
+});
+
+test('passOnTool and instruction', () => {
+    const t = E.passOnTool();
+    assert.equal(t.name, 'pass_on');
+    assert.match(t.description, /mcp-resource/);
+    assert.match(t.description, /node-output/);
+    assert.match(E.INSTRUCTION_LINE, /pass_on\(text, data, files\)/);
+});
+
+test('fromDeclared and merge', () => {
+    const declared = { summary: 'S', view: null, files: { 'a.json': '{}', 'b.bin': new Uint8Array([1, 2]) } };
+    const d = E.fromDeclared(declared);
+    assert.equal(d.text, 'S');
+    assert.equal(d.files[0].ref, 'node-output:/a.json');
+    assert.equal(d.files[0].content, '{}');
+    const m = E.merge(declared, { data: { a: 1 } });
+    assert.equal(m.files.length, 2);
+    assert.deepEqual(m.data, { a: 1 });
+    assert.equal(m.text, 'S');
+    const m2 = E.merge(declared, { text: 'T', files: [{ name: 'x', ref: 'node-output:/x', type: 't', content: 'c' }] });
+    assert.equal(m2.text, 'T');
+    assert.deepEqual(m2.files.map((f) => f.name), ['x']);
+});
+
+test('isStop', () => {
+    assert.equal(E.isStop('done\nSTOP: index: folder not found\n'), 'STOP: index: folder not found');
+    assert.equal(E.isStop('STOP: x\nmore'), null);
+});
+
+test('inputBlock and stage', () => {
+    const b = E.inputBlock('1 · Model', { text: 'T', data: { a: 1 }, files: [{ name: 'model.json', type: 'application/json', content: '{}' }] });
+    assert.ok(b.startsWith('Input from node "1 · Model":'));
+    assert.ok(b.includes('data: {"a":1}'));
+    assert.ok(b.includes('files (in /scratch/input/1___Model/): model.json (application/json'));
+    const s = E.stage('N', { data: { a: 1 }, files: [{ name: 'm.json', content: '{}' }] });
+    assert.deepEqual(Object.keys(s).sort(), ['/scratch/input/N/data.json', '/scratch/input/N/m.json']);
+});
