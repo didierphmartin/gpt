@@ -21,19 +21,21 @@
         return out;
     }
 
-    /** The backend's node_output → {summary, view, files: {path: string|Uint8Array}} | {error} | null. */
+    /** The backend's node_output → {summary, view, files: {path: string|Uint8Array}, refs: {path: ref}} | {error} | null. */
     function fromBackend(no) {
         if (!no || typeof no !== 'object') return null;
         if (no.error) return { error: String(no.error) };
         const files = {};
+        const refs = {};   // path -> mcp-resource://<server>/<uri>: how the next node names the file (NodeEnvelope)
         for (const f of no.files || []) {
             if (!f || !f.path) continue;
             files[f.path] = (typeof f.text === 'string') ? f.text : b64ToBytes(String(f.bytes_base64 || ''));
+            if (no.server && f.uri) refs[f.path] = 'mcp-resource://' + encodeURIComponent(String(no.server)) + '/' + f.uri;
         }
         // The view is shown with the node but not passed on: keep it apart from the files.
         const v = (no.view && typeof no.view === 'object') ? no.view : null;
         return { summary: String(no.summary || ''), view: v ? v.path : null,
-                 viewText: v && typeof v.text === 'string' ? v.text : null, files };
+                 viewText: v && typeof v.text === 'string' ? v.text : null, files, refs };
     }
 
     /** What a script wrote under /node-output/ → the same shape, or null when it wrote nothing. */
@@ -76,11 +78,16 @@
             `  folder: ${INPUT_ROOT}/${safeName(nodeName)}/`,
             `  files: ${listed.join(', ')}`,
         ];
-        const view = declared.viewText ?? (declared.view ? files[declared.view] : null);
-        if (forPlainAgent && typeof view === 'string' && view.length <= limit) {
-            lines.push('', `${declared.view}:`, view);
-        }
+        const view = viewFor(declared, limit);
+        if (forPlainAgent && view != null) lines.push('', `${declared.view}:`, view);
         return lines.join('\n');
+    }
+
+    /** The declared view as text a plain agent may read inline, or null (none, binary, or larger than limit). */
+    function viewFor(declared, limit = PLAIN_AGENT_LIMIT) {
+        const d = declared || {};
+        const view = d.viewText ?? (d.view ? (d.files || {})[d.view] : null);
+        return (typeof view === 'string' && view.length <= limit) ? view : null;
     }
 
     /** Files of one sender, keyed where the next node's scripts read them. */
@@ -104,7 +111,7 @@
         return { output: String(llmText ?? ''), files: null };
     }
 
-    const api = { fromBackend, fromScript, decide, safeName, manifest, stage, INPUT_ROOT };
+    const api = { fromBackend, fromScript, decide, safeName, manifest, viewFor, stage, INPUT_ROOT };
     root.NodeOutput = api;
     root.__NODE_OUTPUT_TEST__ = api;
 })(typeof window !== 'undefined' && window ? window : globalThis);

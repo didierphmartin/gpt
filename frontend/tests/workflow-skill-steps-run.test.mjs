@@ -6,7 +6,7 @@ import vm from 'node:vm';
 // The editor run of an agent node (_runNodeAsChatUnit) with a fake /chat and a fake skill runner:
 // the /chat bodies each step sends, the local discover_skill answer, the step order and the step error.
 const read = (f) => readFileSync(new URL('../assets/js/' + f, import.meta.url), 'utf8');
-const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'skill-steps.js', 'decision-routing.js'];
+const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'node-envelope.js', 'skill-steps.js', 'decision-routing.js'];
 
 export function makeRunner(editorSrc, { replies, scriptExit = () => 0, skills }) {
     const bodies = [];
@@ -50,6 +50,7 @@ const call = (id, name, input) => ({ pending_client_tool_call: true, pending_too
 const done = (text) => ({ text, usage: { input_tokens: 1, output_tokens: 1 } });
 const node = (skills) => ({ id: 3, data: { agent_name: 'Writer', instructions: 'Be brief.', provider: 'openai', skills } });
 const editorSrc = read('workflow-editor.js');
+const INSTRUCTION_LINE = 'Only what you pass with pass_on(text, data, files) reaches the next node; your reply alone is passed as text.';
 
 test('two numbered skills run in order in one conversation; step 2 gets step 1\'s result', async () => {
     const { ed, bodies, runs } = makeRunner(editorSrc, { skills: SKILLS, replies: [
@@ -118,6 +119,7 @@ test('a node without skills sends no skill fields', async () => {
     assert.equal(bodies[0].skill_content, null);
     assert.equal('skill_catalogue' in bodies[0], false);
     assert.equal('skill_step_done' in bodies[0], false);
+    assert.deepEqual(bodies[0].client_tools.map(t => t.name), ['pass_on']);   // the handoff tool, nothing else
 });
 
 test('skipSkills (a swarm handoff turn) skips the numbered skills and keeps the catalogue', async () => {
@@ -193,7 +195,7 @@ test('attached documents: staged for every script call of every step, and the in
         const f = r.inputFiles['/scratch/attachments/example-layout.docx'];
         assert.equal(new TextDecoder().decode(f), 'DOC:/d1_example-layout.docx');
     }
-    for (const b of bodies) assert.ok(b.system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/example-layout.docx'));
+    for (const b of bodies) assert.ok(b.system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/example-layout.docx\n\n' + INSTRUCTION_LINE));
 });
 
 test('attached documents: a node with only checked skills gets the line; an unreadable one is skipped with a warn log', async () => {
@@ -204,7 +206,7 @@ test('attached documents: a node with only checked skills gets the line; an unre
         { id: 'd2', name: 'bad.txt', path: 'd2_bad.txt', storage: 'local' },
     ]);
     await ed._runNodeAsChatUnit(n, 'hi');
-    assert.ok(bodies[0].system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/a.txt'));
+    assert.ok(bodies[0].system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/a.txt\n\n' + INSTRUCTION_LINE));
     const warn = ed.nodeExecutionData['3'].activity.find(a => a.level === 'warn');
     assert.ok(/bad\.txt skipped: gone/.test(warn.message));
 });
@@ -264,9 +266,8 @@ test('dispatcher with two numbered skills: route_to is offered only on the last 
     assert.equal(res.success, true);
     assert.equal(res.route.name, 'Billing');
     assert.deepEqual(runs.map(r => r.dirName), ['html', 'docx']);
-    assert.deepEqual(bodies.map(b => [b.skill_metadata.dir_name, 'client_tools' in b]),
-        [['html', false], ['html', false], ['docx', true], ['docx', true]]);
-    assert.equal(bodies[2].client_tools[0].name, 'route_to');
+    assert.deepEqual(bodies.map(b => [b.skill_metadata.dir_name, b.client_tools.map(t => t.name).join()]),
+        [['html', 'pass_on'], ['html', 'pass_on'], ['docx', 'route_to,pass_on'], ['docx', 'route_to,pass_on']]);
 });
 
 test('dispatcher with one numbered skill or none: route_to on every round, as today', async () => {
@@ -277,5 +278,6 @@ test('dispatcher with one numbered skill or none: route_to on every round, as to
     const none = makeRunner(editorSrc, { skills: SKILLS, replies: [route('Billing')] });
     const r0 = await none.ed._runNodeAsChatUnit(dispatcher(undefined), 'q', { dispatchTargets: TARGETS });
     assert.equal(r0.route.name, 'Billing');
-    assert.equal(JSON.stringify(none.bodies[0].client_tools), JSON.stringify([none.ed._wfDispatchTool(TARGETS, 'dispatch')]));
+    assert.equal(JSON.stringify(none.bodies[0].client_tools),
+        JSON.stringify([none.ed._wfDispatchTool(TARGETS, 'dispatch'), none.ctx.NodeEnvelope.passOnTool()]));
 });

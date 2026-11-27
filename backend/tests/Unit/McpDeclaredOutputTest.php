@@ -66,10 +66,23 @@ final class McpDeclaredOutputTest extends TestCase
         $this->assertSame(['path' => 'model.html', 'mimeType' => 'text/html', 'text' => '<p>view</p>'], $no['view']);
         $this->assertCount(2, $no['files']);                       // the view is shown, not passed on
         $this->assertSame('Model exported: 1 units, 1 work items, 1 blockers', $no['summary']);
-        $this->assertSame(['path' => 'model.json', 'mimeType' => 'application/json', 'text' => '{"schema_version": "0.2"}'], $no['files'][0]);
+        $this->assertSame(['path' => 'model.json', 'mimeType' => 'application/json', 'uri' => 'codemap://export/t/model.json',
+            'text' => '{"schema_version": "0.2"}'], $no['files'][0]);
         $this->assertSame(base64_encode("\x89PNG"), $no['files'][1]['bytes_base64']);
         $this->assertArrayNotHasKey('text', $no['files'][1]);
         $this->assertNull($loader->takeDeclaredOutput());
+    }
+
+    public function testDeclaredFilesKeepTheirUriAndTheServerName(): void
+    {
+        $loader = $this->loader($this->declaring(), [
+            'codemap://export/t/model.json' => ['contents' => [['uri' => 'x', 'mimeType' => 'application/json', 'text' => '{}']]],
+            'codemap://export/t/logo.png' => ['contents' => [['uri' => 'x', 'mimeType' => 'image/png', 'blob' => 'AA==']]],
+        ]);
+        $loader->executeTool('mcp_export_model', []);
+        $no = $loader->takeDeclaredOutput();
+        $this->assertSame('codemap', $no['server']);               // the next node reads them as mcp-resource://codemap/<uri>
+        $this->assertSame(['codemap://export/t/model.json', 'codemap://export/t/logo.png'], array_column($no['files'], 'uri'));
     }
 
     public function testAnUnreadableDeclaredFileIsAnError(): void

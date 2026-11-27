@@ -15364,6 +15364,7 @@ class WorkflowEditor {
         if (!this.nodeExecutionData[dfId]) this.nodeExecutionData[dfId] = {};
         this.nodeExecutionData[dfId].input = inputText;
         this.nodeExecutionData[dfId].inputDeclared = this._wfDeclaredFrom(dfId);   // files received, for the Input tab
+        this.nodeExecutionData[dfId].inputEnvelopes = this._wfEnvelopesFrom(dfId);  // what each upstream passed on
         // A swarm announces "<name> holds the turn" on the node before calling
         // here, and the mesh lets one agent hold the turn more than once —
         // wiping would erase both that line and the agent's earlier turns.
@@ -15495,6 +15496,10 @@ class WorkflowEditor {
         const stagedUpstream = { ...this._wfStagedFor(dfId), ...attach.files };
         const stepInstructions = attach.line ? instructions + '\n\n' + attach.line : instructions;
         const usedSkills = new Set();   // checked skills already logged as "used X"
+        // What this node passes on (NodeEnvelope): the last valid pass_on of any step, and the files its scripts
+        // wrote under /node-output/ in this run (what a `node-output:/<path>` ref names). A swarm turn hands off in
+        // its shared conversation, not by envelope: it is not offered pass_on.
+        const handoff = { offer: !isSwarmTurn, passOn: null, scriptFiles: {} };
         // This step's conversation: the shared conversation (the history passed in, then the steps before)
         // plus this step's own tool rounds.
         let stepHistory = conversationHistory;
@@ -15503,6 +15508,7 @@ class WorkflowEditor {
             nd.output = output;
             nd.outputFiles = null;          // a failure after a declaration forwards the error, not the files
             nd.declared = null;
+            nd.envelope = null;
             nd.success = false;
             nd.inputTokens = tok.in; nd.outputTokens = tok.out; nd.totalTokens = tok.in + tok.out;
             nd.executionTime = Date.now() - _startedAt;
@@ -15527,7 +15533,7 @@ class WorkflowEditor {
                 const res = await this._wfRunStep({
                     dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
                     inputText: stepInput, history: stepHistory, instructions: stepInstructions, step, catalogue,
-                    stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills,
+                    stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills, handoff,
                     // Step 2+ keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
                     carryInput: k > 1,
                 });
@@ -15604,7 +15610,12 @@ class WorkflowEditor {
                 // — but it must be VISIBLE, not a clean green, so the user
                 // knows to raise the agent's Max Tokens.
                 const truncated = (r.finish_reason || r.stop_reason) === 'length';
-                nd.output = decision.output;
+                // What the node passes on: its declared result and its last pass_on, merged; the reply alone is
+                // text only. The text is what the node shows (and an Output node reads); the next node reads the
+                // envelope (_wfBuildContext). A failed node passes nothing on.
+                const envelope = failed ? null : this._wfEnvelopeOf(decision.files ? declared : null, handoff.passOn, finalText);
+                nd.output = failed ? decision.output : envelope.text;
+                nd.envelope = envelope;
                 nd.outputFiles = decision.files;
                 nd.declared = decision.files ? declared : null;
                 nd.llmResponse = finalText;
@@ -15624,7 +15635,7 @@ class WorkflowEditor {
                     this.highlightNode(dfId, 'completed', dfId, 'agent');
                 }
                 this.updateModalInputOutput(dfId);
-                return { success: !failed, output: decision.output, declared: nd.declared, history: stepHistory };
+                return { success: !failed, output: nd.output, declared: nd.declared, envelope, history: stepHistory };
             }
         } catch (e) {
             const msg = String(e?.message || e);
@@ -15734,7 +15745,8 @@ class WorkflowEditor {
                 streaming: false,
                 provider: ctx.provider,
                 model: ctx.model,
-                system_prompt: ctx.instructions,
+                // The handoff rule, last: only what pass_on passes reaches the next node.
+                system_prompt: ctx.handoff?.offer ? ctx.instructions + '\n\n' + window.NodeEnvelope.INSTRUCTION_LINE : ctx.instructions,
                 skill_content: step ? step.content : null,
                 skill_metadata: step ? { dir_name: step.dir_name, scripts: step.scripts, uses_mcp: step.uses_mcp } : null,
             };
@@ -15750,7 +15762,10 @@ class WorkflowEditor {
             body.node_output = true;     // a tool's declared result may become this node's output
             // A robot workflow's node takes its MCP tools from the robot's servers (keys and memory stay the user's).
             if (this.currentWorkflowId) body.workflow_id = Number(this.currentWorkflowId);
-            if (offerRoute) body.client_tools = [this._wfDispatchTool(dispatchTargets, ctx.handoffStyle)];
+            const clientTools = [];
+            if (offerRoute) clientTools.push(this._wfDispatchTool(dispatchTargets, ctx.handoffStyle));
+            if (ctx.handoff?.offer) clientTools.push(window.NodeEnvelope.passOnTool());
+            if (clientTools.length) body.client_tools = clientTools;
             if (ctx.nodeMaxTokens != null) body.max_tokens = ctx.nodeMaxTokens;
             if (ctx.nodeTemperature != null) body.temperature = ctx.nodeTemperature;
             // The node's checked skills, offered through discover_skill + run_skill_script (never forced).
@@ -15801,7 +15816,7 @@ class WorkflowEditor {
             }
             const calls = Array.isArray(r.pending_tool_calls) ? r.pending_tool_calls : [];
             const assistantText = r.assistant_text || r.text || '';
-            if (calls.some(c => c?.name !== 'discover_skill')) this._wfNodeLog(dfId, 'llm', 'model requested run_skill_script');
+            if (calls.some(c => c?.name !== 'discover_skill' && c?.name !== 'pass_on')) this._wfNodeLog(dfId, 'llm', 'model requested run_skill_script');
             // Round-level diagnostics. A stop/finish reason of
             // max_tokens/length proves the model's tool-call payload was
             // CUT OFF at the output cap — the usual cause of a
@@ -15818,6 +15833,15 @@ class WorkflowEditor {
             const roundResults = [];
             for (const c of calls) {
                 const input = c.input || {};
+                // pass_on is answered here: a valid call (its refs read) becomes what the node passes on, the
+                // last one winning; an invalid one goes back to the model to correct. A ref that cannot be read
+                // fails the node (thrown).
+                if (c?.name === 'pass_on' && ctx.handoff?.offer) {
+                    const res = await this._wfPassOn(dfId, input, ctx.handoff.scriptFiles);
+                    if (res.envelope) ctx.handoff.passOn = res.envelope;
+                    roundResults.push({ call: c, toolResultPayload: res.payload });
+                    continue;
+                }
                 // discover_skill over the checked skills is answered here: the skill's SKILL.md as the tool
                 // result. It never replaces the step's own skill (chat promotes it; a workflow step does not).
                 if (c?.name === 'discover_skill') {
@@ -15909,6 +15933,7 @@ class WorkflowEditor {
                 if (_exit === 0) {
                     const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
                     if (fromScript) { declared = fromScript; stepFailedAfter = false; }
+                    if (fromScript && ctx.handoff) Object.assign(ctx.handoff.scriptFiles, fromScript.files);
                 } else if (declared) {
                     stepFailedAfter = true;
                 }
@@ -15968,6 +15993,81 @@ class WorkflowEditor {
             conversationHistory.push(assistantTurn, ...toolResultTurns);
         }
         throw new Error(`did not finish within ${ctx.maxRounds} rounds (raise the node's max_rounds setting if it needs more)`);
+    }
+
+    /**
+     * A pass_on call: {payload, envelope?}. An invalid call (NodeEnvelope.validate) is refused in the payload so the
+     * model can correct it. Each file ref is read to its content: `node-output:/<path>` from what this node's
+     * scripts wrote in this run (scriptFiles), `mcp-resource://<server>/<uri>` through the MCP proxy. A ref that
+     * cannot be read throws: it fails the node.
+     */
+    async _wfPassOn(dfId, input, scriptFiles) {
+        const E = window.NodeEnvelope;
+        const v = E.validate(input);
+        if (!v.ok) {
+            this._wfNodeLog(dfId, 'handoff', `pass_on refused: ${v.error}`, 'warn');
+            return { payload: { success: false, error: v.error } };
+        }
+        const env = v.envelope;
+        let servers = null;   // the user's MCP servers, read once per call
+        for (const f of env.files || []) {
+            const ref = E.parseRef(f.ref);
+            try {
+                if (ref.protocol === 'node-output') {
+                    if (!Object.prototype.hasOwnProperty.call(scriptFiles || {}, ref.path)) {
+                        throw new Error(`this node's scripts wrote no /node-output/${ref.path} in this run`);
+                    }
+                    f.content = scriptFiles[ref.path];
+                } else {
+                    if (!servers) servers = await this._wfMcpServers();
+                    f.content = await this._wfReadMcpResource(servers, ref.server, ref.uri);
+                }
+            } catch (err) {
+                throw new Error(`pass_on: file "${f.name}" (${f.ref}) could not be read: ${err?.message || err}`);
+            }
+        }
+        const passed = E.passedSummary(env);
+        this._wfNodeLog(dfId, 'handoff', `pass_on: ${Object.keys(passed).join(', ') || 'nothing'}`);
+        return { envelope: env, payload: { success: true, passed } };
+    }
+
+    /** The user's registered MCP servers ([{id, name, …}]). */
+    async _wfMcpServers() {
+        if (!window.mcpClient || !window.WorkflowPackageUI?.loadServers) throw new Error('the MCP client is not loaded');
+        const { servers } = await window.WorkflowPackageUI.loadServers();
+        return servers || [];
+    }
+
+    /** MCP resources/read of `uri` on the user's server named `serverName` (case-insensitive): text or bytes. */
+    async _wfReadMcpResource(servers, serverName, uri) {
+        const want = String(serverName).toLowerCase();
+        const server = servers.find(s => String(s?.name || '').toLowerCase() === want);
+        if (!server) throw new Error(`unknown MCP server "${serverName}"`);
+        const mc = window.mcpClient;
+        const data = await mc.request('/mcp/proxy', {
+            method: 'POST',
+            body: JSON.stringify({
+                action: 'proxy', server_id: server.id, user_id: mc.getUserId(),
+                jsonrpc: { jsonrpc: '2.0', id: Date.now(), method: 'resources/read', params: { uri } },
+            }),
+        });
+        const err = data?.response?.error || (data?.success === false ? (data.error || 'resources/read failed') : null);
+        if (err) throw new Error(typeof err === 'object' ? (err.message || 'resources/read failed') : String(err));
+        const c = data?.response?.result?.contents?.[0];
+        if (!c) throw new Error('no contents');
+        if (typeof c.text === 'string') return c.text;
+        const bin = atob(String(c.blob || ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes;
+    }
+
+    /** What a node passes on: its declared result merged with its last pass_on; without either, the reply as text. */
+    _wfEnvelopeOf(declared, passOn, finalText) {
+        const env = (declared || passOn) ? window.NodeEnvelope.merge(declared, passOn) : {};
+        if (!env.text) env.text = String(finalText ?? '');
+        if (Array.isArray(env.files) && !env.files.length) delete env.files;
+        return env;
     }
 
     // ---- Playbook node execution --------------------------------------------
@@ -17810,13 +17910,18 @@ class WorkflowEditor {
         // No numbered and no checked skill: a plain agent reads a declared result's view inline.
         const plainAgent = window.SkillPick.normalize(nodes[nodeId]?.data).length === 0;
         for (const u of ups) {
-            const dec = this._wfDeclared?.[u];
-            const out = (dec && plainAgent)
-                ? window.NodeOutput.manifest(nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`, dec, { forPlainAgent: true })
-                : this._wfOutputs?.[u];
+            const name = nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`;
+            // A sender that passed data or files: the explicit block (NodeEnvelope.inputBlock), written by the app.
+            const env = this._wfEnvelopes?.[u];
+            if (window.NodeEnvelope?.carriesParts(env)) {
+                const dec = this._wfDeclared?.[u];
+                const view = (dec && plainAgent) ? window.NodeOutput.viewFor(dec) : null;
+                parts.push(window.NodeEnvelope.inputBlock(name, env) + (view != null ? `\n\n${dec.view}:\n${view}` : ''));
+                continue;
+            }
+            const out = this._wfOutputs?.[u];
             if (out == null || out === '') continue;
             if (this._wfNodeKind(u, nodes) === 'start') { parts.push(out); continue; }
-            const name = nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`;
             parts.push(`## ${name}\n${out}`);
         }
         return parts.join('\n\n');
@@ -18280,6 +18385,7 @@ class WorkflowEditor {
         const _startedAt = Date.now();
         this._wfOutputs = {};
         this._wfDeclared = {};          // no declared files from an earlier run reach this one
+        this._wfEnvelopes = {};
         this._wfRunNodes = null;
         this._wfRoutedTo = {};
 
@@ -18537,6 +18643,7 @@ class WorkflowEditor {
         const ids = Object.keys(nodes);
         this._wfOutputs = {};
         this._wfDeclared = {};      // node id → its declared result (files), when it declared one
+        this._wfEnvelopes = {};     // node id → what it passed on (NodeEnvelope: text, data, files)
         this._wfRunNodes = nodes;
         this._wfRoutedTo = {};
         this._wfRoutedBy = {}; // target id → {from, notes} once a dispatcher chose it
@@ -18644,6 +18751,7 @@ class WorkflowEditor {
                         } else {
                         this._wfOutputs[id] = res.output;
                         this._wfDeclared[id] = res.declared || null;
+                        this._wfEnvelopes[id] = res.envelope || null;
                         // Dispatcher routed: only the chosen branch runs. Mark the
                         // rest (and what is reachable only through them) as done
                         // with no output so a downstream merge is not blocked.
@@ -18760,6 +18868,7 @@ class WorkflowEditor {
         if (!node) { console.error('[wf-unit] no node', drawflowId); return; }
         console.log('[wf-unit] running node', drawflowId, node.data?.agent_name || node.data?.name);
         this._wfDeclared = {};          // a single-node test stages nothing from an earlier run
+        this._wfEnvelopes = {};
         this._wfRunNodes = null;
         const out = await this._runNodeAsChatUnit(node, inputText);
         console.log('[wf-unit] result:', out);
@@ -22086,11 +22195,24 @@ Based on the analysis...
      * Update modal input/output/statistics display if modal is open for this node
      * @param {string|number} drawflowId - The Drawflow node ID
      */
-    /** Files the upstream nodes of this run declared, keyed where this node's scripts read them. */
+    /** The files and data.json the upstream nodes of this run passed on, keyed where this node's scripts read them. */
     _wfStagedFor(nodeId) {
         let out = {};
-        for (const { name, declared } of this._wfDeclaredFrom(nodeId)) {
-            out = { ...out, ...window.NodeOutput.stage(name, declared.files) };
+        for (const { name, envelope } of this._wfEnvelopesFrom(nodeId)) {
+            out = { ...out, ...window.NodeEnvelope.stage(name, envelope) };
+        }
+        return out;
+    }
+
+    /** What each upstream node of this run passed on: [{name, envelope}]. */
+    _wfEnvelopesFrom(nodeId) {
+        const nodes = this._wfRunNodes;
+        if (!nodes || !this._wfEnvelopes) return [];
+        const out = [];
+        for (const u of this._wfUpstreamIds(nodeId, nodes)) {
+            const env = this._wfEnvelopes[u];
+            if (!env) continue;
+            out.push({ name: nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`, envelope: env });
         }
         return out;
     }
