@@ -2,7 +2,8 @@
  * Last run of a workflow node, cached in the user's granted folder (debug mode;
  * docs/superpowers/specs/2026-11-27-reuse-last-output-design.md).
  *
- * outputs/.last-run/<workflow id>/<node uid>/envelope.json + files/<name>. A new save replaces the node's folder.
+ * <root>/.last-run/<workflow id>/<node uid>/envelope.json + files/<name>. A new save replaces the node's folder.
+ * Never under outputs/ (or any folder Pyodide mounts): a mount's syncfs() deletes on disk what the worker doesn't hold.
  * File contents live in files/, never inside the JSON. Functions take the root FileSystemDirectoryHandle.
  */
 (function (root) {
@@ -21,7 +22,7 @@
         return safeKey(d.uid ? d.uid : (d.name || (node && node.name)));
     }
 
-    function dirParts(workflowId, key) { return ['outputs', '.last-run', safeName(workflowId), safeKey(key)]; }
+    function dirParts(workflowId, key) { return ['.last-run', safeName(workflowId), safeKey(key)]; }
 
     function validName(n) {
         if (typeof n !== 'string' || !n || n.startsWith('/') || n.includes('\\')) return false;
@@ -93,7 +94,7 @@
             if (!validName(f && f.name)) throw new Error('LastRun: invalid file name ' + JSON.stringify(f && f.name));
         }
         const parts = dirParts(workflowId, key);
-        const k = parts[3];
+        const k = parts[parts.length - 1];
         const at = new Date(now == null ? Date.now() : now).toISOString();
         const c = toCache(envelope, at);
         const parent = await walk(rootHandle, parts.slice(0, -1), true);
@@ -108,7 +109,7 @@
         const parts = dirParts(workflowId, key);
         const r = await loadDir(rootHandle, parts);
         if (r) return r;
-        return loadDir(rootHandle, parts.slice(0, -1).concat(parts[3] + '.tmp'));
+        return loadDir(rootHandle, parts.slice(0, -1).concat(parts[parts.length - 1] + '.tmp'));
     }
 
     async function loadDir(rootHandle, parts) {

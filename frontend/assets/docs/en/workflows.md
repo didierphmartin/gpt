@@ -62,7 +62,7 @@ The files are available to the node's scripts in `/scratch/input/<sender>/`, and
 
 Debug mode is a workflow setting (**Workflow Settings**, off by default) for debugging a long workflow without re-running every node each time.
 
-- **What is kept.** While it is on, each node that ran and succeeded keeps its output (text, data and files) in the browser folder, under `outputs/.last-run/<workflow id>/<node>/`. A new run of the node replaces the previous one.
+- **What is kept.** While it is on, each node that ran and succeeded keeps its output (text, data and files) in the browser folder, under `.last-run/<workflow id>/<node>/`. A new run of the node replaces the previous one.
 - **Run / Reuse.** Each agent, code and playbook node gets a **Run / Reuse** switch, on the node and in its form. A node set to **Reuse** does not run: it passes on its kept output exactly as if it had produced it. It is shown blue with ↺ and `reused`, and its **Output** tab says when the output was produced.
 - **Nothing kept.** A **Reuse** node with no kept output fails with `no earlier output to reuse: run it once with Reuse off`, and the run stops there.
 - **Routing.** A reused node does not repeat its earlier routing: a dispatcher, or a node with several exits, passes its output to all its children.
