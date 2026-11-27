@@ -325,3 +325,61 @@ test('the start node passes the prompt, with no envelope', async () => {
     assert.equal(r.ed._wfEnvelopes['1'], undefined);
     assert.equal(r.bodies[0].message, 'the prompt');
 });
+
+test('every node reachable from a failed node is skipped, even one a live node also feeds', async () => {
+    // Start -> A -> B -> D -> Output, Start -> E -> D. A stops: B and D are skipped, D never answers from E alone.
+    const two = (id1, id2) => ({ connections: [{ node: String(id1) }, { node: String(id2) }] });
+    const nodes = {
+        1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: two(2, 6) } },
+        2: { id: 2, name: 'agent', data: { agent_name: 'A', instructions: 'INSTR_A', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(3) } },
+        3: { id: 3, name: 'agent', data: { agent_name: 'B', instructions: 'INSTR_B', provider: 'openai' }, inputs: { input_1: conn(2) }, outputs: { output_1: conn(5) } },
+        6: { id: 6, name: 'agent', data: { agent_name: 'E', instructions: 'INSTR_E', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(5) } },
+        5: { id: 5, name: 'agent', data: { agent_name: 'D', instructions: 'INSTR_D', provider: 'openai' }, inputs: { input_1: two(3, 6) }, outputs: { output_1: conn(4) } },
+        4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(5) }, outputs: {} },
+    };
+    const reply = (b) => (b.system_prompt.includes('INSTR_A') ? done('STOP: no index') : done('other ok'));
+    const r = recording(makeRunner({ replies: [reply, reply, reply, reply] }));
+    const out = await runGraph(r, nodes);
+    assert.ok(!r.bodies.some(b => b.system_prompt.includes('INSTR_D') || b.system_prompt.includes('INSTR_B')));
+    assert.deepEqual(skippedIn(r).sort(), ['3', '4', '5']);
+    assert.equal(out.node_outputs['6'], 'other ok');
+    assert.equal(out.output, 'A failed: STOP: no index');
+    assert.equal(out.success, false);
+});
+
+test('an Output with a live second parent is skipped when the other failed: the run names the failed node', async () => {
+    // Start -> A -> Output, Start -> E -> Output.
+    const two = (id1, id2) => ({ connections: [{ node: String(id1) }, { node: String(id2) }] });
+    const nodes = {
+        1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: two(2, 6) } },
+        2: { id: 2, name: 'agent', data: { agent_name: 'A', instructions: 'INSTR_A', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(4) } },
+        6: { id: 6, name: 'agent', data: { agent_name: 'E', instructions: 'INSTR_E', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(4) } },
+        4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: two(2, 6) }, outputs: {} },
+    };
+    const reply = (b) => (b.system_prompt.includes('INSTR_A') ? done('STOP: no index') : done('E ok'));
+    const r = makeRunner({ replies: [reply, reply] });
+    const out = await runGraph(r, nodes);
+    assert.equal(out.output, 'A failed: STOP: no index');
+    assert.equal(out.success, false);
+});
+
+test('a failed code node stops the chain and the run names it', async () => {
+    const r = recording(makeRunner({ replies: [done('never')] }));
+    r.ed._runNodeAsCodeUnit = async () => ({ ok: false, error: 'ValueError: bad row', stdout: '', tool_calls: [] });
+    const out = await runGraph(r, withMiddle({ type: 'code', name: 'C', exits: ['next'] }));
+    assert.equal(r.bodies.length, 0);
+    assert.deepEqual(skippedIn(r).sort(), ['3', '4']);
+    assert.equal(r.ed._wfEnvelopes['2'], null);
+    assert.equal(out.output, 'C failed: ValueError: bad row');
+    assert.equal(out.success, false);
+});
+
+test('a code node taking an unwired exit still ends the branch: not a failure, no failure text', async () => {
+    const r = recording(makeRunner({ replies: [done('never')] }));
+    r.ed._runNodeAsCodeUnit = async () => ({ ok: true, route: 'none', output_text: 'nothing to do', stdout: '', tool_calls: [] });
+    const nodes = withMiddle({ type: 'code', name: 'C', exits: ['next', 'none'] });
+    const out = await runGraph(r, nodes);
+    assert.equal(r.bodies.length, 0);
+    assert.equal(out.output, '');
+    assert.equal(out.success, true);
+});

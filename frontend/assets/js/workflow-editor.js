@@ -17851,6 +17851,26 @@ class WorkflowEditor {
         return [...skipped];
     }
 
+    /**
+     * After a failed node: every node reachable from it through its links, not yet done, is skipped (grey, output
+     * '', done) -- also one that another, live node feeds, so no later node answers from part of its input
+     * (spec goal A). An Output reached that way carries `summary` ("<name> failed: <error line>"), the run's answer.
+     */
+    _wfStopAfter(failedId, nodes, done, remaining, summary) {
+        const seen = new Set([String(failedId)]);
+        const walk = this._wfDownstreamIds(failedId, nodes);
+        while (walk.length) {
+            const s = String(walk.pop());
+            if (seen.has(s)) continue;
+            seen.add(s);
+            walk.push(...this._wfDownstreamIds(s, nodes));
+            if (done.has(s)) continue;
+            this._wfOutputs[s] = this._wfNodeKind(s, nodes) === 'output' ? summary : '';
+            done.add(s); remaining.delete(s);
+            this.highlightNode(s, 'skipped', s, 'agent');
+        }
+    }
+
     _wfUpstreamIds(nodeId, nodes) {
         const ins = nodes[nodeId]?.inputs || {};
         const out = [];
@@ -18719,7 +18739,9 @@ class WorkflowEditor {
                                 for (const to of res.chosen) this._markDispatchChosen(id, to);
                                 this._wfRoutedTo[String(id)] = res.chosen.map(String);
                             }
-                            for (const s of this._wfSkipSet(res.skip, nodes, id)) {
+                            // A failed code node stops the chain as a failed agent does (spec goal A).
+                            if (!res.success) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, res.output));
+                            for (const s of (res.success ? this._wfSkipSet(res.skip, nodes, id) : [])) {
                                 if (done.has(s) || String(s) === String(id)) continue;
                                 this._wfOutputs[s] = '';
                                 done.add(s); remaining.delete(s);
@@ -18820,19 +18842,8 @@ class WorkflowEditor {
                                 if (!isOut) this.highlightNode(s, 'skipped', s, 'agent');
                             }
                         }
-                        // A failed node stops the chain: every node after it is skipped (grey, no output), and
-                        // one with several parents is skipped when this one failed -- hence no fromId, which
-                        // would keep a child another node still feeds. An Output cut off carries the run's
-                        // answer: which node failed, and its error line.
-                        if (failed) {
-                            const summary = window.CodeNode.failureSummary(agentName, stopLine || res?.output);
-                            for (const s of this._wfSkipSet(this._wfDownstreamIds(id, nodes), nodes)) {
-                                if (done.has(s) || String(s) === String(id)) continue;
-                                this._wfOutputs[s] = this._wfNodeKind(s, nodes) === 'output' ? summary : '';
-                                done.add(s); remaining.delete(s);
-                                this.highlightNode(s, 'skipped', s, 'agent');
-                            }
-                        }
+                        // A failed node stops the chain (_wfStopAfter): every node reachable from it is skipped.
+                        if (failed) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, stopLine || res?.output));
                         try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed }); } catch (_) {}
                         // _runNodeAsChatUnit already highlighted the node red on a
                         // soft failure (error/refusal text); reflect it in the run.
