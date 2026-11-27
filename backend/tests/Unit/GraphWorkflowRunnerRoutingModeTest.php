@@ -399,8 +399,8 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
 
     /**
      * A whole run() over Start -> Router (dispatcher) -> Billing | Sales -> Output.
-     * The children are disabled nodes: if the traversal reaches them they record
-     * the 'disabled node' sentinel (and never call a model), so their presence
+     * The children are plain agent nodes: a run that reaches them records an output for each,
+     * so their presence
      * in node_outputs is proof they ran.
      */
     private function runWorkflow(?array $settings, string $globalKey, array $jevQueue, AgentRunner $agentRunner): array
@@ -428,7 +428,7 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
 
         $child = fn (int $id, string $name) => ['id' => $id, 'node_type' => 'agent', 'agent_id' => null,
             'config' => ['agent_name' => $name, 'instructions' => "You are {$name}.", 'provider' => 'openai',
-                         'tools' => [], 'disabled' => true]];
+                         'tools' => []]];
         $nodes = [
             ['id' => 10, 'node_type' => 'start', 'agent_id' => null, 'config' => []],
             ['id' => 1, 'node_type' => 'agent', 'agent_id' => null, 'config' => [
@@ -524,6 +524,14 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
     public function testAnLlmDispatcherThatDoesNotRouteKeepsTodaysFanOut(): void
     {
         $model = Mockery::mock(AgentRunner::class);
+        // The branches now run ("Disable execution" is removed); their concurrent round is stubbed to a plain answer.
+        $tools = Mockery::mock(\Quantis\AIPortfolioAssistant\Services\ToolsManager::class);
+        $tools->shouldReceive('getToolDefinitions')->andReturn([]);
+        $model->shouldReceive('getToolsManager')->andReturn($tools);
+        $executor = Mockery::mock(\AgentTeam\Services\ParallelAgentExecutor::class);
+        $executor->shouldReceive('runConcurrentRound')->andReturnUsing(
+            fn (array $states) => array_map(fn () => ['success' => true, 'parsed' => ['text' => 'branch answer', 'tool_calls' => [], 'usage' => []]], $states));
+        $model->shouldReceive('createParallelExecutor')->andReturn($executor);
         $model->shouldReceive('run')->once()->andReturn(['success' => true, 'text' => 'Some prose, no route_to.',
             'usage' => ['input_tokens' => 10, 'output_tokens' => 5]]);
         try {
@@ -534,8 +542,8 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
 
         $this->assertFalse($out['node_outputs'][1]['success']);
         $this->assertStringContainsString('did not route the request. Expected a route_to call', $out['node_outputs'][1]['output']);
-        $this->assertSame('disabled node', $out['node_outputs'][2]['output'], 'Billing still runs (unchanged)');
-        $this->assertSame('disabled node', $out['node_outputs'][3]['output'], 'Sales still runs (unchanged)');
+        $this->assertSame('branch answer', $out['node_outputs'][2]['output'], 'Billing still runs (unchanged)');
+        $this->assertSame('branch answer', $out['node_outputs'][3]['output'], 'Sales still runs (unchanged)');
     }
 
     // ── Usage recording ────────────────────────────────────────────────────

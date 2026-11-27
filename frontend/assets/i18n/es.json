@@ -1727,9 +1727,9 @@
                     "default": "Desactivado",
                     "reset": "Desmárcalo."
                   },
-                  "disabled": {
-                    "control": "Desactivar ejecución",
-                    "does": "El nodo se omite cuando se ejecuta el workflow y transmite <code>disabled node</code>; aparece en gris en el lienzo. Surte efecto en cuanto lo marcas.",
+                  "reuse": {
+                    "control": "Reutilizar la última salida",
+                    "does": "En modo de depuración (Configuración del workflow), el nodo no se ejecuta y transmite su última salida; para depurar. Sin modo de depuración no tiene efecto.",
                     "default": "Desactivado",
                     "reset": "Desmárcalo."
                   },
@@ -2128,6 +2128,7 @@
       "label": "Trazas de MLflow",
       "help": "Los programas compilados (LangGraph, ADK, MAF, NOOA) envían sus trazas al servidor MLflow indicado en MLFLOW_TRACKING_URI."
     },
+    "disabledDropped": "Algunos nodos tenían “Desactivar ejecución”, que ya no existe, así que ahora se ejecutan: {{names}}. Para omitir un nodo al depurar, activa el modo de depuración (Configuración del workflow) y usa Reutilizar.",
     "debugMode": {
       "label": "Modo de depuración",
       "help": "Para depurar: se conserva la salida de cada nodo y eliges, nodo por nodo, si se ejecuta o reutiliza su última salida.",

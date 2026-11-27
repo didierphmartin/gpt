@@ -1727,9 +1727,9 @@
                     "default": "Désactivé",
                     "reset": "Décochez."
                   },
-                  "disabled": {
-                    "control": "Désactiver l'exécution",
-                    "does": "Le nœud est ignoré à l'exécution du workflow et transmet <code>disabled node</code> ; il est grisé sur le canevas. L'effet est immédiat dès que vous cochez.",
+                  "reuse": {
+                    "control": "Réutiliser la dernière sortie",
+                    "does": "En mode débogage (Paramètres du workflow), le nœud ne s'exécute pas et transmet sa dernière sortie ; pour déboguer. Sans mode débogage, il n'a aucun effet.",
                     "default": "Désactivé",
                     "reset": "Décochez."
                   },
@@ -2128,6 +2128,7 @@
       "label": "Traces MLflow",
       "help": "Les programmes compilés (LangGraph, ADK, MAF, NOOA) envoient leurs traces au serveur MLflow indiqué par MLFLOW_TRACKING_URI."
     },
+    "disabledDropped": "Certains nœuds avaient « Désactiver l'exécution », qui n'existe plus ; ils s'exécutent donc maintenant : {{names}}. Pour ignorer un nœud pendant le débogage, activez le mode débogage (Paramètres du workflow) et utilisez Réutiliser.",
     "debugMode": {
       "label": "Mode débogage",
       "help": "Pour le débogage : la sortie de chaque nœud est conservée, et vous choisissez, nœud par nœud, s'il s'exécute ou réutilise sa dernière sortie.",
