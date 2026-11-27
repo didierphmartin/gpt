@@ -24,6 +24,40 @@ The same canvas can run in three places:
 
 Only the nodes connected to **Start** run. A node left unconnected on the canvas is ignored, so you can keep one aside and compare a run with and without it.
 
+## How a run passes data between nodes
+
+**Order.** **Start** passes its prompt text to the nodes linked to it. A node runs when all the nodes before it are done, and receives what each of them passed on.
+
+**A node's output is typed.** A node passes on up to three parts, and nothing else can be passed:
+
+| Part | What it is | Limit |
+|------|------------|-------|
+| `text` | Markdown text | none |
+| `data` | a JSON object | up to 256 KB |
+| `files` | a list of files, each with a `name`, a `ref` and a `type` | `name` is a relative path (no `..`, no leading `/`, no `\`); `type` is the media type, e.g. `application/json` |
+
+**File references.** A file is passed by reference, not by content. The `ref` must use one of these protocols; any other protocol is refused:
+
+| Protocol | Example |
+|----------|---------|
+| `mcp-resource://<server>/<uri>` | `mcp-resource://codemap/codemap://export/t1/model.json` |
+| `node-output:/<path>` | `node-output:/report.html` (a file this node declared) |
+
+**How an agent passes its output.** An agent calls the `pass_on(text, data, files)` tool. All three parts are optional, and the last call wins. A reply without a `pass_on` call is passed as `text`; nothing in the reply is read as data or files. Tools that declare files (the codemap `export_model` tool) and scripts that write to `/node-output/` fill `files` by themselves. A code node passes a JSON-object result as `data`, anything else as `text`.
+
+**What the next node receives.** An `Input from node "<sender>":` block, with the text, then the data and the files:
+
+```
+Input from node "A":
+two files
+data: {"k":1} (also in /scratch/input/A/data.json)
+files (in /scratch/input/A/): model.json (application/json, 2 KB), logo.png (image/png, 14 KB)
+```
+
+The files are available to the node's scripts in `/scratch/input/<sender>/`, and the data in `data.json` next to them. Click the node after a run: its **Input** tab shows what it received.
+
+**When a node fails.** A node fails on an error, a failed result, a file reference that cannot be read, or a reply whose last non-empty line starts with `STOP:`. Every node after it is skipped (shown grey), and the run's result names the failed node: `<node name> failed: <error line>`.
+
 ## Debugging a run
 
 - Click a node after a run to see its **Input**, **Output** and **Logs**.
