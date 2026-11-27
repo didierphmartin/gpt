@@ -17996,7 +17996,10 @@ class WorkflowEditor {
             const root = await window.localFs?.getRootHandle?.();
             if (!root) throw new Error('no folder granted');
             const env = this._wfEnvelopes?.[id] || { text: String(this._wfOutputs?.[id] ?? '') };
-            await window.LastRun.save(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes), env);
+            // Also what the node showed (its reply when it passed data only) and its declared result (summary, view):
+            // a reuse gives the Output node, a playbook receiver and a plain receiver's view block the same values.
+            await window.LastRun.save(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes), env, undefined,
+                { output: this._wfOutputs?.[id], declared: this._wfDeclared?.[id] || null });
         } catch (e) {
             this._wfNodeLog(id, 'warn', `last output not kept: ${e?.message || e}`, 'warn');
         }
@@ -18025,13 +18028,15 @@ class WorkflowEditor {
             this.highlightNode(id, 'error', id, 'agent');
             return false;
         }
-        const { produced_at: producedAt, ...envelope } = kept;
-        const text = envelope.text ? envelope.text : (envelope.data !== undefined ? JSON.stringify(envelope.data) : '');
+        const { produced_at: producedAt, output, declared, ...envelope } = kept;
+        // What it showed when it ran; a cache kept before `output` was saved: the envelope's text (else its data).
+        const text = output !== undefined ? output
+            : (envelope.text ? envelope.text : (envelope.data !== undefined ? JSON.stringify(envelope.data) : ''));
         this._wfOutputs[id] = text;
         this._wfEnvelopes[id] = envelope;
-        this._wfDeclared[id] = null;
+        this._wfDeclared[id] = declared || null;
         this.nodeExecutionData[id] = { ...(this.nodeExecutionData[id] || {}), output: text, envelope, success: true,
-            llmResponse: null, reusedAt: producedAt };
+            declared: declared || null, outputFiles: declared ? declared.files : null, llmResponse: null, reusedAt: producedAt };
         this._wfNodeLog(id, 'done', `reused last output (${this._wfReuseDate(producedAt)}, ${(envelope.files || []).length} files)`);
         this.highlightNode(id, 'completed', id, 'agent');
         this._wfMarkReused(id, true);
