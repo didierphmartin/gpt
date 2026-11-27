@@ -44,12 +44,6 @@ final class GraphRunnerFailureStopsTest extends TestCase
         Mockery::close();
     }
 
-    public function testTheWorktreeClassIsTheOneUnderTest(): void
-    {
-        $file = (new \ReflectionClass(GraphWorkflowRunner::class))->getFileName();
-        $this->assertStringContainsString('/.claude/worktrees/typed-handoff/', (string) $file);
-    }
-
     public function testStopLine(): void
     {
         $this->assertSame('STOP: index: folder not found', GraphWorkflowRunner::stopLine("done\nSTOP: index: folder not found\n"));
@@ -89,6 +83,7 @@ final class GraphRunnerFailureStopsTest extends TestCase
         $agentRunner->shouldReceive('run')->andReturnUsing(function ($agent) use (&$ran, $replies) {
             $ran[] = $agent->getName();
             $r = $replies[$agent->getName()] ?? ['success' => true, 'output' => 'fine'];
+            if (isset($r['throw'])) throw new \RuntimeException($r['throw']);
             return $r + ['usage' => ['input_tokens' => 1, 'output_tokens' => 1]];
         });
         $runner = new GraphWorkflowRunner($this->pdo, Mockery::mock(AgentRepository::class), $agentRunner, $graph,
@@ -118,6 +113,14 @@ final class GraphRunnerFailureStopsTest extends TestCase
         $this->assertSame(['A'], $r['ran']);
         $this->assertFalse($r['success']);
         $this->assertSame('A failed: STOP: index: folder not found', $r['output']);
+    }
+
+    public function testANodeThatThrowsIsNamedAndSkipsWhatFollows(): void
+    {
+        $r = $this->run_(['A' => ['throw' => 'boom']]);
+        $this->assertSame(['A'], $r['ran']);
+        $this->assertFalse($r['success']);
+        $this->assertSame('A failed: boom', $r['output']);
     }
 
     public function testASuccessfulRunIsUnchanged(): void
