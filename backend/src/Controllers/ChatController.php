@@ -1816,7 +1816,6 @@ class ChatController
         // when it names no mcp_* tool, skip the (remote-DB) MCP load entirely —
         // the definitions would be filtered out anyway.
         $mcpToolsLoader = null;
-        $snapshotExecutor = $assistant->getToolsManager(); // what the Context view reports as offered tools
         $wantsMcp = $toolsFilter === null || array_filter($toolsFilter, fn($t) => str_starts_with((string)$t, 'mcp_')) !== [];
         try {
             if ($wantsMcp) {
@@ -2131,7 +2130,9 @@ class ChatController
                     $pKey,
                     isset($pCfg['model']) && $pCfg['model'] !== '' ? (string)$pCfg['model'] : null,
                     ['system_prompt' => $effectiveSystemPrompt] + $options + ['max_tokens' => $pCfg['max_tokens'] ?? null, 'temperature' => $pCfg['temperature'] ?? null],
-                    $options['tools'] ?? ($snapshotExecutor ? $snapshotExecutor->getToolDefinitions() : []),
+                    // Exactly the list the assistant hands the provider (a workflow node's filter applied).
+                    AIPortfolioAssistant::resolveToolsForRequest(
+                        $assistant->getToolsManager()->getToolDefinitions(), $options['tools'] ?? [], $options),
                     $conversationHistory,
                     $message
                 );
@@ -2599,7 +2600,6 @@ class ChatController
         // Load MCP tools. A workflow node's selection is an exact allow-list:
         // when it names no mcp_* tool, skip the (remote-DB) MCP load entirely.
         $mcpToolsLoader = null;
-        $snapshotExecutor = $assistant->getToolsManager(); // what the Context tab reports as offered tools
         $wantsMcp = $toolsFilter === null || array_filter($toolsFilter, fn($t) => str_starts_with((string)$t, 'mcp_')) !== [];
         try {
             if ($wantsMcp) {
@@ -2624,7 +2624,6 @@ class ChatController
                     $executor = $filteredExecutor;
                     error_log("[ChatController] Tool filter applied: " . implode(', ', $toolsFilter));
                 }
-                $snapshotExecutor = $executor;
 
                 $llmManager = $assistant->getLLMManager();
                 foreach ($this->getEnabledProviderKeys() as $providerName) {
@@ -2638,7 +2637,6 @@ class ChatController
                 $baseToolsManager = $assistant->getToolsManager();
                 $filteredExecutor = new FilteredToolsExecutor($baseToolsManager);
                 $filteredExecutor->setAllowedTools($toolsFilter);
-                $snapshotExecutor = $filteredExecutor;
 
                 $llmManager = $assistant->getLLMManager();
                 foreach ($this->getEnabledProviderKeys() as $providerName) {
@@ -2820,7 +2818,9 @@ class ChatController
                     $pKey,
                     isset($pCfg['model']) && $pCfg['model'] !== '' ? (string)$pCfg['model'] : null,
                     ['system_prompt' => $effectiveSystemPrompt] + $options + ['max_tokens' => $pCfg['max_tokens'] ?? null, 'temperature' => $pCfg['temperature'] ?? null],
-                    $options['tools'] ?? ($snapshotExecutor ? $snapshotExecutor->getToolDefinitions() : []),
+                    // Exactly the list the assistant hands the provider (a workflow node's filter applied).
+                    AIPortfolioAssistant::resolveToolsForRequest(
+                        $assistant->getToolsManager()->getToolDefinitions(), $options['tools'] ?? [], $options),
                     $conversationHistory,
                     $message
                 );
