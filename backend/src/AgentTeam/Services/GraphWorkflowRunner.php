@@ -346,6 +346,7 @@ class GraphWorkflowRunner
             $executedNodes = [$startNode['id']];
             $queue = $this->getNextNodeIds($startNode['id'], $edges);
             $finalOutput = null;
+            $runFailure = null;
 
             error_log("[GraphWorkflowRunner] Starting traversal with queue: " . json_encode($queue));
 
@@ -373,6 +374,11 @@ class GraphWorkflowRunner
 
                     $this->nodeOutputs[$nodeId] = $result;
                     $executedNodes[] = $nodeId;
+                    if (($f = $this->failureOf($nodes[$nodeId] ?? ['node_type' => 'agent'], $result)) !== null) {
+                        $runFailure ??= $f;
+                        $this->skipAfterFailure((int) $nodeId, $edges, $executedNodes);
+                        continue;
+                    }
 
                     // Queue next nodes for each parallel agent
                     $agentNextIds = $this->getNextNodeIds($nodeId, $edges);
@@ -482,6 +488,14 @@ class GraphWorkflowRunner
                         $nodeSuccess, $output['output'] ?? null, $inputTokens, $outputTokens);
                 }
 
+                // A failed node (threw, success false, or a STOP: reply) stops what follows it: the run fails
+                // and names this node, never a later node's confusing error.
+                if ($node['node_type'] !== 'output' && ($failure = $this->failureOf($node, $output)) !== null) {
+                    $runFailure ??= $failure;
+                    $this->skipAfterFailure((int) $currentNodeId, $edges, $executedNodes);
+                    continue;
+                }
+
                 // If output node, capture final output
                 if ($node['node_type'] === 'output') {
                     $finalOutput = $this->collectFinalOutput($currentNodeId, $edges);
@@ -535,6 +549,11 @@ class GraphWorkflowRunner
                     foreach ($parallelResults as $nodeId => $result) {
                         $this->nodeOutputs[$nodeId] = $result;
                         $executedNodes[] = $nodeId;
+                        if (($f = $this->failureOf($nodes[$nodeId] ?? ['node_type' => 'agent'], $result)) !== null) {
+                            $runFailure ??= $f;
+                            $this->skipAfterFailure((int) $nodeId, $edges, $executedNodes);
+                            continue;
+                        }
 
                         // Queue next nodes for each parallel agent
                         $agentNextIds = $this->getNextNodeIds($nodeId, $edges);
@@ -577,7 +596,7 @@ class GraphWorkflowRunner
             // A poll that found nothing (a code node ran, no work node did) leaves no trace:
             // no execution row, no run log. An error exit or a failed code node is never quiet.
             $summary = CodeNodeStep::summarize($this->nodeOutputs, $edges, $nodes);
-            if ($summary['quiet']) {
+            if ($summary['quiet'] && $runFailure === null) {
                 $this->ensureDbConnection();
                 $this->db->prepare('DELETE FROM agent_workflow_executions WHERE id = ?')->execute([$this->executionId]);
                 @unlink($this->runLog->pathFor($this->runId));
@@ -593,13 +612,17 @@ class GraphWorkflowRunner
             // error recorded, but is neither saved to output storage nor archived as a chat (it would be
             // one more chat per tick while a mailbox is down).
             $errorExits = CodeNodeStep::errorExits($this->nodeOutputs, $nodes);
+            if ($runFailure !== null) {
+                $finalOutput = $runFailure;
+                $errorExits[] = $runFailure;
+            }
             $this->completeExecution($this->executionId, $this->nodeOutputs, $responseTime,
                 $errorExits ? implode('; ', $errorExits) : null);
 
             // Emit workflow_complete event
             $this->emitWorkflowEvent('workflow_complete', $workflow, [
                 'execution_id' => $this->executionId,
-                'success' => true,
+                'success' => $runFailure === null,
                 'nodes_executed' => count($executedNodes),
                 'response_time_ms' => round($responseTime, 2),
                 'output' => $finalOutput,
@@ -653,7 +676,7 @@ class GraphWorkflowRunner
             }
 
             return [
-                'success' => true,
+                'success' => $runFailure === null,
                 'quiet' => false,
                 'drain' => $summary['drain'],
                 'execution_id' => $this->executionId,
@@ -687,6 +710,57 @@ class GraphWorkflowRunner
                 ],
                 'partial_outputs' => $this->nodeOutputs,
             ];
+        }
+    }
+
+    /**
+     * The STOP line of a reply: its last non-empty line, trimmed, when it starts with "STOP:". Same answer as
+     * the browser's NodeEnvelope.isStop.
+     */
+    public static function stopLine(?string $text): ?string
+    {
+        if ($text === null) return null;
+        $lines = preg_split('/\R/', $text) ?: [];
+        for ($i = count($lines) - 1; $i >= 0; $i--) {
+            $line = trim($lines[$i]);
+            if ($line === '') continue;
+            return str_starts_with($line, 'STOP:') ? $line : null;
+        }
+        return null;
+    }
+
+    /**
+     * "<name> failed: <error line>" when the node failed (success false, or an agent reply ending in a STOP: line); else null.
+     */
+    private function failureOf(array $node, array $output): ?string
+    {
+        // A dispatcher that did not route has its own handling (haltUnrouted / the LLM-mode fan-out).
+        if (!empty($output['halt_branches']) || !empty($output['unrouted'])) return null;
+        $failed = array_key_exists('success', $output) ? !$output['success'] : (($output['type'] ?? '') === 'error');
+        $text = is_string($output['output'] ?? null) ? $output['output'] : null;
+        $stop = ($node['node_type'] ?? '') === 'agent' ? self::stopLine($text) : null;
+        if (!$failed && $stop === null) return null;
+        $line = $stop;
+        if ($line === null) {
+            $source = trim((string) $text) !== '' ? (string) $text : (string) ($output['error'] ?? '');
+            foreach (preg_split('/\R/', $source) ?: [] as $l) {
+                if (trim($l) !== '') { $line = trim($l); break; }
+            }
+            $line = preg_replace('/^Error:\s*/', '', (string) $line);
+        }
+        $name = trim((string) ($node['config']['name'] ?? '')) ?: trim((string) ($node['config']['agent_name'] ?? '')) ?: trim((string) ($output['agent_name'] ?? '')) ?: (string) ($node['node_type'] ?? 'Node');
+        return $line !== '' ? "{$name} failed: {$line}" : "{$name} failed";
+    }
+
+    /** Every node reachable from a failed node that has not run yet is skipped (marked executed, never queued). */
+    private function skipAfterFailure(int $failedId, array $edges, array &$executedNodes): void
+    {
+        $todo = $this->getNextNodeIds($failedId, $edges);
+        while ($todo) {
+            $id = (int) array_shift($todo);
+            if (in_array($id, $executedNodes, true)) continue;
+            $executedNodes[] = $id;
+            foreach ($this->getNextNodeIds($id, $edges) as $n) $todo[] = $n;
         }
     }
 
@@ -1232,7 +1306,7 @@ class GraphWorkflowRunner
                 return [
                     'type' => 'agent', 'agent_id' => $agentId, 'agent_name' => $agent->getName(), 'input' => $task,
                     'output' => "Error: dispatcher \"{$agent->getName()}\" did not route the request. Expected a route_to call with target in [{$names}].",
-                    'success' => false, 'usage' => $result['usage'] ?? null, 'provider' => $agent->getProvider(),
+                    'success' => false, 'unrouted' => true, 'usage' => $result['usage'] ?? null, 'provider' => $agent->getProvider(),
                 ];
             }
             $this->nodeLog($node, 'info', 'routing', "routed to {$route['name']}" . ($route['notes'] !== '' ? " — {$route['notes']}" : ''));
@@ -1264,6 +1338,7 @@ class GraphWorkflowRunner
             'structured' => $structured,
             'schema_name' => $outputSchema['name'] ?? null,
             'success' => $result['success'] ?? true,
+            'error' => isset($result['error']) ? (string) $result['error'] : null,
             'usage' => $result['usage'] ?? null,
             'provider' => $agent->getProvider(),
         ];
