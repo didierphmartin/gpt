@@ -2128,6 +2128,10 @@
       "label": "MLflow tracing",
       "help": "Compiled programs (LangGraph, ADK, MAF, NOOA) send their traces to the MLflow server named by MLFLOW_TRACKING_URI."
     },
+    "debugMode": {
+      "label": "Debug mode",
+      "help": "For debugging: every node's output is kept, and you choose per node whether it runs or reuses its last output."
+    },
     "swarmAttachWarn": "Documents attached to Start are not delivered to swarm agents yet — put what they need in the prompt.",
     "swarmCanvas": {
       "holdingTurn": "Holding the turn — your next message goes here",

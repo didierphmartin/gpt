@@ -124,8 +124,8 @@ class WorkflowRepository
      */
     public function create(Workflow $workflow): Workflow
     {
-        $sql = "INSERT INTO agent_workflows (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration, mlflow_tracing)
-                VALUES (:user_id, :workspace_id, :name, :description, :steps, :triggers, :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration, :mlflow_tracing)";
+        $sql = "INSERT INTO agent_workflows (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration, mlflow_tracing, debug_mode)
+                VALUES (:user_id, :workspace_id, :name, :description, :steps, :triggers, :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration, :mlflow_tracing, :debug_mode)";
 
         $data = $workflow->toArray();
 
@@ -143,6 +143,7 @@ class WorkflowRepository
             'output_folder' => $data['output_folder'],
             'orchestration' => $data['orchestration'] ?? 'workflow',
             'mlflow_tracing' => !empty($data['mlflow_tracing']) ? 1 : 0,
+            'debug_mode' => !empty($data['debug_mode']) ? 1 : 0,
         ]);
 
         $id = (int) $this->db->lastInsertId();
@@ -165,7 +166,8 @@ class WorkflowRepository
                 output_storage_enabled = :output_storage_enabled,
                 output_folder = :output_folder,
                 orchestration = :orchestration,
-                mlflow_tracing = :mlflow_tracing
+                mlflow_tracing = :mlflow_tracing,
+                debug_mode = :debug_mode
                 WHERE id = :id";
 
         $data = $workflow->toArray();
@@ -184,6 +186,7 @@ class WorkflowRepository
             'output_folder' => $data['output_folder'],
             'orchestration' => $data['orchestration'] ?? 'workflow',
             'mlflow_tracing' => !empty($data['mlflow_tracing']) ? 1 : 0,
+            'debug_mode' => !empty($data['debug_mode']) ? 1 : 0,
         ]);
 
         return $this->findById($workflow->getId());
