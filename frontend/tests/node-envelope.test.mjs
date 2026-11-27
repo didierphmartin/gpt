@@ -82,3 +82,13 @@ test('carriesParts: data or files make the explicit block; text alone does not',
     assert.equal(E.carriesParts({ files: [{ name: 'a' }] }), true);
     assert.equal(E.carriesParts(null), false);
 });
+
+test('tabModel lists text, data and files; nothing for no envelope', () => {
+    const m = E.tabModel({ text: 'hi', data: { a: 1 }, files: [{ name: 'a.txt', ref: 'node-output:/a', type: 'text/plain', content: 'abc' }] });
+    assert.deepEqual(m.map(s => [s.title, s.kind]), [['Text', 'text'], ['Data', 'json'], ['Files', 'files']]);
+    assert.equal(m[0].value, 'hi');
+    assert.equal(m[1].value, '{\n  "a": 1\n}');
+    assert.deepEqual(m[2].value, [{ name: 'a.txt', type: 'text/plain', size: 3, ref: 'node-output:/a' }]);
+    assert.deepEqual(E.tabModel(null), []);
+    assert.deepEqual(E.tabModel({}), []);
+});

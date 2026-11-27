@@ -383,3 +383,21 @@ test('a code node taking an unwired exit still ends the branch: not a failure, n
     assert.equal(out.output, '');
     assert.equal(out.success, true);
 });
+
+test('the Input tab model says plainly when a sender passed nothing', async () => {
+    const r = makeRunner({ replies: [call('p', 'pass_on', {}), done('A reply'), done('B done')] });
+    await runGraph(r, graph({}));
+    const model = r.ed._wfInputTabModel(3);
+    assert.equal(model.length, 1);
+    assert.equal(model[0].title, 'Received from A');
+    assert.equal(model[0].message, 'Nothing received from A');
+    assert.deepEqual(plain(model[0].parts), []);
+});
+
+test('the Input tab model lists what a sender passed', async () => {
+    const r = makeRunner({ replies: [call('p', 'pass_on', { text: 'hello', data: { k: 1 } }), done('A'), done('B')] });
+    await runGraph(r, graph({}));
+    const model = r.ed._wfInputTabModel(3);
+    assert.deepEqual(plain(model[0].parts.map(p => p.kind)), ['text', 'json']);
+    assert.equal(model[0].message, null);
+});
