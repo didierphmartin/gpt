@@ -4,7 +4,10 @@
  *
  * <root>/.last-run/<workflow id>/<node uid>/envelope.json + files/<name>. A new save replaces the node's folder.
  * Never under outputs/ (or any folder Pyodide mounts): a mount's syncfs() deletes on disk what the worker doesn't hold.
- * File contents live in files/, never inside the JSON. Functions take the root FileSystemDirectoryHandle.
+ * File contents live in files/, never inside the JSON (only a declared view's text is inline). Functions take the
+ * root FileSystemDirectoryHandle. Optional extras (version 1, absent in older caches): `output`, the text the node
+ * showed (its reply when it passed data only), and `declared`, its declared result {summary, view, viewText, files:
+ * [paths]} -- the declared files' contents are the envelope's files of the same name.
  */
 (function (root) {
     const TEXT_TYPE = /^text\/|json|xml|javascript|yaml|csv|markdown/i;
@@ -29,7 +32,17 @@
         return n.split('/').every((s) => s && s !== '.' && s !== '..');
     }
 
-    function toCache(envelope, producedAt) {
+    /** A declared result (NodeOutput shape) → its envelope.json form, or undefined (none, or an error). */
+    function declaredMeta(d) {
+        if (!d || typeof d !== 'object' || d.error) return undefined;
+        const files = d.files || {};
+        const viewText = d.viewText != null ? d.viewText : (d.view && typeof files[d.view] === 'string' ? files[d.view] : null);
+        const out = { summary: d.summary || '', view: d.view || null, viewText, files: Object.keys(files) };
+        if (d.refs && Object.keys(d.refs).length) out.refs = d.refs;
+        return out;
+    }
+
+    function toCache(envelope, producedAt, extra) {
         const e = envelope || {};
         const files = {}, meta = [];
         for (const f of e.files || []) {
@@ -42,6 +55,10 @@
         if (e.text !== undefined) j.text = e.text;
         if (e.data !== undefined) j.data = e.data;
         j.files = meta;
+        const x = extra || {};
+        if (x.output !== undefined && x.output !== null) j.output = String(x.output);
+        const dec = declaredMeta(x.declared);
+        if (dec) j.declared = dec;
         return { json: JSON.stringify(j), files };
     }
 
@@ -53,6 +70,15 @@
         out.files = [];
         for (const m of j.files || []) {
             out.files.push({ name: m.name, ref: m.ref, type: m.type, content: await readFile(m.name, m) });
+        }
+        if (typeof j.output === 'string') out.output = j.output;
+        if (j.declared && typeof j.declared === 'object') {
+            const byName = new Map(out.files.map((f) => [f.name, f.content]));
+            const files = {};
+            for (const p of j.declared.files || []) if (byName.has(p)) files[p] = byName.get(p);
+            out.declared = { summary: j.declared.summary || '', view: j.declared.view || null,
+                             viewText: j.declared.viewText != null ? j.declared.viewText : null, files };
+            if (j.declared.refs) out.declared.refs = j.declared.refs;
         }
         return out;
     }
@@ -89,14 +115,14 @@
     // write the new cache completely into <key>.tmp (envelope.json last), and only then replace <key>.
     // A failure while staging leaves <key> untouched; a failure in the final swap leaves a complete
     // <key>.tmp, which load falls back to.
-    async function save(rootHandle, workflowId, key, envelope, now) {
+    async function save(rootHandle, workflowId, key, envelope, now, extra) {
         for (const f of (envelope && envelope.files) || []) {
             if (!validName(f && f.name)) throw new Error('LastRun: invalid file name ' + JSON.stringify(f && f.name));
         }
         const parts = dirParts(workflowId, key);
         const k = parts[parts.length - 1];
         const at = new Date(now == null ? Date.now() : now).toISOString();
-        const c = toCache(envelope, at);
+        const c = toCache(envelope, at, extra);
         const parent = await walk(rootHandle, parts.slice(0, -1), true);
         await removeQuiet(parent, k + '.tmp');
         await writeTree(await parent.getDirectoryHandle(k + '.tmp', { create: true }), c);

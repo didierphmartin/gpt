@@ -697,3 +697,47 @@ test('no folder granted: the run succeeds and the node\'s Activity says its outp
     assert.equal(out.success, true);
     assert.ok((r.ed.nodeExecutionData['2'].activity || []).some(a => a.level === 'warn' && /last output not kept/.test(a.message)));
 });
+
+test('debug mode, a reused node that declared a view: its plain receiver gets the same message, its Input tab the declared files', async () => {
+    const declaringA = () => {
+        const nodes = graph({});
+        nodes[2].data = { ...nodes[2].data, uid: 'uA', skills: [{ dir_name: 'html', order: 1 }] };
+        return nodes;
+    };
+    const root = fakeDir();
+    const r1 = debugRunner({ skills: SKILLS, nodeOutput: () => ({ 'index.md': '# Hi', 'm.json': '{}', '_summary.txt': 'two files' }),
+        replies: [call('a', 'run_skill_script', { script: 'create.py' }), done('A done'), done('B done')] }, { root });
+    await runGraph(r1, declaringA());
+    const produced = r1.bodies[2].message;
+    assert.ok(produced.endsWith('\n\nindex.md:\n# Hi'), produced);
+    const r2 = debugRunner({ skills: SKILLS, replies: [done('B done')] }, { root });
+    const nodes = declaringA();
+    nodes[2].data.reuse = true;
+    await runGraph(r2, nodes);
+    assert.equal(r2.bodies.length, 1);
+    assert.equal(r2.bodies[0].message, produced);
+    const tab = (r) => plain(r.ed.nodeExecutionData['3'].inputDeclared.map(({ name, declared }) =>
+        [name, declared.summary, declared.view, Object.keys(declared.files).sort()]));
+    assert.deepEqual(tab(r2), tab(r1));
+    assert.deepEqual(tab(r2), [['A', 'two files', 'index.md', ['index.md', 'm.json']]]);
+});
+
+test('debug mode, a reused agent that passed data only and replied "done": its output is "done", as produced', async () => {
+    const aToOutput = (reuse) => ({
+        1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: conn(2) } },
+        2: { id: 2, name: 'agent', data: { agent_name: 'A', instructions: 'a', provider: 'openai', uid: 'uA', reuse }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(4) } },
+        4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(2) }, outputs: {} },
+    });
+    const root = fakeDir();
+    const r1 = debugRunner({ replies: [call('p', 'pass_on', { data: { k: 1 } }), done('done')] }, { root });
+    const out1 = await runGraph(r1, aToOutput(false));
+    assert.equal(r1.ed._wfOutputs['2'], 'done');
+    assert.equal(out1.output, 'done');
+    const r2 = debugRunner({ replies: [] }, { root });
+    const out2 = await runGraph(r2, aToOutput(true));
+    assert.equal(r2.bodies.length, 0);
+    assert.equal(r2.ed._wfOutputs['2'], 'done');
+    assert.equal(r2.ed.nodeExecutionData['2'].output, 'done');
+    assert.equal(out2.output, out1.output);
+    assert.deepEqual(plain(r2.ed._wfEnvelopes['2'].data), { k: 1 });
+});

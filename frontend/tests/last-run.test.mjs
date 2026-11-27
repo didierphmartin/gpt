@@ -122,3 +122,20 @@ test('a failed save leaves the previous cache loadable', async () => {
   const g = await LastRun.load(root, 1, 'k');
   assert.equal(g.text, 'hi'); assert.equal(g.files.length, 2);
 });
+
+test('declared and output are optional extras: kept and loaded; a cache without them still loads', async () => {
+  const root = fakeDir();
+  const declared = { summary: 'two files', view: 'index.md', files: { 'index.md': '# Hi', 'm.json': '{}' } };
+  await LastRun.save(root, 1, 'k', { files: [{ name: 'index.md', ref: 'node-output:/index.md', type: 'text/plain', content: '# Hi' },
+    { name: 'm.json', ref: 'node-output:/m.json', type: 'application/json', content: '{}' }] }, 0, { declared, output: 'done' });
+  const g = await LastRun.load(root, 1, 'k');
+  assert.equal(g.output, 'done');
+  assert.deepEqual({ ...g.declared, files: { ...g.declared.files } },
+    { summary: 'two files', view: 'index.md', viewText: '# Hi', files: { 'index.md': '# Hi', 'm.json': '{}' } });
+  const j = JSON.parse(LastRun.toCache({ text: 'x' }, 'T', { declared, output: 'done' }).json);
+  assert.equal(j.version, 1);
+  assert.deepEqual(j.declared, { summary: 'two files', view: 'index.md', viewText: '# Hi', files: ['index.md', 'm.json'] });
+  const old = await LastRun.fromCache(JSON.stringify({ version: 1, produced_at: 'T', text: 'x', files: [] }), async () => '');
+  assert.equal('declared' in old, false);
+  assert.equal('output' in old, false);
+});
