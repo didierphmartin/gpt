@@ -2130,7 +2130,13 @@
     },
     "debugMode": {
       "label": "Modo de depuración",
-      "help": "Para depurar: se conserva la salida de cada nodo y eliges, nodo por nodo, si se ejecuta o reutiliza su última salida."
+      "help": "Para depurar: se conserva la salida de cada nodo y eliges, nodo por nodo, si se ejecuta o reutiliza su última salida.",
+      "reuseLabel": "Reutilizar la última salida",
+      "reuseHelp": "Modo de depuración: este nodo no se ejecuta; su última salida conservada se transmite como si la hubiera producido.",
+      "switchRun": "Ejecutar",
+      "switchReuse": "Reutilizar",
+      "switchTitle": "Modo de depuración: ejecutar este nodo o reutilizar su última salida",
+      "reusedFrom": "Reutilizado de la ejecución del {{date}}"
     },
     "swarmAttachWarn": "Los documentos adjuntos a Start todavía no se entregan a los agentes del enjambre; incluye en el prompt lo que necesiten.",
     "swarmCanvas": {
