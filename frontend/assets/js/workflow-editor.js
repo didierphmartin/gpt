@@ -15747,9 +15747,14 @@ class WorkflowEditor {
         let stepFailedAfter = false;   // a script failed after something was declared
         const runs = [];               // this step's script runs: [{dir_name (a ✓ skill, else null = the step's), exitCode, stderr}]
         for (let round = 0; round < ctx.maxRounds; round++) {
+            // Older tool rounds go out in short form; conversationHistory itself stays whole.
+            const sendHistory = window.AgentTurn.compactForSend(conversationHistory);
+            if (sendHistory.compacted > 0) {
+                this._wfNodeLog(dfId, 'llm', `sent 3 full rounds, ${sendHistory.compacted} compacted (${Math.ceil(sendHistory.sentChars / 1024)} KB instead of ${Math.ceil(sendHistory.fullChars / 1024)} KB)`);
+            }
             const body = {
                 message: round === 0 ? ctx.inputText : '',
-                conversation_history: conversationHistory,
+                conversation_history: sendHistory.history,
                 streaming: false,
                 provider: ctx.provider,
                 model: ctx.model,

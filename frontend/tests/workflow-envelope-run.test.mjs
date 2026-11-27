@@ -528,3 +528,21 @@ test('a pass_on in the same round as the script that writes its node-output file
     const tools = bodies[1].conversation_history.filter(t => t.role === 'tool').map(t => t.name);
     assert.deepEqual(tools, ['pass_on', 'run_skill_script']);
 });
+
+test('a node sends older rounds shortened but keeps its own history whole', async () => {
+    const stdout = 'y'.repeat(9000);
+    const { ed, bodies } = makeRunner({ skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), call('b', 'run_skill_script', { script: 'create.py' }),
+        call('c', 'run_skill_script', { script: 'create.py' }), call('d', 'run_skill_script', { script: 'create.py' }),
+        call('e', 'run_skill_script', { script: 'create.py' }), done('done'),
+    ] });
+    ed._runSkillPooledOrMain = async () => ({ exitCode: 0, stdout, stderr: '', outputs: {} });
+    const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }]), 'go');
+    assert.equal(res.success, true);
+    const firstTool = (b) => b.conversation_history.find(t => t.role === 'tool').content;
+    assert.match(firstTool(bodies[4]), /KB omitted: shown in an earlier round/);
+    assert.ok(!/KB omitted/.test(firstTool(bodies[2])));       // 3 rounds so far: all whole
+    const whole = res.history.find(t => t.role === 'tool').content;
+    assert.ok(!/KB omitted/.test(whole));
+    assert.ok(whole.includes(stdout));
+});
