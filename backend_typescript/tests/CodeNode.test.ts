@@ -130,9 +130,9 @@ test('work beside the poll does not drain', () => {
 });
 
 test('a code node that took no exit did not run', () => {
-  const disabled = { 1: { type: 'start' }, 2: { type: 'code', output: 'disabled node', success: true } };
-  assert.deepEqual(CodeNodeStep.summarize(disabled, EDGES, NODES), { quiet: false, drain: false });
-  assert.deepEqual(CodeNodeStep.summarize({ ...disabled, 3: { type: 'agent' }, 4: { type: 'output' } }, EDGES, NODES), { quiet: false, drain: false });
+  const noExit = { 1: { type: 'start' }, 2: { type: 'code', output: 'x', success: true } };
+  assert.deepEqual(CodeNodeStep.summarize(noExit, EDGES, NODES), { quiet: false, drain: false });
+  assert.deepEqual(CodeNodeStep.summarize({ ...noExit, 3: { type: 'agent' }, 4: { type: 'output' } }, EDGES, NODES), { quiet: false, drain: false });
 });
 
 test('an error exit is never quiet and does not drain', () => {

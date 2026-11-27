@@ -14469,7 +14469,13 @@ class WorkflowEditor {
         const dropped = this._dropDisabledFlags(graph.nodes);
         const { edges } = graph;
         const nodes = dropped.nodes;
-        if (dropped.names.length) {
+        // Once per workflow per page session: a quiet reload or collaboration catch-up re-imports the unsaved server
+        // copy (flag still there), and the flag is dropped each time but the notice must not repeat.
+        const wfKey = this.currentWorkflowId != null ? String(this.currentWorkflowId) : null;
+        this._disabledNotified = this._disabledNotified || new Set();
+        const fresh = wfKey === null || !this._disabledNotified.has(wfKey);
+        if (dropped.names.length && fresh) {
+            if (wfKey !== null) this._disabledNotified.add(wfKey);
             this.showNotification(this.t('workflow.disabledDropped', { names: dropped.names.join(', ') }), 'warning');
         }
 
