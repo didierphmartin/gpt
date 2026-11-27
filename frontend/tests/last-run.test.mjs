@@ -71,3 +71,47 @@ test('envelope.json holds no file content', () => {
   assert.deepEqual(Object.keys(c.files), ['img.bin', 'units/a.json']);
   assert.deepEqual(LastRun.dirParts(3, 'k'), ['outputs', '.last-run', '3', 'k']);
 });
+
+test('non-UTF-8 and BOM bytes under a text type load byte-identical', async () => {
+  const root = fakeDir();
+  const latin = new Uint8Array([0x63, 0xe9, 0x2c, 0x0a]);
+  const bom = new Uint8Array([0xef, 0xbb, 0xbf, 0x61]);
+  await LastRun.save(root, 1, 'k', { files: [
+    { name: 'x.csv', ref: 'a', type: 'text/csv', content: latin },
+    { name: 'y.txt', ref: 'b', type: 'text/plain', content: bom } ] }, 0);
+  const g = await LastRun.load(root, 1, 'k');
+  assert.deepEqual([...g.files[0].content], [...latin]);
+  assert.equal(g.files[1].content, '﻿a');
+});
+
+test('bad file names reject the save; uids stay one safe segment', async () => {
+  const root = fakeDir();
+  for (const name of ['../x', 'a//b', '/abs', 'a\\b', 'a/./b', '']) {
+    await assert.rejects(LastRun.save(root, 1, 'k', { files: [{ name, content: 'x' }] }, 0), /invalid file name/);
+  }
+  assert.equal(root.dirs.size, 0);
+  assert.equal(LastRun.nodeKey({ data: { uid: 'a/../b' } }), 'a_.._b');
+  assert.equal(LastRun.nodeKey({ data: { uid: '..' } }), '_');
+  assert.equal(LastRun.dirParts(1, '..')[3], '_');
+});
+
+test('a failed save leaves the previous cache loadable', async () => {
+  const root = fakeDir();
+  await LastRun.save(root, 1, 'k', env(), 0);
+  const wrap = (d, state) => new Proxy(d, { get(t, p) {
+    const v = t[p];
+    if (p === 'getDirectoryHandle') return async (...a) => wrap(await v.apply(t, a), state);
+    if (p === 'getFileHandle') return async (...a) => {
+      const h = await v.apply(t, a);
+      return { getFile: h.getFile, async createWritable() {
+        if (++state.n === 2) throw new Error('disk full');
+        return h.createWritable();
+      } };
+    };
+    return typeof v === 'function' ? v.bind(t) : v;
+  } });
+  await assert.rejects(LastRun.save(wrap(root, { n: 0 }), 1, 'k', { text: 'new', files: [
+    { name: 'a', content: '1' }, { name: 'b', content: '2' }] }, 0), /disk full/);
+  const g = await LastRun.load(root, 1, 'k');
+  assert.equal(g.text, 'hi'); assert.equal(g.files.length, 2);
+});
