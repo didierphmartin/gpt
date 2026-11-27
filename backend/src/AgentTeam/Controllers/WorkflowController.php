@@ -265,7 +265,8 @@ class WorkflowController
                      ->setOutputStorageEnabled((bool) ($body['output_storage_enabled'] ?? false))
                      ->setOutputFolder($body['output_folder'] ?? null)
                      ->setOrchestration((string) ($body['orchestration'] ?? 'workflow'))
-                     ->setMlflowTracing(!empty($body['mlflow_tracing']));
+                     ->setMlflowTracing(!empty($body['mlflow_tracing']))
+                     ->setDebugMode(!empty($body['debug_mode']));
 
             // Set steps (for backward compatibility or legacy workflows)
             if ($hasSteps) {
@@ -717,6 +718,9 @@ class WorkflowController
             // Like orchestration: every compile target reads it from the workflow.
             if (array_key_exists('mlflow_tracing', $body)) {
                 $workflow->setMlflowTracing(!empty($body['mlflow_tracing']));
+            }
+            if (array_key_exists('debug_mode', $body)) {
+                $workflow->setDebugMode(!empty($body['debug_mode']));
             }
 
             // Check for graph-based workflow (from visual editor)

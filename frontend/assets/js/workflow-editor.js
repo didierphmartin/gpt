@@ -32,6 +32,7 @@ class WorkflowEditor {
         // read the same value.
         this.orchestration = 'workflow';
         this.mlflowTracing = false;   // compiled programs trace to MLflow (agent_workflows.mlflow_tracing)
+        this.debugMode = false;       // Debug mode (agent_workflows.debug_mode): keep every node's output, run or reuse per node
 
         // The live swarm session (spec §3b): {workflowId, rewrite, activeAgent,
         // transcript}, or null when no swarm conversation is open. See
@@ -1301,6 +1302,13 @@ class WorkflowEditor {
                     <span class="block text-xs text-gray-500">${this.escapeHtml(this.t('workflow.mlflow.help'))}</span>
                 </span>
             </label>
+            <label class="flex items-start gap-3 cursor-pointer mt-3">
+                <input type="checkbox" class="wf-debug-toggle mt-1 h-4 w-4">
+                <span>
+                    <span class="block text-sm font-medium text-gray-900">${this.escapeHtml(this.t('workflow.debugMode.label'))}</span>
+                    <span class="block text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.help'))}</span>
+                </span>
+            </label>
             <div class="workflow-btn-group">
                 <button id="workflow-schedule-btn" class="workflow-io-btn" title="${this.escapeHtml(this.t('workflow.batchSession.configure'))}">
                     ⏱ ${this.escapeHtml(this.t('workflow.batchSession.configureLabel'))}
@@ -1685,6 +1693,13 @@ class WorkflowEditor {
             this._workflowDirty = true;
         });
 
+        // Debug mode is saved with the workflow, off by default.
+        document.querySelector('.wf-debug-toggle')?.addEventListener('change', (e) => {
+            this.debugMode = !!e.target.checked;
+            this._workflowDirty = true;
+            this._refreshReuseSwitches();   // the Run/Reuse switches show only in debug mode
+        });
+
         saveBtn.addEventListener('click', async () => {
             if (saveBtn.disabled) return;
             // Same in-button progress as the playbook modal's Save / the top
@@ -1947,6 +1962,9 @@ class WorkflowEditor {
         }
         const mlflowCheckbox = document.querySelector('.wf-mlflow-toggle');
         if (mlflowCheckbox) mlflowCheckbox.checked = !!this.mlflowTracing;
+        const debugCheckbox = document.querySelector('.wf-debug-toggle');
+        if (debugCheckbox) debugCheckbox.checked = !!this.debugMode;
+        this._refreshReuseSwitches();
 
         const audioName = document.getElementById('audio-workflow-name-input');
         const audioDesc = document.getElementById('audio-workflow-description-input');
@@ -2733,6 +2751,7 @@ class WorkflowEditor {
             this.refreshOutputNodeVariant();
             this.refreshStartNodeVariant();
             this._updateForkBadges();
+            this._refreshReuseSwitches();
             this._scheduleStructureSave();
         });
 
@@ -2850,6 +2869,18 @@ class WorkflowEditor {
                 }
             }
             dragStartPos = null;
+
+            // Debug mode: the card's Run/Reuse switch.
+            const reuseBtn = e.target.closest('.node-reuse-switch');
+            if (reuseBtn) {
+                e.stopPropagation();
+                e.preventDefault();
+                const dfNode = reuseBtn.closest('.drawflow-node');
+                const nid = dfNode ? dfNode.id.replace('node-', '') : null;
+                const cur = nid ? this.editor.getNodeFromId(nid)?.data : null;
+                if (cur) this._setNodeReuse(nid, !cur.reuse);
+                return;
+            }
 
             const editBtn = e.target.closest('.node-edit-btn');
             if (editBtn) {
@@ -7349,6 +7380,7 @@ class WorkflowEditor {
             output_storage_enabled: this.outputStorageEnabled ? 1 : 0,
             orchestration: this.orchestration,
             mlflow_tracing: this.mlflowTracing ? 1 : 0,
+            debug_mode: this.debugMode ? 1 : 0,
             output_folder: this.outputFolder || null,
             // The components the nodes link to, so the file imports where they do not exist (another account or install).
             ...(codeComponents.length ? { code_components: codeComponents } : {})
@@ -7527,6 +7559,7 @@ class WorkflowEditor {
         this.outputFolder = payload.output_folder || '';
         this.orchestration = payload.orchestration === 'swarm' ? 'swarm' : 'workflow';
         this.mlflowTracing = !!Number(payload.mlflow_tracing);
+        this.debugMode = !!Number(payload.debug_mode);
         this.scheduleEnabled = !!(payload.triggers?.schedule?.enabled);
 
         this.importGraphFromBackend({ nodes, edges });
@@ -10070,7 +10103,7 @@ class WorkflowEditor {
         const summary = window.PlaybookCollection.nodeSummary(nodeConfig);
 
         const html = `
-            <div class="workflow-node playbook-node configurable ${nodeConfig.disabled ? 'node-disabled' : ''}">
+            <div class="workflow-node playbook-node configurable">
                 <div class="node-header">
                     <span class="node-icon">📖</span>
                     <span class="node-title">${this.escapeHtml(nodeConfig.name || 'Playbook')}</span>
@@ -10107,7 +10140,7 @@ class WorkflowEditor {
 
     _defaultCodeConfig() {
         const t = window.CodeNode.TEMPLATES[window.CodeNode.DEFAULT_TEMPLATE];
-        return { name: 'Code', code: t.code, exits: [...t.exits], mcp_servers: [], timeout_s: 30, disabled: false };
+        return { name: 'Code', code: t.code, exits: [...t.exits], mcp_servers: [], timeout_s: 30 };
     }
 
     addCodeNode(x, y, config = null) {
@@ -10115,7 +10148,7 @@ class WorkflowEditor {
         // A loaded config may carry exits / mcp_servers that are null or not arrays: those take the defaults.
         const cfg = window.CodeNode.normalizeConfig(config ? { ...defaults, ...config } : { ...defaults }, defaults);
         const html = `
-            <div class="workflow-node code-node configurable ${cfg.disabled ? 'node-disabled' : ''}">
+            <div class="workflow-node code-node configurable">
                 <div class="node-header">
                     <span class="node-icon">⚙️</span>
                     <span class="node-title">${this.escapeHtml(cfg.name || 'Code')}</span>
@@ -10129,7 +10162,7 @@ class WorkflowEditor {
             </div>`;
         const id = this.editor.addNode('code', 1, cfg.exits.length, x, y, 'code', {
             type: 'code', node_type: 'code', name: cfg.name, code: cfg.code, exits: [...cfg.exits],
-            mcp_servers: [...cfg.mcp_servers], timeout_s: cfg.timeout_s, disabled: !!cfg.disabled,
+            mcp_servers: [...cfg.mcp_servers], timeout_s: cfg.timeout_s,
             code_component_id: cfg.code_component_id ? Number(cfg.code_component_id) : null,
             code_component_missing: !!cfg.code_component_missing,
             // args (an automation's group, a component's settings) are kept so a Run and a re-save carry them
@@ -10198,6 +10231,9 @@ class WorkflowEditor {
                         <div data-f="descwrap" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('codeLibrary.description'))}</label><input data-f="description" type="text"></div>
                         <div class="storage-config-folder"><label>Exits (comma-separated, in connector order)</label><input data-f="exits" type="text" placeholder="None: the output goes to the next node"></div>
                         <div class="storage-config-folder"><label>Timeout (seconds)</label><input data-f="timeout" type="number" min="1" max="300"></div>
+                        ${node && this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                            <input data-f="reuse" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.reuseLabel'))}</label>
+                            <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.reuseHelp'))}</small></div>` : ''}
                         <div data-f="connect" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('workflow.connect.title'))}</label>
                             <div data-f="connect-boxes" style="display:grid;gap:8px;"></div></div>
                         ${node ? '' : '<div data-f="decl-provides" class="storage-config-folder full"></div>'}
@@ -10260,6 +10296,11 @@ class WorkflowEditor {
         f('code').value = d.code || '';
         f('exits').value = CN.exitsText(Array.isArray(d.exits) && d.exits.length ? d.exits : ['next']);
         f('timeout').value = String(Number(d.timeout_s) || 30);
+        if (f('reuse')) {
+            // Debug mode: written to the node at once (not on Save), like the card's Run/Reuse switch.
+            f('reuse').checked = !!d.reuse;
+            f('reuse').addEventListener('change', () => this._setNodeReuse(nodeId, f('reuse').checked));
+        }
         // Linked node or component mode: the link line says how far a Save reaches. Unlinked node: Save to library.
         const editingComponent = !node || !!comp;
         if (editingComponent) {
@@ -10666,7 +10707,7 @@ class WorkflowEditor {
                     const row = (await CC.api().create(CC.componentBody({ ...cfg, arg_decls: keep('arg_decls', 'args'), provides: keep('provides', 'provides') },
                         { name, description: clash?.description || '' }))).data;
                     CC.cache.put(row);
-                    this._applyCodeNodeConfig(nodeId, { ...CC.linkedNodeConfig(row, cfg.name), disabled: !!node.data.disabled, args: cfg.args });
+                    this._applyCodeNodeConfig(nodeId, { ...CC.linkedNodeConfig(row, cfg.name), args: cfg.args });
                     this._refreshLinkedCodeNodes(row);
                     overlay.remove();
                     warnUnknown();
@@ -11223,11 +11264,11 @@ class WorkflowEditor {
      * code node's) that offers the connect contract (CodeNode.isConnectable). A robot workflow shows the robot's
      * connections (matched by slug, as its runs resolve them), else the user's own.
      */
-    /** The MCP servers the workflow uses: the Start option's and every enabled code node's (the Start form's servers). */
+    /** The MCP servers the workflow uses: the Start option's and every code node's (the Start form's servers). */
     _startServerNames(comp) {
         const nodes = this.editor.drawflow.drawflow.Home.data;
         return [...new Set([...(comp.mcp_servers || []), ...Object.values(nodes).flatMap((n) =>
-            (n.data?.type === 'code' && !n.data.disabled && Array.isArray(n.data.mcp_servers) ? n.data.mcp_servers : []))])];
+            (n.data?.type === 'code' && Array.isArray(n.data.mcp_servers) ? n.data.mcp_servers : []))])];
     }
 
     async _mountStartConnections(el, comp) {
@@ -11413,7 +11454,7 @@ class WorkflowEditor {
         for (const [id, n] of Object.entries(nodes)) {
             if (n.data?.type !== 'code' || Number(n.data.code_component_id) !== Number(row.id)) continue;
             this._applyCodeNodeConfig(id, { ...window.CodeComponents.linkedNodeConfig(row, n.data.name),
-                code_component_missing: false, disabled: !!n.data.disabled });
+                code_component_missing: false });
         }
         this._refreshStartOption(row);
     }
@@ -13782,10 +13823,7 @@ class WorkflowEditor {
                     ? { ...(node.data?.config || {}) }
                     : {
                         agent_type: node.data?.agent_type || null,
-                        ...node.data,
-                        // Hoist disabled explicitly so JSON.stringify never drops it
-                        // (undefined values in a spread are omitted by JSON.stringify).
-                        disabled: node.data?.disabled ?? false
+                        ...node.data
                     },
                 position: { x: node.pos_x, y: node.pos_y },
                 pos_x: node.pos_x,
@@ -13937,7 +13975,7 @@ class WorkflowEditor {
     _saveState() {
         const { nodes, edges } = this.exportWorkflow();   // not raw: Drawflow reorders its links on a redraw
         return JSON.stringify([nodes, edges, this.currentWorkflowDescription, this.runtimeMode, this.audioLlmProvider,
-            this.scheduleEnabled, this.outputStorageEnabled, this.orchestration, this.mlflowTracing, this.outputFolder]);
+            this.scheduleEnabled, this.outputStorageEnabled, this.orchestration, this.mlflowTracing, this.debugMode, this.outputFolder]);
     }
 
     /**
@@ -14060,6 +14098,7 @@ class WorkflowEditor {
                 output_storage_enabled: this.outputStorageEnabled ? 1 : 0,
                 orchestration: this.orchestration,
                 mlflow_tracing: this.mlflowTracing ? 1 : 0,
+            debug_mode: this.debugMode ? 1 : 0,
                 output_folder: this.outputFolder || null
             };
 
@@ -14157,6 +14196,7 @@ class WorkflowEditor {
                 output_storage_enabled: this.outputStorageEnabled ? 1 : 0,
                 orchestration: this.orchestration,
                 mlflow_tracing: this.mlflowTracing ? 1 : 0,
+            debug_mode: this.debugMode ? 1 : 0,
                 output_folder: this.outputFolder || null
             };
 
@@ -14303,6 +14343,7 @@ class WorkflowEditor {
             // path and silently reverts on the other.
             this.orchestration = workflowData.orchestration === 'swarm' ? 'swarm' : 'workflow';
             this.mlflowTracing = !!Number(workflowData.mlflow_tracing);
+            this.debugMode = !!Number(workflowData.debug_mode);
 
             // Load schedule enabled setting (from triggers or computed field)
             this.scheduleEnabled = !!workflowData.schedule_enabled ||
@@ -14393,6 +14434,27 @@ class WorkflowEditor {
     /**
      * Import graph data from backend format
      */
+    /**
+     * Strip the retired node-level `disabled` flag from a loaded graph's nodes (ingestion nodes keep their own).
+     * Returns copies (the input is untouched) and the names of the nodes that had it set.
+     */
+    _dropDisabledFlags(nodes) {
+        const names = [];
+        const INGESTION = ['loader', 'splitter', 'vectorstore'];
+        const out = (nodes || []).map((n) => {
+            const type = n?.type || n?.node_type || n?.config?.type || 'agent';
+            if (INGESTION.includes(type) || !n || typeof n !== 'object') return n;
+            const had = !!n.config?.disabled || !!n.disabled;
+            if (!had && !(n.config && 'disabled' in n.config) && !('disabled' in n)) return n;
+            if (had) names.push(n.config?.agent_name || n.config?.name || n.agent_name || n.name || `#${n.id}`);
+            const copy = { ...n };
+            delete copy.disabled;
+            if (n.config) { copy.config = { ...n.config }; delete copy.config.disabled; }
+            return copy;
+        });
+        return { nodes: out, names };
+    }
+
     importGraphFromBackend(graph) {
         console.log('[WorkflowEditor] importGraphFromBackend called with:', graph);
 
@@ -14402,7 +14464,20 @@ class WorkflowEditor {
         this._suppressAutoSave = true;
         setTimeout(() => { this._suppressAutoSave = false; }, 0);
 
-        const { nodes, edges } = graph;
+        // "Disable execution" is gone (debug mode's Run/Reuse replaces it): an old node's flag is dropped, the node
+        // runs, and one notice names those nodes.
+        const dropped = this._dropDisabledFlags(graph.nodes);
+        const { edges } = graph;
+        const nodes = dropped.nodes;
+        // Once per workflow per page session: a quiet reload or collaboration catch-up re-imports the unsaved server
+        // copy (flag still there), and the flag is dropped each time but the notice must not repeat.
+        const wfKey = this.currentWorkflowId != null ? String(this.currentWorkflowId) : null;
+        this._disabledNotified = this._disabledNotified || new Set();
+        const fresh = wfKey === null || !this._disabledNotified.has(wfKey);
+        if (dropped.names.length && fresh) {
+            if (wfKey !== null) this._disabledNotified.add(wfKey);
+            this.showNotification(this.t('workflow.disabledDropped', { names: dropped.names.join(', ') }), 'warning');
+        }
 
         if (!nodes || nodes.length === 0) {
             console.warn('[WorkflowEditor] No nodes to import');
@@ -14532,8 +14607,7 @@ class WorkflowEditor {
                             agentProvider = agentData?.provider || agentData?.llm_provider || '';
                         }
                         const nodeMergeStrategy = node.config?.merge_strategy || 'labeled';
-                        const nodeDisabled = node.config?.disabled ?? false;
-                        html = this.createAgentNodeHtml(node.agent_id, agentName, agentType, agentProvider, nodeMergeStrategy, nodeDisabled);
+                        html = this.createAgentNodeHtml(node.agent_id, agentName, agentType, agentProvider, nodeMergeStrategy);
                         inputs = 1;
                         outputs = 1;
                 }
@@ -14644,6 +14718,7 @@ class WorkflowEditor {
         // zero for all of them and hides every badge; without this pass a
         // loaded workflow shows no fork markers at all.
         this._updateForkBadges();
+        this._refreshReuseSwitches();
     }
 
     /**
@@ -14872,7 +14947,7 @@ class WorkflowEditor {
     /**
      * Create HTML for agent node
      */
-    createAgentNodeHtml(agentId, agentName, agentType, agentProvider = '', mergeStrategy = 'labeled', disabled = false) {
+    createAgentNodeHtml(agentId, agentName, agentType, agentProvider = '', mergeStrategy = 'labeled') {
         const typeIcon = agentType === 'worker' ? '⚙️' : '🤖';
         const providerDisplay = agentProvider ? `<span class="node-provider">${this.escapeHtml(agentProvider)}</span>` : '';
 
@@ -14884,7 +14959,7 @@ class WorkflowEditor {
         }
 
         return `
-            <div class="workflow-node agent-node ${agentType}${disabled ? ' node-disabled' : ''}" data-agent-id="${agentId}" data-merge-strategy="${mergeStrategy}" data-accepts-documents="true">
+            <div class="workflow-node agent-node ${agentType}" data-agent-id="${agentId}" data-merge-strategy="${mergeStrategy}" data-accepts-documents="true">
                 <div class="node-header">
                     <span class="node-icon">${typeIcon}</span>
                     <span class="node-title">${this.escapeHtml(agentName)}</span>
@@ -17871,6 +17946,157 @@ class WorkflowEditor {
         return [...skipped];
     }
 
+    // ---- Debug mode: each node runs (its output is kept) or reuses its last output ----
+    // docs/superpowers/specs/2026-11-27-reuse-last-output-design.md. The cache is window.LastRun in the granted folder.
+
+    /** An agent, code or playbook node of the canvas (not Start, Output, an ingestion step or an unconfigured template). */
+    _wfReusable(id, nodes) {
+        const n = nodes[id] || {};
+        const d = n.data || {};
+        const kind = this._wfNodeKind(id, nodes);
+        if (kind === 'code' || kind === 'playbook') return true;
+        return kind === 'agent' && (!d.type || d.type === 'agent') && !d.isTemplate && n.name !== 'agent-template';
+    }
+
+    /** Debug mode and the node set to Reuse: it does not run. Debug mode off: every node runs (the flag is kept). */
+    _wfReuses(id, nodes) {
+        return !!this.debugMode && !!nodes[id]?.data?.reuse && this._wfReusable(id, nodes);
+    }
+
+    _wfLastRunKey(id, nodes) {
+        const d = nodes[id]?.data || {};
+        return window.LastRun.nodeKey({ data: d, name: d.agent_name || d.name || `node-${id}` });
+    }
+
+    /** The date a kept output was produced, as the Activity and the Output tab show it. */
+    _wfReuseDate(iso) {
+        const d = new Date(iso);
+        return isNaN(d.getTime()) ? String(iso || '?') : d.toLocaleString();
+    }
+
+    /** Output tab line of a reused node, or null. */
+    _wfOutputTabMessage(drawflowId) {
+        const at = this.nodeExecutionData[drawflowId]?.reusedAt;
+        if (!at) return null;
+        const date = this._wfReuseDate(at);
+        const k = 'workflow.debugMode.reusedFrom';
+        const v = typeof this.t === 'function' ? this.t(k, { date }) : k;
+        return v && v !== k && v !== 'reusedFrom' ? v : `Reused from the run of ${date}`;
+    }
+
+    /**
+     * After a node ran and succeeded, in debug mode: keep what it passed on (its envelope, else its text) as its last
+     * output. A write that fails (no folder granted, quota, ...) is a warning in the node's Activity, never a failure.
+     */
+    async _wfKeepLastRun(id, nodes) {
+        if (!this.debugMode || !this._wfReusable(id, nodes)) return;
+        try {
+            if (!window.LastRun) throw new Error('last-run.js not loaded');
+            if (!this.currentWorkflowId) throw new Error('save the workflow first');
+            const root = await window.localFs?.getRootHandle?.();
+            if (!root) throw new Error('no folder granted');
+            const env = this._wfEnvelopes?.[id] || { text: String(this._wfOutputs?.[id] ?? '') };
+            // Also what the node showed (its reply when it passed data only) and its declared result (summary, view):
+            // a reuse gives the Output node, a playbook receiver and a plain receiver's view block the same values.
+            await window.LastRun.save(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes), env, undefined,
+                { output: this._wfOutputs?.[id], declared: this._wfDeclared?.[id] || null });
+        } catch (e) {
+            this._wfNodeLog(id, 'warn', `last output not kept: ${e?.message || e}`, 'warn');
+        }
+    }
+
+    /**
+     * A node set to Reuse: its last kept output becomes its output as if it had produced it (Output tab, the next
+     * node's input block, staged files). Nothing kept (or no folder granted): the node fails. Returns success.
+     */
+    async _wfReuseLastRun(id, nodes) {
+        let kept = null;
+        try {
+            const root = this.currentWorkflowId && window.LastRun ? await window.localFs?.getRootHandle?.() : null;
+            if (root) kept = await window.LastRun.load(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes));
+        } catch (e) {
+            this._wfNodeLog(id, 'error', `last output unreadable: ${e?.message || e}`, 'error');
+            kept = null;
+        }
+        if (!kept) {
+            const msg = 'no earlier output to reuse: run it once with Reuse off';
+            this._wfOutputs[id] = msg;
+            this._wfEnvelopes[id] = null;
+            this._wfDeclared[id] = null;
+            this.nodeExecutionData[id] = { ...(this.nodeExecutionData[id] || {}), output: msg, envelope: null, success: false };
+            this._wfNodeLog(id, 'error', msg, 'error');
+            this.highlightNode(id, 'error', id, 'agent');
+            return false;
+        }
+        const { produced_at: producedAt, output, declared, ...envelope } = kept;
+        // What it showed when it ran; a cache kept before `output` was saved: the envelope's text (else its data).
+        const text = output !== undefined ? output
+            : (envelope.text ? envelope.text : (envelope.data !== undefined ? JSON.stringify(envelope.data) : ''));
+        this._wfOutputs[id] = text;
+        this._wfEnvelopes[id] = envelope;
+        this._wfDeclared[id] = declared || null;
+        this.nodeExecutionData[id] = { ...(this.nodeExecutionData[id] || {}), output: text, envelope, success: true,
+            declared: declared || null, outputFiles: declared ? declared.files : null, llmResponse: null, reusedAt: producedAt };
+        this._wfNodeLog(id, 'done', `reused last output (${this._wfReuseDate(producedAt)}, ${(envelope.files || []).length} files)`);
+        this.highlightNode(id, 'completed', id, 'agent');
+        this._wfMarkReused(id, true);
+        return true;
+    }
+
+    /** Set a node's Run/Reuse choice (data.reuse): saved with the workflow, kept when debug mode is off. */
+    _setNodeReuse(id, on) {
+        const node = this.editor?.getNodeFromId?.(id);
+        if (!node) return;
+        this.editor.updateNodeDataFromId(id, { ...(node.data || {}), reuse: !!on });
+        this._workflowDirty = true;
+        this._refreshReuseSwitches();
+        const form = document.getElementById('agent-node-reuse');
+        if (form && String(this.editingNodeId) === String(id)) form.checked = !!on;
+    }
+
+    /**
+     * The canvas in debug mode (class wf-debug-mode on the container: the switches show) and each agent, code and
+     * playbook card's Run/Reuse switch, added to its body when missing (a card body can be redrawn).
+     */
+    _refreshReuseSwitches() {
+        if (!this.container?.classList || typeof document === 'undefined' || !document.createElement) return;
+        this.container.classList.toggle('wf-debug-mode', !!this.debugMode);
+        const nodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
+        for (const id of Object.keys(nodes)) {
+            if (!this._wfReusable(id, nodes)) continue;
+            const el = document.querySelector(`#node-${id}`);
+            const body = el?.querySelector('.node-body');
+            if (!body) continue;
+            let sw = body.querySelector('.node-reuse-switch');
+            if (!sw) {
+                sw = document.createElement('button');
+                sw.type = 'button';
+                sw.className = 'node-reuse-switch';
+                body.insertBefore(sw, body.querySelector('.node-edit-btn'));
+            }
+            const on = !!nodes[id].data?.reuse;
+            sw.classList.toggle('on', on);
+            sw.textContent = on ? `↺ ${this.t('workflow.debugMode.switchReuse')}` : `▶ ${this.t('workflow.debugMode.switchRun')}`;
+            sw.title = this.t('workflow.debugMode.switchTitle');
+            el.querySelector('.workflow-node')?.classList.toggle('node-reuse-on', on);
+        }
+    }
+
+    /** The reused look on the canvas (blue outline, ↺ badge) and the node timer showing `reused`; off clears the look. */
+    _wfMarkReused(id, on) {
+        if (typeof document === 'undefined' || !document.querySelector) return;
+        const el = document.querySelector(`#node-${id}`);
+        if (el?.classList) el.classList.toggle('node-reused', !!on);
+        if (!on) return;
+        const domId = this._nodeTimerDomId(id, id);
+        const timer = this._nodeTimerEl(domId);
+        if (timer) { timer.textContent = 'reused'; timer.classList?.remove('node-timer-active'); }
+        if (!this._nodeFinalTimes || this._nodeFinalTimes.workflowId !== this.currentWorkflowId) {
+            this._nodeFinalTimes = { workflowId: this.currentWorkflowId, times: {} };
+        }
+        this._nodeFinalTimes.times[domId] = 'reused';
+    }
+
     /**
      * After a failed node: every node reachable from it through its links, not yet done, is skipped (grey, output
      * '', done) -- also one that another, live node feeds, so no later node answers from part of its input
@@ -18725,6 +18951,7 @@ class WorkflowEditor {
                 remaining.add(id);
                 if (kind === 'agent' || kind === 'playbook' || kind === 'code') { this.nodeExecutionData[id] = {}; this.highlightNode(id, 'idle', id, 'agent'); }
             }
+            this._wfMarkReused(id, false);
         }
 
         let guard = 0;
@@ -18735,9 +18962,16 @@ class WorkflowEditor {
             await Promise.allSettled(ready.map(async (id) => {
                 const node = { id, data: nodes[id].data || {} };
                 try {
-                    if (node.data && node.data.disabled) {
-                        this._wfOutputs[id] = 'disabled node';
-                        this.highlightNode(id, 'completed', id, 'agent');
+                    if (this._wfReuses(id, nodes)) {
+                        // Debug mode, Reuse on: the node's last kept output is its output; nothing kept fails it.
+                        const agentName = node.data.agent_name || node.data.name || `node ${id}`;
+                        try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
+                        const ok = await this._wfReuseLastRun(id, nodes);
+                        if (!ok) {
+                            this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, this._wfOutputs[id]));
+                            _wfHadError = true;
+                        }
+                        try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: ok }); } catch (_) {}
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
                     } else {
@@ -18762,6 +18996,7 @@ class WorkflowEditor {
                             }
                             // A failed code node stops the chain as a failed agent does (spec goal A).
                             if (!res.success) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, res.output));
+                            else if (this._wfNodeKind(id, nodes) === 'code') await this._wfKeepLastRun(id, nodes);
                             for (const s of (res.success ? this._wfSkipSet(res.skip, nodes, id) : [])) {
                                 if (done.has(s) || String(s) === String(id)) continue;
                                 this._wfOutputs[s] = '';
@@ -18804,6 +19039,7 @@ class WorkflowEditor {
                                 if (this._wfNodeKind(s, nodes) === 'output') _wfEndedByRoute.add(String(s));
                             }
                             try { onProgress?.({ type: 'route', node_id: r.chosen[0] || '', to: `exit ${r.exit}`, from: agentName, notes: '' }); } catch (_) {}
+                            if (res.success) await this._wfKeepLastRun(id, nodes);
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: true }); } catch (_) {}
                         } else {
                         // A node fails on success:false or a reply whose last non-empty line starts with STOP:
@@ -18867,6 +19103,7 @@ class WorkflowEditor {
                         }
                         // A failed node stops the chain (_wfStopAfter): every node reachable from it is skipped.
                         if (failed) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, stopLine || res?.output));
+                        else if (!res?.unrouted && !res?.halt) await this._wfKeepLastRun(id, nodes);
                         try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed && !res?.unrouted }); } catch (_) {}
                         // _runNodeAsChatUnit already highlighted the node red on a
                         // soft failure (error/refusal text); reflect it in the run.
@@ -19378,6 +19615,7 @@ class WorkflowEditor {
         // workflow was open before into the next one opened on this canvas.
         this.orchestration = 'workflow';
         this.mlflowTracing = false;   // compiled programs trace to MLflow (agent_workflows.mlflow_tracing)
+        this.debugMode = false;
         // A swarm session belongs to one workflow (§3b): its active agent and
         // transcript mean nothing on the next canvas.
 
@@ -20686,8 +20924,7 @@ class WorkflowEditor {
                         instructions: data.playbook_id ? '' : window.PlaybookCollection.nodeText({ playbook: data.playbook }),
                         tools: Array.isArray(data.tools) ? data.tools : [],
                         settings: { ...(data.settings || {}), writes_enabled: data.writes_enabled !== false },
-                        merge_strategy: 'labeled', output_schema_id: null, output_schema: null,
-                        disabled: data.disabled ?? false
+                        merge_strategy: 'labeled', output_schema_id: null, output_schema: null
                     };
                 } else if (useOnlyNodeData) {
                     // Node has local configuration - use only its data, no template fallback
@@ -20704,10 +20941,7 @@ class WorkflowEditor {
                         settings: data.settings ?? { temperature: 0.7, max_tokens: 4096 },
                         merge_strategy: data.merge_strategy ?? 'labeled',
                         output_schema_id: data.output_schema_id ?? null,
-                        output_schema: data.output_schema ?? null,
-                        // Read disabled from flat data (post-reload path) OR from
-                        // nested data.config (legacy/edge-case path).
-                        disabled: data.disabled ?? data.config?.disabled ?? false
+                        output_schema: data.output_schema ?? null
                     };
                 } else {
                     // Node is still a template or unconfigured - fall back to template data
@@ -20724,8 +20958,7 @@ class WorkflowEditor {
                         settings: data.settings || agent?.settings || { temperature: 0.7, max_tokens: 4096 },
                         merge_strategy: data.merge_strategy ?? 'labeled',
                         output_schema_id: data.output_schema_id ?? null,
-                        output_schema: data.output_schema ?? null,
-                        disabled: data.disabled ?? data.config?.disabled ?? false
+                        output_schema: data.output_schema ?? null
                     };
                 }
                 console.log('[WorkflowEditor] Loaded agent data:', agent);
@@ -21039,14 +21272,14 @@ class WorkflowEditor {
                                 </div>
                                 ` : ''}
 
-                                <!-- Disable execution (shown only when editing a workflow node) -->
-                                ${(this.editingNodeId && agent.agent_type !== 'playbook') ? `
+                                <!-- Debug mode: run this node, or reuse its last output (shown only in debug mode) -->
+                                ${(this.editingNodeId && this.debugMode) ? `
                                 <div class="border-t border-gray-200 pt-4 mt-2">
                                     <label class="flex items-center gap-3 cursor-pointer">
-                                        <input type="checkbox" id="agent-node-disabled" class="w-4 h-4 text-gray-600 rounded focus:ring-gray-500" ${agent.disabled ? 'checked' : ''}>
+                                        <input type="checkbox" id="agent-node-reuse" class="w-4 h-4 text-blue-600 rounded focus:ring-blue-500" ${this.editor?.drawflow?.drawflow?.Home?.data?.[String(this.editingNodeId)]?.data?.reuse ? 'checked' : ''}>
                                         <div>
-                                            <span class="text-sm font-medium text-gray-700">Disable execution</span>
-                                            <p class="text-xs text-gray-500">This node is skipped when the workflow runs (returns 'disabled node') — handy for debugging.</p>
+                                            <span class="text-sm font-medium text-gray-700">${this.escapeHtml(this.t('workflow.debugMode.reuseLabel'))}</span>
+                                            <p class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.reuseHelp'))}</p>
                                         </div>
                                     </label>
                                 </div>
@@ -21324,20 +21557,9 @@ class WorkflowEditor {
         // Library "Save": full save to the agents backend.
         document.getElementById('save-agent-btn')?.addEventListener('click', () => this.saveAgent());
 
-        // Disable switch: write to the node the INSTANT it's toggled (not only
-        // on Save). This makes it survive the slow save→reload cycle — the flag
-        // is already in the node's data before any export/persist, so a reload
-        // from the DB restores it. Avoids the save-vs-toggle race.
-        document.getElementById('agent-node-disabled')?.addEventListener('change', (e) => {
-            const on = !!e.target.checked;
-            const idStr = String(this.editingNodeId);
-            const node = this.editor?.drawflow?.drawflow?.Home?.data?.[idStr];
-            if (node && node.data) {
-                node.data.disabled = on;
-            }
-            document.getElementById(`node-${idStr}`)
-                ?.querySelector('.workflow-node')
-                ?.classList.toggle('node-disabled', on);
+        // Reuse last output (debug mode): written to the node at once (it survives the slow save/reload cycle).
+        document.getElementById('agent-node-reuse')?.addEventListener('change', (e) => {
+            if (this.editingNodeId != null) this._setNodeReuse(this.editingNodeId, !!e.target.checked);
         });
 
         // Delete agent button (for template agents)
@@ -22295,7 +22517,9 @@ Based on the analysis...
         const parts = window.NodeEnvelope.tabModel(nd.envelope);
         const declared = nd.outputFiles ? { ...(nd.declared || {}), files: nd.outputFiles } : null;
         const reply = nd.llmResponse && nd.llmResponse !== nd.envelope?.text ? nd.llmResponse : null;
-        this._renderFilesBox('agent-output-files', outputDisplay, parts.length || declared ? [{ title: null, parts, declared }] : [], reply);
+        const reused = this._wfOutputTabMessage(drawflowId);   // "Reused from the run of <date>" (debug mode)
+        this._renderFilesBox('agent-output-files', outputDisplay,
+            parts.length || declared || reused ? [{ title: null, parts, declared, message: reused }] : [], reply);
     }
 
     /** Input tab: one section per sender with the same parts as its Output tab, or a line saying nothing came. */
@@ -23575,9 +23799,7 @@ Based on the analysis...
             // Output schema for constrained decoding (node-specific, always inline)
             output_schema: outputSchemaInline,
             // Cleared for new flow — kept null to overwrite any legacy reference
-            output_schema_id: null,
-            // Disabled flag (node-specific; backend skips node and returns "disabled node")
-            disabled: document.getElementById('agent-node-disabled')?.checked || false
+            output_schema_id: null
         };
 
         // If user opted in, save the schema to the workflow library too.
@@ -23676,9 +23898,7 @@ Based on the analysis...
                         merge_strategy: agentData.merge_strategy,
                         // Output schema for constrained decoding
                         output_schema_id: agentData.output_schema_id,
-                        output_schema: agentData.output_schema,
-                        // Disabled flag for node-level skip
-                        disabled: agentData.disabled
+                        output_schema: agentData.output_schema
                     };
                     // The Skills tab writes `skills` plus the `bound_skill` mirror (first numbered skill, or null)
                     // that production code on main still reads.
@@ -23731,10 +23951,6 @@ Based on the analysis...
                         this.updateAgentNodeVisual(this.editingNodeId, agentData, newNodeData);
                         this._refreshNodeSkills(this.editingNodeId);
                     }
-
-                    // Grey the node out on the canvas when disabled (mirrors ingestion pattern).
-                    const _agentNodeEl = document.getElementById(`node-${this.editingNodeId}`);
-                    _agentNodeEl?.querySelector('.workflow-node')?.classList.toggle('node-disabled', agentData.disabled);
 
                     // If linked to a template OR user wants to save as template, sync to backend
                     if (isLinkedToTemplate || saveAsTemplate) {
@@ -24003,6 +24219,7 @@ Based on the analysis...
             nodeDiv.dataset.mergeStrategy = mergeStrategy;
             nodeDiv.classList.remove('unconfigured', 'template', 'configurable');
         }
+        this._refreshReuseSwitches();   // the body was redrawn: its Run/Reuse switch with it
     }
 
     /**

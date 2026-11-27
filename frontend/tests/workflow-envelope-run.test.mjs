@@ -8,7 +8,7 @@ import vm from 'node:vm';
 // explicit "Input from node" block; its scripts get the files and data.json. Same harness as
 // workflow-skill-steps-run.test.mjs (fake /chat, fake skill runner), plus a fake MCP client and a graph.
 const read = (f) => readFileSync(new URL('../assets/js/' + f, import.meta.url), 'utf8');
-const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'node-envelope.js', 'skill-steps.js', 'decision-routing.js', 'code-node.js'];
+const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'node-envelope.js', 'skill-steps.js', 'decision-routing.js', 'code-node.js', 'last-run.js'];
 const editorSrc = read('workflow-editor.js');
 
 function makeRunner({ replies, skills = {}, nodeOutput = () => null, servers = [], resources = {} }) {
@@ -545,4 +545,199 @@ test('a node sends older rounds shortened but keeps its own history whole', asyn
     const whole = res.history.find(t => t.role === 'tool').content;
     assert.ok(!/KB omitted/.test(whole));
     assert.ok(whole.includes(stdout));
+});
+
+// ---- Debug mode: a node runs (its output is kept) or reuses its last output ----
+
+function nf() { const e = new Error('nf'); e.name = 'NotFoundError'; return e; }
+function fakeDir() {
+    const dirs = new Map(), files = new Map();
+    return {
+        dirs, files,
+        async getDirectoryHandle(n, o = {}) {
+            if (!dirs.has(n)) { if (!o.create) throw nf(); dirs.set(n, fakeDir()); }
+            return dirs.get(n);
+        },
+        async getFileHandle(n, o = {}) {
+            if (!files.has(n)) { if (!o.create) throw nf(); files.set(n, new Uint8Array(0)); }
+            const self = this;
+            return {
+                async createWritable() {
+                    return { async write(d) { self.files.set(n, typeof d === 'string' ? new TextEncoder().encode(d) : new Uint8Array(d)); }, async close() {} };
+                },
+                async getFile() {
+                    const b = self.files.get(n);
+                    return { async text() { return new TextDecoder().decode(b); }, async arrayBuffer() { return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } };
+                },
+            };
+        },
+        async removeEntry(n) { if (!dirs.delete(n) && !files.delete(n)) throw nf(); },
+    };
+}
+const debugRunner = (opts, { debug = true, root = fakeDir() } = {}) => {
+    const r = recording(makeRunner(opts));
+    r.ed.debugMode = debug;
+    r.ctx.TextEncoder = TextEncoder;   // a browser has both; the vm context does not
+    r.ctx.TextDecoder = TextDecoder;
+    r.root = root;
+    r.ctx.localFs = { getRootHandle: async () => root };
+    return r;
+};
+const reuseA = (nodes) => { nodes[2].data = { ...nodes[2].data, uid: 'uA', reuse: true }; return nodes; };
+const logOf = (r, id) => (r.ed.nodeExecutionData[id]?.activity || []).map(a => a.message);
+
+test('debug mode, Reuse on with a kept output: the node is not run, the next node reads the kept envelope', async () => {
+    const r = debugRunner({ replies: [done('B done')] });
+    await r.ctx.LastRun.save(r.root, 5, 'uA', { text: 'kept', data: { k: 1 },
+        files: [{ name: 'r.json', ref: 'node-output:/r.json', type: 'application/json', content: '{"r":1}' }] }, new Date('2026-11-20T10:00:00Z'));
+    const out = await runGraph(r, reuseA(graph({})));
+    assert.equal(r.bodies.length, 1);                          // only B asked the model
+    const msg = r.bodies[0].message;
+    assert.ok(msg.startsWith('Input from node "A":\nkept\ndata: {"k":1}'), msg);
+    assert.match(msg, /files \(in \/scratch\/input\/A\/\): r\.json/);
+    assert.deepEqual(plain(r.ed._wfEnvelopes['2']), { text: 'kept', data: { k: 1 },
+        files: [{ name: 'r.json', ref: 'node-output:/r.json', type: 'application/json', content: '{"r":1}' }] });
+    assert.equal(r.ed._wfStagedFor(3)['/scratch/input/A/r.json'], '{"r":1}');
+    const nd = r.ed.nodeExecutionData['2'];
+    assert.equal(nd.success, true);
+    assert.equal(nd.envelope.text, 'kept');
+    assert.equal(nd.reusedAt, '2026-11-20T10:00:00.000Z');
+    const date = r.ed._wfReuseDate('2026-11-20T10:00:00.000Z');
+    assert.ok(logOf(r, '2').includes(`reused last output (${date}, 1 files)`), logOf(r, '2').join(' | '));
+    assert.equal(r.ed._wfOutputTabMessage('2'), `Reused from the run of ${date}`);
+    assert.ok(r.lit.some(([id, state]) => String(id) === '2' && state === 'completed'));
+    assert.equal(out.node_outputs['2'], 'kept');
+    assert.equal(out.output, 'B done');
+    assert.equal(out.success, true);
+});
+
+test('a reused node is not kept again: its cache keeps the earlier date', async () => {
+    const r = debugRunner({ replies: [done('B done')] });
+    await r.ctx.LastRun.save(r.root, 5, 'uA', { text: 'kept' }, new Date('2026-11-20T10:00:00Z'));
+    await runGraph(r, reuseA(graph({})));
+    assert.equal((await r.ctx.LastRun.load(r.root, 5, 'uA')).produced_at, '2026-11-20T10:00:00.000Z');
+});
+
+test('debug mode, Reuse on with nothing kept: the node fails with the message and the next node is skipped', async () => {
+    const r = debugRunner({ replies: [done('never')] });
+    const out = await runGraph(r, reuseA(graph({})));
+    assert.equal(r.bodies.length, 0);
+    assert.deepEqual(skippedIn(r).sort(), ['3', '4']);
+    assert.ok(r.lit.some(([id, state]) => String(id) === '2' && state === 'error'));
+    assert.equal(r.ed._wfEnvelopes['2'], null);
+    assert.equal(r.ed.nodeExecutionData['2'].success, false);
+    assert.equal(out.output, 'A failed: no earlier output to reuse: run it once with Reuse off');
+    assert.equal(out.success, false);
+});
+
+test('debug mode, Reuse on and no folder granted: the node fails with the message', async () => {
+    const r = debugRunner({ replies: [done('never')] });
+    r.ctx.localFs = { getRootHandle: async () => null };
+    const out = await runGraph(r, reuseA(graph({})));
+    assert.equal(r.bodies.length, 0);
+    assert.equal(out.output, 'A failed: no earlier output to reuse: run it once with Reuse off');
+});
+
+test('debug mode, a node that runs and succeeds keeps its envelope', async () => {
+    const r = debugRunner({ replies: [call('p', 'pass_on', { text: 'hello', data: { k: 1 } }), done('A done'), done('B done')] });
+    const nodes = graph({ uid: 'uB' });
+    nodes[2].data.uid = 'uA';
+    const out = await runGraph(r, nodes);
+    assert.equal(out.success, true);
+    const kept = await r.ctx.LastRun.load(r.root, 5, 'uA');
+    assert.equal(kept.text, 'hello');
+    assert.deepEqual(plain(kept.data), { k: 1 });
+    assert.equal((await r.ctx.LastRun.load(r.root, 5, 'uB')).text, 'B done');
+});
+
+test('debug mode, a code node and a playbook node that succeed are kept', async () => {
+    const r = debugRunner({ replies: [done('B done')] });
+    r.ed._runNodeAsCodeUnit = async () => ({ ok: true, route: 'next', output_text: '{"n":2}', stdout: '', tool_calls: [] });
+    await runGraph(r, withMiddle({ type: 'code', name: 'C', uid: 'uC', exits: ['next'] }));
+    assert.deepEqual(plain((await r.ctx.LastRun.load(r.root, 5, 'uC')).data), { n: 2 });
+    const p = debugRunner({ replies: [done('B done')] });
+    p.ed._runNodeAsPlaybookUnit = async () => ({ success: true, output: 'pb text', exit: null });
+    await runGraph(p, withMiddle({ type: 'playbook', name: 'P', uid: 'uP' }));
+    assert.equal((await p.ctx.LastRun.load(p.root, 5, 'uP')).text, 'pb text');
+});
+
+test('debug mode, a failed node is not kept', async () => {
+    const r = debugRunner({ replies: [done('Looked.\nSTOP: no index'), done('never')] });
+    const nodes = graph({});
+    nodes[2].data.uid = 'uA';
+    await runGraph(r, nodes);
+    assert.equal(await r.ctx.LastRun.load(r.root, 5, 'uA'), null);
+});
+
+test('debug mode off: a node set to Reuse runs, and nothing is kept', async () => {
+    const r = debugRunner({ replies: [done('A ran'), done('B done')] }, { debug: false });
+    const out = await runGraph(r, reuseA(graph({})));
+    assert.equal(r.bodies.length, 2);
+    assert.equal(out.node_outputs['2'], 'A ran');
+    assert.equal(r.root.dirs.size, 0);
+    assert.equal(r.root.files.size, 0);
+});
+
+test('a cache write that fails is a warning in the node\'s Activity, never a failure', async () => {
+    const broken = { async getDirectoryHandle() { throw new Error('quota exceeded'); } };
+    const r = debugRunner({ replies: [done('A ran'), done('B done')] }, { root: broken });
+    const nodes = graph({});
+    nodes[2].data.uid = 'uA';
+    const out = await runGraph(r, nodes);
+    assert.equal(out.success, true);
+    assert.equal(out.output, 'B done');
+    const warn = (r.ed.nodeExecutionData['2'].activity || []).find(a => a.level === 'warn');
+    assert.ok(warn && /last output not kept: quota exceeded/.test(warn.message), logOf(r, '2').join(' | '));
+});
+
+test('no folder granted: the run succeeds and the node\'s Activity says its output was not kept', async () => {
+    const r = debugRunner({ replies: [done('A ran'), done('B done')] });
+    r.ctx.localFs = { getRootHandle: async () => null };
+    const out = await runGraph(r, graph({}));
+    assert.equal(out.success, true);
+    assert.ok((r.ed.nodeExecutionData['2'].activity || []).some(a => a.level === 'warn' && /last output not kept/.test(a.message)));
+});
+
+test('debug mode, a reused node that declared a view: its plain receiver gets the same message, its Input tab the declared files', async () => {
+    const declaringA = () => {
+        const nodes = graph({});
+        nodes[2].data = { ...nodes[2].data, uid: 'uA', skills: [{ dir_name: 'html', order: 1 }] };
+        return nodes;
+    };
+    const root = fakeDir();
+    const r1 = debugRunner({ skills: SKILLS, nodeOutput: () => ({ 'index.md': '# Hi', 'm.json': '{}', '_summary.txt': 'two files' }),
+        replies: [call('a', 'run_skill_script', { script: 'create.py' }), done('A done'), done('B done')] }, { root });
+    await runGraph(r1, declaringA());
+    const produced = r1.bodies[2].message;
+    assert.ok(produced.endsWith('\n\nindex.md:\n# Hi'), produced);
+    const r2 = debugRunner({ skills: SKILLS, replies: [done('B done')] }, { root });
+    const nodes = declaringA();
+    nodes[2].data.reuse = true;
+    await runGraph(r2, nodes);
+    assert.equal(r2.bodies.length, 1);
+    assert.equal(r2.bodies[0].message, produced);
+    const tab = (r) => plain(r.ed.nodeExecutionData['3'].inputDeclared.map(({ name, declared }) =>
+        [name, declared.summary, declared.view, Object.keys(declared.files).sort()]));
+    assert.deepEqual(tab(r2), tab(r1));
+    assert.deepEqual(tab(r2), [['A', 'two files', 'index.md', ['index.md', 'm.json']]]);
+});
+
+test('debug mode, a reused agent that passed data only and replied "done": its output is "done", as produced', async () => {
+    const aToOutput = (reuse) => ({
+        1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: conn(2) } },
+        2: { id: 2, name: 'agent', data: { agent_name: 'A', instructions: 'a', provider: 'openai', uid: 'uA', reuse }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(4) } },
+        4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(2) }, outputs: {} },
+    });
+    const root = fakeDir();
+    const r1 = debugRunner({ replies: [call('p', 'pass_on', { data: { k: 1 } }), done('done')] }, { root });
+    const out1 = await runGraph(r1, aToOutput(false));
+    assert.equal(r1.ed._wfOutputs['2'], 'done');
+    assert.equal(out1.output, 'done');
+    const r2 = debugRunner({ replies: [] }, { root });
+    const out2 = await runGraph(r2, aToOutput(true));
+    assert.equal(r2.bodies.length, 0);
+    assert.equal(r2.ed._wfOutputs['2'], 'done');
+    assert.equal(r2.ed.nodeExecutionData['2'].output, 'done');
+    assert.equal(out2.output, out1.output);
+    assert.deepEqual(plain(r2.ed._wfEnvelopes['2'].data), { k: 1 });
 });

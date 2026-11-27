@@ -281,14 +281,21 @@ test('a lower floor lets a divided answer route', async () => {
 // ── Run level: what happens to the branches ──────────────────────────────────
 
 /**
- * A whole run() over Start -> Router (dispatcher) -> Billing | Sales -> Output. The children are
- * disabled nodes: if the traversal reaches them they record the 'disabled node' sentinel (and never
- * call a model), so their presence in node_outputs is proof they ran.
+ * A whole run() over Start -> Router (dispatcher) -> Billing | Sales -> Output. The children are plain
+ * agent nodes answered by a stub model ('branch answer'), so their presence in node_outputs is proof
+ * they ran. The dispatcher's own model calls go to the model passed in.
  */
-async function runWorkflow(settings: Record<string, any> | null, globalKey: string, queue: any[], model: any) {
+async function runWorkflow(settings: Record<string, any> | null, globalKey: string, queue: any[], dispatcherModel: any) {
+  // The branches run ("Disable execution" is removed): their model is a stub; the dispatcher's is the given one.
+  const model = {
+    ...dispatcherModel,
+    run: async (agent: any, ...rest: any[]) => (['Billing', 'Sales'].includes(agent?.name)
+      ? { success: true, text: 'branch answer', usage: { input_tokens: 1, output_tokens: 1 } }
+      : dispatcherModel.run(agent, ...rest)),
+  };
   const child = (id: number, name: string) => ({
     id, node_type: 'agent', agent_id: null,
-    config: { agent_name: name, instructions: `You are ${name}.`, provider: 'openai', tools: [], disabled: true },
+    config: { agent_name: name, instructions: `You are ${name}.`, provider: 'openai', tools: [] },
   });
   const nodes = [
     { id: 10, node_type: 'start', agent_id: null, config: {} },
@@ -349,8 +356,8 @@ test('a routed dispatcher runs only the chosen branch, and the run ends at the O
   const out = await runWorkflow({ routing_mode: 'jev' }, 'global-jev-key', [jevAnswer('Sales', 0.99)], agentRunner(false));
   assert.equal(out.success, true, out.error);
   assert.ok(!(2 in out.node_outputs), 'Billing skipped');
-  assert.equal(out.node_outputs[3].output, 'disabled node', 'Sales ran');
-  assert.equal(out.output, 'disabled node');
+  assert.equal(out.node_outputs[3].output, 'branch answer', 'Sales ran');
+  assert.equal(out.output, 'branch answer');
 });
 
 test("an LLM dispatcher that does not route keeps today's fan-out", async () => {
@@ -360,8 +367,8 @@ test("an LLM dispatcher that does not route keeps today's fan-out", async () => 
   const out = await runWorkflow({ routing_mode: 'llm' }, '', [], model);
   assert.equal(out.node_outputs[1].success, false);
   assert.ok(out.node_outputs[1].output.includes('did not route the request. Expected a route_to call'));
-  assert.equal(out.node_outputs[2].output, 'disabled node', 'Billing still runs (unchanged)');
-  assert.equal(out.node_outputs[3].output, 'disabled node', 'Sales still runs (unchanged)');
+  assert.equal(out.node_outputs[2].output, 'branch answer', 'Billing still runs (unchanged)');
+  assert.equal(out.node_outputs[3].output, 'branch answer', 'Sales still runs (unchanged)');
 });
 
 // ── Usage recording ──────────────────────────────────────────────────────────

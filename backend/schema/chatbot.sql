@@ -219,6 +219,7 @@ CREATE TABLE `agent_workflows` (
   `output_folder` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `orchestration` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'workflow',
   `mlflow_tracing` tinyint(1) NOT NULL DEFAULT '0',
+  `debug_mode` tinyint(1) NOT NULL DEFAULT '0',
   `automation_id` int DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
