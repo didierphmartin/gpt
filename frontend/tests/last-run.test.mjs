@@ -69,7 +69,14 @@ test('envelope.json holds no file content', () => {
   assert.deepEqual(Object.keys(j.files[0]).sort(), ['name', 'ref', 'size', 'type']);
   assert.ok(!c.json.includes('"x":1'));
   assert.deepEqual(Object.keys(c.files), ['img.bin', 'units/a.json']);
-  assert.deepEqual(LastRun.dirParts(3, 'k'), ['outputs', '.last-run', '3', 'k']);
+});
+
+test('the cache lives at <root>/.last-run, outside every Pyodide-mounted tree (outputs/ is synced away)', async () => {
+  assert.deepEqual(LastRun.dirParts(3, 'k'), ['.last-run', '3', 'k']);
+  assert.notEqual(LastRun.dirParts(3, 'k')[0], 'outputs');
+  const root = fakeDir();
+  await LastRun.save(root, 3, 'k', env(), 0);
+  assert.deepEqual([...root.dirs.keys()], ['.last-run']);
 });
 
 test('non-UTF-8 and BOM bytes under a text type load byte-identical', async () => {
@@ -92,7 +99,7 @@ test('bad file names reject the save; uids stay one safe segment', async () => {
   assert.equal(root.dirs.size, 0);
   assert.equal(LastRun.nodeKey({ data: { uid: 'a/../b' } }), 'a_.._b');
   assert.equal(LastRun.nodeKey({ data: { uid: '..' } }), '_');
-  assert.equal(LastRun.dirParts(1, '..')[3], '_');
+  assert.equal(LastRun.dirParts(1, '..').at(-1), '_');
 });
 
 test('a failed save leaves the previous cache loadable', async () => {

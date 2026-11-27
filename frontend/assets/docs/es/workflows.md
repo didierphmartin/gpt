@@ -62,7 +62,7 @@ Los archivos están disponibles para los scripts del nodo en `/scratch/input/<se
 
 El modo de depuración es un ajuste del workflow (**Workflow Settings**, desactivado por defecto) para depurar un workflow largo sin volver a ejecutar todos los nodos cada vez.
 
-- **Qué se conserva.** Mientras está activado, cada nodo que se ejecutó con éxito conserva su salida (texto, datos y archivos) en la carpeta del navegador, en `outputs/.last-run/<workflow id>/<node>/`. Una nueva ejecución del nodo reemplaza la anterior.
+- **Qué se conserva.** Mientras está activado, cada nodo que se ejecutó con éxito conserva su salida (texto, datos y archivos) en la carpeta del navegador, en `.last-run/<workflow id>/<node>/`. Una nueva ejecución del nodo reemplaza la anterior.
 - **Run / Reuse.** Cada nodo de agente, de código y de playbook tiene un interruptor **Run / Reuse**, en el nodo y en su formulario. Un nodo en **Reuse** no se ejecuta: transmite su salida conservada exactamente como si la hubiera producido. Se muestra en azul con ↺ y `reused`, y su pestaña **Output** indica cuándo se produjo la salida.
 - **Nada conservado.** Un nodo en **Reuse** sin salida conservada falla con `no earlier output to reuse: run it once with Reuse off`, y la ejecución se detiene ahí.
 - **Enrutamiento.** Un nodo reutilizado no repite su enrutamiento anterior: un dispatcher, o un nodo con varias salidas, transmite su salida a todos sus hijos.
