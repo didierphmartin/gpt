@@ -559,10 +559,12 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         $payload = [
             'model' => $this->model,
             'max_tokens' => $this->maxTokens,
-            'temperature' => $this->temperature,
             'system' => self::buildCachedSystemBlocks($systemPrompt),
             'messages' => $messages,
         ];
+        if (self::acceptsTemperature($this->model)) {
+            $payload['temperature'] = $this->temperature;
+        }
 
         if (!empty($tools)) {
             $payload['tools'] = $tools;
@@ -732,11 +734,13 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         $payload = [
             'model' => $this->model,
             'max_tokens' => $this->maxTokens,
-            'temperature' => $this->temperature,
             'system' => self::buildCachedSystemBlocks($systemPrompt),
             'messages' => $messages,
             'stream' => true, // Enable streaming
         ];
+        if (self::acceptsTemperature($this->model)) {
+            $payload['temperature'] = $this->temperature;
+        }
 
         if (!empty($tools)) {
             $payload['tools'] = $tools;
@@ -853,6 +857,8 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
                             } elseif ($delta['type'] === 'input_json_delta' && isset($delta['partial_json'])) {
                                 // Accumulate tool input JSON
                                 $inputJsonBuffer .= $delta['partial_json'];
+                            } elseif ($currentBlockIndex >= 0) {
+                                self::applyThinkingDelta($contentBlocks[$currentBlockIndex], $delta);
                             }
                         } elseif ($parsedEvent['event'] === 'content_block_start' && isset($parsedEvent['data']['content_block'])) {
                             $contentBlock = $parsedEvent['data']['content_block'];
@@ -1673,6 +1679,33 @@ PROMPT;
         }
 
         return null;
+    }
+
+    /**
+     * Completes a streamed thinking block from its deltas: the text (thinking_delta, none when the model's display
+     * is "omitted") and the signature (signature_delta). A thinking block sent back in a tool loop must be the one
+     * the API produced; content_block_start alone carries "thinking": "" and "signature": "", which the API rejects.
+     */
+    public static function applyThinkingDelta(array &$block, array $delta): void
+    {
+        if (($block['type'] ?? '') !== 'thinking') {
+            return;
+        }
+        if (($delta['type'] ?? '') === 'thinking_delta' && isset($delta['thinking'])) {
+            $block['thinking'] = ($block['thinking'] ?? '') . $delta['thinking'];
+        } elseif (($delta['type'] ?? '') === 'signature_delta' && isset($delta['signature'])) {
+            $block['signature'] = ($block['signature'] ?? '') . $delta['signature'];
+        }
+    }
+
+    /**
+     * Whether $model takes a temperature. Claude 4.7 and later (Opus 4.7/4.8/5/5.5, Sonnet 5/5.5, Haiku 5.5, Fable,
+     * Mythos) answer 400 "temperature is deprecated for this model"; only Claude 3.x and 4.0-4.6 accept it, so an
+     * unknown or newer name gets none (the API's default applies).
+     */
+    public static function acceptsTemperature(string $model): bool
+    {
+        return (bool) preg_match('/^claude-(3[-.]|(opus|sonnet|haiku)-4(-[0-6])?(-\d{8})?$)/', $model);
     }
 
     /**
