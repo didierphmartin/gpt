@@ -18709,6 +18709,10 @@ class WorkflowEditor {
                             // them (compiled stops there) and the run fails.
                             const res = window.CodeNode.routeAfter(id, nodes, r, node.data.exits || ['next']);
                             this._wfOutputs[id] = res.output;
+                            // What a code node passes on: a JSON-object result as data, else its text. A Start on a
+                            // Start option passes its text with no envelope, as a plain Start passes the prompt.
+                            this._wfEnvelopes[id] = (res.success && this._wfNodeKind(id, nodes) === 'code')
+                                ? window.CodeNode.envelopeOf(res.output, window.NodeEnvelope?.DATA_LIMIT) : null;
                             if (res.success) {
                                 // An unwired exit leaves every link faint: the run ended there.
                                 this._markDispatchCandidates(id);
@@ -18744,6 +18748,7 @@ class WorkflowEditor {
                             // without exits (saved before) skips this and behaves as it always did.
                             const r = window.CodeNode.routeAfter(id, nodes, { ok: true, route: res.exit || (res.success ? 'done' : 'failed'), output_text: res.output }, pbExits);
                             this._wfOutputs[id] = r.output;
+                            this._wfEnvelopes[id] = { text: String(r.output ?? '') };   // a playbook passes its text
                             this._markDispatchCandidates(id);
                             for (const to of r.chosen) this._markDispatchChosen(id, to);
                             this._wfRoutedTo[String(id)] = r.chosen.map(String);
@@ -18758,9 +18763,21 @@ class WorkflowEditor {
                             try { onProgress?.({ type: 'route', node_id: r.chosen[0] || '', to: `exit ${r.exit}`, from: agentName, notes: '' }); } catch (_) {}
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: true }); } catch (_) {}
                         } else {
+                        // A node fails on success:false or a reply whose last non-empty line starts with STOP:
+                        // (spec goal A); a failed node passes nothing on and the nodes after it are skipped below.
+                        const stopLine = res?.success === false ? null
+                            : (window.NodeEnvelope.isStop(res?.output) || window.NodeEnvelope.isStop(this.nodeExecutionData[id]?.llmResponse));
+                        const failed = res?.success === false || !!stopLine;
                         this._wfOutputs[id] = res.output;
-                        this._wfDeclared[id] = res.declared || null;
-                        this._wfEnvelopes[id] = res.envelope || null;
+                        this._wfDeclared[id] = failed ? null : (res.declared || null);
+                        // An agent's envelope comes with its result; a playbook passes its text.
+                        this._wfEnvelopes[id] = failed ? null
+                            : (res.envelope || (this._wfNodeKind(id, nodes) === 'playbook' ? { text: String(res.output ?? '') } : null));
+                        if (stopLine) {
+                            const nd = this.nodeExecutionData[id];
+                            if (nd) { nd.success = false; nd.envelope = null; }
+                            this.highlightNode(id, 'error', id, 'agent');
+                        }
                         // Dispatcher routed: only the chosen branch runs. Mark the
                         // rest (and what is reachable only through them) as done
                         // with no output so a downstream merge is not blocked.
@@ -18803,10 +18820,23 @@ class WorkflowEditor {
                                 if (!isOut) this.highlightNode(s, 'skipped', s, 'agent');
                             }
                         }
-                        try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: res?.success !== false }); } catch (_) {}
+                        // A failed node stops the chain: every node after it is skipped (grey, no output), and
+                        // one with several parents is skipped when this one failed -- hence no fromId, which
+                        // would keep a child another node still feeds. An Output cut off carries the run's
+                        // answer: which node failed, and its error line.
+                        if (failed) {
+                            const summary = window.CodeNode.failureSummary(agentName, stopLine || res?.output);
+                            for (const s of this._wfSkipSet(this._wfDownstreamIds(id, nodes), nodes)) {
+                                if (done.has(s) || String(s) === String(id)) continue;
+                                this._wfOutputs[s] = this._wfNodeKind(s, nodes) === 'output' ? summary : '';
+                                done.add(s); remaining.delete(s);
+                                this.highlightNode(s, 'skipped', s, 'agent');
+                            }
+                        }
+                        try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed }); } catch (_) {}
                         // _runNodeAsChatUnit already highlighted the node red on a
                         // soft failure (error/refusal text); reflect it in the run.
-                        if (res && res.success === false) _wfHadError = true;
+                        if (failed) _wfHadError = true;
                         }
                         }
                     }
