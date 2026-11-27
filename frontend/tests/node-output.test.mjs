@@ -90,3 +90,11 @@ test('a step that failed after the declaration wins: its error, no files', () =>
     errorText: 'Error: conversion failed at item 12', llmText: 'Error: conversion failed at item 12' }),
     { output: 'Error: conversion failed at item 12', files: null });
 });
+
+test('fromBackend keeps each file\'s uri as an mcp-resource ref of the server', () => {
+  const d = fromBackend({ summary: 's', view: null, server: 'code map', files: [
+    { path: 'model.json', mimeType: 'application/json', uri: 'codemap://export/t/model.json', text: '{}' },
+    { path: 'old.json', mimeType: 'application/json', text: '{}' }] });
+  assert.deepEqual({ ...d.refs }, { 'model.json': 'mcp-resource://code%20map/codemap://export/t/model.json' });
+  assert.deepEqual({ ...fromBackend({ summary: 's', files: [{ path: 'a.json', uri: 'u://a', text: '{}' }] }).refs }, {});
+});

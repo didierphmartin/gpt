@@ -125,6 +125,21 @@
         return last && last.startsWith('STOP:') ? last : null;
     }
 
+    /** The pass_on tool result's `passed`: which parts went on (text flag, data keys, file names). */
+    function passedSummary(env) {
+        const e = env || {};
+        const out = {};
+        if (e.text !== undefined) out.text = true;
+        if (e.data !== undefined) out.data = Object.keys(e.data);
+        if (e.files !== undefined) out.files = e.files.map((f) => f.name);
+        return out;
+    }
+
+    /** True when the envelope has data or files: the receiver then reads it as an explicit block. */
+    function carriesParts(env) {
+        return !!env && (env.data !== undefined || (Array.isArray(env.files) && env.files.length > 0));
+    }
+
     function sizeOf(v) { return typeof v === 'string' ? v.length : (v && v.byteLength) || 0; }
     function kb(n) { return n < 1024 ? `${n} B` : `${Math.round(n / 1024)} KB`; }
 
@@ -151,6 +166,6 @@
         return out;
     }
 
-    root.NodeEnvelope = { PROTOCOLS, DATA_LIMIT, INSTRUCTION_LINE, passOnTool, parseRef, validate, fromDeclared, merge, isStop, inputBlock, stage };
+    root.NodeEnvelope = { PROTOCOLS, DATA_LIMIT, INSTRUCTION_LINE, passOnTool, parseRef, validate, fromDeclared, merge, isStop, inputBlock, stage, passedSummary, carriesParts };
     if (typeof module !== 'undefined' && module.exports) module.exports = root.NodeEnvelope;
 })(typeof window !== 'undefined' && window ? window : globalThis);

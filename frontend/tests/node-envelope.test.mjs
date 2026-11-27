@@ -68,3 +68,17 @@ test('inputBlock and stage', () => {
     const s = E.stage('N', { data: { a: 1 }, files: [{ name: 'm.json', content: '{}' }] });
     assert.deepEqual(Object.keys(s).sort(), ['/scratch/input/N/data.json', '/scratch/input/N/m.json']);
 });
+
+test('passedSummary: what the tool result tells the model it passed on', () => {
+    assert.deepEqual(E.passedSummary({ text: 'hi', data: { a: 1, b: 2 }, files: [{ name: 'm.json' }] }),
+        { text: true, data: ['a', 'b'], files: ['m.json'] });
+    assert.deepEqual(E.passedSummary({}), {});
+});
+
+test('carriesParts: data or files make the explicit block; text alone does not', () => {
+    assert.equal(E.carriesParts({ text: 'x' }), false);
+    assert.equal(E.carriesParts({ text: 'x', files: [] }), false);
+    assert.equal(E.carriesParts({ data: {} }), true);
+    assert.equal(E.carriesParts({ files: [{ name: 'a' }] }), true);
+    assert.equal(E.carriesParts(null), false);
+});

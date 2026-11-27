@@ -287,7 +287,7 @@ class MCPToolsLoader
 
     /**
      * The node output a tool declared during this request, then forgotten:
-     * ['summary', 'view', 'files' => [['path', 'mimeType', 'text' | 'bytes_base64']]],
+     * ['summary', 'view', 'files' => [['path', 'mimeType', 'uri', 'text' | 'bytes_base64']], 'server' => server name],
      * ['error' => message] when a declared file could not be read, or null.
      */
     public function takeDeclaredOutput(): ?array
@@ -312,7 +312,8 @@ class MCPToolsLoader
             } catch (\RuntimeException $e) {
                 return ['error' => "declared output {$path} could not be read: " . $e->getMessage()];
             }
-            $files[] = ['path' => $path, 'mimeType' => $c['mimeType'] ?? ($f['mimeType'] ?? 'text/plain')]
+            // The uri is kept so the next node can name the file by ref (mcp-resource://<server>/<uri>).
+            $files[] = ['path' => $path, 'mimeType' => $c['mimeType'] ?? ($f['mimeType'] ?? 'text/plain'), 'uri' => (string) ($f['uri'] ?? '')]
                 + (isset($c['text']) ? ['text' => $c['text']] : ['bytes_base64' => $c['bytes_base64']]);
         }
         // The view (for people) is read like a file but kept apart: shown with the node, never passed on.
@@ -327,7 +328,8 @@ class MCPToolsLoader
                 $view = null;              // a missing view never fails the node: the files are the output
             }
         }
-        return ['summary' => (string) ($declared['summary'] ?? ''), 'view' => $view, 'files' => $files];
+        return ['summary' => (string) ($declared['summary'] ?? ''), 'view' => $view, 'files' => $files,
+                'server' => (string) ($tool['server_name'] ?? '')];
     }
 
     /**
