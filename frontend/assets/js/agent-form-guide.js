@@ -232,7 +232,7 @@
                 { id: 'identity', rows: ['type', 'name', 'description'] },
                 { id: 'dispatcher', rows: ['routing', 'minConfidence', 'catchAll'] },
                 { id: 'model', rows: ['provider', 'model', 'temperature', 'maxTokens', 'thinking'] },
-                { id: 'node', rows: ['saveTemplate', 'disabled', 'merge'] },
+                { id: 'node', rows: ['saveTemplate', 'reuse', 'merge'] },
                 { id: 'servers', rows: ['serverBox', 'selectAll'] },
                 { id: 'skills', rows: ['number', 'check', 'search', 'clear'] },
                 { id: 'run', rows: [] },

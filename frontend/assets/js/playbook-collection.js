@@ -117,7 +117,7 @@
             agent_id: c.agent_id ? Number(c.agent_id) : null, // set when dropped from a playbook agent card
             agent_provider: c.agent_provider || '', model: c.model || '',
             mcp_servers: Array.isArray(c.mcp_servers) ? c.mcp_servers : [],
-            writes_enabled: c.writes_enabled !== false, disabled: !!c.disabled,
+            writes_enabled: c.writes_enabled !== false,
         };
         if (!d.playbook_id && c.playbook && (typeof c.playbook === 'string' || typeof c.playbook === 'object')) d.playbook = c.playbook;
         // Where the playbook comes from ('fixed' = this node's own; 'input' = the job names it) and the exits (done/failed).

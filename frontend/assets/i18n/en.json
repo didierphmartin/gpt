@@ -1727,9 +1727,9 @@
                     "default": "Off",
                     "reset": "Untick."
                   },
-                  "disabled": {
-                    "control": "Disable execution",
-                    "does": "The node is skipped when the workflow runs and passes on <code>disabled node</code>; it is greyed on the canvas. It takes effect as soon as you tick it.",
+                  "reuse": {
+                    "control": "Reuse last output",
+                    "does": "In debug mode (Workflow Settings), the node does not run and passes on its last output; for debugging. Without debug mode it has no effect.",
                     "default": "Off",
                     "reset": "Untick."
                   },
@@ -2128,6 +2128,7 @@
       "label": "MLflow tracing",
       "help": "Compiled programs (LangGraph, ADK, MAF, NOOA) send their traces to the MLflow server named by MLFLOW_TRACKING_URI."
     },
+    "disabledDropped": "Some nodes had “Disable execution” set, which no longer exists, so they now run: {{names}}. To skip a node while debugging, turn on Debug mode (Workflow Settings) and use Reuse.",
     "debugMode": {
       "label": "Debug mode",
       "help": "For debugging: every node's output is kept, and you choose per node whether it runs or reuses its last output.",
