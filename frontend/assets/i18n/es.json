@@ -1597,50 +1597,337 @@
         "duplicateNumbers": "Dos skills tienen el mismo número. Da a cada skill numerada su propio número y guarda."
       },
       "guide": {
-        "title": "Cómo usar este formulario",
-        "intro": "Una sección por pestaña de este formulario, en el orden de las pestañas. Algunas pestañas solo aparecen en ciertos nodos: cada sección indica cuándo.",
-        "toc": "Contenido",
-        "back": "Volver al contenido ↑",
-        "sections": {
-          "documentation": {
-            "title": "Documentación",
-            "body": "<p>Esta pestaña. Arriba, una descripción del tipo elegido en <b>Tipo</b> (pestaña Ajustes): lo que hace un nodo de ese tipo cuando se ejecuta el workflow. Sigue a la lista Tipo en cuanto la cambias, antes de guardar. Debajo, esta guía.</p><h5>El formulario</h5><ul><li>Mueve la ventana arrastrando su barra de título y cambia su tamaño desde cualquier borde; su posición y tamaño se recuerdan (agentes y playbooks por separado).</li><li>En un nodo del workflow, <b>Listo</b> aplica tus cambios al nodo y cierra el formulario. ✕ y un clic fuera del formulario hacen lo mismo, así que los cambios de un nodo nunca se pierden. El workflow se guarda con ellos cuando lo ejecutas, lo generas o lo abandonas.</li><li><b>Eliminar nodo</b> (abajo a la izquierda) quita el nodo del lienzo.</li><li>En la biblioteca de agentes, <b>Guardar</b> guarda el agente, <b>Cancelar</b> y ✕ cierran sin guardar, y <b>Eliminar agente</b> lo elimina.</li><li><b>Nombre</b> es obligatorio: el formulario no guarda sin él.</li><li>Si el nodo falló en la última ejecución, el formulario se abre en la pestaña <b>Registros</b>.</li></ul>"
+        "ui": {
+          "title": "Guía del nodo agente",
+          "subtitle": "Cada pestaña de este formulario: qué muestra y qué puedes ajustar.",
+          "topicsHeading": "Pestañas del formulario",
+          "tasksHeading": "Tareas habituales",
+          "typeHeading": "Qué hace este nodo",
+          "changeType": "Cambiar el tipo",
+          "topics": "Temas",
+          "contents": "Contenido",
+          "related": "Relacionado",
+          "back": "← Volver a los temas",
+          "shows": "Qué muestra",
+          "canSet": "Qué puedes ajustar",
+          "readOnly": "Nada que ajustar aquí: esta parte es de solo lectura.",
+          "cols": {
+            "control": "Control",
+            "does": "Qué hace",
+            "default": "Por defecto",
+            "reset": "Cómo restablecer"
           },
+          "shotMissing": "Captura de la pestaña {tab}"
+        },
+        "tasks": {
+          "order": "Ejecutar varias skills en un orden fijo",
+          "choose": "Dejar que el modelo decida cuándo usar una skill",
+          "example": "Dar un documento de ejemplo a una skill",
+          "model": "Cambiar el modelo o su temperatura",
+          "cutoff": "Una respuesta se cortó: subir Tokens máximos",
+          "failed": "Averiguar por qué falló el nodo"
+        },
+        "pages": {
           "settings": {
             "title": "Ajustes",
-            "body": "<p>Qué es el nodo y cómo llama al modelo. La columna izquierda contiene los ajustes del agente; la derecha, los servidores MCP y las skills que puede usar. Algunos controles solo aparecen para ciertos tipos o solo en un nodo del workflow, como se indica.</p><h5>Tipo, nombre, descripción</h5><ul><li><b>Tipo</b>: ⚙️ Trabajador, 🤖 Estándar, 🔀 Despachador o 📖 Playbook (ver la descripción arriba de esta pestaña). El formulario se adapta al instante: Despachador muestra <b>Enrutamiento</b>; Playbook cambia el nombre de la pestaña Prompt del sistema a <b>Playbook</b>, muestra la pestaña <b>Servidores MCP</b> y <b>Permitir acciones de escritura</b>, y oculta la columna derecha y la pestaña Esquema de salida.</li><li><b>Nombre</b> (obligatorio): el título del nodo en el lienzo y en este formulario. Un despachador encuentra sus ramas por nombre: da a cada nodo el suyo.</li><li><b>Descripción</b>: una frase sobre lo que hace el agente. En un despachador enrutado por un modelo de decisión, el modelo de decisión la lee para entender qué decide el despachador.</li></ul><h5>Solo despachador</h5><ul><li><b>Enrutamiento</b>: quién elige la rama. <b>Predeterminado (primer modelo de decisión disponible)</b>; una opción por cada modelo de decisión que tu administrador haya configurado (marcada si no está en tu plan o no está disponible); o <b>LLM</b>: el modelo elige con <code>route_to</code> y puede escribir notas para el hijo. La indicación junto a la lista explica la opción actual.</li><li>Con un modelo de decisión, el formulario oculta Proveedor, Modelo, los ajustes de muestreo, la pestaña Prompt del sistema y las skills (ninguno se usa) y muestra:<ul><li><b>Confianza mínima</b> (de 0 a 1, por defecto 0.60): por debajo, o cuando la solicitud no nombra ninguna rama, la solicitud queda sin clasificar.</li><li>El estado de la clave del proveedor: definida (tu clave, la de la organización o la del paquete) o ausente, con dónde añadirla (Configuración → Claves API de LLM y de decisión).</li><li><b>Rama por defecto</b>: la rama conectada que recibe toda solicitud que no encaja en ninguna rama; <b>Ninguna — los mensajes sin clasificar detienen la ejecución</b> detiene la ejecución. En el lienzo esa rama lleva la etiqueta <i>por defecto</i>, y un despachador sin ella muestra <i>⚠ sin rama por defecto</i>.</li></ul></li></ul><h5>Modelo</h5><ul><li><b>Proveedor</b> y <b>Modelo</b>: el LLM que llama este nodo. La lista de modelos sigue al proveedor; tu modelo se conserva si el nuevo proveedor lo ofrece.</li><li><b>Temperatura</b> (control deslizante de 0 a 1, por defecto 0.7): más baja da respuestas más previsibles, más alta, más variadas.</li><li><b>Tokens máximos</b> (de 256 a 128000, por defecto 4096): la respuesta más larga que puede escribir el modelo. Si una respuesta se corta en este límite, la pestaña Registros lo indica: súbelo.</li><li><b>Razonamiento</b>: <b>Predeterminado (proveedor)</b>, <b>Activado</b> o <b>Desactivado</b>. El modo de razonamiento de DeepSeek V4, GLM y Kimi K2; Desactivado responde más rápido.</li></ul><h5>Solo playbook</h5><ul><li><b>Permitir acciones de escritura</b> (activado por defecto): desactivado, el playbook se ejecuta en solo lectura (sin reinicios, desbloqueos, creaciones…).</li><li><b>Playbook</b> (en un nodo playbook): <b>Fijo (el playbook propio de este nodo)</b> ejecuta el texto de la pestaña Playbook; <b>Desde el job (entrada)</b> ejecuta el playbook publicado cuya clave está en un campo del job entrante, indicado en <b>Campo del job con la clave del playbook</b> (por defecto <code>playbook</code>). Desde el job, el nodo no tiene texto propio.</li></ul><h5>En un nodo del workflow</h5><ul><li><b>Guardar como plantilla</b>: guarda también este agente en tu lista de agentes para reutilizarlo. No se muestra para playbooks. Un nodo creado a partir de un agente de la biblioteca sigue vinculado a él: Listo también actualiza ese agente en la biblioteca.</li><li><b>Disable execution</b>: el nodo se omite cuando se ejecuta el workflow y transmite <code>disabled node</code>; aparece en gris en el lienzo. Surte efecto en cuanto lo marcas. No se muestra para playbooks.</li></ul><h5>Servidores MCP y Skills (columna derecha)</h5><p>Dos secciones, una abierta a la vez: haz clic en una barra para abrirla. La barra abierta es azul, la cerrada gris oscuro. El formulario se abre en Skills si el nodo tiene skills y ningún servidor marcado; si no, en Servidores MCP. La columna se oculta para playbooks (sus herramientas vienen del texto del playbook: ver Servidores MCP). Skills solo aparece en un nodo del workflow y se oculta en un despachador enrutado por un modelo de decisión.</p><ul><li><b>Servidores MCP</b>: marca un servidor y el agente obtiene todas sus funciones. <b>Integradas</b> agrupa las funciones propias de la aplicación, <b>Otros MCP</b> las funciones cuyo servidor no está en tu lista, <b>Funciones no disponibles</b> las funciones guardadas que ya no existen (desmárcala para quitarlas). Insignias: <i>no es suyo</i>, <i>inactivo</i>, <i>simulado</i>; un servidor <i>sin funciones</i> no se puede marcar. Pasa el ratón sobre un servidor para ver su URL. <b>Seleccionar todo</b> y <b>Limpiar</b> marcan o desmarcan todos los servidores; la barra cuenta los seleccionados.</li><li><b>Skills</b>: las skills de tu biblioteca en dos columnas (las de un grupo bajo el nombre de su carpeta). Cada casilla contiene un número, un ✓ o nada:<ul><li>Escribe un número (de 1 a 99) para que la skill sea un paso. Todas las skills numeradas se ejecutan, en orden ascendente; solo cuenta el orden (1, 3, 7 se ejecuta como 1 → 3 → 7).</li><li>Haz clic en la casilla o en el nombre de la skill (o pulsa Espacio) para un ✓: la skill se ofrece al modelo, que decide si la usa. Un clic en una casilla llena la vacía; Retroceso o Supr también la vacían.</li><li>Pasa el ratón sobre una skill para ver el nombre de su carpeta y su descripción. <i>no está en la biblioteca</i> marca una skill del nodo que falta en tu biblioteca; <i>número repetido</i> marca skills que comparten un número.</li><li><b>Buscar skills…</b> filtra por nombre, nombre de carpeta o descripción. <b>Limpiar</b> vacía todas las casillas. La barra indica <i>Skills (n en orden, m que el modelo puede usar)</i>.</li><li>Dos skills con el mismo número bloquean Listo y Guardar: el formulario vuelve aquí con un mensaje en rojo hasta que cada skill numerada tenga su propio número.</li></ul></li><li>En el lienzo el nodo muestra sus skills en una línea: <code>① A → ② B · + C</code> significa que A se ejecuta, luego B, y C se ofrece al modelo.</li></ul><h5>Cómo se ejecutan las skills</h5><p>Las skills numeradas son los pasos del nodo, en una sola conversación: cada paso recibe el prompt del sistema del nodo más las instrucciones de esa skill, y lee el resultado del paso anterior. Un paso termina cuando el script de su skill se ejecutó sin error (para una skill sin scripts, cuando el modelo respondió sin error). Un paso que falla detiene el nodo con <code>Error: step k (skill): reason</code>; los pasos siguientes no se ejecutan. Las skills con ✓ se ofrecen durante cada paso (o durante el único turno del nodo si ninguna skill está numerada). El resultado del último paso es la salida del nodo. Los scripts de las skills se ejecutan en tu navegador: las ejecuciones programadas, por evento, por API y de robot se detienen en un nodo con skills.</p><h5>Documentos adjuntos</h5><p>Los documentos se adjuntan en el lienzo: suelta archivos sobre el nodo o haz clic en <i>Suelta archivos o haz clic para adjuntar</i>. Un nodo con skills (numeradas o con ✓) los entrega a los scripts de sus skills como archivos en <code>/scratch/attachments/&lt;nombre del archivo&gt;</code> (un segundo archivo con el mismo nombre recibe “ (2)”), y su prompt gana una línea: <code>Attached to this node: /scratch/attachments/…</code>. Una skill solo los usa si está escrita para ello; un nodo sin skills no los recibe.</p><h5>Estrategia de fusión de entradas (nodo del workflow)</h5><p>Está a la derecha de <b>Razonamiento</b>; en un despachador, a la derecha de <b>Guardar como plantilla</b>. Cómo se combinan en su entrada las salidas de varios nodos conectados a este: <b>Etiquetado (predeterminado)</b> (cada una bajo el nombre de su origen), <b>Numerado</b>, <b>Concatenar</b> (sin etiquetas), <b>Etiquetas XML</b> o <b>JSON</b>. El botón <b>?</b> muestra un ejemplo de cada una. Se aplica a las ejecuciones en el servidor (programadas, API, robot); la ejecución del editor siempre pone cada entrada bajo el nombre de su origen. Oculta para playbooks.</p>"
+            "card": "Tipo, nombre, modelo, temperatura, tokens, servidores MCP y skills.",
+            "lead": "Qué es el nodo y cómo llama al modelo, más los servidores MCP y las skills que puede usar.",
+            "sections": {
+              "identity": {
+                "title": "Tipo, nombre, descripción",
+                "shows": "<p>La columna izquierda contiene los ajustes del agente; la derecha, los servidores MCP y las skills que puede usar. Algunos controles solo aparecen para ciertos tipos o solo en un nodo del workflow, como se indica. El formulario sigue al Tipo al instante: Despachador muestra <b>Enrutamiento</b>. Elegir Playbook convierte el nodo en un nodo playbook, que tiene su propia guía.</p>",
+                "rows": {
+                  "type": {
+                    "control": "Tipo",
+                    "does": "⚙️ Trabajador, 🤖 Estándar o 🔀 Despachador (ver la descripción en la pestaña Documentación). 📖 Playbook convierte el nodo en un nodo playbook: esta guía deja paso entonces a la guía de playbooks.",
+                    "default": "Trabajador (nodo nuevo)",
+                    "reset": "Elige Trabajador de nuevo."
+                  },
+                  "name": {
+                    "control": "Nombre *",
+                    "does": "El título del nodo en el lienzo y en este formulario. Un despachador encuentra sus ramas por nombre: da a cada nodo el suyo.",
+                    "default": "—",
+                    "reset": "Obligatorio: no puede quedar vacío."
+                  },
+                  "description": {
+                    "control": "Descripción",
+                    "does": "Una frase sobre lo que hace el agente. En un despachador enrutado por un modelo de decisión, el modelo de decisión la lee para entender qué decide el despachador.",
+                    "default": "Vacía",
+                    "reset": "Borra el campo."
+                  }
+                }
+              },
+              "dispatcher": {
+                "title": "Solo despachador",
+                "shows": "<p>Con un modelo de decisión, el formulario oculta Proveedor, Modelo, los ajustes de muestreo, la pestaña Prompt del sistema y las skills (ninguno se usa) y muestra:</p><ul><li>El estado de la clave del proveedor: definida (tu clave, la de la organización o la del paquete) o ausente, con dónde añadirla (Configuración → Claves API de LLM y de decisión).</li><li>La indicación junto a la lista Enrutamiento, que explica la opción actual.</li></ul><p>En el lienzo la rama por defecto lleva la etiqueta <i>por defecto</i>, y un despachador sin ella muestra <i>⚠ sin rama por defecto</i>.</p>",
+                "rows": {
+                  "routing": {
+                    "control": "Enrutamiento",
+                    "does": "Quién elige la rama: <b>Predeterminado (primer modelo de decisión disponible)</b>; una opción por cada modelo de decisión que tu administrador haya configurado (marcada si no está en tu plan o no está disponible); o <b>LLM</b>: el modelo elige con <code>route_to</code> y puede escribir notas para el hijo.",
+                    "default": "Predeterminado (primer modelo de decisión disponible)",
+                    "reset": "Elige esa opción de nuevo."
+                  },
+                  "minConfidence": {
+                    "control": "Confianza mínima",
+                    "does": "De 0 a 1. Por debajo, o cuando la solicitud no nombra ninguna rama, la solicitud queda sin clasificar.",
+                    "default": "0.60",
+                    "reset": "Desliza de nuevo a 0.60."
+                  },
+                  "catchAll": {
+                    "control": "Rama por defecto",
+                    "does": "La rama conectada que recibe toda solicitud que no encaja en ninguna rama. <b>Ninguna — los mensajes sin clasificar detienen la ejecución</b> detiene la ejecución.",
+                    "default": "Ninguna — los mensajes sin clasificar detienen la ejecución",
+                    "reset": "Elige Ninguna."
+                  }
+                }
+              },
+              "model": {
+                "title": "Modelo",
+                "shows": "<p>El LLM que llama este nodo y cómo muestrea. Oculto en un despachador enrutado por un modelo de decisión (no se llama a ningún modelo).</p>",
+                "rows": {
+                  "provider": {
+                    "control": "Proveedor",
+                    "does": "El proveedor de LLM que llama este nodo.",
+                    "default": "—",
+                    "reset": "Elígelo de nuevo en la lista."
+                  },
+                  "model": {
+                    "control": "Modelo",
+                    "does": "La lista de modelos sigue al proveedor; tu modelo se conserva si el nuevo proveedor lo ofrece.",
+                    "default": "—",
+                    "reset": "Elígelo de nuevo en la lista."
+                  },
+                  "temperature": {
+                    "control": "Temperatura",
+                    "does": "Control de 0 a 1. Más baja da respuestas más predecibles, más alta más variadas.",
+                    "default": "0.7",
+                    "reset": "Desliza de nuevo a 0.7. Un valor de 0 se guarda hoy como 0.7."
+                  },
+                  "maxTokens": {
+                    "control": "Tokens máximos",
+                    "does": "De 256 a 128000: la respuesta más larga que el modelo puede escribir. Cuando una respuesta se corta en este límite, la pestaña Registros lo indica: súbelo.",
+                    "default": "4096",
+                    "reset": "Escribe 4096."
+                  },
+                  "thinking": {
+                    "control": "Razonamiento",
+                    "does": "<b>Predeterminado (proveedor)</b>, <b>Activado</b> o <b>Desactivado</b>. El modo de razonamiento de DeepSeek V4, GLM y Kimi K2; Desactivado responde más rápido.",
+                    "default": "Predeterminado (proveedor)",
+                    "reset": "Elige Predeterminado (proveedor)."
+                  }
+                }
+              },
+              "node": {
+                "title": "En un nodo del workflow",
+                "shows": "<p>Estos controles aparecen en un nodo del workflow. La Estrategia de fusión de entradas está a la derecha de <b>Razonamiento</b>; en un despachador, a la derecha de <b>Guardar como plantilla</b>.</p>",
+                "rows": {
+                  "saveTemplate": {
+                    "control": "Guardar como plantilla",
+                    "does": "También guarda este agente en tu lista de agentes para reutilizarlo. Un nodo creado desde un agente de la biblioteca sigue vinculado a él: Listo también actualiza ese agente en la biblioteca.",
+                    "default": "Desactivado",
+                    "reset": "Desmárcalo."
+                  },
+                  "disabled": {
+                    "control": "Desactivar ejecución",
+                    "does": "El nodo se omite cuando se ejecuta el workflow y transmite <code>disabled node</code>; aparece en gris en el lienzo. Surte efecto en cuanto lo marcas.",
+                    "default": "Desactivado",
+                    "reset": "Desmárcalo."
+                  },
+                  "merge": {
+                    "control": "Estrategia de fusión de entradas",
+                    "does": "Cómo se combinan en su entrada las salidas de varios nodos conectados a este: <b>Etiquetado</b> (cada una bajo el nombre de su origen), <b>Numerado</b>, <b>Concatenar</b> (sin etiquetas), <b>Etiquetas XML</b> o <b>JSON</b>. El botón <b>?</b> muestra un ejemplo de cada una. Se aplica a las ejecuciones en el servidor (programadas, API, robot); el Ejecutar del editor siempre pone cada entrada bajo el nombre de su origen.",
+                    "default": "Etiquetado",
+                    "reset": "Elige Etiquetado."
+                  }
+                }
+              },
+              "servers": {
+                "title": "Servidores MCP",
+                "shows": "<p>La columna derecha tiene dos secciones, una abierta a la vez: haz clic en una barra para abrirla. La barra abierta es azul, la cerrada gris oscuro. El formulario se abre en Skills cuando el nodo tiene skills y ningún servidor marcado; si no, en Servidores MCP.</p><p><b>Integradas</b> contiene las funciones propias de la app, <b>Otro MCP</b> las funciones cuyo servidor no está en tu lista, <b>Funciones no disponibles</b> las funciones guardadas que ya no existen (desmárcala para quitarlas). Insignias: <i>no es tuyo</i>, <i>desactivado</i>, <i>simulado</i>; un servidor <i>sin funciones</i> no se puede marcar. Pasa el cursor sobre un servidor para ver su URL. La barra cuenta los servidores seleccionados.</p>",
+                "rows": {
+                  "serverBox": {
+                    "control": "Casilla de servidor",
+                    "does": "Marcada: el agente recibe todas las funciones de ese servidor.",
+                    "default": "Ninguno",
+                    "reset": "Desmárcala."
+                  },
+                  "selectAll": {
+                    "control": "Seleccionar todo, Borrar",
+                    "does": "Marcan o desmarcan todos los servidores.",
+                    "default": "—",
+                    "reset": "Haz clic en Borrar."
+                  }
+                }
+              },
+              "skills": {
+                "title": "Skills",
+                "shows": "<p>Aparece solo en un nodo del workflow y está oculta en un despachador enrutado por un modelo de decisión. Lista las skills de tu biblioteca en dos columnas (las skills de un grupo bajo el nombre de su carpeta). Cada casilla contiene un número, un ✓ o nada. Pasa el cursor sobre una skill para ver el nombre de su carpeta y su descripción. <i>no está en la biblioteca</i> marca una skill del nodo que tu biblioteca no tiene; <i>mismo número</i> marca skills que comparten un número. Dos skills con el mismo número bloquean Listo y Guardar: el formulario vuelve aquí con un mensaje rojo hasta que cada skill numerada tenga su propio número. La barra indica <i>Skills (n en orden, m que el modelo puede usar)</i>.</p><p>En el lienzo el nodo lista sus skills en una línea: <code>① A → ② B · + C</code> significa que A se ejecuta, luego B, y C se ofrece al modelo.</p>",
+                "rows": {
+                  "number": {
+                    "control": "Casilla: un número",
+                    "does": "Escribe un número (1 a 99) para que la skill sea un paso. Todas las skills numeradas se ejecutan, en orden ascendente; solo importa el orden (1, 3, 7 se ejecuta como 1 → 3 → 7).",
+                    "default": "Vacía",
+                    "reset": "Retroceso o Supr, o haz clic en la casilla llena."
+                  },
+                  "check": {
+                    "control": "Casilla: ✓",
+                    "does": "Haz clic en la casilla o en el nombre de la skill (o pulsa Espacio): la skill se ofrece al modelo, que decide si la usa.",
+                    "default": "Vacía",
+                    "reset": "Haz clic de nuevo en la casilla."
+                  },
+                  "search": {
+                    "control": "Buscar skills…",
+                    "does": "Filtra por nombre, nombre de carpeta o descripción.",
+                    "default": "Vacío",
+                    "reset": "Borra el campo."
+                  },
+                  "clear": {
+                    "control": "Borrar",
+                    "does": "Vacía todas las casillas.",
+                    "default": "—",
+                    "reset": "—"
+                  }
+                }
+              },
+              "run": {
+                "title": "Cómo se ejecutan las skills",
+                "shows": "<p>Las skills numeradas son los pasos del nodo, en una sola conversación: cada paso recibe el prompt del sistema del nodo más las instrucciones de esa skill, y lee el resultado del paso anterior. Un paso termina cuando el script de su skill se ejecutó sin error (para una skill sin scripts, cuando el modelo respondió sin error). Un paso que falla detiene el nodo con <code>Error: step k (skill): reason</code>; los pasos siguientes no se ejecutan. Las skills con ✓ se ofrecen durante cada paso (o durante el único turno del nodo cuando ninguna skill está numerada). El resultado del último paso es la salida del nodo.</p><p>Los scripts de las skills se ejecutan en tu navegador: las ejecuciones programadas, por eventos, por API y de robot se detienen en un nodo con skills.</p>"
+              },
+              "attach": {
+                "title": "Documentos adjuntos",
+                "shows": "<p>Los documentos se adjuntan en el lienzo: suelta archivos sobre el nodo o haz clic en <i>Drop files or click to attach</i>. Un nodo con skills (numeradas o ✓) se los entrega a sus scripts como archivos en <code>/scratch/attachments/&lt;nombre del archivo&gt;</code> (un segundo archivo con el mismo nombre recibe “ (2)”), y su prompt gana una línea: <code>Attached to this node: /scratch/attachments/…</code>. Una skill los usa solo si está escrita para ello; un nodo sin skills no los recibe.</p>"
+              }
+            }
           },
           "systemPrompt": {
-            "title": "Prompt del sistema / Playbook",
-            "body": "<p>Para un Trabajador, un agente Estándar o un despachador enrutado por el LLM: <b>Prompt del sistema (Instrucciones)</b>, las instrucciones enviadas al modelo en cada llamada de este nodo. Indica qué debe hacer el nodo con su entrada y cómo debe ser su respuesta. La entrada del nodo (las salidas de los nodos conectados a él) llega como mensaje; una skill añade sus propias instrucciones cuando se ejecuta. La pestaña se oculta en un despachador enrutado por un modelo de decisión (no se llama a ningún modelo).</p><h5>Nodos playbook</h5><p>La pestaña se llama <b>Playbook</b> y contiene <b>Playbook (texto Console)</b>: Title, Trigger, Instructions, Tools used, Actions used…</p><ul><li><b>Clave</b>: el identificador del playbook en tu colección: minúsculas, dígitos y guiones simples, hasta 64 caracteres. Sigue al Title hasta que escribes en ella; una línea roja indica si no es válida o ya está en uso.</li><li><b>Validar</b> comprueba el texto y muestra <b>✓ VALID</b> o <b>✗ INVALID</b> con un informe. Las acciones que vincula a funciones MCP marcan sus servidores en la pestaña Servidores MCP y en el nodo.</li><li><b>Editar</b> y <b>Vista previa</b> alternan entre el texto y una vista formateada.</li><li>Las notas fuera de las secciones se conservan para las personas; solo las secciones llegan al modelo.</li><li>Listo guarda el texto en tu colección de playbooks. Una línea indica si otros nodos usan el mismo playbook (editarlo lo cambia en todas partes). Si la colección no pudo cargarse, el texto queda en solo lectura hasta que <b>Reintentar</b> funcione.</li><li>Con <b>Desde el job (entrada)</b> (Ajustes), el nodo no tiene texto aquí.</li></ul>"
-          },
-          "mcpServers": {
-            "title": "Servidores MCP",
-            "body": "<p>Solo aparece para playbooks. Solo lectura: el texto del playbook decide qué servidores usa. La cuadrícula lista tus servidores MCP y marca los que usan las instrucciones vinculadas del playbook; debajo, cada servidor usado lista las funciones llamadas y la instrucción que llama a cada una (← nombre).</p><p>Después de <b>Validar</b> (pestaña Playbook), la pestaña refleja el texto que estás editando; antes, muestra las funciones guardadas con el playbook. Para marcar un servidor, vincula una instrucción a una de sus funciones en el texto del playbook. Con <b>Desde el job (entrada)</b> no se marca nada: los servidores solo se conocen cuando llega un job.</p>"
+            "title": "Prompt del sistema",
+            "card": "Las instrucciones que recibe el modelo en cada llamada de este nodo.",
+            "when": "Oculta en un despachador enrutado por un modelo de decisión",
+            "lead": "Las instrucciones que recibe el modelo en cada llamada de este nodo.",
+            "sections": {
+              "prompt": {
+                "title": "Prompt del sistema",
+                "shows": "<p>Para un Trabajador, un agente Estándar o un despachador enrutado por el LLM. La entrada del nodo (las salidas de los nodos conectados a él) llega como mensaje; una skill añade sus propias instrucciones cuando se ejecuta. La pestaña está oculta en un despachador enrutado por un modelo de decisión (no se llama a ningún modelo).</p>",
+                "rows": {
+                  "prompt": {
+                    "control": "Prompt del sistema (Instrucciones)",
+                    "does": "Las instrucciones enviadas al modelo en cada llamada de este nodo. Di qué debe hacer el nodo con su entrada y cómo debe ser su respuesta.",
+                    "default": "Vacío",
+                    "reset": "Borra el texto."
+                  }
+                }
+              }
+            }
           },
           "schema": {
             "title": "Esquema de salida",
-            "body": "<p>Aparece cuando editas un nodo del workflow, salvo un playbook. Obliga a que la respuesta del agente sea un JSON conforme a un esquema, para que los nodos de condición y switch posteriores puedan comprobar sus campos con <code>field:path == value</code>. Un constructor vacío significa sin esquema: el agente responde libremente. El esquema se guarda en el nodo.</p><ul><li><b>Cargar desde la biblioteca (opcional)</b>: partir de un esquema guardado (se te pregunta antes de reemplazar los campos que construiste).</li><li><b>Modo estricto</b> (activado por defecto): no se admiten campos distintos de los que defines.</li><li><b>Limpiar</b>: quita el esquema de este nodo (se te pregunta antes).</li><li>El constructor: <b>Form Builder</b> para definir campos (<b>+ Add field</b>; nombre, tipo, Required, descripción y límites según el tipo; ↑ ↓ para reordenar; campos anidados para objetos), con una lista <b>Templates</b> y una vista previa JSON en vivo; <b>Raw JSON</b> para editar el esquema directamente.</li><li><b>📚 Guardar también este esquema en la biblioteca</b>: al pulsar Listo, guarda además una copia para otros nodos. Necesita un nombre de esquema (solo letras, dígitos, _ y -); la descripción es opcional. Gestiona los esquemas guardados en Ajustes del workflow → Biblioteca de esquemas.</li></ul>"
+            "card": "Obliga a la respuesta a ser campos JSON que los nodos siguientes pueden probar.",
+            "when": "Nodos de workflow",
+            "lead": "Haz que el agente responda en JSON que se ajuste a un esquema.",
+            "sections": {
+              "schema": {
+                "title": "El esquema",
+                "shows": "<p>Aparece al editar un nodo del workflow. Obliga a que la respuesta del agente sea JSON conforme a un esquema, para que los nodos de condición y de switch posteriores prueben sus campos con <code>field:path == value</code>. Un constructor vacío significa sin esquema: el agente responde libremente. El esquema se guarda en el nodo.</p><p>El constructor: <b>Constructor de formulario</b> para definir campos (<b>+ Añadir campo</b>; nombre, tipo, Obligatorio, descripción y límites según el tipo; ↑ ↓ para reordenar; campos anidados para objetos), con una lista de <b>Plantillas</b> y una vista previa JSON en vivo; <b>JSON sin procesar</b> para editar el esquema directamente.</p>",
+                "rows": {
+                  "load": {
+                    "control": "Cargar desde la biblioteca (opcional)",
+                    "does": "Parte de un esquema guardado (se te pregunta antes de reemplazar los campos que construiste).",
+                    "default": "—",
+                    "reset": "—"
+                  },
+                  "strict": {
+                    "control": "Modo estricto",
+                    "does": "No se permiten campos distintos de los que defines.",
+                    "default": "Activado",
+                    "reset": "Márcalo."
+                  },
+                  "clear": {
+                    "control": "Borrar",
+                    "does": "Quita el esquema de este nodo (se te pregunta antes).",
+                    "default": "—",
+                    "reset": "—"
+                  },
+                  "saveLib": {
+                    "control": "📚 Guardar también este esquema en la biblioteca",
+                    "does": "Al pulsar Listo, guarda además una copia para otros nodos. Necesita un nombre de esquema (solo letras, dígitos, _ y -); la descripción es opcional. Gestiona los esquemas guardados en Ajustes del workflow → Biblioteca de esquemas.",
+                    "default": "Desactivado",
+                    "reset": "Desmárcalo."
+                  }
+                }
+              }
+            }
           },
           "input": {
             "title": "Contenido de entrada",
-            "body": "<p>Aparece en un nodo del workflow (y para playbooks). Solo lectura. Tras una ejecución muestra <b>Contenido de entrada del agente</b>: la entrada que recibió este nodo, construida con las salidas de los nodos conectados a él (o el prompt del usuario para un nodo conectado a Inicio). Antes de cualquier ejecución indica que aún no hay nada. Se actualiza en vivo mientras se ejecuta el workflow.</p><p>Debajo, <b>Recibido de &lt;nodo&gt;</b> lista los archivos que transmitieron los nodos anteriores (con la vista previa de una vista declarada); haz clic en un archivo para descargarlo.</p>"
+            "card": "Lo que este nodo recibió en la última ejecución y los archivos que le pasaron.",
+            "when": "Tras una ejecución",
+            "lead": "Lo que este nodo recibió en la última ejecución.",
+            "sections": {
+              "content": {
+                "title": "Contenido de entrada del agente",
+                "shows": "<p>Aparece en un nodo del workflow. Solo lectura. Tras una ejecución muestra <b>Contenido de entrada del agente</b>: la entrada que recibió este nodo, construida con las salidas de los nodos conectados a él (o el prompt del usuario para un nodo conectado a Inicio). Antes de cualquier ejecución indica que aún no hay nada. Se actualiza en vivo mientras se ejecuta el workflow.</p>"
+              },
+              "files": {
+                "title": "Archivos recibidos",
+                "shows": "<p>Debajo, <b>Recibido de &lt;nodo&gt;</b> lista los archivos que transmitieron los nodos anteriores (con la vista previa de una vista declarada); haz clic en un archivo para descargarlo.</p>"
+              }
+            }
           },
           "output": {
             "title": "Respuesta de salida",
-            "body": "<p>Aparece como Contenido de entrada. Solo lectura. Tras una ejecución muestra <b>Respuesta de salida del agente</b>: la salida de este nodo, que es lo que reciben los nodos siguientes. Para un nodo fallido contiene el error. Se actualiza en vivo mientras se ejecuta el workflow.</p><p>Cuando la skill del nodo declaró un resultado: <b>Vista: &lt;archivo&gt;</b> lo muestra, <b>Archivos enviados al siguiente nodo</b> lista los archivos con su tamaño (haz clic en uno para descargarlo), y <b>Respuesta del LLM (no se reenvía)</b> contiene el texto propio del modelo, que los nodos siguientes no reciben.</p>"
+            "card": "Lo que este nodo transmitió, sus archivos y la propia respuesta del modelo.",
+            "when": "Tras una ejecución",
+            "lead": "Lo que este nodo transmitió a los nodos siguientes.",
+            "sections": {
+              "content": {
+                "title": "Respuesta de salida del agente",
+                "shows": "<p>Aparece como Contenido de entrada. Solo lectura. Tras una ejecución muestra <b>Respuesta de salida del agente</b>: la salida de este nodo, que es lo que reciben los nodos siguientes. Para un nodo fallido contiene el error. Se actualiza en vivo mientras se ejecuta el workflow.</p>"
+              },
+              "files": {
+                "title": "Archivos y respuesta del modelo",
+                "shows": "<p>Cuando la skill del nodo declaró un resultado: <b>Vista: &lt;archivo&gt;</b> lo previsualiza, <b>Archivos transmitidos al nodo siguiente</b> lista los archivos con su tamaño (haz clic en uno para descargarlo), y <b>Respuesta del LLM (no reenviada)</b> contiene el texto propio del modelo, que los nodos siguientes no reciben.</p>"
+              }
+            }
           },
           "context": {
             "title": "Contexto",
-            "body": "<p>Aparece como Contenido de entrada. Tras una ejecución, lo que el backend envió realmente al modelo, un bloque por ronda (el nodo vuelve a llamar al modelo tras cada llamada a una herramienta):</p><ul><li>La cabecera: número de <b>Ronda</b>, proveedor · modelo, tokens estimados, max_tokens y temperatura, y <i>memoria</i> o <i>habilidad</i> cuando se incluyeron la memoria o las instrucciones de una skill.</li><li><b>Prompt de sistema</b>: el prompt del sistema completo, instrucciones de skills incluidas.</li><li><b>Herramientas ofrecidas</b>: cada herramienta que el modelo podía llamar en esa ronda, con su origen y descripción.</li><li><b>Mensajes</b> (cerrado al principio): la conversación enviada, mensaje por mensaje.</li></ul><p>Ábrela cuando una respuesta te sorprenda: muestra lo que el modelo vio realmente.</p>"
+            "card": "Exactamente lo que vio el modelo, ronda por ronda: prompt, herramientas, mensajes.",
+            "when": "Tras una ejecución",
+            "lead": "Lo que el backend envió realmente al modelo.",
+            "sections": {
+              "rounds": {
+                "title": "Rondas",
+                "shows": "<p>Aparece como Contenido de entrada. Tras una ejecución, lo que el backend envió realmente al modelo, un bloque por ronda (el nodo vuelve a llamar al modelo tras cada llamada a una herramienta):</p><ul><li>El encabezado: número de <b>Ronda</b>, proveedor · modelo, tokens estimados, max_tokens y temperatura, y <i>memoria</i> o <i>skill</i> cuando se incluyeron la memoria o las instrucciones de una skill.</li><li><b>Prompt del sistema</b>: el prompt del sistema completo, con las instrucciones de las skills.</li><li><b>Herramientas ofrecidas</b>: cada herramienta que el modelo podía llamar en esa ronda, con su origen y descripción.</li><li><b>Mensajes</b> (cerrado al principio): la conversación enviada, mensaje por mensaje.</li></ul><p>Ábrelo cuando una respuesta te sorprenda: muestra lo que el modelo vio de verdad.</p>"
+              }
+            }
           },
           "statistics": {
             "title": "Estadísticas",
-            "body": "<p>Aparece como Contenido de entrada. Tras una ejecución: el estado del nodo (<b>Completado</b> o <b>Fallido</b>), <b>Tiempo de ejecución</b>, <b>Tokens totales</b>, <b>Tokens de entrada</b> (enviados al modelo), <b>Tokens de salida</b> (generados por el modelo), <b>Costo estimado</b> según los precios centralizados por token (<i>Precio no definido para este proveedor</i> si no los hay) y una barra de <b>Distribución de tokens</b>. Se suman los tokens de todos los pasos y rondas del nodo. Un despachador enrutado por un modelo de decisión no muestra tokens (no llama a ningún modelo).</p>"
+            "card": "Tiempo, tokens y costo estimado de la última ejecución.",
+            "when": "Tras una ejecución",
+            "lead": "Tiempo, tokens y costo estimado de la última ejecución.",
+            "sections": {
+              "numbers": {
+                "title": "Las cifras",
+                "shows": "<p>Aparece como Contenido de entrada. Tras una ejecución: el estado del nodo (<b>Completado</b> o <b>Fallido</b>), <b>Tiempo de ejecución</b>, <b>Tokens totales</b>, <b>Tokens de entrada</b> (enviados al modelo), <b>Tokens de salida</b> (generados por el modelo), <b>Costo estimado</b> según los precios centralizados por token (<i>Precios no definidos para este proveedor</i> cuando no los hay) y una barra de <b>Distribución de tokens</b>. Se suman los tokens de todos los pasos y rondas del nodo. Un despachador enrutado por un modelo de decisión no muestra tokens (no hay llamada al modelo).</p>"
+              }
+            }
           },
           "logs": {
             "title": "Registros",
-            "body": "<p>Aparece como Contenido de entrada, y se abre sola cuando el nodo falló en la última ejecución. Se actualiza en vivo mientras se ejecuta el workflow.</p><ul><li>El estado: <b>Completado</b>, <b>Fallido</b> o <b>Pendiente</b>, con el nombre del nodo. <b>✕ Cerrar</b> cierra el formulario.</li><li><b>Error</b>: para un nodo fallido, el mensaje de error (para un paso de skill: <code>Error: step k (skill): reason</code>).</li><li>La actividad, en orden cronológico: la llamada al modelo, cada paso (<code>step 1/2 …</code>), cada skill con ✓ que usó el modelo (<code>used …</code>), las decisiones de enrutamiento, los avisos en ámbar (p. ej. una respuesta cortada en Tokens máximos) y los errores en rojo.</li><li><b>Ejecución de la habilidad</b>: un recuadro por ejecución de script, con la skill, el script y sus argumentos, el código de salida (verde si es 0) y la duración, lo que imprimió el script y sus <i>mensajes de registro</i>.</li><li>Abajo: duración, tokens y costo.</li></ul>"
+            "card": "Actividad paso a paso, avisos, errores y salida de los scripts de skills.",
+            "when": "Tras una ejecución · se abre sola si falla",
+            "lead": "Lo que ocurrió durante la última ejecución, paso a paso.",
+            "sections": {
+              "activity": {
+                "title": "Actividad y errores",
+                "shows": "<p>Aparece como Contenido de entrada, y se abre sola cuando el nodo falló en la última ejecución. Se actualiza en vivo mientras se ejecuta el workflow.</p><ul><li>El estado: <b>Completado</b>, <b>Fallido</b> o <b>Pendiente</b>, con el nombre del nodo. <b>✕ Cerrar</b> cierra el formulario.</li><li><b>Error</b>: para un nodo fallido, el mensaje de error (para un paso de skill: <code>Error: step k (skill): reason</code>).</li><li>La actividad, en orden cronológico: la llamada al modelo, cada paso (<code>step 1/2 …</code>), cada skill con ✓ que usó el modelo (<code>used …</code>), las decisiones de enrutamiento, los avisos en ámbar (p. ej. una respuesta cortada en Tokens máximos) y los errores en rojo.</li><li>Abajo: duración, tokens y costo.</li></ul>"
+              },
+              "skillRuns": {
+                "title": "Ejecución de la skill",
+                "shows": "<p>Un recuadro por ejecución de script, con la skill, el script y sus argumentos, el código de salida (verde si es 0) y la duración, lo que imprimió el script y sus <i>mensajes de registro</i>.</p>"
+              }
+            }
           }
         }
       }
@@ -2074,6 +2361,463 @@
       "listTwice": "{{name}} aparece dos veces",
       "noServers": "Ningún servidor marcado. Marque uno en Servidores MCP para ver sus ajustes aquí.",
       "notSaved": "No se pudo guardar la configuración de un servidor: consulte la pestaña Ajustes de los servidores."
+    },
+    "playbookGuide": {
+      "ui": {
+        "title": "Guía del nodo playbook",
+        "subtitle": "Cada pestaña de un nodo playbook: qué muestra y qué puedes ajustar."
+      },
+      "tasks": {
+        "write": "Escribir o cambiar el playbook",
+        "check": "Comprobar el playbook antes de ejecutarlo",
+        "readOnly": "Ejecutarlo sin cambiar nada (solo lectura)",
+        "fromJob": "Ejecutar el playbook que indica el trabajo",
+        "approve": "Aprobar o rechazar un paso",
+        "failed": "Enviar los fallos a otro nodo"
+      },
+      "pages": {
+        "settings": {
+          "title": "Ajustes",
+          "card": "Tipo, nombre, el modelo que ejecuta el playbook, las acciones de escritura y de dónde viene el playbook.",
+          "lead": "Quién es el nodo, qué modelo ejecuta el playbook y qué playbook ejecuta.",
+          "sections": {
+            "identity": {
+              "title": "Tipo, nombre, descripción",
+              "shows": "<p>Un nodo playbook ejecuta en el servidor un playbook de estilo Console: el modelo sigue sus instrucciones paso a paso y llama a las funciones MCP que nombran. El formulario no tiene columna de servidores MCP ni de skills, ni pestaña Esquema de salida: el texto del playbook decide qué funciones se usan.</p>",
+              "rows": {
+                "type": {
+                  "control": "Tipo",
+                  "does": "📖 Playbook. Elegir otro tipo convierte el nodo en un nodo agente, que tiene su propia guía.",
+                  "default": "Playbook (un nodo playbook)",
+                  "reset": "Vuelve a elegir Playbook."
+                },
+                "name": {
+                  "control": "Nombre *",
+                  "does": "El título del nodo en el lienzo y en este formulario. Un nodo añadido desde un playbook toma el Título del playbook.",
+                  "default": "—",
+                  "reset": "Obligatorio: no puede quedar vacío."
+                },
+                "description": {
+                  "control": "Descripción",
+                  "does": "Una frase sobre lo que hace el playbook, para quienes leen el workflow.",
+                  "default": "Vacía",
+                  "reset": "Borra el campo."
+                }
+              }
+            },
+            "model": {
+              "title": "Modelo",
+              "shows": "<p>El LLM que ejecuta el playbook y cómo muestrea.</p>",
+              "rows": {
+                "provider": {
+                  "control": "Proveedor",
+                  "does": "El proveedor de LLM que llama este nodo.",
+                  "default": "—",
+                  "reset": "Elígelo de nuevo en la lista."
+                },
+                "model": {
+                  "control": "Modelo",
+                  "does": "La lista de modelos sigue al proveedor; tu modelo se conserva si el nuevo proveedor lo ofrece.",
+                  "default": "—",
+                  "reset": "Elígelo de nuevo en la lista."
+                },
+                "temperature": {
+                  "control": "Temperatura",
+                  "does": "Control de 0 a 1. Más baja da respuestas más predecibles, más alta más variadas.",
+                  "default": "0.7",
+                  "reset": "Desliza de nuevo a 0.7. Un valor de 0 se guarda hoy como 0.7."
+                },
+                "maxTokens": {
+                  "control": "Tokens máximos",
+                  "does": "De 256 a 128000: la respuesta más larga que el modelo puede escribir. Cuando una respuesta se corta en este límite, la pestaña Registros lo indica: súbelo.",
+                  "default": "4096",
+                  "reset": "Escribe 4096."
+                },
+                "thinking": {
+                  "control": "Razonamiento",
+                  "does": "<b>Predeterminado (proveedor)</b>, <b>Activado</b> o <b>Desactivado</b>. El modo de razonamiento de DeepSeek V4, GLM y Kimi K2; Desactivado responde más rápido.",
+                  "default": "Predeterminado (proveedor)",
+                  "reset": "Elige Predeterminado (proveedor)."
+                }
+              }
+            },
+            "playbook": {
+              "title": "Acciones de escritura y origen del playbook",
+              "shows": "<p>Se muestra en un nodo playbook. Con <b>Desde el trabajo (entrada)</b>, el nodo no tiene texto propio: ejecuta el playbook publicado cuya clave está en un campo del trabajo entrante.</p>",
+              "rows": {
+                "writes": {
+                  "control": "Permitir acciones de escritura",
+                  "does": "Si está desactivado, el playbook se ejecuta en solo lectura (sin restablecer, desbloquear, crear…).",
+                  "default": "Activado",
+                  "reset": "Márcalo."
+                },
+                "source": {
+                  "control": "Playbook",
+                  "does": "<b>Fijo (el playbook propio de este nodo)</b> ejecuta el texto de la pestaña Playbook; <b>Desde el trabajo (entrada)</b> ejecuta el playbook publicado indicado por el trabajo entrante.",
+                  "default": "Fijo",
+                  "reset": "Elige Fijo."
+                },
+                "jobField": {
+                  "control": "Campo del trabajo con la clave del playbook",
+                  "does": "El campo del trabajo entrante que contiene la clave del playbook (solo Desde el trabajo).",
+                  "default": "<code>playbook</code>",
+                  "reset": "Borra el campo: se guarda como <code>playbook</code>."
+                }
+              }
+            }
+          }
+        },
+        "playbook": {
+          "title": "Playbook",
+          "card": "El texto del playbook: sus secciones, su clave, Validar y Vista previa.",
+          "lead": "El playbook que ejecuta este nodo, tal como está guardado en tu colección de playbooks.",
+          "sections": {
+            "text": {
+              "title": "Texto del playbook",
+              "shows": "<p>La pestaña se llama <b>Playbook</b> y contiene <b>Playbook (texto de Console)</b>: Título, Disparador, Instrucciones, Herramientas usadas, Acciones usadas… Las notas fuera de las secciones se conservan para las personas; solo las secciones llegan al modelo. Una línea indica cuándo otros nodos usan el mismo playbook (editarlo lo cambia en todas partes). Si la colección no pudo cargarse, el texto queda de solo lectura hasta que <b>Reintentar</b> funcione. Con <b>Desde el trabajo (entrada)</b> (Ajustes), el nodo no tiene texto aquí.</p>",
+              "rows": {
+                "key": {
+                  "control": "Clave",
+                  "does": "El identificador del playbook en tu colección: minúsculas, dígitos y guiones simples, hasta 64 caracteres. Sigue al Título hasta que escribes en ella; una línea roja indica cuándo no es válida o ya está en uso.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "validate": {
+                  "control": "Validar",
+                  "does": "Comprueba el texto y muestra <b>✓ VÁLIDO</b> o <b>✗ NO VÁLIDO</b> con un informe. Las acciones que enlaza con funciones MCP marcan sus servidores en la pestaña Servidores MCP y en el nodo.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "editPreview": {
+                  "control": "Editar, Vista previa",
+                  "does": "Alternan entre el texto y una vista con formato.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "done": {
+                  "control": "Listo",
+                  "does": "Guarda el texto en tu colección de playbooks.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            },
+            "collection": {
+              "title": "Playbooks compartidos y la colección",
+              "shows": "<p>El texto vive en tu colección de playbooks, no en el nodo: todos los nodos que usan el mismo playbook ejecutan el mismo texto, y una línea encima del texto dice cuántos nodos lo usan. Editarlo aquí lo cambia para todos. Cuando la colección no se puede leer, el texto queda en solo lectura y aparece un botón <b>Reintentar</b>.</p>"
+            }
+          }
+        },
+        "mcpServers": {
+          "title": "Servidores MCP",
+          "card": "Los servidores y funciones que usa el texto del playbook (solo lectura).",
+          "lead": "Los servidores MCP que usa un playbook, deducidos de su texto.",
+          "sections": {
+            "servers": {
+              "title": "Servidores que usa el playbook",
+              "shows": "<p>Solo lectura: el texto del playbook decide qué servidores usa. La cuadrícula lista tus servidores MCP y marca los que usan las instrucciones vinculadas del playbook; debajo, cada servidor usado lista las funciones llamadas y la instrucción que llama a cada una (← nombre).</p><p>Tras <b>Validar</b> (pestaña Playbook), la pestaña refleja el texto que se está editando; antes, muestra las funciones guardadas con el playbook. Para marcar un servidor, vincula una instrucción a una de sus funciones en el texto del playbook. Con <b>Del trabajo (entrada)</b> no se marca nada: los servidores solo se conocen cuando llega un trabajo.</p>"
+            }
+          }
+        },
+        "input": {
+          "title": "Contenido de entrada",
+          "card": "Lo que recibió el nodo en la última ejecución.",
+          "when": "Tras una ejecución",
+          "lead": "La petición sobre la que trabajó el playbook en la última ejecución.",
+          "sections": {
+            "content": {
+              "title": "Contenido de entrada del agente",
+              "shows": "<p>Solo lectura. Tras una ejecución muestra la entrada que recibió este nodo: las salidas de los nodos conectados a él, o el prompt del usuario para un nodo conectado a Inicio. El playbook trabaja sobre esa petición. Con <b>Del trabajo (entrada)</b>, es el trabajo, y su campo indicado en Ajustes contiene la clave del playbook que se ejecuta. Antes de cualquier ejecución indica que aún no hay nada.</p>"
+            }
+          }
+        },
+        "output": {
+          "title": "Respuesta de salida",
+          "card": "Lo que produjo la ejecución del playbook y la salida que tomó.",
+          "when": "Tras una ejecución",
+          "lead": "El relato de la ejecución, tal como lo recibe el nodo siguiente.",
+          "sections": {
+            "content": {
+              "title": "Respuesta de salida del agente",
+              "shows": "<p>Solo lectura. La salida del nodo es la ejecución tal como la mostró su ventana de conversación: la petición, cada paso con las funciones llamadas y sus resultados, y la respuesta final, bajo un encabezado <code># Playbook:</code>. El nodo siguiente recibe exactamente este texto. Una ejecución que no pudo empezar dice <code>Playbook failed:</code> y por qué.</p>"
+            },
+            "exits": {
+              "title": "Salidas hecho y fallido",
+              "shows": "<p>Un nodo playbook tiene dos salidas: <b>done</b> (salida 1) cuando el playbook resolvió la petición, <b>failed</b> (salida 2) en caso contrario. Solo se ejecutan después los nodos conectados a la salida tomada, y una ejecución fallida muestra el nodo en rojo. Conecta la salida 2 a un nodo que gestione los fallos, como una notificación. Un nodo playbook antiguo con una sola salida ejecuta sus hijos en ambos casos.</p>"
+            }
+          }
+        },
+        "context": {
+          "title": "Contexto",
+          "card": "Vacía para un playbook: ver la conversación de la ejecución.",
+          "when": "Solo la llenan los nodos agente",
+          "lead": "Dónde ver lo que hizo el modelo durante una ejecución de playbook.",
+          "sections": {
+            "rounds": {
+              "title": "Rondas de una ejecución de playbook",
+              "shows": "<p>Un playbook se ejecuta en el servidor, que habla con el modelo ronda tras ronda, así que esta pestaña no tiene rondas que mostrar e indica que aún no hay nada. Sigue los pasos en la ventana de conversación de la ejecución y en la pestaña Registros.</p>"
+            }
+          }
+        },
+        "statistics": {
+          "title": "Estadísticas",
+          "card": "Cuánto tardó la última ejecución.",
+          "when": "Tras una ejecución",
+          "lead": "Las cifras de la última ejecución.",
+          "sections": {
+            "numbers": {
+              "title": "Las cifras",
+              "shows": "<p>Solo lectura. Tras una ejecución, el tiempo que tardó el nodo. Una ejecución de playbook no informa aquí de sus tokens.</p>"
+            }
+          }
+        },
+        "logs": {
+          "title": "Registros",
+          "card": "La actividad de la ejecución y su ventana de conversación.",
+          "when": "Tras una ejecución",
+          "lead": "Lo que pasó durante la última ejecución, paso a paso.",
+          "sections": {
+            "activity": {
+              "title": "Actividad y errores",
+              "shows": "<p>Solo lectura. Las líneas de actividad del nodo: el inicio de la ejecución del playbook, los pasos que informa el servidor y el final con el número de ejecución y su estado, o el error que la detuvo. Empieza aquí para averiguar por qué falló una ejecución.</p>"
+            },
+            "conversation": {
+              "title": "La ventana de conversación de la ejecución y las aprobaciones",
+              "shows": "<p>Cuando empieza un nodo playbook, se abre una ventana de conversación que muestra la ejecución en vivo: la petición, la actividad de las herramientas y la respuesta. Cerrarla no detiene la ejecución. Dentro de una conversación de workflow ya en pantalla, el nodo escribe en esa conversación.</p><p>Algunos pasos necesitan a una persona, y la ejecución espera hasta que alguien responda:</p><ul><li>una aprobación: <b>Approve</b> deja seguir el paso, <b>Deny</b> lo rechaza;</li><li>un traspaso: haz lo que pide el paso y pulsa <b>Done</b> (o <b>Cancel</b>);</li><li>una pregunta: escribe la respuesta en <b>Message</b> y pulsa <b>Submit</b>.</li></ul>"
+            }
+          }
+        }
+      }
+    },
+    "codeGuide": {
+      "ui": {
+        "title": "Guía del nodo de código",
+        "subtitle": "Cada pestaña de un nodo de código: qué muestra y qué puedes ajustar."
+      },
+      "tasks": {
+        "route": "Enviar la ejecución por uno de varios caminos",
+        "callTool": "Llamar a una herramienta MCP desde el código",
+        "assistant": "Dejar que el Asistente IA escriba el código",
+        "reuse": "Reutilizar este código en otros workflows",
+        "placeholder": "Usar un valor de un nodo anterior",
+        "failed": "Averiguar por qué falló el nodo"
+      },
+      "pages": {
+        "settings": {
+          "title": "Settings",
+          "card": "Nombre, salidas, tiempo límite, conexiones y la biblioteca.",
+          "lead": "Cómo se llama el nodo, por dónde sigue la ejecución después y cuánto puede tardar.",
+          "sections": {
+            "node": {
+              "title": "Nombre, salidas, tiempo límite",
+              "shows": "<p>Un nodo de código ejecuta una función Python corta, <code>run(input, call_tool)</code>, sin ningún modelo: la misma entrada da el mismo resultado. Puede llamar a las herramientas de los servidores MCP marcados en MCP Servers. Sus salidas deciden qué nodos se ejecutan después.</p>",
+              "rows": {
+                "name": {
+                  "control": "Name",
+                  "does": "El título del nodo en el lienzo y en esta ventana. El código puede leerlo como <code>NODE_NAME</code> (por ejemplo, una rama que archiva correo en la carpeta con su nombre).",
+                  "default": "Code",
+                  "reset": "Vuelve a escribir el nombre."
+                },
+                "exits": {
+                  "control": "Exits",
+                  "does": "Las salidas del nodo, separadas por comas, en el orden de los conectores: la primera es la salida 1, y así sucesivamente. Nombres: minúsculas, dígitos y _, empezando por una letra. Vacío: una salida hacia el nodo siguiente. Con varias salidas, el código devuelve <code>{\"route\": \"&lt;salida&gt;\", \"output\": ...}</code> y solo se ejecutan los nodos de esa salida. Una salida llamada <code>error</code> recibe los fallos (una excepción o un tiempo agotado) en lugar de detener la ejecución.",
+                  "default": "Vacío (una salida)",
+                  "reset": "Vacía el campo."
+                },
+                "timeout": {
+                  "control": "Timeout (seconds)",
+                  "does": "Cuánto puede ejecutarse el código antes de detenerlo: de 1 a 300 segundos.",
+                  "default": "30",
+                  "reset": "Escribe 30."
+                }
+              }
+            },
+            "connect": {
+              "title": "Conexiones",
+              "shows": "<p>Aparece cuando un servidor marcado inicia sesión en una cuenta (un buzón, por ejemplo). Cada servidor así tiene un cuadro: <b>Conectar</b> inicia sesión y luego el cuadro indica qué cuenta está conectada; <b>Reconectar</b> cuando hay que volver a conectar la cuenta. Cuando una organización bloquea el inicio de sesión por código, el cuadro ofrece iniciar sesión en el navegador.</p>"
+            },
+            "library": {
+              "title": "Guardar, componentes de biblioteca",
+              "shows": "<p>El código de un nodo vive en el nodo, o en un <b>componente de biblioteca</b> compartido por varios nodos. Una línea bajo el título indica cuándo el nodo está vinculado a un componente y cuántos nodos lo usan: guardar cambia entonces el código para todos. Si el componente ya no existe, la línea lo dice y Save da al nodo su propia copia del código.</p><p>Abierta desde la Biblioteca de código, la ventana edita el componente mismo, con una Descripción y <b>Proporciona</b>: los nombres que su salida da a los nodos siguientes, usados allí como marcadores <code>{nombre}</code>.</p>",
+              "rows": {
+                "save": {
+                  "control": "Save",
+                  "does": "Comprueba el código, las salidas y el tiempo límite, y los guarda en el nodo (o en su componente). Un Save rechazado dice por qué al pie de la ventana, sea cual sea la pestaña.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "toLibrary": {
+                  "control": "Save to library",
+                  "does": "Guarda el código del nodo como componente de biblioteca, para que otros workflows lo reutilicen.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "cancel": {
+                  "control": "Cancel",
+                  "does": "Cierra la ventana sin guardar.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            }
+          }
+        },
+        "args": {
+          "title": "Arguments",
+          "card": "Los valores que lee el código y los marcadores de nodos anteriores.",
+          "lead": "Valores que se dan al código sin cambiarlo.",
+          "sections": {
+            "values": {
+              "title": "Valores de los argumentos",
+              "shows": "<p>El código lee sus argumentos en <code>ARGS</code>. La pestaña muestra un campo por argumento: los que declara un componente de biblioteca o, si no, cada clave de <code>ARGS</code> que lee el código. Un * rojo marca un argumento obligatorio; Save se rechaza mientras uno esté vacío. Un campo vacío usa el valor por defecto, en gris. Abierta desde la Biblioteca de código, esta pestaña declara los argumentos: nombre, descripción, valor por defecto, obligatorio.</p>",
+              "rows": {
+                "field": {
+                  "control": "El campo de un argumento",
+                  "does": "El valor de este nodo para el argumento. Puede contener marcadores <code>{nombre}</code>, sustituidos cuando se ejecuta el nodo.",
+                  "default": "Vacío (se aplica el valor por defecto)",
+                  "reset": "Vacía el campo."
+                }
+              }
+            },
+            "placeholders": {
+              "title": "Marcadores disponibles",
+              "shows": "<p>Los valores <code>{nombre}</code> que proporcionan los nodos anteriores (nodos de código, componentes de biblioteca y opciones de Inicio; un nodo que produce texto corta la cadena), cada uno con el nodo del que viene. Haz clic en uno para insertarlo en el último campo que usaste. Un marcador que ningún nodo anterior proporciona se guarda con un aviso: el nodo falla cuando se ejecuta.</p><p>Cuando el componente del nodo inicia un workflow (una opción de Inicio), sus argumentos de vigilancia aparecen también aquí: se guardan con el componente, así que todos los workflows de esa opción los comparten.</p>"
+            },
+            "call": {
+              "title": "Argumentos de una llamada a herramienta",
+              "shows": "<p>Cuando el código hace la llamada a herramienta de una plantilla, los argumentos de esa llamada aparecen aquí como campos: cambia un valor y el código lo sigue. Una vez editados los argumentos en el propio código, los campos indican que se cambien allí.</p>"
+            }
+          }
+        },
+        "code": {
+          "title": "Code",
+          "card": "El código Python, escrito a mano o por el Asistente IA.",
+          "lead": "La función que ejecuta el nodo.",
+          "sections": {
+            "code": {
+              "title": "El código",
+              "shows": "<p>El código define <code>run(input, call_tool)</code>:</p><ul><li><code>input</code> es lo que produjo el nodo padre (el prompt de Inicio si está conectado a Inicio): su texto, o el valor decodificado si es JSON. Con varios padres, un dict <code>{nombre del padre: valor}</code>.</li><li><code>call_tool(server, tool, args)</code> llama a una herramienta de un servidor marcado en MCP Servers, con el servidor escrito como aparece en gris allí (su nombre en minúsculas, los demás caracteres como _).</li><li>El valor devuelto es la salida del nodo. Con varias salidas, devuelve <code>{\"route\": \"&lt;salida&gt;\", \"output\": ...}</code>.</li></ul><p>Lo que imprime el código aparece en Logs. Para probar el código, ejecuta el workflow desde Inicio.</p>",
+              "rows": {
+                "code": {
+                  "control": "Code — def run(input, call_tool)",
+                  "does": "El código Python del nodo, con los números de línea a la izquierda.",
+                  "default": "Un paso directo: <code>return input</code>",
+                  "reset": "Sustitúyelo por <code>return input</code>."
+                }
+              }
+            },
+            "assistant": {
+              "title": "Asistente IA",
+              "shows": "<p>Describe lo que debe hacer el código: el asistente escribe el código y sus salidas a partir de la documentación de las herramientas de los servidores marcados. Su propuesta aparece junto al código actual, con las salidas que añade o conserva; nada cambia hasta que la aceptas. Una herramienta que su servidor no documenta no se puede usar, y el asistente lo dice; cuando no puede escribir el código, dice por qué.</p>",
+              "rows": {
+                "request": {
+                  "control": "Petición",
+                  "does": "Lo que debe hacer el código, con tus palabras.",
+                  "default": "Vacío",
+                  "reset": "Vacía el campo."
+                },
+                "model": {
+                  "control": "Modelo",
+                  "does": "El modelo que escribe el código.",
+                  "default": "El modelo de tu proveedor por defecto",
+                  "reset": "Vuelve a elegir el valor por defecto."
+                },
+                "submit": {
+                  "control": "Enviar",
+                  "does": "Envía la petición. <b>Detener</b> la cancela mientras se ejecuta.",
+                  "default": "—",
+                  "reset": "—"
+                },
+                "accept": {
+                  "control": "Aceptar, Descartar",
+                  "does": "<b>Aceptar</b> pone el código y las salidas propuestos en el formulario; Save sigue siendo quien los guarda. <b>Descartar</b> elimina la propuesta.",
+                  "default": "—",
+                  "reset": "—"
+                }
+              }
+            }
+          }
+        },
+        "servers": {
+          "title": "MCP Servers",
+          "card": "Los servidores a los que puede llamar el código.",
+          "lead": "Marca los servidores cuyas herramientas llama el código.",
+          "sections": {
+            "servers": {
+              "title": "Servidores marcados",
+              "shows": "<p>Tus servidores MCP, como casillas. El código puede llamar a cualquier herramienta de un servidor marcado con <code>call_tool(\"&lt;servidor&gt;\", \"&lt;herramienta&gt;\", {...})</code>, con el servidor escrito como aparece en gris. Insignias: <i>not yours</i>, <i>disabled</i>, <i>mock</i>. Un servidor marcado antes que ya no está en tu lista sigue apareciendo, para que puedas desmarcarlo. Marcar un servidor actualiza Conexiones, Ajustes del servidor, Tools y el Asistente IA.</p>",
+              "rows": {
+                "box": {
+                  "control": "La casilla de un servidor",
+                  "does": "Márcala para que el código pueda llamar a las herramientas de este servidor.",
+                  "default": "Ninguna marcada",
+                  "reset": "Desmárcala."
+                }
+              }
+            }
+          }
+        },
+        "srvsettings": {
+          "title": "Ajustes de los servidores",
+          "card": "Los ajustes privados de los servidores marcados.",
+          "when": "Para servidores marcados que declaran ajustes",
+          "lead": "Claves y opciones que necesitan los servidores marcados, guardadas con cada servidor.",
+          "sections": {
+            "settings": {
+              "title": "Ajustes de los servidores",
+              "shows": "<p>Para cada servidor marcado, los ajustes que declara (claves, direcciones, opciones), guardados con el servidor como en Ajustes → Servidores MCP. El nombre de la pestaña muestra ⚠ mientras a un servidor marcado le falte un ajuste obligatorio. El Save de la ventana escribe los ajustes cambiados. Un servidor que se ejecuta en otro lugar guarda allí sus ajustes: no se pueden leer desde aquí. <b>Editar la lista de ajustes</b> añade, cambia o quita los ajustes que declara un servidor.</p>"
+            }
+          }
+        },
+        "tools": {
+          "title": "Tools",
+          "card": "Las herramientas de cada servidor marcado, con sus entradas y resultados.",
+          "when": "Para servidores marcados",
+          "lead": "Lo que reciben y devuelven las herramientas de los servidores marcados.",
+          "sections": {
+            "tools": {
+              "title": "Herramientas de los servidores marcados",
+              "shows": "<p>Solo lectura. Para cada servidor marcado, lo que dice su <code>tools/list</code>: el nombre y la descripción de cada herramienta, sus campos de entrada y sus campos de resultado (* = obligatorio). Una herramienta sin descripción se marca <i>undocumented</i>: el Asistente IA no puede usarla. Nada aquí llama a una herramienta.</p>"
+            }
+          }
+        },
+        "input": {
+          "title": "Input",
+          "card": "Lo que recibió el nodo en la última ejecución.",
+          "when": "Tras una ejecución",
+          "lead": "La entrada de la última ejecución.",
+          "sections": {
+            "content": {
+              "title": "Entrada de la última ejecución",
+              "shows": "<p>Solo lectura. Tras una ejecución, lo que recibió el nodo: el texto del padre (el prompt de Inicio si está conectado a Inicio); con varios padres, el texto de cada padre bajo su nombre. Antes de cualquier ejecución indica que aún no hay nada.</p>"
+            }
+          }
+        },
+        "output": {
+          "title": "Output",
+          "card": "Lo que devolvió el código en la última ejecución.",
+          "when": "Tras una ejecución",
+          "lead": "La salida de la última ejecución, tal como la reciben los nodos siguientes.",
+          "sections": {
+            "content": {
+              "title": "Salida de la última ejecución",
+              "shows": "<p>Solo lectura. Tras una ejecución, la salida del nodo: el valor que devolvió <code>run</code> (su parte <code>output</code> cuando eligió una salida), como texto. En un fallo, el error; por una salida <code>error</code>, <code>{\"error\": ...}</code>.</p>"
+            }
+          }
+        },
+        "logs": {
+          "title": "Logs",
+          "card": "Cada llamada a herramienta, el texto impreso y la salida tomada.",
+          "when": "Tras una ejecución",
+          "lead": "Lo que hizo el código durante la última ejecución.",
+          "sections": {
+            "activity": {
+              "title": "Actividad de la última ejecución",
+              "shows": "<p>Solo lectura. Una línea por llamada a herramienta (servidor, herramienta, argumentos, ok o fallida, tiempo empleado), luego lo que imprimió el código y luego la salida tomada, o el error que detuvo el nodo. Empieza aquí para averiguar por qué falló un nodo.</p>"
+            }
+          }
+        }
+      }
     }
   },
   "robot": {

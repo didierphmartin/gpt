@@ -3,43 +3,102 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
-const G = createRequire(import.meta.url)('../assets/js/agent-form-guide.js');
+const GUIDES = createRequire(import.meta.url)('../assets/js/agent-form-guide.js');
 const lang = (l) => JSON.parse(readFileSync(new URL(`../assets/i18n/${l}.json`, import.meta.url), 'utf8'));
 const get = (obj, key) => key.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+const leaves = (o, p = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' ? leaves(v, `${p}${k}.`) : [`${p}${k}`]));
 
-for (const l of ['en', 'es', 'fr']) {
-  test(`every guide key exists in ${l}.json`, () => {
-    const j = lang(l);
-    const missing = G.keys().filter((k) => typeof get(j, k) !== 'string' || !get(j, k).trim());
-    assert.deepEqual(missing, []);
+// Each guide follows the tabs of its own form, in screen order (the Documentation tab itself has no page).
+const TABS = {
+  agent: ['settings', 'systemPrompt', 'schema', 'input', 'output', 'context', 'statistics', 'logs'],
+  playbook: ['settings', 'playbook', 'mcpServers', 'input', 'output', 'context', 'statistics', 'logs'],
+  code: ['settings', 'args', 'code', 'servers', 'srvsettings', 'tools', 'input', 'output', 'logs'],
+};
+const IMG = { agent: 'agent-guide', playbook: 'playbook-guide', code: 'code-guide' };
+
+for (const [name, G] of Object.entries(GUIDES)) {
+  for (const l of ['en', 'es', 'fr']) {
+    test(`${name}: every guide key exists in ${l}.json`, () => {
+      const j = lang(l);
+      const missing = G.keys().filter((k) => typeof get(j, k) !== 'string' || !get(j, k).trim());
+      assert.deepEqual(missing, []);
+    });
+    test(`${name}: ${l}.json has no orphan guide key`, () => {
+      const have = leaves(get(lang(l), G.PREFIX.replace(/\.$/, ''))).map((k) => G.PREFIX + k);
+      const known = new Set(G.keys());
+      assert.deepEqual(have.filter((k) => !known.has(k)), []);
+    });
+    test(`${name}: ${l} texts use only the allowed tags`, () => {
+      const j = lang(l);
+      for (const k of G.keys().filter((x) => /\.(shows|does|default|reset|control)$/.test(x))) {
+        const tags = [...get(j, k).matchAll(/<\/?([a-z0-9]+)/gi)].map((m) => m[1].toLowerCase());
+        assert.deepEqual(tags.filter((t) => !['p', 'b', 'i', 'code', 'ul', 'li'].includes(t)), [], k);
+      }
+    });
+  }
+
+  test(`${name}: pages follow the tabs on screen`, () => assert.deepEqual(G.PAGE_IDS, TABS[name]));
+
+  test(`${name}: tasks and related links point at real pages and sections`, () => {
+    const sec = (p, s) => G.PAGES.find((x) => x.id === p)?.sections.some((x) => x.id === s);
+    for (const t of G.TASKS) assert.ok(sec(t.page, t.section), `${t.id}`);
+    for (const p of G.PAGES) for (const r of p.related) assert.ok(r.section ? sec(r.page, r.section) : G.PAGE_IDS.includes(r.page), `${p.id} -> ${r.page}`);
   });
-  test(`${l}.json has no guide section the guide does not show`, () => {
-    assert.deepEqual(Object.keys(get(lang(l), 'workflow.agentForm.guide.sections')).sort(), [...G.SECTIONS].sort());
+
+  test(`${name}: html has a home, a page per tab, a section and a row id for everything`, () => {
+    const out = G.html((k) => `[${k}]`, { typeDoc: '<i id="td">TYPEDOC</i>' });
+    assert.ok(out.includes(`id="${G.homeId()}"`));
+    assert.ok(out.includes('data-guide-root'));
+    for (const p of G.PAGES) {
+      assert.ok(out.includes(`id="${G.pageDomId(p.id)}"`), p.id);
+      assert.ok(out.includes(`data-guide-page="${p.id}"`), `topic ${p.id}`);
+      assert.ok(out.includes(`src="assets/images/${IMG[name]}/${p.id}.png"`), `screenshot ${p.id}`);
+      for (const s of p.sections) {
+        assert.ok(out.includes(`id="${G.sectionDomId(p.id, s.id)}"`), `${p.id}/${s.id}`);
+        assert.ok(out.includes(`data-guide-target="${G.sectionDomId(p.id, s.id)}"`), `contents link ${p.id}/${s.id}`);
+        for (const r of s.rows) assert.ok(out.includes(`id="${G.rowDomId(p.id, s.id, r)}"`), `${p.id}/${s.id}/${r}`);
+      }
+    }
+    for (const t of G.TASKS) assert.ok(out.includes(`id="${G.ID}task-${t.id}"`), t.id);
+    // the shared labels come from the agent guide's texts
+    assert.ok(out.includes('[workflow.agentForm.guide.ui.readOnly]'));
+    assert.ok(!/href=/.test(out), 'no links that change the URL');
+    assert.ok(!/dashed|dotted/.test(out), 'solid borders only');
+  });
+
+  test(`${name}: text is at least 14px`, () => {
+    const out = G.html((k) => k);
+    const sizes = [...out.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
+    assert.ok(sizes.length && sizes.every((s) => s >= 14), sizes.filter((s) => s < 14).join());
   });
 }
 
-test('sections follow the tabs on screen', () => assert.deepEqual(G.SECTIONS,
-  ['documentation', 'settings', 'systemPrompt', 'mcpServers', 'schema', 'input', 'output', 'context', 'statistics', 'logs']));
-
-test('html: a contents link per section, each section with a way back', () => {
-  const out = G.html((k) => `[${k}]`);
-  for (const s of G.SECTIONS) {
-    assert.ok(out.includes(`data-guide-target="agent-guide-${s}"`), s);
-    assert.ok(out.includes(`<section id="agent-guide-${s}"`), s);
-  }
-  assert.equal(out.split('data-guide-target="agent-guide-toc"').length - 1, G.SECTIONS.length);
-  assert.ok(out.includes('id="agent-guide-toc"'));
-  assert.ok(!/href=/.test(out), 'no links that change the URL');
+test('only the agent guide has the type box (with Change the type)', () => {
+  const html = (G) => G.html((k) => `[${k}]`, { typeDoc: '<i id="td">TYPEDOC</i>' });
+  assert.ok(html(GUIDES.agent).includes('id="td"') && html(GUIDES.agent).includes('id="agent-guide-change-type"'));
+  for (const G of [GUIDES.playbook, GUIDES.code]) assert.ok(!html(G).includes('id="td"') && !html(G).includes('change-type'));
 });
 
-test('decorate styles the bare tags only', () => assert.equal(
-  G.decorate('<p>a</p><ul><li>b</li></ul><h5>c</h5><code>d</code>'),
-  '<p class="mt-2">a</p><ul class="list-disc ml-5 mt-1 space-y-1"><li>b</li></ul><h5 class="font-semibold text-gray-900 mt-4 mb-1">c</h5><code class="px-1 rounded bg-gray-100 text-gray-900">d</code>'));
+test('the three guides have distinct ids and prefixes', () => {
+  const gs = Object.values(GUIDES);
+  assert.equal(new Set(gs.map((g) => g.ID)).size, gs.length);
+  assert.equal(new Set(gs.map((g) => g.PREFIX)).size, gs.length);
+});
 
-test('workflow-editor.js reads guide keys only through AgentFormGuide', () => {
+test('the agent guide is about the agent node: playbook texts only point to the playbook guide', () => {
+  for (const l of ['en', 'es', 'fr']) {
+    const j = lang(l);
+    const naming = GUIDES.agent.keys().filter((k) => /playbook/i.test(get(j, k)));
+    assert.deepEqual(naming.sort(), ['workflow.agentForm.guide.pages.settings.sections.identity.rows.type.does',
+      'workflow.agentForm.guide.pages.settings.sections.identity.shows'], l);
+  }
+});
+
+test('workflow-editor.js uses all three guides and reads guide keys only through them', () => {
   const src = readFileSync(new URL('../assets/js/workflow-editor.js', import.meta.url), 'utf8');
-  const used = [...src.matchAll(/workflow\.agentForm\.guide\.[\w.]+/g)].map((m) => m[0]);
-  const known = new Set(G.keys());
+  const used = [...src.matchAll(/workflow\.(?:agentForm\.guide|playbookGuide|codeGuide)\.[\w.]+/g)].map((m) => m[0]);
+  const known = new Set(Object.values(GUIDES).flatMap((g) => g.keys()));
   assert.deepEqual(used.filter((k) => !known.has(k)), []);
-  assert.ok(src.includes('window.AgentFormGuide.html('));
+  for (const g of ['AgentFormGuide', 'PlaybookGuide', 'CodeNodeGuide']) assert.ok(src.includes(`window.${g}.html(`), g);
+  assert.ok(src.includes('data-guide-page') && src.includes('guideTarget'));
 });

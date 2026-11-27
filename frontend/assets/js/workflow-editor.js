@@ -10189,9 +10189,10 @@ class WorkflowEditor {
                 <div class="storage-config-header"><h3>⚙️ <span data-title-name>${this.escapeHtml(d.name || 'Code')}</span> <span style="font-weight:400;font-size:0.8em;opacity:0.7;">— ${this.escapeHtml(node ? this.t('codeLibrary.nodeTitle') : this.t('codeLibrary.componentTitle'))}</span></h3><button class="storage-config-close" data-act="close">×</button></div>
                 <div data-f="link" class="text-xs text-gray-600" style="padding:4px 16px;display:none;"></div>
                 <div class="flex border-b border-gray-200" style="padding:0 16px;">
-                    ${tab('settings', 'Settings')}${tab('args', 'Arguments')}${tab('code', 'Code')}${tab('servers', 'MCP Servers')}${tab('srvsettings', this.escapeHtml(this.t('workflow.serverSettings.title')))}${tab('tools', 'Tools')}${tab('input', 'Input')}${tab('output', 'Output')}${tab('logs', 'Logs')}
+                    ${window.CodeNodeGuide ? tab('documentation', this.escapeHtml(this.t('workflow.agentForm.tabs.documentation'))) : ''}${tab('settings', 'Settings')}${tab('args', 'Arguments')}${tab('code', 'Code')}${tab('servers', 'MCP Servers')}${tab('srvsettings', this.escapeHtml(this.t('workflow.serverSettings.title')))}${tab('tools', 'Tools')}${tab('input', 'Input')}${tab('output', 'Output')}${tab('logs', 'Logs')}
                 </div>
                 <div class="storage-config-body" style="overflow:auto;flex:1;">
+                    ${window.CodeNodeGuide ? pane('documentation', window.CodeNodeGuide.html((k) => this.t(k))) : ''}
                     ${pane('settings', `<div class="storage-config-grid">
                         <div class="storage-config-folder full"><label>Name</label><input data-f="name" type="text"></div>
                         <div data-f="descwrap" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('codeLibrary.description'))}</label><input data-f="description" type="text"></div>
@@ -10248,6 +10249,8 @@ class WorkflowEditor {
             if (b.dataset.tab === 'tools') renderTools();
         }));
         showTab('settings');
+        // The code node guide (Documentation tab): page switches and section links.
+        this._wireGuideClicks(overlay.querySelector('[data-pane="documentation"]'));
         // Values are set through the DOM, never interpolated into attributes: escapeHtml leaves
         // quotes alone, so a name like Poll "prod" would be cut short (or inject an attribute).
         f('name').value = d.name || 'Code';
@@ -20659,8 +20662,10 @@ class WorkflowEditor {
                     <div class="flex-1 overflow-y-auto p-4">
                         <!-- Tab Bar -->
                         <!-- Documentation (first), Settings + System Prompt show in both modes (library + workflow node);
-                             remaining tabs are node-runtime concepts and stay workflow-only. -->
-                        <div class="flex border-b border-gray-200 mb-4">
+                             remaining tabs are node-runtime concepts and stay workflow-only.
+                             Sticky: the tabs stay put while the content under them scrolls (pulled into the
+                             body's padding, opaque; -top-4 because a sticky element stops at the padding edge, which left a 16px gap above it). -->
+                        <div class="flex border-b border-gray-200 mb-4 sticky -top-4 z-20 bg-white -mx-4 -mt-4 px-4 pt-4">
                             <button id="tab-documentation" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
                                 ${tf('tabs.documentation')}
                             </button>
@@ -20978,6 +20983,9 @@ class WorkflowEditor {
                             <textarea id="agent-instructions-input" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 font-mono"
                                       placeholder="${agent.agent_type === 'playbook' ? tf('playbookPlaceholder') : tf('systemPromptPlaceholder')}"
                                       style="min-height: 500px; resize: vertical; line-height: 1.5;" ${pbUnloaded ? 'readonly' : ''}>${this.escapeHtml(agent.instructions || '')}</textarea>
+                            <!-- Non-playbook agents: the skill editor's markdown editor (_syncPromptEditor); the
+                                 hidden textarea above stays the value every save reads. -->
+                            <div id="agent-instructions-md" class="hidden" style="height: 60vh; min-height: 400px;"></div>
                         </div>
 
                         <!-- MCP Servers tab (playbook agents): the servers whose functions the playbook binds to -->
@@ -20987,8 +20995,9 @@ class WorkflowEditor {
                              _agentTypeDoc() owns the copy and _syncAgentTypeDoc() keeps the
                              visible section in step with the Type dropdown. -->
                         <div id="documentation-tab-content" class="tab-content hidden">
-                            ${this._agentTypeDocPanels(agent.agent_type || 'worker')}
-                            ${window.AgentFormGuide ? window.AgentFormGuide.html((k) => this.t(k)) : ''}
+                            <!-- The agent guide, or the playbook guide for a playbook node (_syncAgentTypeDoc follows the Type). -->
+                            <div data-guide-for="agent">${window.AgentFormGuide ? window.AgentFormGuide.html((k) => this.t(k), { typeDoc: this._agentTypeDocPanels(agent.agent_type || 'worker') }) : this._agentTypeDocPanels(agent.agent_type || 'worker')}</div>
+                            ${window.PlaybookGuide ? `<div data-guide-for="playbook">${window.PlaybookGuide.html((k) => this.t(k))}</div>` : ''}
                         </div>
 
                         <div id="mcp-servers-tab-content" class="tab-content hidden">
@@ -21247,17 +21256,13 @@ class WorkflowEditor {
         document.getElementById('agent-type-select')?.addEventListener('change', () => {
             this._syncAgentTypeDoc();
         });
-        // The guide's contents links and "Back to contents": scroll the form body to the section (no URL hash).
-        document.getElementById('documentation-tab-content')?.addEventListener('click', (e) => {
-            const btn = e.target.closest?.('[data-guide-target]');
-            const target = btn && document.getElementById(btn.dataset.guideTarget);
-            if (!target) return;
-            e.preventDefault();
-            let box = target.parentElement;
-            while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
-            if (!box) { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
-            const top = box.scrollTop + target.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
-            box.scrollTo({ top, behavior: 'smooth' });
+        // The guides (agent / playbook, per Type): clicks switch pages and scroll to sections (_wireGuideClicks).
+        this._wireGuideClicks(document.getElementById('documentation-tab-content'), {
+            // "Change the type": the Type list lives on the Settings tab.
+            onChangeType: () => {
+                this.switchAgentModalTab('settings');
+                document.getElementById('agent-type-select')?.focus();
+            },
         });
         this._wirePlaybookFacet();
         this._wireRoutingMode();
@@ -21498,6 +21503,11 @@ class WorkflowEditor {
      */
     _syncAgentTypeDoc() {
         const type = document.getElementById('agent-type-select')?.value || 'worker';
+        // A playbook node has its own guide; every other type reads the agent guide.
+        const hasPbGuide = !!document.querySelector('#documentation-tab-content [data-guide-for="playbook"]');
+        document.querySelectorAll('#documentation-tab-content [data-guide-for]').forEach((el) => {
+            el.style.display = el.dataset.guideFor === (type === 'playbook' && hasPbGuide ? 'playbook' : 'agent') ? '' : 'none';
+        });
         const panels = document.querySelectorAll('[data-agent-doc]');
         if (!panels.length) return;
         let shown = false;
@@ -21559,6 +21569,8 @@ class WorkflowEditor {
             systemPromptTab.classList.add('text-blue-600', 'border-blue-600');
             systemPromptTab.classList.remove('text-gray-500', 'border-transparent');
             systemPromptContent.classList.remove('hidden');
+            // Mounted when first visible (a CodeMirror made in a hidden tab draws blank).
+            this._syncPromptEditor(document.getElementById('agent-type-select')?.value !== 'playbook');
         } else if (tabName === 'documentation' && docTab && docContent) {
             docTab.classList.add('text-blue-600', 'border-blue-600');
             docTab.classList.remove('text-gray-500', 'border-transparent');
@@ -22458,6 +22470,92 @@ Based on the analysis...
     }
 
     /**
+     * A node guide's clicks (AgentFormGuide / PlaybookGuide / CodeNodeGuide, in the container given):
+     * data-guide-page switches the visible view of the guide clicked in (home or one page per tab),
+     * data-guide-target scrolls the form body to a section, data-guide-change-type calls onChangeType. No URL hash.
+     * A page opens at the top of the scrolling body; a section stops just below a sticky tab bar, if any.
+     */
+    _wireGuideClicks(container, { onChangeType = null } = {}) {
+        if (!container) return;
+        const scrollTo = (target, isPage) => {
+            let box = target.parentElement;
+            while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+            if (!box) { if (!isPage) target.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+            if (isPage) { box.scrollTo({ top: 0 }); return; }
+            const bar = box.querySelector(':scope > .sticky');
+            const barBottom = bar ? bar.getBoundingClientRect().bottom : box.getBoundingClientRect().top;
+            const top = box.scrollTop + target.getBoundingClientRect().top - barBottom - 8;
+            box.scrollTo({ top, behavior: 'smooth' });
+        };
+        container.addEventListener('click', (e) => {
+            if (e.target.closest?.('[data-guide-change-type]')) { onChangeType?.(); return; }
+            const btn = e.target.closest?.('[data-guide-page], [data-guide-target]');
+            const root = btn?.closest('[data-guide-root]');
+            if (!root) return;
+            e.preventDefault();
+            const page = btn.dataset.guidePage;
+            if (page) root.querySelectorAll('[data-guide-view]').forEach((v) => v.classList.toggle('ag-hidden', v.dataset.guideView !== page));
+            const target = btn.dataset.guideTarget
+                ? root.querySelector('#' + CSS.escape(btn.dataset.guideTarget))
+                : root.querySelector(`[data-guide-view="${page}"]`);
+            if (target) scrollTo(target, !btn.dataset.guideTarget);
+        });
+    }
+
+    /**
+     * The System Prompt tab's editor: the skill editor's (SkillMdEditor) — formatted when the prompt survives the
+     * round trip unchanged, else its markdown source pane, as the skill editor opens a file. The hidden textarea
+     * stays the value every save reads: each edit writes back into it, and _flushPromptEditor runs before a save.
+     * on=false (a playbook) puts the textarea back, synchronously. If the editor cannot load, the textarea stays.
+     */
+    async _syncPromptEditor(on) {
+        const ta = document.getElementById('agent-instructions-input');
+        const host = document.getElementById('agent-instructions-md');
+        if (!on || !ta || !host || !window.SkillMdEditor) {
+            this._flushPromptEditor();
+            if (this._promptEd) { this._promptEd.destroy(); this._promptEd = null; }
+            this._promptEdToken = null;
+            if (host) { host.replaceChildren(); host.classList.add('hidden'); }
+            return;
+        }
+        if (this._promptEdHost !== host) {             // a form removed without closeAgentEditModal left one behind
+            try { this._promptEd?.destroy(); } catch (_) { /* gone */ }
+            this._promptEd = null; this._promptEdToken = null; this._promptEdHost = host;
+        }
+        if (this._promptEd || this._promptEdToken) return;
+        if (document.getElementById('system-prompt-tab-content')?.classList.contains('hidden')) return;   // tab switch mounts it
+        const token = this._promptEdToken = {};
+        const SME = window.SkillMdEditor;
+        let ed = null;
+        try {
+            const text = ta.value;
+            const ok = (await SME.check(text)).ok;
+            if (this._promptEdToken !== token) return;
+            ed = ok ? SME.formattedAdapter() : SME.sourceAdapter();
+            host.classList.remove('hidden');
+            ta.classList.add('hidden');
+            await ed.mount(host, text);
+            if (this._promptEdToken !== token) { ed.destroy(); return; }
+            ed.onChange(() => { ta.value = ed.getText(); });
+            this._promptEd = ed;
+        } catch (e) {
+            console.warn('[workflow] system prompt editor unavailable, plain text box kept:', e);
+            try { ed?.destroy(); } catch (_) { /* gone */ }
+            if (this._promptEdToken === token) {
+                this._promptEdToken = null;
+                host.replaceChildren(); host.classList.add('hidden');
+                ta.classList.remove('hidden');
+            }
+        }
+    }
+
+    /** The markdown editor's text into the textarea now (its change event is debounced). */
+    _flushPromptEditor() {
+        const ta = document.getElementById('agent-instructions-input');
+        if (this._promptEd && ta) ta.value = this._promptEd.getText();
+    }
+
+    /**
      * The playbook facet of the agent form (library card AND playbook node):
      * Edit/Preview toggle, Validate (POST /playbooks/validate) with the same
      * report as before, no tool checklist / skills / schema (tools are
@@ -22490,6 +22588,8 @@ Based on the analysis...
             } else if (pb) {
                 document.getElementById('agent-instructions-input')?.classList.remove('hidden');
             }
+            // A playbook keeps the plain textarea (+ Preview); any other agent gets the markdown editor.
+            this._syncPromptEditor(!pb);
         };
         applyVisibility();
         document.getElementById('agent-type-select')?.addEventListener('change', applyVisibility);
@@ -23031,6 +23131,7 @@ Based on the analysis...
 
     closeAgentEditModal() {
         const modal = document.getElementById('agent-edit-modal');
+        this._syncPromptEditor(false);
         if (modal) modal.remove();
         this.editingAgent = null;
         this.editingNodeId = null; // Clear node editing state
@@ -23156,6 +23257,7 @@ Based on the analysis...
     async saveAgent() {
         const modal = document.getElementById('agent-edit-modal');
         if (!modal) return;
+        this._flushPromptEditor();
 
         // Playbook-only form (Playbooks Library): the collection row is all there is to save.
         if (this._playbookFormOnly) {
