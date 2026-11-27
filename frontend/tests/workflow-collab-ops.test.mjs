@@ -89,3 +89,9 @@ test('a guest edit gets back the secrets and paths it was never sent', () => {
     });
     assert.equal(Ops.restoreMasked({ k: S }, {}).k, S);   // nothing to restore from: left as it is
 });
+
+test('debugMode is a shared workflow field: a change is a meta.update', () => {
+    assert.ok(Ops.META_FIELDS.includes('debugMode'));
+    const ops = Ops.diff(Ops.snapshot({}, { ...meta, debugMode: false }), Ops.snapshot({}, { ...meta, debugMode: true }), html);
+    assert.deepEqual(ops, [{ op: 'meta.update', fields: { debugMode: true } }]);
+});
