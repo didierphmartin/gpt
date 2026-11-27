@@ -39,6 +39,19 @@ final class McpSchemaEmptyListTest extends TestCase
         $this->assertSame($json, json_encode(MCPToolsLoader::restoreSchemaLists(json_decode($json))));
     }
 
+    public function testPropertiesCachedAsAnEmptyListIsRepairedOnLoad(): void
+    {
+        // codemap's "projects" (no arguments) was cached as "properties": []; Claude refuses the whole request
+        // ("tools.N.custom.input_schema.properties: Input should be an object").
+        $schema = MCPToolsLoader::restoreSchemaLists(json_decode(
+            '{"type":"object","required":[],"properties":[],"items":{"type":"object","properties":[]}}'));
+        $this->assertSame('{"type":"object","required":[],"properties":{},"items":{"type":"object","properties":{}}}',
+            json_encode($schema));
+        // An argument NAMED "properties" whose schema is a real empty list is left alone (not a schema keyword there).
+        $named = MCPToolsLoader::restoreSchemaLists(json_decode('{"type":"object","properties":{"properties":{"enum":[]}}}'));
+        $this->assertSame('{"type":"object","properties":{"properties":{"enum":[]}}}', json_encode($named));
+    }
+
     public function testSchemaCachedAsObjectIsRepairedOnLoad(): void
     {
         $schema = MCPToolsLoader::restoreSchemaLists(json_decode(

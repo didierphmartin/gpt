@@ -25,9 +25,15 @@ class MCPToolsLoader
     {
         if ($node instanceof \stdClass) {
             foreach (get_object_vars($node) as $k => $v) {
-                $node->$k = !$namesHere && in_array($k, self::SCHEMA_LIST_KEYS, true)
-                    && $v instanceof \stdClass && !get_object_vars($v)
-                    ? [] : self::restoreSchemaLists($v, !$namesHere && in_array($k, self::SCHEMA_NAME_MAPS, true));
+                if (!$namesHere && in_array($k, self::SCHEMA_LIST_KEYS, true) && $v instanceof \stdClass && !get_object_vars($v)) {
+                    $node->$k = [];
+                } elseif (!$namesHere && in_array($k, self::SCHEMA_NAME_MAPS, true) && $v === []) {
+                    // The reverse corruption: a name map with no entry cached as [] ("properties": []), which
+                    // Claude refuses ("input_schema.properties: Input should be an object").
+                    $node->$k = new \stdClass();
+                } else {
+                    $node->$k = self::restoreSchemaLists($v, !$namesHere && in_array($k, self::SCHEMA_NAME_MAPS, true));
+                }
             }
         } elseif (is_array($node)) {
             foreach ($node as $k => $v) {
