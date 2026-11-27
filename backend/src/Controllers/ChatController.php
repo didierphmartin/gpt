@@ -94,6 +94,19 @@ class ChatController
      * cases and replace with a short actionable line. The full original
      * message still goes to error_log for debugging.
      */
+    /**
+     * What the chat shows for a failed turn. A provider error already written for the user (ProviderException::
+     * explained(): what happened, what to do, a reference) is shown as is; anything else goes through
+     * humanizeProviderError().
+     */
+    private static function userErrorMessage(\Throwable $e): string
+    {
+        if ($e instanceof \Quantis\AIPortfolioAssistant\Exceptions\ProviderException && $e->isExplained()) {
+            return $e->getMessage();
+        }
+        return self::humanizeProviderError($e->getMessage());
+    }
+
     private static function humanizeProviderError(string $raw): string
     {
         // Sanitize: strip API keys / access tokens that may appear in URLs.
@@ -1280,7 +1293,7 @@ class ChatController
             error_log("[ChatController::agent] " . $e->getMessage());
             return [
                 'success' => false,
-                'error' => self::humanizeProviderError($e->getMessage()),
+                'error' => self::userErrorMessage($e),
                 'status_code' => 500,
             ];
         }
@@ -1444,11 +1457,11 @@ class ChatController
                 return ['streaming' => true];
             }
             error_log("[ChatController::verify] Error: " . $e->getMessage());
-            $sendEvent('verification_error', ['message' => self::humanizeProviderError($e->getMessage())]);
+            $sendEvent('verification_error', ['message' => self::userErrorMessage($e)]);
             $sendEvent('verification_complete', ['status' => 'error']);
         } catch (Exception $e) {
             error_log("[ChatController::verify] Error: " . $e->getMessage());
-            $sendEvent('verification_error', ['message' => self::humanizeProviderError($e->getMessage())]);
+            $sendEvent('verification_error', ['message' => self::userErrorMessage($e)]);
             $sendEvent('verification_complete', ['status' => 'error']);
         }
 
@@ -1739,11 +1752,11 @@ class ChatController
                 return ['streaming' => true];
             }
             error_log("[ChatController::compareOnly] Error: " . $e->getMessage());
-            $sendEvent('compare_error', ['message' => self::humanizeProviderError($e->getMessage())]);
+            $sendEvent('compare_error', ['message' => self::userErrorMessage($e)]);
             $sendEvent('compare_complete', ['status' => 'error']);
         } catch (Exception $e) {
             error_log("[ChatController::compareOnly] Error: " . $e->getMessage());
-            $sendEvent('compare_error', ['message' => self::humanizeProviderError($e->getMessage())]);
+            $sendEvent('compare_error', ['message' => self::userErrorMessage($e)]);
             $sendEvent('compare_complete', ['status' => 'error']);
         }
 
@@ -2282,7 +2295,7 @@ class ChatController
                 ]);
             }
 
-            $sendEvent('error', ['message' => self::humanizeProviderError($e->getMessage())]);
+            $sendEvent('error', ['message' => self::userErrorMessage($e)]);
         }
 
         // Return special marker indicating streaming was handled
@@ -2386,7 +2399,7 @@ class ChatController
 
         } catch (Exception $e) {
             error_log("Verification error: " . $e->getMessage());
-            $sendEvent('verification_error', ['message' => self::humanizeProviderError($e->getMessage())]);
+            $sendEvent('verification_error', ['message' => self::userErrorMessage($e)]);
             $sendEvent('verification_complete', ['status' => 'error']);
         }
     }
@@ -2528,7 +2541,7 @@ class ChatController
 
         } catch (Exception $e) {
             error_log("Compare error: " . $e->getMessage());
-            $sendEvent('compare_error', ['message' => self::humanizeProviderError($e->getMessage())]);
+            $sendEvent('compare_error', ['message' => self::userErrorMessage($e)]);
             $sendEvent('compare_complete', ['status' => 'error']);
         }
     }
@@ -2854,7 +2867,7 @@ class ChatController
                 : 500;
             return [
                 'success' => false,
-                'error' => self::humanizeProviderError($e->getMessage()),
+                'error' => self::userErrorMessage($e),
                 'status_code' => $statusCode,
             ];
         }
