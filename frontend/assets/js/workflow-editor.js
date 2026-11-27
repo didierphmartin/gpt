@@ -22280,27 +22280,40 @@ Based on the analysis...
         return out;
     }
 
-    /** Output tab: the result this node declared (view, files) and its LLM reply, which is not forwarded. */
-    _renderDeclaredOutput(drawflowId, outputDisplay) {
+    /** Input tab model: one section per sender this run, [{name, title, parts, message, declared}]. */
+    _wfInputTabModel(drawflowId) {
         const nd = this.nodeExecutionData[drawflowId] || {};
-        const sections = nd.outputFiles ? [{ title: null, declared: { ...(nd.declared || {}), files: nd.outputFiles } }] : [];
-        this._renderFilesBox('agent-output-files', outputDisplay, sections, nd.llmResponse || null);
+        const tr = (k, fb, vars) => { const v = this.t(k, vars); return v === k || v === k.split('.').pop() ? fb : v; };
+        return (nd.inputEnvelopes || []).map(({ name, envelope }) => {
+            const parts = window.NodeEnvelope.tabModel(envelope);
+            const declared = (nd.inputDeclared || []).find((d) => d.name === name)?.declared || null;
+            return {
+                name,
+                title: tr('workflow.nodeOutput.receivedFrom', `Received from ${name}`, { name }),
+                parts,
+                message: parts.length ? null : tr('workflow.nodeOutput.nothingFrom', `Nothing received from ${name}`, { name }),
+                declared,
+            };
+        });
     }
 
-    /** Input tab: the same files the upstream nodes passed, as their Output tabs show them. */
-    _renderDeclaredInput(drawflowId, inputDisplay) {
+    /** Output tab: what this node passed on (text, data, files), then its LLM reply when that differs from the text. */
+    _renderDeclaredOutput(drawflowId, outputDisplay) {
         const nd = this.nodeExecutionData[drawflowId] || {};
-        const sections = (nd.inputDeclared || []).map(({ name, declared }) => {
-            const k = 'workflow.nodeOutput.receivedFrom';
-            const v = this.t(k, { name });
-            return { title: v === k ? `Received from ${name}` : v, declared };
-        });
-        this._renderFilesBox('agent-input-files', inputDisplay, sections, null);
+        const parts = window.NodeEnvelope.tabModel(nd.envelope);
+        const declared = nd.outputFiles ? { ...(nd.declared || {}), files: nd.outputFiles } : null;
+        const reply = nd.llmResponse && nd.llmResponse !== nd.envelope?.text ? nd.llmResponse : null;
+        this._renderFilesBox('agent-output-files', outputDisplay, parts.length || declared ? [{ title: null, parts, declared }] : [], reply);
+    }
+
+    /** Input tab: one section per sender with the same parts as its Output tab, or a line saying nothing came. */
+    _renderDeclaredInput(drawflowId, inputDisplay) {
+        this._renderFilesBox('agent-input-files', inputDisplay, this._wfInputTabModel(drawflowId), null);
     }
 
     _renderFilesBox(boxId, anchor, sections, llmResponse) {
         let box = document.getElementById(boxId);
-        if (!sections.length) { if (box) box.remove(); return; }
+        if (!sections.length && !llmResponse) { if (box) box.remove(); return; }
         if (!box) {
             box = document.createElement('div');
             box.id = boxId;
@@ -22308,12 +22321,25 @@ Based on the analysis...
             anchor.insertAdjacentElement('afterend', box);
         }
         box.textContent = '';
-        const t = (k, fb) => { const v = this.t(k); return v === k ? fb : v; };
+        const t = (k, fb) => { const v = this.t(k); return v === k || v === k.split('.').pop() ? fb : v; };
         const bold = (text) => { const d = document.createElement('div'); d.style.fontWeight = '600'; d.textContent = text; return d; };
-        for (const { title, declared } of sections) {
+        const PART_KEY = { text: 'text', json: 'data', files: 'files' };
+        const pre = (text) => {
+            const el = document.createElement('pre');
+            el.style.cssText = 'white-space:pre-wrap;font-size:14px;margin:0;max-height:260px;overflow:auto';
+            el.textContent = text;
+            return el;
+        };
+        for (const { title, parts = [], message, declared } of sections) {
             if (title) box.appendChild(bold(title));
-            const files = declared.files || {};
-            const view = declared.viewText ?? (declared.view ? files[declared.view] : null);
+            if (message) {
+                const m = document.createElement('div');
+                m.style.opacity = '0.7';
+                m.textContent = message;
+                box.appendChild(m);
+            }
+            const files = declared?.files || {};
+            const view = declared ? (declared.viewText ?? (declared.view ? files[declared.view] : null)) : null;
             if (typeof view === 'string') {
                 box.appendChild(bold(`${t('workflow.nodeOutput.view', 'View')}: ${declared.view}`));
                 const frame = document.createElement('iframe');
@@ -22323,31 +22349,29 @@ Based on the analysis...
                     : `<pre style="white-space:pre-wrap;font:14px/1.5 system-ui">${view.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
                 box.appendChild(frame);
             }
-            box.appendChild(bold(t('workflow.nodeOutput.files', 'Files passed to the next node')));
-            const list = document.createElement('ul');
-            list.style.cssText = 'margin:0;padding-left:20px;max-height:220px;overflow:auto';
-            for (const p of Object.keys(files).sort()) {
-                const v = files[p];
-                const li = document.createElement('li');
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(new Blob([v]));
-                a.download = p.split('/').pop();
-                a.textContent = p;
-                li.appendChild(a);
-                li.appendChild(document.createTextNode(` (${Math.max(1, Math.round((typeof v === 'string' ? v.length : v.byteLength) / 1024))} KB)`));
-                list.appendChild(li);
+            for (const part of parts) {
+                box.appendChild(bold(t(`workflow.nodeOutput.${PART_KEY[part.kind]}`, part.title)));
+                if (part.kind === 'files') {
+                    const list = document.createElement('ul');
+                    list.style.cssText = 'margin:0;padding-left:20px;max-height:220px;overflow:auto';
+                    for (const f of part.value) {
+                        const li = document.createElement('li');
+                        const kb = f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`;
+                        li.textContent = [f.name, f.type, kb, f.ref].filter(Boolean).join(' · ');
+                        list.appendChild(li);
+                    }
+                    box.appendChild(list);
+                } else {
+                    box.appendChild(pre(part.value));
+                }
             }
-            box.appendChild(list);
         }
         if (llmResponse) {
             const det = document.createElement('details');
             const sum = document.createElement('summary');
             sum.textContent = t('workflow.nodeOutput.llmResponse', 'LLM reply (not forwarded)');
             det.appendChild(sum);
-            const pre = document.createElement('pre');
-            pre.style.cssText = 'white-space:pre-wrap;font-size:14px';
-            pre.textContent = llmResponse;
-            det.appendChild(pre);
+            det.appendChild(pre(llmResponse));
             box.appendChild(det);
         }
     }

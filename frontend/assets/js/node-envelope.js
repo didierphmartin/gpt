@@ -166,6 +166,18 @@
         return out;
     }
 
-    root.NodeEnvelope = { PROTOCOLS, DATA_LIMIT, INSTRUCTION_LINE, passOnTool, parseRef, validate, fromDeclared, merge, isStop, inputBlock, stage, passedSummary, carriesParts };
+    /** What a tab shows of one envelope: [{title, kind:'text'|'json'|'files', value}]; nothing for an empty or missing one. */
+    function tabModel(env) {
+        const e = env || {};
+        const out = [];
+        if (e.text) out.push({ title: 'Text', kind: 'text', value: e.text });
+        if (e.data !== undefined) out.push({ title: 'Data', kind: 'json', value: JSON.stringify(e.data, null, 2) });
+        if (Array.isArray(e.files) && e.files.length) {
+            out.push({ title: 'Files', kind: 'files', value: e.files.map((f) => ({ name: f.name, type: f.type || '', size: sizeOf(f.content), ref: f.ref || '' })) });
+        }
+        return out;
+    }
+
+    root.NodeEnvelope = { tabModel, PROTOCOLS, DATA_LIMIT, INSTRUCTION_LINE, passOnTool, parseRef, validate, fromDeclared, merge, isStop, inputBlock, stage, passedSummary, carriesParts };
     if (typeof module !== 'undefined' && module.exports) module.exports = root.NodeEnvelope;
 })(typeof window !== 'undefined' && window ? window : globalThis);

@@ -2163,7 +2163,10 @@
     "nodeOutput": {
       "receivedFrom": "Reçu de {{name}}",
       "view": "Aperçu",
-      "files": "Fichiers transmis au nœud suivant",
+      "text": "Texte",
+      "data": "Données",
+      "files": "Fichiers",
+      "nothingFrom": "Rien reçu de {{name}}",
       "llmResponse": "Réponse du LLM (non transmise)"
     },
     "batchSession": {
