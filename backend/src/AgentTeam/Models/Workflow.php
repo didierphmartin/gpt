@@ -36,6 +36,9 @@ class Workflow
     // Compiled programs send their traces to MLflow (MLFLOW_TRACKING_URI): every target, every layout.
     private bool $mlflowTracing = false;
 
+    // Debug mode: every node's output is kept and each node can run or reuse its last output.
+    private bool $debugMode = false;
+
     // The automation that generated this workflow (null when hand-made); set by the automations API only.
     private ?int $automationId = null;
 
@@ -79,6 +82,7 @@ class Workflow
         $o = (string) ($data['orchestration'] ?? 'workflow');
         $this->orchestration = in_array($o, ['workflow', 'swarm'], true) ? $o : 'workflow';
         $this->mlflowTracing = !empty($data['mlflow_tracing']);
+        $this->debugMode = !empty($data['debug_mode']);
 
         $this->automationId = isset($data['automation_id']) ? (int) $data['automation_id'] : null;
 
@@ -118,6 +122,7 @@ class Workflow
             'output_folder' => $this->outputFolder,
             'orchestration' => $this->orchestration,
             'mlflow_tracing' => $this->mlflowTracing,
+            'debug_mode' => $this->debugMode,
             'automation_id' => $this->automationId,
         ];
 
@@ -147,6 +152,7 @@ class Workflow
             'output_folder' => $this->outputFolder,
             'orchestration' => $this->orchestration,
             'mlflow_tracing' => $this->mlflowTracing,
+            'debug_mode' => $this->debugMode,
             'automation_id' => $this->automationId,
             'schedule_enabled' => $this->isScheduleEnabled(), // Computed from triggers
             'runtime_mode' => $this->detectRuntimeMode(),
@@ -343,6 +349,17 @@ class Workflow
     public function setMlflowTracing(bool $on): self
     {
         $this->mlflowTracing = $on;
+        return $this;
+    }
+
+    public function isDebugMode(): bool
+    {
+        return $this->debugMode;
+    }
+
+    public function setDebugMode(bool $on): self
+    {
+        $this->debugMode = $on;
         return $this;
     }
 
