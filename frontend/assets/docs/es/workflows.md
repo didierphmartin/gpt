@@ -24,6 +24,40 @@ El mismo lienzo puede ejecutarse en tres lugares:
 
 Solo se ejecutan los nodos conectados a **Start**. Un nodo sin conexiones en el lienzo se ignora: puedes dejarlo a un lado y comparar una ejecución con y sin él.
 
+## Cómo pasa los datos una ejecución entre nodos
+
+**Orden.** **Start** pasa el texto de su prompt a los nodos enlazados a él. Un nodo se ejecuta cuando todos los nodos anteriores han terminado, y recibe lo que cada uno de ellos ha pasado.
+
+**La salida de un nodo está tipada.** Un nodo pasa como máximo tres partes, y no se puede pasar nada más:
+
+| Parte | Qué es | Límite |
+|-------|--------|--------|
+| `text` | texto Markdown | ninguno |
+| `data` | un objeto JSON | hasta 256 KB |
+| `files` | una lista de archivos, cada uno con `name`, `ref` y `type` | `name` es una ruta relativa (sin `..`, sin `/` inicial, sin `\`); `type` es el tipo de medio, p. ej. `application/json` |
+
+**Referencias de archivo.** Un archivo se pasa por referencia, no por contenido. El `ref` debe usar uno de estos protocolos; cualquier otro protocolo se rechaza:
+
+| Protocolo | Ejemplo |
+|-----------|---------|
+| `mcp-resource://<server>/<uri>` | `mcp-resource://codemap/codemap://export/t1/model.json` |
+| `node-output:/<path>` | `node-output:/report.html` (un archivo que este nodo declaró) |
+
+**Cómo pasa su salida un agente.** Un agente llama a la herramienta `pass_on(text, data, files)`. Las tres partes son opcionales y gana la última llamada. Una respuesta sin llamada a `pass_on` se pasa como `text`; nada de la respuesta se lee como datos o archivos. Las herramientas que declaran archivos (la herramienta `export_model` de codemap) y los scripts que escriben en `/node-output/` rellenan `files` por sí solos. Un nodo de código pasa un resultado que sea un objeto JSON como `data`, y cualquier otro como `text`.
+
+**Qué recibe el nodo siguiente.** Un bloque `Input from node "<sender>":`, con el texto, luego los datos y los archivos:
+
+```
+Input from node "A":
+two files
+data: {"k":1} (also in /scratch/input/A/data.json)
+files (in /scratch/input/A/): model.json (application/json, 2 KB), logo.png (image/png, 14 KB)
+```
+
+Los archivos están disponibles para los scripts del nodo en `/scratch/input/<sender>/`, y los datos en `data.json` junto a ellos. Haz clic en el nodo tras una ejecución: su pestaña **Input** muestra lo que recibió.
+
+**Cuando un nodo falla.** Un nodo falla ante un error, un resultado fallido, una referencia de archivo que no se puede leer, o una respuesta cuya última línea no vacía empieza por `STOP:`. Todos los nodos posteriores se omiten (se muestran en gris) y el resultado de la ejecución nombra el nodo fallido: `<node name> failed: <error line>`.
+
 ## Depurar una ejecución
 
 - Haz clic en un nodo tras una ejecución para ver sus pestañas **Input**, **Output** y **Logs**.

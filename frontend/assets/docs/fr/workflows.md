@@ -24,6 +24,40 @@ Le même canevas peut s'exécuter à trois endroits :
 
 Seuls les nœuds connectés à **Start** s'exécutent. Un nœud laissé sans connexion sur le canevas est ignoré : vous pouvez le garder de côté et comparer une exécution avec et sans lui.
 
+## Comment une exécution transmet les données entre les nœuds
+
+**Ordre.** **Start** transmet le texte de son prompt aux nœuds qui lui sont reliés. Un nœud s'exécute quand tous les nœuds qui le précèdent sont terminés, et reçoit ce que chacun a transmis.
+
+**La sortie d'un nœud est typée.** Un nœud transmet au plus trois parties, et rien d'autre ne peut être transmis :
+
+| Partie | Ce que c'est | Limite |
+|--------|--------------|--------|
+| `text` | texte Markdown | aucune |
+| `data` | un objet JSON | jusqu'à 256 KB |
+| `files` | une liste de fichiers, chacun avec `name`, `ref` et `type` | `name` est un chemin relatif (sans `..`, sans `/` initial, sans `\`) ; `type` est le type de média, p. ex. `application/json` |
+
+**Références de fichier.** Un fichier est transmis par référence, pas par contenu. Le `ref` doit utiliser l'un de ces protocoles ; tout autre protocole est refusé :
+
+| Protocole | Exemple |
+|-----------|---------|
+| `mcp-resource://<server>/<uri>` | `mcp-resource://codemap/codemap://export/t1/model.json` |
+| `node-output:/<path>` | `node-output:/report.html` (un fichier déclaré par ce nœud) |
+
+**Comment un agent transmet sa sortie.** Un agent appelle l'outil `pass_on(text, data, files)`. Les trois parties sont facultatives et le dernier appel l'emporte. Une réponse sans appel à `pass_on` est transmise comme `text` ; rien dans la réponse n'est lu comme données ou fichiers. Les outils qui déclarent des fichiers (l'outil `export_model` de codemap) et les scripts qui écrivent dans `/node-output/` remplissent `files` d'eux-mêmes. Un nœud de code transmet un résultat qui est un objet JSON comme `data`, tout autre résultat comme `text`.
+
+**Ce que reçoit le nœud suivant.** Un bloc `Input from node "<sender>":`, avec le texte, puis les données et les fichiers :
+
+```
+Input from node "A":
+two files
+data: {"k":1} (also in /scratch/input/A/data.json)
+files (in /scratch/input/A/): model.json (application/json, 2 KB), logo.png (image/png, 14 KB)
+```
+
+Les fichiers sont disponibles pour les scripts du nœud dans `/scratch/input/<sender>/`, et les données dans `data.json` à côté. Cliquez sur le nœud après une exécution : son onglet **Input** montre ce qu'il a reçu.
+
+**Quand un nœud échoue.** Un nœud échoue sur une erreur, un résultat en échec, une référence de fichier illisible, ou une réponse dont la dernière ligne non vide commence par `STOP:`. Tous les nœuds qui le suivent sont ignorés (affichés en gris) et le résultat de l'exécution nomme le nœud en échec : `<node name> failed: <error line>`.
+
 ## Débogage d'une exécution
 
 - Cliquez sur un nœud après une exécution pour voir ses onglets **Input**, **Output** et **Logs**.
