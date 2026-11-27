@@ -347,6 +347,7 @@ class GraphWorkflowRunner
             $queue = $this->getNextNodeIds($startNode['id'], $edges);
             $finalOutput = null;
             $runFailure = null;
+            $thrownMessage = null; // the raw message of the first node that threw (callers read 'error')
 
             error_log("[GraphWorkflowRunner] Starting traversal with queue: " . json_encode($queue));
 
@@ -442,7 +443,15 @@ class GraphWorkflowRunner
 
                 // Execute the node (may take long time for LLM calls)
                 error_log("[GraphWorkflowRunner] Executing node {$currentNodeId}...");
-                $output = $this->executeNode($node, $userId, $userPrompt, $edges, $executedNodes);
+                try {
+                    $output = $this->executeNode($node, $userId, $userPrompt, $edges, $executedNodes);
+                } catch (\Throwable $e) {
+                    // A node that throws is a failed node: the run names it and skips what follows.
+                    error_log("[GraphWorkflowRunner] Node {$currentNodeId} threw: " . $e->getMessage());
+                    $thrownMessage ??= $e->getMessage();
+                    $output = ['type' => $node['node_type'], 'output' => 'Error: ' . $e->getMessage(), 'success' => false,
+                        'agent_name' => $node['config']['agent_name'] ?? $node['config']['name'] ?? null];
+                }
                 error_log("[GraphWorkflowRunner] Node {$currentNodeId} executed, output type: " . ($output['type'] ?? 'unknown'));
 
                 // Ensure DB connection is alive after potentially long LLM call
@@ -593,10 +602,29 @@ class GraphWorkflowRunner
 
             $responseTime = (microtime(true) - $startTime) * 1000;
 
+            // A failed node ends the run as an error: the result names the node and its error line.
+            if ($runFailure !== null) {
+                $message = $thrownMessage ?? $runFailure;
+                $this->emitWorkflowEvent('workflow_error', $workflow, [
+                    'execution_id' => $this->executionId,
+                    'error' => $message,
+                ]);
+                $this->failExecution($this->executionId, $message);
+                return [
+                    'success' => false,
+                    'error' => $message,
+                    'output' => $runFailure,
+                    'execution_id' => $this->executionId,
+                    'workflow' => ['id' => $workflow->getId(), 'name' => $workflow->getName()],
+                    'partial_outputs' => $this->nodeOutputs,
+                    'nodes_executed' => count($executedNodes),
+                ];
+            }
+
             // A poll that found nothing (a code node ran, no work node did) leaves no trace:
             // no execution row, no run log. An error exit or a failed code node is never quiet.
             $summary = CodeNodeStep::summarize($this->nodeOutputs, $edges, $nodes);
-            if ($summary['quiet'] && $runFailure === null) {
+            if ($summary['quiet']) {
                 $this->ensureDbConnection();
                 $this->db->prepare('DELETE FROM agent_workflow_executions WHERE id = ?')->execute([$this->executionId]);
                 @unlink($this->runLog->pathFor($this->runId));
@@ -612,17 +640,13 @@ class GraphWorkflowRunner
             // error recorded, but is neither saved to output storage nor archived as a chat (it would be
             // one more chat per tick while a mailbox is down).
             $errorExits = CodeNodeStep::errorExits($this->nodeOutputs, $nodes);
-            if ($runFailure !== null) {
-                $finalOutput = $runFailure;
-                $errorExits[] = $runFailure;
-            }
             $this->completeExecution($this->executionId, $this->nodeOutputs, $responseTime,
                 $errorExits ? implode('; ', $errorExits) : null);
 
             // Emit workflow_complete event
             $this->emitWorkflowEvent('workflow_complete', $workflow, [
                 'execution_id' => $this->executionId,
-                'success' => $runFailure === null,
+                'success' => true,
                 'nodes_executed' => count($executedNodes),
                 'response_time_ms' => round($responseTime, 2),
                 'output' => $finalOutput,
@@ -676,7 +700,7 @@ class GraphWorkflowRunner
             }
 
             return [
-                'success' => $runFailure === null,
+                'success' => true,
                 'quiet' => false,
                 'drain' => $summary['drain'],
                 'execution_id' => $this->executionId,
