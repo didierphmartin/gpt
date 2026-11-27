@@ -10,12 +10,23 @@
 
     function safeName(name) { return String(name || 'node').replace(/[^A-Za-z0-9._-]/g, '_'); }
 
-    function nodeKey(node) {
-        const d = (node && node.data) || {};
-        return d.uid ? String(d.uid) : safeName(d.name || (node && node.name));
+    // One path-safe segment: never '.', '..' or empty, so a key cannot leave the node's folder.
+    function safeKey(k) {
+        const s = safeName(k);
+        return (s === '.' || s === '..') ? '_' : s;
     }
 
-    function dirParts(workflowId, key) { return ['outputs', '.last-run', String(workflowId), key]; }
+    function nodeKey(node) {
+        const d = (node && node.data) || {};
+        return safeKey(d.uid ? d.uid : (d.name || (node && node.name)));
+    }
+
+    function dirParts(workflowId, key) { return ['outputs', '.last-run', safeName(workflowId), safeKey(key)]; }
+
+    function validName(n) {
+        if (typeof n !== 'string' || !n || n.startsWith('/') || n.includes('\\')) return false;
+        return n.split('/').every((s) => s && s !== '.' && s !== '..');
+    }
 
     function toCache(envelope, producedAt) {
         const e = envelope || {};
@@ -58,27 +69,52 @@
         await w.close();
     }
 
-    async function save(rootHandle, workflowId, key, envelope, now) {
-        const parts = dirParts(workflowId, key);
-        const parent = await walk(rootHandle, parts.slice(0, -1), true);
-        try { await parent.removeEntry(key, { recursive: true }); }
-        catch (e) { if (!e || e.name !== 'NotFoundError') throw e; }
-        const dir = await parent.getDirectoryHandle(key, { create: true });
-        const at = new Date(now == null ? Date.now() : now).toISOString();
-        const c = toCache(envelope, at);
+    async function writeTree(dir, c) {
         const filesDir = await dir.getDirectoryHandle('files', { create: true });
         for (const [name, content] of Object.entries(c.files)) {
             const segs = name.split('/');
             const leaf = segs.pop();
             await writeFile(await walk(filesDir, segs, true), leaf, content);
         }
-        await writeFile(dir, 'envelope.json', c.json);
+        await writeFile(dir, 'envelope.json', c.json);   // last: a folder with envelope.json is complete
+    }
+
+    async function removeQuiet(parent, name) {
+        try { await parent.removeEntry(name, { recursive: true }); }
+        catch (e) { if (!e || e.name !== 'NotFoundError') throw e; }
+    }
+
+    // Safe replace without directory rename (not available everywhere): validate and build everything first,
+    // write the new cache completely into <key>.tmp (envelope.json last), and only then replace <key>.
+    // A failure while staging leaves <key> untouched; a failure in the final swap leaves a complete
+    // <key>.tmp, which load falls back to.
+    async function save(rootHandle, workflowId, key, envelope, now) {
+        for (const f of (envelope && envelope.files) || []) {
+            if (!validName(f && f.name)) throw new Error('LastRun: invalid file name ' + JSON.stringify(f && f.name));
+        }
+        const parts = dirParts(workflowId, key);
+        const k = parts[3];
+        const at = new Date(now == null ? Date.now() : now).toISOString();
+        const c = toCache(envelope, at);
+        const parent = await walk(rootHandle, parts.slice(0, -1), true);
+        await removeQuiet(parent, k + '.tmp');
+        await writeTree(await parent.getDirectoryHandle(k + '.tmp', { create: true }), c);
+        await removeQuiet(parent, k);
+        await writeTree(await parent.getDirectoryHandle(k, { create: true }), c);
+        await removeQuiet(parent, k + '.tmp');
     }
 
     async function load(rootHandle, workflowId, key) {
+        const parts = dirParts(workflowId, key);
+        const r = await loadDir(rootHandle, parts);
+        if (r) return r;
+        return loadDir(rootHandle, parts.slice(0, -1).concat(parts[3] + '.tmp'));
+    }
+
+    async function loadDir(rootHandle, parts) {
         let dir, text;
         try {
-            dir = await walk(rootHandle, dirParts(workflowId, key), false);
+            dir = await walk(rootHandle, parts, false);
             text = await (await (await dir.getFileHandle('envelope.json')).getFile()).text();
         } catch (e) {
             if (e && e.name === 'NotFoundError') return null;
@@ -89,7 +125,10 @@
             const leaf = segs.pop();
             const d = await walk(await dir.getDirectoryHandle('files'), segs, false);
             const file = await (await d.getFileHandle(leaf)).getFile();
-            return TEXT_TYPE.test((m && m.type) || '') ? await file.text() : new Uint8Array(await file.arrayBuffer());
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            if (!TEXT_TYPE.test((m && m.type) || '')) return bytes;
+            try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+            catch (e) { return bytes; }
         });
     }
 
