@@ -122,7 +122,12 @@
             const miss = [];
             if (type === 'agent') {
                 if (skills) for (const dir of nodeSkillDirs(cfg)) if (!skills.has(dir)) miss.push(`skill:${dir}`);
-                if (h.tools) for (const tool of cfg.tools || []) if (!(h.tools.get(tool) || []).length) miss.push(`tool:${tool}`);
+                // Nodes save MCP tools as "mcp_<name>" and the server listing names them bare (as collectDependencies
+                // reads them); built-in tools are unprefixed and in no server listing, so they are never missing.
+                if (h.tools) for (const tool of cfg.tools || []) {
+                    if (typeof tool !== 'string' || !tool.startsWith('mcp_')) continue;
+                    if (!(h.tools.get(tool.slice(4)) || h.tools.get(tool) || []).length) miss.push(`tool:${tool}`);
+                }
             }
             if (type === 'code' && serverNames) {
                 for (const name of cfg.mcp_servers || []) if (!serverNames.has(String(name).toLowerCase())) miss.push(`server:${name}`);
