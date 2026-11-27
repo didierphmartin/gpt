@@ -69,3 +69,25 @@ test('the input is not mutated', () => {
     AgentTurn.compactForSend(h);
     assert.deepEqual(h, copy);
 });
+
+test('old arguments that cannot be shortened per string become a JSON stub', () => {
+    const args = JSON.stringify({ items: Array.from({ length: 300 }, (_, i) => 'item' + i) });
+    assert.ok(args.length > 2000);
+    const h = [...round(1, 'ok', args), ...round(2, 'a'), ...round(3, 'b'), ...round(4, 'c')];
+    const a = JSON.parse(AgentTurn.compactForSend(h).history[0].tool_calls[0].function.arguments);
+    assert.match(a._omitted, /^\[\d+ KB sent in an earlier round\]$/);
+});
+
+test('ids reused in every round: only the old rounds are shortened', () => {
+    const h = [];
+    for (let i = 1; i <= 5; i++) {
+        const r = round(i, big(9000));
+        r[0].tool_calls[0].id = 'call_0'; r[1].tool_call_id = 'call_0';
+        h.push(...r);
+    }
+    const r = AgentTurn.compactForSend(h);
+    assert.equal(r.compacted, 2);
+    assert.deepEqual(r.history.slice(4), h.slice(4));
+    assert.notEqual(r.history[1].content, h[1].content);
+    assert.notEqual(r.history[3].content, h[3].content);
+});

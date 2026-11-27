@@ -80,37 +80,48 @@
                 } catch (e) { /* not JSON: shorten as plain text */ }
                 return whole(str);
             };
+            // Call arguments must stay valid JSON: shorten big strings, else a JSON stub.
+            const shortArgs = (str) => {
+                if (typeof str !== 'string' || str.length <= maxChars) return str;
+                try {
+                    const parsed = JSON.parse(str);
+                    if (parsed && typeof parsed === 'object') {
+                        const out = JSON.stringify(walk(parsed, shortArg));
+                        if (out.length <= maxChars) return out;
+                    }
+                } catch (e) { /* fall through to the stub */ }
+                return JSON.stringify({ _omitted: shortArg(str) });
+            };
             const isRound = (t) => t && t.role === 'assistant' && Array.isArray(t.tool_calls) && t.tool_calls.length > 0;
             const roundIdx = [];
             src.forEach((t, i) => { if (isRound(t)) roundIdx.push(i); });
             const oldRounds = roundIdx.slice(0, Math.max(0, roundIdx.length - keepRounds));
-            const oldIds = new Set();
-            oldRounds.forEach(i => src[i].tool_calls.forEach(c => oldIds.add(c.id)));
             const oldAssistant = new Set(oldRounds);
             const size = (t) => (typeof t.content === 'string' ? t.content.length : 0)
                 + (Array.isArray(t.tool_calls) ? t.tool_calls.reduce((n, c) => n + String(c.function?.arguments || '').length, 0) : 0);
             let fullChars = 0, sentChars = 0, compacted = 0;
             const changedRounds = new Set();
-            const roundOf = new Map();
-            oldRounds.forEach(i => src[i].tool_calls.forEach(c => roundOf.set(c.id, i)));
+            // Tool turns belong to the round of the assistant turn before them (ids may repeat across rounds).
+            let curRound = -1;
             const out = src.map((t, i) => {
                 fullChars += size(t);
                 let r = t;
+                if (!t || t.role !== 'tool') curRound = oldAssistant.has(i) ? i : -1;
                 if (oldAssistant.has(i)) {
                     const calls = t.tool_calls.map(c => {
-                        const a = shorten(c.function?.arguments, shortArg, shortArg);
+                        const a = shortArgs(c.function?.arguments);
                         return a === c.function?.arguments ? c : { ...c, function: { ...c.function, arguments: a } };
                     });
                     if (calls.some((c, k) => c !== t.tool_calls[k])) { r = { ...t, tool_calls: calls }; changedRounds.add(i); }
-                } else if (t && t.role === 'tool' && oldIds.has(t.tool_call_id)) {
+                } else if (t && t.role === 'tool' && curRound >= 0) {
                     const c = shorten(t.content, shortResult, shortResult);
-                    if (c !== t.content) { r = { ...t, content: c }; changedRounds.add(roundOf.get(t.tool_call_id)); }
+                    if (c !== t.content) { r = { ...t, content: c }; changedRounds.add(curRound); }
                 }
                 sentChars += size(r);
                 return r;
             });
             compacted = changedRounds.size;
-            return { history: out, compacted, sentChars, fullChars };
+            return { history: out, compacted, sentChars, fullChars, keptRounds: keepRounds };
         },
 
         /**

@@ -15750,7 +15750,7 @@ class WorkflowEditor {
             // Older tool rounds go out in short form; conversationHistory itself stays whole.
             const sendHistory = window.AgentTurn.compactForSend(conversationHistory);
             if (sendHistory.compacted > 0) {
-                this._wfNodeLog(dfId, 'llm', `sent 3 full rounds, ${sendHistory.compacted} compacted (${Math.ceil(sendHistory.sentChars / 1024)} KB instead of ${Math.ceil(sendHistory.fullChars / 1024)} KB)`);
+                this._wfNodeLog(dfId, 'llm', `sent ${sendHistory.keptRounds} full rounds, ${sendHistory.compacted} compacted (${Math.ceil(sendHistory.sentChars / 1024)} KB instead of ${Math.ceil(sendHistory.fullChars / 1024)} KB)`);
             }
             const body = {
                 message: round === 0 ? ctx.inputText : '',
