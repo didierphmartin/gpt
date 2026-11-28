@@ -782,8 +782,10 @@ test('a cache write that fails is a warning in the node\'s Activity, never a fai
     const out = await runGraph(r, nodes);
     assert.equal(out.success, true);
     assert.equal(out.output, 'B done');
-    const warn = (r.ed.nodeExecutionData['2'].activity || []).find(a => a.level === 'warn');
-    assert.ok(warn && /last output not kept: quota exceeded/.test(warn.message), logOf(r, '2').join(' | '));
+    // The folder also failed the read before the run: that is a warning too ("last output unreadable").
+    const warn = (r.ed.nodeExecutionData['2'].activity || []).find(a => /last output not kept/.test(a.message));
+    assert.ok(warn && warn.level === 'warn' && /quota exceeded/.test(warn.message), logOf(r, '2').join(' | '));
+    assert.ok(!(r.ed.nodeExecutionData['2'].activity || []).some(a => a.level === 'error'), 'no red line');
 });
 
 test('no folder granted: the run succeeds and the node\'s Activity says its output was not kept', async () => {
@@ -836,4 +838,67 @@ test('debug mode, a reused agent that passed data only and replied "done": its o
     assert.equal(r2.ed.nodeExecutionData['2'].output, 'done');
     assert.equal(out2.output, out1.output);
     assert.deepEqual(plain(r2.ed._wfEnvelopes['2'].data), { k: 1 });
+});
+
+// ---- Debug mode: a kept output is reused only when every reached parent was reused too (stale input otherwise) ----
+const chainABC = (flags = {}) => ({
+    1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: conn(2) } },
+    2: { id: 2, name: 'agent', data: { agent_name: 'A', instructions: 'a', provider: 'openai', uid: 'uA', ...(flags.A || {}) }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(3) } },
+    3: { id: 3, name: 'agent', data: { agent_name: 'B', instructions: 'b', provider: 'openai', uid: 'uB', ...(flags.B || {}) }, inputs: { input_1: conn(2) }, outputs: { output_1: conn(5) } },
+    5: { id: 5, name: 'agent', data: { agent_name: 'C', instructions: 'c', provider: 'openai', uid: 'uC', ...(flags.C || {}) }, inputs: { input_1: conn(3) }, outputs: { output_1: conn(4) } },
+    4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(5) }, outputs: {} },
+});
+const keepABC = async (r, which = ['uA', 'uB', 'uC']) => {
+    for (const k of which) await r.ctx.LastRun.save(r.root, 5, k, { text: `${k} kept` }, new Date(KEPT_AT));
+};
+
+test('debug mode on, A→B→C all kept and none set to Run again: all three are reused', async () => {
+    const r = debugRunner({ replies: [] });
+    await keepABC(r);
+    const out = await runGraph(r, chainABC());
+    assert.equal(r.bodies.length, 0);
+    for (const id of ['2', '3', '5']) assert.equal(r.ed.nodeExecutionData[id].reusedAt, KEPT_AT, id);
+    assert.equal(out.output, 'uC kept');
+});
+
+test('debug mode on, A→B→C all kept and A set to Run again: A, B and C all run (B and C not reused) and are kept', async () => {
+    const r = debugRunner({ replies: [done('A new'), done('B new'), done('C new')] });
+    await keepABC(r);
+    const out = await runGraph(r, chainABC({ A: { run_again: true } }));
+    assert.equal(r.bodies.length, 3);
+    for (const id of ['2', '3', '5']) assert.equal(r.ed.nodeExecutionData[id].reusedAt, undefined, id);
+    assert.equal(out.output, 'C new');
+    assert.ok(logOf(r, '3').includes('runs again: A ran in this run'), logOf(r, '3').join(' | '));
+    assert.ok(logOf(r, '5').includes('runs again: B ran in this run'), logOf(r, '5').join(' | '));
+    assert.equal((await r.ctx.LastRun.load(r.root, 5, 'uC')).text, 'C new');
+});
+
+test('debug mode on, A→B→C with nothing kept for A: A runs, then B and C run although they are kept', async () => {
+    const r = debugRunner({ replies: [done('A ran'), done('B ran'), done('C ran')] });
+    await keepABC(r, ['uB', 'uC']);
+    const out = await runGraph(r, chainABC());
+    assert.equal(r.bodies.length, 3);
+    assert.equal(r.ed.nodeExecutionData['3'].reusedAt, undefined);
+    assert.equal(r.ed.nodeExecutionData['5'].reusedAt, undefined);
+    assert.equal(out.output, 'C ran');
+});
+
+test('debug mode off, Reuse last output on B: B is reused although A ran (the user asked for it)', async () => {
+    const r = debugRunner({ replies: [done('A ran'), done('C ran')] }, { debug: false });
+    await keepABC(r);
+    const out = await runGraph(r, chainABC({ B: { reuse: true } }));
+    assert.equal(r.bodies.length, 2);
+    assert.equal(r.ed.nodeExecutionData['3'].reusedAt, KEPT_AT);
+    assert.equal(out.output, 'C ran');
+});
+
+test('debug mode on, a kept output that cannot be read is a warning and the node runs', async () => {
+    const r = debugRunner({ replies: [done('A ran'), done('B done')] });
+    r.ctx.LastRun.load = async () => { throw new Error('bad json'); };
+    const out = await runGraph(r, nodeA(graph({})));
+    assert.equal(out.success, true);
+    assert.equal(out.node_outputs['2'], 'A ran');
+    const line = (r.ed.nodeExecutionData['2'].activity || []).find(a => /last output unreadable: bad json/.test(a.message));
+    assert.ok(line, logOf(r, '2').join(' | '));
+    assert.equal(line.level, 'warn');
 });
