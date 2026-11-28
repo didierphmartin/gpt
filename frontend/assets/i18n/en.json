@@ -1730,9 +1730,15 @@
                     "default": "Off",
                     "reset": "Untick."
                   },
+                  "runAgain": {
+                    "control": "Run again",
+                    "does": "In debug mode (Workflow Settings) a node with a kept output reuses it by itself; ticked, the node runs anyway and its new output replaces the kept one. Shown only in debug mode; an orange dashed outline marks the node.",
+                    "default": "Off",
+                    "reset": "Untick."
+                  },
                   "reuse": {
                     "control": "Reuse last output",
-                    "does": "In debug mode (Workflow Settings), the node does not run and passes on its last output; for debugging. Without debug mode it has no effect.",
+                    "does": "Outside debug mode, the node does not run and passes on the output it kept in a debug-mode run; with nothing kept it fails. Shown when debug mode (Workflow Settings) is off; a blue dashed outline marks the node.",
                     "default": "Off",
                     "reset": "Untick."
                   },
@@ -2131,12 +2137,14 @@
       "label": "MLflow tracing",
       "help": "Compiled programs (LangGraph, ADK, MAF, NOOA) send their traces to the MLflow server named by MLFLOW_TRACKING_URI."
     },
-    "disabledDropped": "Some nodes had “Disable execution” set, which no longer exists, so they now run: {{names}}. To skip a node while debugging, turn on Debug mode (Workflow Settings) and use Reuse.",
+    "disabledDropped": "Some nodes had “Disable execution” set, which no longer exists, so they now run: {{names}}. To skip a node while debugging, turn on Debug mode (Workflow Settings): a node whose output is kept is reused.",
     "debugMode": {
       "label": "Debug mode",
-      "help": "For debugging: every node's output is kept, and you choose per node whether it runs or reuses its last output.",
+      "help": "For debugging: a node that succeeds keeps its output, and the next run reuses it instead of running the node again (tick Run again in a node's form to run it anyway).",
+      "runAgainLabel": "Run again",
+      "runAgainHelp": "In debug mode this node runs even though its last output is kept; the new output replaces it.",
       "reuseLabel": "Reuse last output",
-      "reuseHelp": "Debug mode: this node does not run; its last kept output is passed on as if it had produced it.",
+      "reuseHelp": "Outside debug mode: this node does not run; its output kept by a debug-mode run is passed on as if it had produced it.",
       "switchRun": "Run",
       "switchReuse": "Reuse",
       "switchTitle": "Debug mode: run this node, or reuse its last output",

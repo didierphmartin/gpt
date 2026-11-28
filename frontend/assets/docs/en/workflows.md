@@ -62,15 +62,15 @@ The files are available to the node's scripts in `/scratch/input/<sender>/`, and
 
 Debug mode is a workflow setting (**Workflow Settings**, off by default) for debugging a long workflow without re-running every node each time.
 
-- **What is kept.** While it is on, each node that ran and succeeded keeps its output (text, data and files) in the browser folder, under `.last-run/<workflow id>/<node>/`. A new run of the node replaces the previous one.
-- **Run / Reuse.** Each agent, code and playbook node gets a **Reuse last output** toggle in its form; a node set to Reuse has a dashed blue outline on the canvas. A node set to **Reuse** does not run: it passes on its kept output exactly as if it had produced it. It is shown blue with ↺ and `reused`, and its **Output** tab says when the output was produced.
-- **Nothing kept.** A **Reuse** node with no kept output fails with `no earlier output to reuse: run it once with Reuse off`, and the run stops there.
+- **What is kept.** While it is on, each node that ran and succeeded keeps its output (text, data and files) in the browser folder, under `.last-run/<workflow id>/<node>/`. A failed node is never kept, so it runs again until it succeeds.
+- **Automatic reuse.** While it is on, an agent, code or playbook node that has a kept output does not run: it passes on its kept output exactly as if it had produced it. It is shown blue with ↺ and `reused`, and its **Output** tab says when the output was produced. A node with nothing kept runs, and its output is kept when it succeeds.
+- **Run again.** In debug mode each of those nodes has a **Run again** toggle in its form (right of *Save as template*): the node runs even though its output is kept, and its new output replaces the kept one. It stays ticked until you untick it; the node has a dashed orange outline on the canvas.
 - **Routing.** A reused node does not repeat its earlier routing: a dispatcher, or a node with several exits, passes its output to all its children.
-- **Debug mode off.** Every node runs, nothing is kept and the toggles are hidden. The Run / Reuse choices stay saved with the workflow.
-- **Not affected.** Scheduled runs and compiled programs ignore debug mode.
-- **"Disable execution" is gone** for agent, code and playbook nodes: use **Reuse** instead. In an old workflow those nodes run again, and a one-time notice names them. Ingestion nodes keep their own **Disable execution**.
+- **Debug mode off.** Every node runs and nothing is kept, except a node with **Reuse last output** ticked in its form (shown only when debug mode is off; dashed blue outline): it passes on the output kept by an earlier debug-mode run. With nothing kept it fails with `no earlier output to reuse: run it once with Reuse off`, and the nodes after it are skipped.
+- **Not affected.** Scheduled runs and compiled programs ignore debug mode, Run again and Reuse last output.
+- **"Disable execution" is gone** for agent, code and playbook nodes: use debug mode (or **Reuse last output**) instead. In an old workflow those nodes run again, and a one-time notice names them. Ingestion nodes keep their own **Disable execution**.
 
-**Example.** Node D fails at the end of a long chain. Turn on Debug mode and run once, so every node that succeeds keeps its output. Fix D, set the nodes before it to **Reuse** (in their forms), and run again: only D (and what follows it) runs, with the inputs the earlier nodes produced the first time.
+**Example.** Node D fails at the end of a long chain. Turn on Debug mode and run once: every node that succeeds keeps its output, D fails and is not kept. Fix D and run again: the nodes before it are reused, so only D (and what follows it) runs, with the inputs the earlier nodes produced the first time. To redo an earlier node too, tick its **Run again**.
 
 ## Debugging a run
 

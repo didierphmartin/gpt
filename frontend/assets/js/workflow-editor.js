@@ -1697,7 +1697,7 @@ class WorkflowEditor {
         document.querySelector('.wf-debug-toggle')?.addEventListener('change', (e) => {
             this.debugMode = !!e.target.checked;
             this._workflowDirty = true;
-            this._refreshReuseSwitches();   // the Run/Reuse switches show only in debug mode
+            this._refreshReuseSwitches();   // the canvas class and the Reuse / Run again outlines follow debug mode
         });
 
         saveBtn.addEventListener('click', async () => {
@@ -10220,6 +10220,9 @@ class WorkflowEditor {
                         <div class="storage-config-folder"><label>Exits (comma-separated, in connector order)</label><input data-f="exits" type="text" placeholder="None: the output goes to the next node"></div>
                         <div class="storage-config-folder"><label>Timeout (seconds)</label><input data-f="timeout" type="number" min="1" max="300"></div>
                         ${node && this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                            <input data-f="run_again" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.runAgainLabel'))}</label>
+                            <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.runAgainHelp'))}</small></div>` : ''}
+                        ${node && !this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                             <input data-f="reuse" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.reuseLabel'))}</label>
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.reuseHelp'))}</small></div>` : ''}
                         <div data-f="connect" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('workflow.connect.title'))}</label>
@@ -10284,10 +10287,14 @@ class WorkflowEditor {
         f('code').value = d.code || '';
         f('exits').value = CN.exitsText(Array.isArray(d.exits) && d.exits.length ? d.exits : ['next']);
         f('timeout').value = String(Number(d.timeout_s) || 30);
+        // Reuse last output (debug mode off) / Run again (on): written to the node at once (not on Save).
         if (f('reuse')) {
-            // Debug mode: written to the node at once (not on Save), like the card's Run/Reuse switch.
             f('reuse').checked = !!d.reuse;
             f('reuse').addEventListener('change', () => this._setNodeReuse(nodeId, f('reuse').checked));
+        }
+        if (f('run_again')) {
+            f('run_again').checked = !!d.run_again;
+            f('run_again').addEventListener('change', () => this._setNodeRunAgain(nodeId, f('run_again').checked));
         }
         // Linked node or component mode: the link line says how far a Save reaches. Unlinked node: Save to library.
         const editingComponent = !node || !!comp;
@@ -17946,9 +17953,30 @@ class WorkflowEditor {
         return kind === 'agent' && (!d.type || d.type === 'agent') && !d.isTemplate && n.name !== 'agent-template';
     }
 
-    /** Debug mode and the node set to Reuse: it does not run. Debug mode off: every node runs (the flag is kept). */
-    _wfReuses(id, nodes) {
-        return !!this.debugMode && !!nodes[id]?.data?.reuse && this._wfReusable(id, nodes);
+    /**
+     * Whether a node runs or reuses its kept output (spec "Update 2026-11-28"). Debug mode on: it reuses when an output
+     * is kept and Run again (data.run_again) is not ticked; otherwise it runs (and is kept on success). Debug mode off:
+     * it reuses only when Reuse last output (data.reuse) is ticked (nothing kept then fails it); otherwise it runs.
+     * Returns { reuse, kept }: `kept` is the loaded output (or null), handed to _wfReuseLastRun so it is read once.
+     */
+    async _wfReuseDecision(id, nodes) {
+        const d = nodes[id]?.data || {};
+        if (!this._wfReusable(id, nodes)) return { reuse: false, kept: null };
+        if (!this.debugMode) return d.reuse ? { reuse: true, kept: await this._wfLoadLastRun(id, nodes) } : { reuse: false, kept: null };
+        if (d.run_again) return { reuse: false, kept: null };
+        const kept = await this._wfLoadLastRun(id, nodes);
+        return { reuse: !!kept, kept };
+    }
+
+    /** The node's kept output, or null (none, no folder granted, or unreadable: the latter logged in its Activity). */
+    async _wfLoadLastRun(id, nodes) {
+        try {
+            const root = this.currentWorkflowId && window.LastRun ? await window.localFs?.getRootHandle?.() : null;
+            return root ? await window.LastRun.load(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes)) : null;
+        } catch (e) {
+            this._wfNodeLog(id, 'error', `last output unreadable: ${e?.message || e}`, 'error');
+            return null;
+        }
     }
 
     _wfLastRunKey(id, nodes) {
@@ -17994,18 +18022,11 @@ class WorkflowEditor {
     }
 
     /**
-     * A node set to Reuse: its last kept output becomes its output as if it had produced it (Output tab, the next
-     * node's input block, staged files). Nothing kept (or no folder granted): the node fails. Returns success.
+     * A reused node: its last kept output (`kept`, loaded by _wfReuseDecision) becomes its output as if it had produced
+     * it (Output tab, the next node's input block, staged files). Nothing kept (Reuse ticked outside debug mode, or no
+     * folder granted): the node fails. Returns success.
      */
-    async _wfReuseLastRun(id, nodes) {
-        let kept = null;
-        try {
-            const root = this.currentWorkflowId && window.LastRun ? await window.localFs?.getRootHandle?.() : null;
-            if (root) kept = await window.LastRun.load(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes));
-        } catch (e) {
-            this._wfNodeLog(id, 'error', `last output unreadable: ${e?.message || e}`, 'error');
-            kept = null;
-        }
+    async _wfReuseLastRun(id, nodes, kept) {
         if (!kept) {
             const msg = 'no earlier output to reuse: run it once with Reuse off';
             this._wfOutputs[id] = msg;
@@ -18031,21 +18052,28 @@ class WorkflowEditor {
         return true;
     }
 
-    /** Set a node's Run/Reuse choice (data.reuse): saved with the workflow, kept when debug mode is off. */
-    _setNodeReuse(id, on) {
+    /** Set a node flag (reuse / run_again) at once: saved with the workflow, the form checkbox and outline in step. */
+    _setNodeDebugFlag(id, flag, formId, on) {
         const node = this.editor?.getNodeFromId?.(id);
         if (!node) return;
-        this.editor.updateNodeDataFromId(id, { ...(node.data || {}), reuse: !!on });
+        this.editor.updateNodeDataFromId(id, { ...(node.data || {}), [flag]: !!on });
         this._workflowDirty = true;
         this._refreshReuseSwitches();
-        const form = document.getElementById('agent-node-reuse');
+        const form = document.getElementById(formId);
         if (form && String(this.editingNodeId) === String(id)) form.checked = !!on;
     }
 
+    /** Reuse last output (data.reuse): used only outside debug mode; the flag is kept while debug mode is on. */
+    _setNodeReuse(id, on) { this._setNodeDebugFlag(id, 'reuse', 'agent-node-reuse', on); }
+
+    /** Run again (data.run_again): used only in debug mode; the node runs although an output is kept. */
+    _setNodeRunAgain(id, on) { this._setNodeDebugFlag(id, 'run_again', 'agent-node-run-again', on); }
+
     /**
-     * The canvas in debug mode (class wf-debug-mode on the container) and, on each agent, code and playbook card set
-     * to Reuse, a dashed outline. The Run/Reuse choice itself is made in the node's form (no control on the card: it
-     * pushed the ✏️ edit button out of view).
+     * The canvas in debug mode (class wf-debug-mode on the container) and, on each agent, code and playbook card, a
+     * dashed outline: blue (node-reuse-on) for Reuse last output outside debug mode, orange (node-run-again-on) for Run
+     * again in debug mode. The choice itself is made in the node's form (no control on the card: it pushed the ✏️ edit
+     * button out of view).
      */
     _refreshReuseSwitches() {
         if (!this.container?.classList || typeof document === 'undefined' || !document.querySelector) return;
@@ -18054,7 +18082,9 @@ class WorkflowEditor {
         for (const id of Object.keys(nodes)) {
             if (!this._wfReusable(id, nodes)) continue;
             const el = document.querySelector(`#node-${id}`);
-            el?.querySelector('.workflow-node')?.classList.toggle('node-reuse-on', !!nodes[id].data?.reuse);
+            const card = el?.querySelector('.workflow-node');
+            card?.classList.toggle('node-reuse-on', !this.debugMode && !!nodes[id].data?.reuse);
+            card?.classList.toggle('node-run-again-on', !!this.debugMode && !!nodes[id].data?.run_again);
         }
     }
 
@@ -18938,11 +18968,12 @@ class WorkflowEditor {
             await Promise.allSettled(ready.map(async (id) => {
                 const node = { id, data: nodes[id].data || {} };
                 try {
-                    if (this._wfReuses(id, nodes)) {
-                        // Debug mode, Reuse on: the node's last kept output is its output; nothing kept fails it.
+                    const decision = await this._wfReuseDecision(id, nodes);
+                    if (decision.reuse) {
+                        // The node's last kept output is its output; nothing kept (Reuse ticked, debug mode off) fails it.
                         const agentName = node.data.agent_name || node.data.name || `node ${id}`;
                         try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
-                        const ok = await this._wfReuseLastRun(id, nodes);
+                        const ok = await this._wfReuseLastRun(id, nodes, decision.kept);
                         if (!ok) {
                             this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, this._wfOutputs[id]));
                             _wfHadError = true;
@@ -21245,8 +21276,18 @@ class WorkflowEditor {
                                         </div>
                                     </label>
                                     ${(this.editingNodeId && this.debugMode) ? `
-                                    <!-- Debug mode: run this node, or reuse its last output (right of "Save as template") -->
-                                    <label id="agent-node-reuse-block" class="flex items-center gap-3 cursor-pointer">
+                                    <!-- Debug mode on: Run again although an output is kept (right of "Save as template") -->
+                                    <label id="agent-node-run-again-block" class="agent-node-debug-block flex items-center gap-3 cursor-pointer">
+                                        <input type="checkbox" id="agent-node-run-again" class="w-4 h-4 text-orange-500 rounded focus:ring-orange-500" ${this.editor?.drawflow?.drawflow?.Home?.data?.[String(this.editingNodeId)]?.data?.run_again ? 'checked' : ''}>
+                                        <div>
+                                            <span class="text-sm font-medium text-gray-700">${this.escapeHtml(this.t('workflow.debugMode.runAgainLabel'))}</span>
+                                            <p class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.runAgainHelp'))}</p>
+                                        </div>
+                                    </label>
+                                    ` : ''}
+                                    ${(this.editingNodeId && !this.debugMode) ? `
+                                    <!-- Debug mode off: Reuse last output instead of running (right of "Save as template") -->
+                                    <label id="agent-node-reuse-block" class="agent-node-debug-block flex items-center gap-3 cursor-pointer">
                                         <input type="checkbox" id="agent-node-reuse" class="w-4 h-4 text-blue-600 rounded focus:ring-blue-500" ${this.editor?.drawflow?.drawflow?.Home?.data?.[String(this.editingNodeId)]?.data?.reuse ? 'checked' : ''}>
                                         <div>
                                             <span class="text-sm font-medium text-gray-700">${this.escapeHtml(this.t('workflow.debugMode.reuseLabel'))}</span>
@@ -21531,9 +21572,13 @@ class WorkflowEditor {
         // Library "Save": full save to the agents backend.
         document.getElementById('save-agent-btn')?.addEventListener('click', () => this.saveAgent());
 
-        // Reuse last output (debug mode): written to the node at once (it survives the slow save/reload cycle).
+        // Reuse last output (debug mode off) / Run again (on): written to the node at once (it survives the slow
+        // save/reload cycle).
         document.getElementById('agent-node-reuse')?.addEventListener('change', (e) => {
             if (this.editingNodeId != null) this._setNodeReuse(this.editingNodeId, !!e.target.checked);
+        });
+        document.getElementById('agent-node-run-again')?.addEventListener('change', (e) => {
+            if (this.editingNodeId != null) this._setNodeRunAgain(this.editingNodeId, !!e.target.checked);
         });
 
         // Delete agent button (for template agents)
@@ -22977,8 +23022,8 @@ Based on the analysis...
             // (the agent row IS the template; a linked node syncs to it on save).
             const tplBlock = document.getElementById('agent-save-template-block');
             tplBlock?.classList.toggle('hidden', pb);
-            // The row also holds "Reuse last output" (debug mode): a playbook keeps it, an empty row is hidden.
-            tplBlock?.parentElement?.classList.toggle('hidden', pb && !document.getElementById('agent-node-reuse-block'));
+            // The row also holds "Run again" / "Reuse last output": a playbook keeps it, an empty row is hidden.
+            tplBlock?.parentElement?.classList.toggle('hidden', pb && !document.querySelector('.agent-node-debug-block'));
             // "From the job": the job names the playbook, so the node has no playbook of its own to pick or edit.
             const fromJob = document.getElementById('agent-pb-source')?.value === 'input';
             document.getElementById('agent-pb-input-field-block')?.classList.toggle('hidden', !fromJob);
@@ -24196,7 +24241,7 @@ Based on the analysis...
             nodeDiv.dataset.mergeStrategy = mergeStrategy;
             nodeDiv.classList.remove('unconfigured', 'template', 'configurable');
         }
-        this._refreshReuseSwitches();   // the body was redrawn: its Run/Reuse switch with it
+        this._refreshReuseSwitches();   // the body was redrawn: its Reuse / Run again outline with it
     }
 
     /**

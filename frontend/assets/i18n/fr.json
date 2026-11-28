@@ -1730,9 +1730,15 @@
                     "default": "Désactivé",
                     "reset": "Décochez."
                   },
+                  "runAgain": {
+                    "control": "Relancer",
+                    "does": "En mode débogage (Paramètres du workflow), un nœud dont la sortie est conservée la réutilise de lui-même ; coché, le nœud s'exécute quand même et sa nouvelle sortie remplace celle conservée. Affiché seulement en mode débogage ; un contour en tirets orange marque le nœud.",
+                    "default": "Désactivé",
+                    "reset": "Décochez."
+                  },
                   "reuse": {
                     "control": "Réutiliser la dernière sortie",
-                    "does": "En mode débogage (Paramètres du workflow), le nœud ne s'exécute pas et transmet sa dernière sortie ; pour déboguer. Sans mode débogage, il n'a aucun effet.",
+                    "does": "Hors mode débogage, le nœud ne s'exécute pas et transmet la sortie conservée lors d'une exécution en mode débogage ; sans sortie conservée, il échoue. Affiché quand le mode débogage (Paramètres du workflow) est désactivé ; un contour en tirets bleu marque le nœud.",
                     "default": "Désactivé",
                     "reset": "Décochez."
                   },
@@ -2131,12 +2137,14 @@
       "label": "Traces MLflow",
       "help": "Les programmes compilés (LangGraph, ADK, MAF, NOOA) envoient leurs traces au serveur MLflow indiqué par MLFLOW_TRACKING_URI."
     },
-    "disabledDropped": "Certains nœuds avaient « Désactiver l'exécution », qui n'existe plus ; ils s'exécutent donc maintenant : {{names}}. Pour ignorer un nœud pendant le débogage, activez le mode débogage (Paramètres du workflow) et utilisez Réutiliser.",
+    "disabledDropped": "Certains nœuds avaient « Désactiver l'exécution », qui n'existe plus ; ils s'exécutent donc maintenant : {{names}}. Pour ignorer un nœud pendant le débogage, activez le mode débogage (Paramètres du workflow) : un nœud dont la sortie est conservée est réutilisé.",
     "debugMode": {
       "label": "Mode débogage",
-      "help": "Pour le débogage : la sortie de chaque nœud est conservée, et vous choisissez, nœud par nœud, s'il s'exécute ou réutilise sa dernière sortie.",
+      "help": "Pour le débogage : un nœud qui réussit conserve sa sortie, et l'exécution suivante la réutilise au lieu de le relancer (cochez Relancer dans le formulaire du nœud pour l'exécuter quand même).",
+      "runAgainLabel": "Relancer",
+      "runAgainHelp": "En mode débogage, ce nœud s'exécute même si sa dernière sortie est conservée ; la nouvelle sortie la remplace.",
       "reuseLabel": "Réutiliser la dernière sortie",
-      "reuseHelp": "Mode débogage : ce nœud ne s'exécute pas ; sa dernière sortie conservée est transmise comme s'il l'avait produite.",
+      "reuseHelp": "Hors mode débogage : ce nœud ne s'exécute pas ; la sortie conservée par une exécution en mode débogage est transmise comme s'il l'avait produite.",
       "switchRun": "Exécuter",
       "switchReuse": "Réutiliser",
       "switchTitle": "Mode débogage : exécuter ce nœud ou réutiliser sa dernière sortie",
