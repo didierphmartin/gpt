@@ -46,9 +46,37 @@ test('debug mode adds no Run/Reuse switch to the cards (the form toggle is the o
     assert.ok(/data-f="reuse"/.test(src), 'the code form toggle stays');
 });
 
-test('"Reuse last output" sits right of "Save as template", in the same row; Input Merge Strategy after it', () => {
+test('"Run again" (debug mode on) and "Reuse last output" (off) sit right of "Save as template"; Input Merge Strategy after them', () => {
     const row = src.slice(src.indexOf('id="agent-save-template-block"'), src.indexOf('id="agent-merge-slot-template"'));
-    assert.ok(row.includes('id="agent-node-reuse"'), 'the toggle is between Save as template and the merge slot');
-    assert.ok(/editingNodeId && this\.debugMode\) \? `\s*<!-- Debug mode: run this node/.test(src), 'only when editing a canvas node in debug mode');
-    assert.ok(src.includes("pb && !document.getElementById('agent-node-reuse-block')"), 'a playbook keeps the toggle');
+    assert.ok(row.includes('id="agent-node-run-again"'), 'Run again is between Save as template and the merge slot');
+    assert.ok(row.includes('id="agent-node-reuse"'), 'Reuse last output is between Save as template and the merge slot');
+    assert.ok(row.indexOf('id="agent-node-run-again"') < row.indexOf('id="agent-node-reuse"'));
+    assert.ok(/\(this\.editingNodeId && this\.debugMode\) \? `\s*<!-- Debug mode on: Run again/.test(row), 'Run again only when editing a canvas node in debug mode');
+    assert.ok(/\(this\.editingNodeId && !this\.debugMode\) \? `\s*<!-- Debug mode off: Reuse last output/.test(row), 'Reuse only when editing a canvas node outside debug mode');
+    assert.ok(row.includes("workflow.debugMode.runAgainLabel"));
+    assert.ok(src.includes("pb && !document.querySelector('.agent-node-debug-block')"), 'a playbook keeps whichever toggle is shown');
+});
+
+test('the code form shows run_again in debug mode and reuse outside it', () => {
+    assert.match(src, /node && this\.debugMode \? `[^`]*data-f="run_again"/);
+    assert.match(src, /node && !this\.debugMode \? `[^`]*data-f="reuse"/);
+    assert.match(src, /f\('run_again'\)\.addEventListener\('change', \(\) => this\._setNodeRunAgain\(nodeId, f\('run_again'\)\.checked\)\)/);
+    assert.match(src, /getElementById\('agent-node-run-again'\)\?\.addEventListener\('change'/);
+});
+
+for (const l of ['en', 'es', 'fr']) {
+    test(`${l}: Run again has a label and a help line`, () => {
+        const j = JSON.parse(readFileSync(new URL(`../assets/i18n/${l}.json`, import.meta.url), 'utf8'));
+        const dm = j.workflow.debugMode;
+        assert.ok(dm.runAgainLabel?.trim() && dm.runAgainHelp?.trim());
+        const rows = j.workflow.agentForm.guide.pages.settings.sections.node.rows;
+        for (const k of ['control', 'does', 'default', 'reset']) assert.ok(rows.runAgain?.[k]?.trim(), k);
+    });
+}
+
+test('outlines: blue node-reuse-on outside debug mode, orange node-run-again-on in it', () => {
+    const css = readFileSync(new URL('../assets/css/workflow-editor.css', import.meta.url), 'utf8');
+    assert.match(css, /\.workflow-node\.node-run-again-on \{[^}]*dashed #f97316/);
+    assert.match(src, /toggle\('node-reuse-on', !this\.debugMode && !!nodes\[id\]\.data\?\.reuse\)/);
+    assert.match(src, /toggle\('node-run-again-on', !!this\.debugMode && !!nodes\[id\]\.data\?\.run_again\)/);
 });

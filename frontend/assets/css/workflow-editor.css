@@ -3409,5 +3409,7 @@ body.collab-guest #workflows-list { display: none !important; }
     background: #3b82f6;
 }
 
-/* A card set to Reuse (debug mode): dashed outline; the choice is made in the node's form. */
-.wf-debug-mode .workflow-node.node-reuse-on { outline: 1px dashed #3b82f6; outline-offset: 2px; }
+/* A card set to Reuse last output (debug mode off): blue dashed outline; set to Run again (debug mode on): orange.
+   The choice is made in the node's form; the editor sets each class only in its own mode. */
+.workflow-node.node-reuse-on { outline: 1px dashed #3b82f6; outline-offset: 2px; }
+.workflow-node.node-run-again-on { outline: 1px dashed #f97316; outline-offset: 2px; }

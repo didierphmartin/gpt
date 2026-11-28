@@ -1730,9 +1730,15 @@
                     "default": "Desactivado",
                     "reset": "Desmárcalo."
                   },
+                  "runAgain": {
+                    "control": "Ejecutar de nuevo",
+                    "does": "En modo de depuración (Configuración del workflow), un nodo con una salida conservada la reutiliza por sí solo; marcado, el nodo se ejecuta igualmente y su nueva salida reemplaza la conservada. Solo se muestra en modo de depuración; un contorno discontinuo naranja marca el nodo.",
+                    "default": "Desactivado",
+                    "reset": "Desmárcalo."
+                  },
                   "reuse": {
                     "control": "Reutilizar la última salida",
-                    "does": "En modo de depuración (Configuración del workflow), el nodo no se ejecuta y transmite su última salida; para depurar. Sin modo de depuración no tiene efecto.",
+                    "does": "Fuera del modo de depuración, el nodo no se ejecuta y transmite la salida que conservó en una ejecución en modo de depuración; sin nada conservado, falla. Se muestra con el modo de depuración (Configuración del workflow) desactivado; un contorno discontinuo azul marca el nodo.",
                     "default": "Desactivado",
                     "reset": "Desmárcalo."
                   },
@@ -2131,12 +2137,14 @@
       "label": "Trazas de MLflow",
       "help": "Los programas compilados (LangGraph, ADK, MAF, NOOA) envían sus trazas al servidor MLflow indicado en MLFLOW_TRACKING_URI."
     },
-    "disabledDropped": "Algunos nodos tenían “Desactivar ejecución”, que ya no existe, así que ahora se ejecutan: {{names}}. Para omitir un nodo al depurar, activa el modo de depuración (Configuración del workflow) y usa Reutilizar.",
+    "disabledDropped": "Algunos nodos tenían “Desactivar ejecución”, que ya no existe, así que ahora se ejecutan: {{names}}. Para omitir un nodo al depurar, activa el modo de depuración (Configuración del workflow): un nodo con una salida conservada se reutiliza.",
     "debugMode": {
       "label": "Modo de depuración",
-      "help": "Para depurar: se conserva la salida de cada nodo y eliges, nodo por nodo, si se ejecuta o reutiliza su última salida.",
+      "help": "Para depurar: un nodo que termina bien conserva su salida, y la siguiente ejecución la reutiliza en lugar de volver a ejecutarlo (marca Ejecutar de nuevo en el formulario del nodo para ejecutarlo igualmente).",
+      "runAgainLabel": "Ejecutar de nuevo",
+      "runAgainHelp": "En modo de depuración este nodo se ejecuta aunque su última salida esté conservada; la nueva salida la reemplaza.",
       "reuseLabel": "Reutilizar la última salida",
-      "reuseHelp": "Modo de depuración: este nodo no se ejecuta; su última salida conservada se transmite como si la hubiera producido.",
+      "reuseHelp": "Fuera del modo de depuración: este nodo no se ejecuta; la salida que conservó una ejecución en modo de depuración se transmite como si la hubiera producido.",
       "switchRun": "Ejecutar",
       "switchReuse": "Reutilizar",
       "switchTitle": "Modo de depuración: ejecutar este nodo o reutilizar su última salida",
