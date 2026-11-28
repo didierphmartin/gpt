@@ -17968,7 +17968,12 @@ class WorkflowEditor {
         const d = nodes[id]?.data || {};
         const notes = [];
         if (!this._wfReusable(id, nodes)) return { reuse: false, kept: null, notes };
-        if (!this.debugMode) return d.reuse ? { reuse: true, kept: await this._wfLoadLastRun(id, nodes, notes), notes } : { reuse: false, kept: null, notes };
+        if (!this.debugMode) {
+            if (!d.reuse) return { reuse: false, kept: null, notes };
+            const kept = await this._wfLoadLastRun(id, nodes, notes);
+            if (!kept) return { reuse: true, kept: null, notes };   // fails with the Reuse message
+            return this._wfWithKeptRoute(id, nodes, kept, notes);
+        }
         if (d.run_again) return { reuse: false, kept: null, notes };
         const ranParent = this._wfUpstreamIds(id, nodes).find(u => this._wfRanThisRun?.has(String(u)));
         if (ranParent != null) {
@@ -17977,7 +17982,55 @@ class WorkflowEditor {
             return { reuse: false, kept: null, notes };
         }
         const kept = await this._wfLoadLastRun(id, nodes, notes);
-        return { reuse: !!kept, kept, notes };
+        return kept ? this._wfWithKeptRoute(id, nodes, kept, notes) : { reuse: false, kept: null, notes };
+    }
+
+    /**
+     * A kept output found: reuse it with the route it kept, or run when a routing node's kept route cannot be replayed
+     * (a cache kept before routes were saved, an exit or a child that is gone) -- a reused routing node never fans out.
+     */
+    _wfWithKeptRoute(id, nodes, kept, notes) {
+        const route = this._wfResolveKeptRoute(id, nodes, kept.route);
+        if (route.ok) return { reuse: true, kept, route, notes };
+        notes.push({ phase: 'start', message: `runs again: ${route.why}`, level: 'info' });
+        return { reuse: false, kept: null, notes };
+    }
+
+    /** How a node routes: 'dispatch' (a dispatcher with branches), 'exit' (exits), or null (it passes to all its children). */
+    _wfRouteKind(id, nodes) {
+        const kind = this._wfNodeKind(id, nodes);
+        const d = nodes[id]?.data || {};
+        if (kind === 'agent' && d.agent_type === 'dispatcher') return this._wfDispatchTargets(id, nodes).length ? 'dispatch' : null;
+        if (kind === 'code') return Array.isArray(d.exits) && d.exits.length > 1 ? 'exit' : null;
+        if (kind === 'playbook') return Array.isArray(d.exits) && d.exits.length ? 'exit' : null;
+        return null;
+    }
+
+    /**
+     * A kept route ({exit} or {to: [child keys], notes}, see last-run.js) checked against the canvas as it is now:
+     * { ok: true, how, exit, exits } / { ok: true, how, chosen: [child ids], notes } / { ok: true, how: null } for a node
+     * that does not route, or { ok: false, why }.
+     */
+    _wfResolveKeptRoute(id, nodes, route) {
+        const how = this._wfRouteKind(id, nodes);
+        if (!how) return { ok: true, how: null };
+        const none = { ok: false, why: 'its kept output has no route' };
+        if (!route || typeof route !== 'object') return none;
+        if (how === 'exit') {
+            const exits = nodes[id].data.exits;
+            if (typeof route.exit !== 'string') return none;
+            if (!exits.includes(route.exit)) return { ok: false, why: `its kept exit "${route.exit}" is no longer one of its exits` };
+            return { ok: true, how, exit: route.exit, exits };
+        }
+        if (!Array.isArray(route.to) || !route.to.length) return none;
+        const kids = this._wfDownstreamIds(id, nodes).map(String);
+        const chosen = [];
+        for (const key of route.to) {
+            const c = kids.find(k => this._wfLastRunKey(k, nodes) === key);
+            if (c == null) return { ok: false, why: 'its kept route points to a node that is gone' };
+            chosen.push(c);
+        }
+        return { ok: true, how, chosen, notes: route.notes || '' };
     }
 
     /** The node's kept output, or null (none, no folder granted, or unreadable: the latter a note for its Activity). */
@@ -18026,7 +18079,7 @@ class WorkflowEditor {
      * After a node ran and succeeded, in debug mode: keep what it passed on (its envelope, else its text) as its last
      * output. A write that fails (no folder granted, quota, ...) is a warning in the node's Activity, never a failure.
      */
-    async _wfKeepLastRun(id, nodes) {
+    async _wfKeepLastRun(id, nodes, route) {
         if (!this.debugMode || !this._wfReusable(id, nodes)) return;
         try {
             if (!window.LastRun) throw new Error('last-run.js not loaded');
@@ -18037,7 +18090,7 @@ class WorkflowEditor {
             // Also what the node showed (its reply when it passed data only) and its declared result (summary, view):
             // a reuse gives the Output node, a playbook receiver and a plain receiver's view block the same values.
             await window.LastRun.save(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes), env, undefined,
-                { output: this._wfOutputs?.[id], declared: this._wfDeclared?.[id] || null });
+                { output: this._wfOutputs?.[id], declared: this._wfDeclared?.[id] || null, route });
         } catch (e) {
             this._wfNodeLog(id, 'warn', `last output not kept: ${e?.message || e}`, 'warn');
         }
@@ -19002,12 +19055,41 @@ class WorkflowEditor {
                             this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, this._wfOutputs[id]));
                             _wfHadError = true;
                         }
+                        // A reused routing node takes the route it kept, as when it produced the output.
+                        const rt = ok ? decision.route : null;
+                        let chosen = null, skip = [], routeTo = '';
+                        if (rt?.how === 'exit') {
+                            const r = window.CodeNode.routeAfter(id, nodes, { ok: true, route: rt.exit, output_text: this._wfOutputs[id] }, rt.exits);
+                            chosen = r.chosen.map(String);
+                            skip = this._wfSkipSet(r.skip, nodes, id);
+                            routeTo = `exit ${r.exit}`;
+                            this._wfRoutedTo[String(id)] = chosen;
+                        } else if (rt?.how === 'dispatch') {
+                            chosen = rt.chosen;
+                            for (const c of chosen) this._wfRoutedBy[c] = { from: agentName, notes: rt.notes };
+                            skip = this._wfSkipSet(this._wfDownstreamIds(id, nodes).filter(d => !chosen.includes(String(d))), nodes, id);
+                            routeTo = nodes[chosen[0]]?.data?.agent_name || nodes[chosen[0]]?.data?.name || `node ${chosen[0]}`;
+                        }
+                        if (chosen) {
+                            this._markDispatchCandidates(id);
+                            for (const to of chosen) this._markDispatchChosen(id, to);
+                            for (const s of skip) {
+                                if (done.has(s) || String(s) === String(id)) continue;
+                                this._wfOutputs[s] = '';
+                                done.add(s); remaining.delete(s);
+                                this.highlightNode(s, 'skipped', s, 'agent');
+                                // An Output cut off by the exit taken: that branch ended (not a failure).
+                                if (rt.how === 'exit' && this._wfNodeKind(s, nodes) === 'output') _wfEndedByRoute.add(String(s));
+                            }
+                            try { onProgress?.({ type: 'route', node_id: chosen[0] || '', to: routeTo, from: agentName, notes: rt.notes || '' }); } catch (_) {}
+                        }
                         try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: ok }); } catch (_) {}
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
                     } else {
-                        // It runs: its output is new, so a kept output below it is stale (Start's prompt excepted).
-                        if (this._wfNodeKind(id, nodes) !== 'start') this._wfRanThisRun.add(String(id));
+                        // It runs: its output is new, so a kept output below it is stale.
+                        // Nodes that are never reused (Start, ingestion steps, ...) count like Start: they do not.
+                        if (this._wfReusable(id, nodes)) this._wfRanThisRun.add(String(id));
                         const ctx = this._wfBuildContext(id, nodes) || userPrompt;
                         const agentName = nodes[id].data?.agent_name || nodes[id].data?.name || `node ${id}`;
                         try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
@@ -19029,7 +19111,7 @@ class WorkflowEditor {
                             }
                             // A failed code node stops the chain as a failed agent does (spec goal A).
                             if (!res.success) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, res.output));
-                            else if (this._wfNodeKind(id, nodes) === 'code') await this._wfKeepLastRun(id, nodes);
+                            else if (this._wfNodeKind(id, nodes) === 'code') await this._wfKeepLastRun(id, nodes, { exit: res.exit });
                             for (const s of (res.success ? this._wfSkipSet(res.skip, nodes, id) : [])) {
                                 if (done.has(s) || String(s) === String(id)) continue;
                                 this._wfOutputs[s] = '';
@@ -19072,7 +19154,7 @@ class WorkflowEditor {
                                 if (this._wfNodeKind(s, nodes) === 'output') _wfEndedByRoute.add(String(s));
                             }
                             try { onProgress?.({ type: 'route', node_id: r.chosen[0] || '', to: `exit ${r.exit}`, from: agentName, notes: '' }); } catch (_) {}
-                            if (res.success) await this._wfKeepLastRun(id, nodes);
+                            if (res.success) await this._wfKeepLastRun(id, nodes, { exit: r.exit });
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: true }); } catch (_) {}
                         } else {
                         // A node fails on success:false or a reply whose last non-empty line starts with STOP:
@@ -19136,7 +19218,11 @@ class WorkflowEditor {
                         }
                         // A failed node stops the chain (_wfStopAfter): every node reachable from it is skipped.
                         if (failed) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, stopLine || res?.output));
-                        else if (!res?.unrouted && !res?.halt) await this._wfKeepLastRun(id, nodes);
+                        else if (!res?.unrouted && !res?.halt) {
+                            // A dispatcher keeps the branch it chose (its node key), replayed when it is reused.
+                            await this._wfKeepLastRun(id, nodes, (res?.route && dispatchTargets?.length)
+                                ? { to: [this._wfLastRunKey(String(res.route.id), nodes)], notes: res.route.notes || '' } : undefined);
+                        }
                         try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed && !res?.unrouted }); } catch (_) {}
                         // _runNodeAsChatUnit already highlighted the node red on a
                         // soft failure (error/refusal text); reflect it in the run.

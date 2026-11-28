@@ -139,3 +139,14 @@ test('declared and output are optional extras: kept and loaded; a cache without 
   assert.equal('declared' in old, false);
   assert.equal('output' in old, false);
 });
+
+test('route is an optional extra (version stays 1): kept and loaded; a cache without it has none', async () => {
+  const root = fakeDir();
+  await LastRun.save(root, 1, 'd', { text: 'x' }, 0, { route: { to: ['uX'], notes: 'why' } });
+  const j = JSON.parse(LastRun.toCache({ text: 'x' }, 'now', { route: { exit: 'b' } }).json);
+  assert.equal(j.version, 1);
+  assert.deepEqual(j.route, { exit: 'b' });
+  assert.deepEqual({ ...(await LastRun.load(root, 1, 'd')).route }, { to: ['uX'], notes: 'why' });
+  await LastRun.save(root, 1, 'e', { text: 'x' }, 0);
+  assert.equal((await LastRun.load(root, 1, 'e')).route, undefined);
+});

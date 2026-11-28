@@ -902,3 +902,89 @@ test('debug mode on, a kept output that cannot be read is a warning and the node
     assert.ok(line, logOf(r, '2').join(' | '));
     assert.equal(line.level, 'warn');
 });
+
+// ---- Debug mode: a reused routing node replays the route it kept (never fans out) ----
+const dispGraphU = (flags = {}) => {
+    const n = dispGraph();
+    n[2].data.uid = 'uD'; n[3].data.uid = 'uX'; n[4].data.uid = 'uY';
+    for (const [id, f] of Object.entries(flags)) Object.assign(n[id].data, f);
+    return n;
+};
+const dispReply = byNode({ INSTR_D: call('r', 'route_to', { target: 'X' }), INSTR_X: done('X ok'), INSTR_Y: done('Y ok') });
+const asks = (r, k) => r.bodies.filter(b => b.system_prompt.includes(k)).length;
+
+test('debug mode on, a reused dispatcher replays its kept route: only the chosen branch runs, the other is skipped', async () => {
+    const root = fakeDir();
+    const r1 = recording(debugRunner({ replies: [dispReply, dispReply] }, { root }));
+    await runGraph(r1, dispGraphU());
+    assert.deepEqual(plain((await r1.ctx.LastRun.load(root, 5, 'uD')).route.to), ['uX']);
+    const r2 = recording(debugRunner({ replies: [dispReply] }, { root }));
+    const out = await runGraph(r2, dispGraphU({ 3: { run_again: true } }));
+    assert.equal(r2.ed.nodeExecutionData['2'].reusedAt !== undefined, true, 'D reused');
+    assert.equal(asks(r2, 'INSTR_D'), 0);
+    assert.equal(asks(r2, 'INSTR_X'), 1, 'X (Run again) runs');
+    assert.equal(asks(r2, 'INSTR_Y'), 0, 'Y is never asked');
+    assert.ok(skippedIn(r2).includes('4'));
+    assert.equal(out.node_outputs['3'], 'X ok');
+});
+
+test('debug mode on, a dispatcher whose cache has no route (kept before routes were saved) runs', async () => {
+    const r = recording(debugRunner({ replies: [dispReply, dispReply] }));
+    for (const k of ['uD', 'uX', 'uY']) await r.ctx.LastRun.save(r.root, 5, k, { text: `${k} kept` }, new Date(KEPT_AT));
+    await runGraph(r, dispGraphU());
+    assert.equal(asks(r, 'INSTR_D'), 1, 'D runs');
+    assert.equal(r.ed.nodeExecutionData['2'].reusedAt, undefined);
+    assert.ok(logOf(r, '2').includes('runs again: its kept output has no route'), logOf(r, '2').join(' | '));
+    assert.ok(skippedIn(r).includes('4'), 'its new route is taken, no fan-out');
+});
+
+test('debug mode on, a dispatcher whose kept route points to a node that is gone runs', async () => {
+    const r = recording(debugRunner({ replies: [dispReply, dispReply] }));
+    await r.ctx.LastRun.save(r.root, 5, 'uD', { text: 'D kept' }, new Date(KEPT_AT), { route: { to: ['uGone'] } });
+    await runGraph(r, dispGraphU());
+    assert.equal(asks(r, 'INSTR_D'), 1);
+    assert.ok(logOf(r, '2').includes('runs again: its kept route points to a node that is gone'), logOf(r, '2').join(' | '));
+});
+
+// Start -> C (code, exits a, b) -> X (exit a), Y (exit b)
+const exitGraph = (flags = {}) => {
+    const n = {
+        1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: conn(2) } },
+        2: { id: 2, name: 'code', data: { type: 'code', name: 'C', uid: 'uC', exits: ['a', 'b'] }, inputs: { input_1: conn(1) },
+            outputs: { output_1: { connections: [{ node: '3' }] }, output_2: { connections: [{ node: '4' }] } } },
+        3: { id: 3, name: 'agent', data: { agent_name: 'X', instructions: 'INSTR_X', provider: 'openai', uid: 'uX' }, inputs: { input_1: conn(2) }, outputs: {} },
+        4: { id: 4, name: 'agent', data: { agent_name: 'Y', instructions: 'INSTR_Y', provider: 'openai', uid: 'uY' }, inputs: { input_1: conn(2) }, outputs: {} },
+    };
+    for (const [id, f] of Object.entries(flags)) Object.assign(n[id].data, f);
+    return n;
+};
+
+test('debug mode on, a reused code node with exits replays the exit it took: only that exit\'s children run', async () => {
+    const root = fakeDir();
+    const r1 = recording(debugRunner({ replies: [dispReply] }, { root }));
+    r1.ed._runNodeAsCodeUnit = async () => ({ ok: true, route: 'b', output_text: 'picked b', stdout: '', tool_calls: [] });
+    await runGraph(r1, exitGraph());
+    assert.equal((await r1.ctx.LastRun.load(root, 5, 'uC')).route.exit, 'b');
+    const r2 = recording(debugRunner({ replies: [dispReply] }, { root }));
+    let ran = 0;
+    r2.ed._runNodeAsCodeUnit = async () => { ran++; return { ok: true, route: 'a', output_text: 'picked a', stdout: '', tool_calls: [] }; };
+    const out = await runGraph(r2, exitGraph({ 4: { run_again: true } }));
+    assert.equal(ran, 0, 'C reused');
+    assert.equal(asks(r2, 'INSTR_X'), 0, 'X (exit a) never asked');
+    assert.equal(asks(r2, 'INSTR_Y'), 1, 'Y (exit b) runs');
+    assert.ok(skippedIn(r2).includes('3'));
+    assert.deepEqual(plain(r2.ed._wfRoutedTo['2']), ['4']);
+    assert.equal(out.node_outputs['4'], 'Y ok');
+});
+
+test('debug mode on, a node that is never reused (an ingestion step) does not make the node after it run again', async () => {
+    const r = debugRunner({ replies: [] });
+    const nodes = graph({ uid: 'uB' });
+    nodes[2].data = { type: 'text_splitter', name: 'Split' };   // Start -> Split (not reusable) -> B (kept)
+    await r.ctx.LastRun.save(r.root, 5, 'uB', { text: 'B kept' }, new Date(KEPT_AT));
+    const orig = r.ed._runNodeAsChatUnit.bind(r.ed);
+    r.ed._runNodeAsChatUnit = async (node, ...a) => node.data.type === 'text_splitter' ? { success: true, output: 'chunks' } : orig(node, ...a);
+    const out = await runGraph(r, nodes);
+    assert.equal(r.ed.nodeExecutionData['3'].reusedAt, KEPT_AT);
+    assert.equal(out.output, 'B kept');
+});
