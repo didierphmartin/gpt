@@ -63,10 +63,10 @@ Les fichiers sont disponibles pour les scripts du nœud dans `/scratch/input/<se
 Le mode débogage est un réglage du workflow (**Workflow Settings**, désactivé par défaut) pour déboguer un long workflow sans ré-exécuter tous les nœuds à chaque fois.
 
 - **Ce qui est conservé.** Tant qu'il est activé, chaque nœud qui s'est exécuté avec succès conserve sa sortie (texte, données et fichiers) dans le dossier du navigateur, sous `.last-run/<workflow id>/<node>/`. Une nouvelle exécution du nœud remplace la précédente.
-- **Run / Reuse.** Chaque nœud d'agent, de code et de playbook a un interrupteur **Run / Reuse**, sur le nœud et dans son formulaire. Un nœud sur **Reuse** ne s'exécute pas : il transmet sa sortie conservée exactement comme s'il l'avait produite. Il s'affiche en bleu avec ↺ et `reused`, et son onglet **Output** indique quand la sortie a été produite.
+- **Run / Reuse.** Chaque nœud d'agent, de code et de playbook a dans son formulaire l'option **Reuse last output** ; un nœud sur Reuse a un contour bleu en pointillés sur le canevas. Un nœud sur **Reuse** ne s'exécute pas : il transmet sa sortie conservée exactement comme s'il l'avait produite. Il s'affiche en bleu avec ↺ et `reused`, et son onglet **Output** indique quand la sortie a été produite.
 - **Rien de conservé.** Un nœud sur **Reuse** sans sortie conservée échoue avec `no earlier output to reuse: run it once with Reuse off`, et l'exécution s'arrête là.
 - **Routage.** Un nœud réutilisé ne répète pas son routage précédent : un dispatcher, ou un nœud avec plusieurs sorties, transmet sa sortie à tous ses enfants.
-- **Mode débogage désactivé.** Tous les nœuds s'exécutent, rien n'est conservé et les interrupteurs sont masqués. Les choix Run / Reuse restent enregistrés avec le workflow.
+- **Mode débogage désactivé.** Tous les nœuds s'exécutent, rien n'est conservé et l'option est masquée. Les choix Run / Reuse restent enregistrés avec le workflow.
 - **Non concernés.** Les exécutions planifiées et les programmes compilés ignorent le mode débogage.
 - **« Disable execution » n'existe plus** pour les nœuds d'agent, de code et de playbook : utilisez **Reuse** à la place. Dans un ancien workflow, ces nœuds s'exécutent de nouveau, et un avis unique les nomme. Les nœuds d'ingestion gardent leur propre **Disable execution**.
 

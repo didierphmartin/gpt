@@ -2870,18 +2870,6 @@ class WorkflowEditor {
             }
             dragStartPos = null;
 
-            // Debug mode: the card's Run/Reuse switch.
-            const reuseBtn = e.target.closest('.node-reuse-switch');
-            if (reuseBtn) {
-                e.stopPropagation();
-                e.preventDefault();
-                const dfNode = reuseBtn.closest('.drawflow-node');
-                const nid = dfNode ? dfNode.id.replace('node-', '') : null;
-                const cur = nid ? this.editor.getNodeFromId(nid)?.data : null;
-                if (cur) this._setNodeReuse(nid, !cur.reuse);
-                return;
-            }
-
             const editBtn = e.target.closest('.node-edit-btn');
             if (editBtn) {
                 e.stopPropagation();
@@ -18055,30 +18043,18 @@ class WorkflowEditor {
     }
 
     /**
-     * The canvas in debug mode (class wf-debug-mode on the container: the switches show) and each agent, code and
-     * playbook card's Run/Reuse switch, added to its body when missing (a card body can be redrawn).
+     * The canvas in debug mode (class wf-debug-mode on the container) and, on each agent, code and playbook card set
+     * to Reuse, a dashed outline. The Run/Reuse choice itself is made in the node's form (no control on the card: it
+     * pushed the ✏️ edit button out of view).
      */
     _refreshReuseSwitches() {
-        if (!this.container?.classList || typeof document === 'undefined' || !document.createElement) return;
+        if (!this.container?.classList || typeof document === 'undefined' || !document.querySelector) return;
         this.container.classList.toggle('wf-debug-mode', !!this.debugMode);
         const nodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
         for (const id of Object.keys(nodes)) {
             if (!this._wfReusable(id, nodes)) continue;
             const el = document.querySelector(`#node-${id}`);
-            const body = el?.querySelector('.node-body');
-            if (!body) continue;
-            let sw = body.querySelector('.node-reuse-switch');
-            if (!sw) {
-                sw = document.createElement('button');
-                sw.type = 'button';
-                sw.className = 'node-reuse-switch';
-                body.insertBefore(sw, body.querySelector('.node-edit-btn'));
-            }
-            const on = !!nodes[id].data?.reuse;
-            sw.classList.toggle('on', on);
-            sw.textContent = on ? `↺ ${this.t('workflow.debugMode.switchReuse')}` : `▶ ${this.t('workflow.debugMode.switchRun')}`;
-            sw.title = this.t('workflow.debugMode.switchTitle');
-            el.querySelector('.workflow-node')?.classList.toggle('node-reuse-on', on);
+            el?.querySelector('.workflow-node')?.classList.toggle('node-reuse-on', !!nodes[id].data?.reuse);
         }
     }
 

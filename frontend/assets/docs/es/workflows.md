@@ -63,10 +63,10 @@ Los archivos están disponibles para los scripts del nodo en `/scratch/input/<se
 El modo de depuración es un ajuste del workflow (**Workflow Settings**, desactivado por defecto) para depurar un workflow largo sin volver a ejecutar todos los nodos cada vez.
 
 - **Qué se conserva.** Mientras está activado, cada nodo que se ejecutó con éxito conserva su salida (texto, datos y archivos) en la carpeta del navegador, en `.last-run/<workflow id>/<node>/`. Una nueva ejecución del nodo reemplaza la anterior.
-- **Run / Reuse.** Cada nodo de agente, de código y de playbook tiene un interruptor **Run / Reuse**, en el nodo y en su formulario. Un nodo en **Reuse** no se ejecuta: transmite su salida conservada exactamente como si la hubiera producido. Se muestra en azul con ↺ y `reused`, y su pestaña **Output** indica cuándo se produjo la salida.
+- **Run / Reuse.** Cada nodo de agente, de código y de playbook tiene en su formulario la opción **Reuse last output**; un nodo en Reuse lleva un contorno azul discontinuo en el lienzo. Un nodo en **Reuse** no se ejecuta: transmite su salida conservada exactamente como si la hubiera producido. Se muestra en azul con ↺ y `reused`, y su pestaña **Output** indica cuándo se produjo la salida.
 - **Nada conservado.** Un nodo en **Reuse** sin salida conservada falla con `no earlier output to reuse: run it once with Reuse off`, y la ejecución se detiene ahí.
 - **Enrutamiento.** Un nodo reutilizado no repite su enrutamiento anterior: un dispatcher, o un nodo con varias salidas, transmite su salida a todos sus hijos.
-- **Modo de depuración desactivado.** Todos los nodos se ejecutan, no se conserva nada y los interruptores se ocultan. Las elecciones Run / Reuse siguen guardadas con el workflow.
+- **Modo de depuración desactivado.** Todos los nodos se ejecutan, no se conserva nada y la opción se oculta. Las elecciones Run / Reuse siguen guardadas con el workflow.
 - **No afecta a.** Las ejecuciones programadas y los programas compilados ignoran el modo de depuración.
 - **"Disable execution" ya no existe** para los nodos de agente, de código y de playbook: use **Reuse** en su lugar. En un workflow antiguo esos nodos vuelven a ejecutarse, y un aviso único los nombra. Los nodos de ingestión conservan su propio **Disable execution**.
 

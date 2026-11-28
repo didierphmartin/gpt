@@ -36,3 +36,12 @@ test('debugMode is wired through constructor, load, reset, dirty tuple, both sav
     assert.match(src, /wf-debug-toggle/);
     assert.match(src, /workflow\.debugMode\.help/);
 });
+
+// The Run/Reuse choice lives in the node form only: a switch on the card pushed the ✏️ edit button out of view.
+test('debug mode adds no Run/Reuse switch to the cards (the form toggle is the only control)', () => {
+    const css = readFileSync(new URL('../assets/css/workflow-editor.css', import.meta.url), 'utf8');
+    assert.ok(!/node-reuse-switch/.test(src), 'no card switch is created or handled in the editor');
+    assert.ok(!/node-reuse-switch/.test(css), 'no card switch styling is left');
+    assert.ok(/id="agent-node-reuse"/.test(src), 'the agent/playbook form toggle stays');
+    assert.ok(/data-f="reuse"/.test(src), 'the code form toggle stays');
+});
