@@ -7,7 +7,8 @@
  * File contents live in files/, never inside the JSON (only a declared view's text is inline). Functions take the
  * root FileSystemDirectoryHandle. Optional extras (version 1, absent in older caches): `output`, the text the node
  * showed (its reply when it passed data only), and `declared`, its declared result {summary, view, viewText, files:
- * [paths]} -- the declared files' contents are the envelope's files of the same name.
+ * [paths]} -- the declared files' contents are the envelope's files of the same name -- and `route`, what a routing
+ * node chose: {exit} for a node with exits, {to: [child node keys], notes} for a dispatcher (replayed on reuse).
  */
 (function (root) {
     const TEXT_TYPE = /^text\/|json|xml|javascript|yaml|csv|markdown/i;
@@ -59,6 +60,7 @@
         if (x.output !== undefined && x.output !== null) j.output = String(x.output);
         const dec = declaredMeta(x.declared);
         if (dec) j.declared = dec;
+        if (x.route && typeof x.route === 'object') j.route = x.route;
         return { json: JSON.stringify(j), files };
     }
 
@@ -80,6 +82,7 @@
                              viewText: j.declared.viewText != null ? j.declared.viewText : null, files };
             if (j.declared.refs) out.declared.refs = j.declared.refs;
         }
+        if (j.route && typeof j.route === 'object') out.route = j.route;
         return out;
     }
 
