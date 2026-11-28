@@ -17957,26 +17957,48 @@ class WorkflowEditor {
      * Whether a node runs or reuses its kept output (spec "Update 2026-11-28"). Debug mode on: it reuses when an output
      * is kept and Run again (data.run_again) is not ticked; otherwise it runs (and is kept on success). Debug mode off:
      * it reuses only when Reuse last output (data.reuse) is ticked (nothing kept then fails it); otherwise it runs.
-     * Returns { reuse, kept }: `kept` is the loaded output (or null), handed to _wfReuseLastRun so it is read once.
+     * In debug mode a kept output is reused only when no parent ran in this run (this._wfRanThisRun): a parent that
+     * ran (Run again, nothing kept, or any node that is not reusable) means the kept output was built from stale input.
+     * The Start node never counts as having run. Debug mode off: a ticked Reuse reuses whatever its parents did.
+     * Returns { reuse, kept, notes }: `kept` is the loaded output (or null), handed to _wfReuseLastRun so it is read
+     * once; `notes` are Activity lines ({ phase, message, level }) explaining the choice, logged by _wfLogDecisionNotes
+     * (after the run when the node runs: a node run starts its Activity clean).
      */
     async _wfReuseDecision(id, nodes) {
         const d = nodes[id]?.data || {};
-        if (!this._wfReusable(id, nodes)) return { reuse: false, kept: null };
-        if (!this.debugMode) return d.reuse ? { reuse: true, kept: await this._wfLoadLastRun(id, nodes) } : { reuse: false, kept: null };
-        if (d.run_again) return { reuse: false, kept: null };
-        const kept = await this._wfLoadLastRun(id, nodes);
-        return { reuse: !!kept, kept };
+        const notes = [];
+        if (!this._wfReusable(id, nodes)) return { reuse: false, kept: null, notes };
+        if (!this.debugMode) return d.reuse ? { reuse: true, kept: await this._wfLoadLastRun(id, nodes, notes), notes } : { reuse: false, kept: null, notes };
+        if (d.run_again) return { reuse: false, kept: null, notes };
+        const ranParent = this._wfUpstreamIds(id, nodes).find(u => this._wfRanThisRun?.has(String(u)));
+        if (ranParent != null) {
+            const p = nodes[ranParent]?.data || {};
+            notes.push({ phase: 'start', message: `runs again: ${p.agent_name || p.name || `node ${ranParent}`} ran in this run`, level: 'info' });
+            return { reuse: false, kept: null, notes };
+        }
+        const kept = await this._wfLoadLastRun(id, nodes, notes);
+        return { reuse: !!kept, kept, notes };
     }
 
-    /** The node's kept output, or null (none, no folder granted, or unreadable: the latter logged in its Activity). */
-    async _wfLoadLastRun(id, nodes) {
+    /** The node's kept output, or null (none, no folder granted, or unreadable: the latter a note for its Activity). */
+    async _wfLoadLastRun(id, nodes, notes) {
         try {
             const root = this.currentWorkflowId && window.LastRun ? await window.localFs?.getRootHandle?.() : null;
             return root ? await window.LastRun.load(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes)) : null;
         } catch (e) {
-            this._wfNodeLog(id, 'error', `last output unreadable: ${e?.message || e}`, 'error');
+            // A warning: in debug mode the node then just runs; outside it, the Reuse failure line follows.
+            notes.push({ phase: 'warn', message: `last output unreadable: ${e?.message || e}`, level: 'warn' });
             return null;
         }
+    }
+
+    /** The decision's notes at the head of the node's Activity (they come before what the run or the reuse logged). */
+    _wfLogDecisionNotes(id, notes) {
+        if (!notes?.length) return;
+        const nd = this.nodeExecutionData[id] || (this.nodeExecutionData[id] = {});
+        if (!Array.isArray(nd.activity)) nd.activity = [];
+        nd.activity.unshift(...notes.map(n => ({ ts: Date.now() / 1000, ...n })));
+        this.updateModalInputOutput?.(id);
     }
 
     _wfLastRunKey(id, nodes) {
@@ -18930,6 +18952,7 @@ class WorkflowEditor {
         this._wfRoutedTo = {};
         this._wfRoutedBy = {}; // target id → {from, notes} once a dispatcher chose it
         this._wfDecisionList = undefined; // decision providers, read once per run
+        this._wfRanThisRun = new Set();   // ids that ran (not reused, not Start): their children do not reuse (debug mode)
         const done = new Set();
         const remaining = new Set();
 
@@ -18973,6 +18996,7 @@ class WorkflowEditor {
                         // The node's last kept output is its output; nothing kept (Reuse ticked, debug mode off) fails it.
                         const agentName = node.data.agent_name || node.data.name || `node ${id}`;
                         try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
+                        this._wfLogDecisionNotes(id, decision.notes);
                         const ok = await this._wfReuseLastRun(id, nodes, decision.kept);
                         if (!ok) {
                             this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, this._wfOutputs[id]));
@@ -18982,6 +19006,8 @@ class WorkflowEditor {
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
                     } else {
+                        // It runs: its output is new, so a kept output below it is stale (Start's prompt excepted).
+                        if (this._wfNodeKind(id, nodes) !== 'start') this._wfRanThisRun.add(String(id));
                         const ctx = this._wfBuildContext(id, nodes) || userPrompt;
                         const agentName = nodes[id].data?.agent_name || nodes[id].data?.name || `node ${id}`;
                         try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
@@ -19117,6 +19143,8 @@ class WorkflowEditor {
                         if (failed || res?.unrouted) _wfHadError = true;
                         }
                         }
+                        // Why it ran instead of reusing (a run starts its Activity clean, so logged after it).
+                        this._wfLogDecisionNotes(id, decision.notes);
                     }
                 } catch (e) {
                     this._wfOutputs[id] = 'Error: ' + (e?.message || e);
