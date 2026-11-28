@@ -21237,29 +21237,27 @@ class WorkflowEditor {
                                 <!-- Save as Template (shown when editing workflow node) -->
                                 ${this.editingNodeId || this.pendingTemplateNodeId ? `
                                 <div class="border-t border-gray-200 pt-4 mt-2 grid grid-cols-2 gap-3 items-start">
-                                    <label class="flex items-center gap-3 cursor-pointer">
+                                    <label id="agent-save-template-block" class="flex items-center gap-3 cursor-pointer">
                                         <input type="checkbox" id="save-as-template-checkbox" class="w-4 h-4 text-green-600 rounded focus:ring-green-500">
                                         <div>
                                             <span class="text-sm font-medium text-gray-700">${tf('saveAsTemplateLabel')}</span>
                                             <p class="text-xs text-gray-500">${tf('saveAsTemplateDesc')}</p>
                                         </div>
                                     </label>
-                                    <div id="agent-merge-slot-template" class="hidden"></div>
-                                </div>
-                                ` : ''}
-
-                                <!-- Debug mode: run this node, or reuse its last output (shown only in debug mode) -->
-                                ${(this.editingNodeId && this.debugMode) ? `
-                                <div class="border-t border-gray-200 pt-4 mt-2">
-                                    <label class="flex items-center gap-3 cursor-pointer">
+                                    ${(this.editingNodeId && this.debugMode) ? `
+                                    <!-- Debug mode: run this node, or reuse its last output (right of "Save as template") -->
+                                    <label id="agent-node-reuse-block" class="flex items-center gap-3 cursor-pointer">
                                         <input type="checkbox" id="agent-node-reuse" class="w-4 h-4 text-blue-600 rounded focus:ring-blue-500" ${this.editor?.drawflow?.drawflow?.Home?.data?.[String(this.editingNodeId)]?.data?.reuse ? 'checked' : ''}>
                                         <div>
                                             <span class="text-sm font-medium text-gray-700">${this.escapeHtml(this.t('workflow.debugMode.reuseLabel'))}</span>
                                             <p class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.reuseHelp'))}</p>
                                         </div>
                                     </label>
+                                    ` : ''}
+                                    <div id="agent-merge-slot-template" class="hidden"></div>
                                 </div>
                                 ` : ''}
+
                             </div>
 
                             <!-- Right Column: an accordion, MCP servers / Skills, one section open at a time
@@ -22977,7 +22975,10 @@ Based on the analysis...
             document.getElementById('agent-pb-key-block')?.classList.toggle('hidden', !pb);
             // Identical Settings on both facets: no "Save as template" for playbooks
             // (the agent row IS the template; a linked node syncs to it on save).
-            document.getElementById('save-as-template-checkbox')?.closest('.border-t')?.classList.toggle('hidden', pb);
+            const tplBlock = document.getElementById('agent-save-template-block');
+            tplBlock?.classList.toggle('hidden', pb);
+            // The row also holds "Reuse last output" (debug mode): a playbook keeps it, an empty row is hidden.
+            tplBlock?.parentElement?.classList.toggle('hidden', pb && !document.getElementById('agent-node-reuse-block'));
             // "From the job": the job names the playbook, so the node has no playbook of its own to pick or edit.
             const fromJob = document.getElementById('agent-pb-source')?.value === 'input';
             document.getElementById('agent-pb-input-field-block')?.classList.toggle('hidden', !fromJob);

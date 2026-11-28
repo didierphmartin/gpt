@@ -45,3 +45,10 @@ test('debug mode adds no Run/Reuse switch to the cards (the form toggle is the o
     assert.ok(/id="agent-node-reuse"/.test(src), 'the agent/playbook form toggle stays');
     assert.ok(/data-f="reuse"/.test(src), 'the code form toggle stays');
 });
+
+test('"Reuse last output" sits right of "Save as template", in the same row; Input Merge Strategy after it', () => {
+    const row = src.slice(src.indexOf('id="agent-save-template-block"'), src.indexOf('id="agent-merge-slot-template"'));
+    assert.ok(row.includes('id="agent-node-reuse"'), 'the toggle is between Save as template and the merge slot');
+    assert.ok(/editingNodeId && this\.debugMode\) \? `\s*<!-- Debug mode: run this node/.test(src), 'only when editing a canvas node in debug mode');
+    assert.ok(src.includes("pb && !document.getElementById('agent-node-reuse-block')"), 'a playbook keeps the toggle');
+});
