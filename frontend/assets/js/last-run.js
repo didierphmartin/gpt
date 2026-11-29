@@ -8,7 +8,9 @@
  * root FileSystemDirectoryHandle. Optional extras (version 1, absent in older caches): `output`, the text the node
  * showed (its reply when it passed data only), and `declared`, its declared result {summary, view, viewText, files:
  * [paths]} -- the declared files' contents are the envelope's files of the same name -- and `route`, what a routing
- * node chose: {exit} for a node with exits, {to: [child node keys], notes} for a dispatcher (replayed on reuse).
+ * node chose: {exit} for a node with exits, {to: [child node keys], notes} for a dispatcher (replayed on reuse) --
+ * and `config_hash`, configHash() of the node's data when it ran: in debug mode a kept output whose hash differs from
+ * the node's current one (or that has none) is stale (docs/superpowers/plans/2026-11-29-kept-output-config.md).
  */
 (function (root) {
     const TEXT_TYPE = /^text\/|json|xml|javascript|yaml|csv|markdown/i;
@@ -31,6 +33,39 @@
     function validName(n) {
         if (typeof n !== 'string' || !n || n.startsWith('/') || n.includes('\\')) return false;
         return n.split('/').every((s) => s && s !== '.' && s !== '..');
+    }
+
+    // Node data keys that do not change what the node produces, left out of configHash (everything else counts:
+    // instructions, provider/model, settings, tools, skills/bound_skill, code/args/exits, playbook ids, merge strategy,
+    // documents, output schema...). Also every key starting with `pos_` (canvas position).
+    const CONFIG_EXCLUDED = new Set([
+        'reuse', 'run_again',                      // debug-mode flags: how to run, not what the node does
+        'uid', 'db_node_id',                       // identity of the node (its cache key, its database row)
+        'name', 'agent_name', 'description',       // display: renaming a node doesn't change what it does
+        'agent_id', 'isTemplate', 'is_template',   // the template it came from / template state (its settings are copied in)
+        'code_component_missing',                  // UI flag: the linked library component could not be found
+    ]);
+
+    // Canonical JSON: object keys sorted, null / undefined properties dropped (unset == absent), so the same settings
+    // always give the same text whatever the key order or how the form wrote empty fields.
+    function canonical(v) {
+        if (v === undefined || typeof v === 'function') return 'null';
+        if (v === null || typeof v !== 'object') return JSON.stringify(v);
+        if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+        return '{' + Object.keys(v).sort().filter((k) => v[k] != null && typeof v[k] !== 'function')
+            .map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+    }
+
+    /** A short, stable hex digest (FNV-1a 64 over the canonical JSON's UTF-16 units) of a node's run-relevant data. */
+    function configHash(data) {
+        const d = (data && typeof data === 'object') ? data : {};
+        const kept = {};
+        for (const k of Object.keys(d)) if (!CONFIG_EXCLUDED.has(k) && !k.startsWith('pos_')) kept[k] = d[k];
+        const text = canonical(kept);
+        const MASK = (1n << 64n) - 1n, PRIME = 0x100000001b3n;
+        let h = 0xcbf29ce484222325n;
+        for (let i = 0; i < text.length; i++) h = ((h ^ BigInt(text.charCodeAt(i))) * PRIME) & MASK;
+        return h.toString(16).padStart(16, '0');
     }
 
     /** A declared result (NodeOutput shape) → its envelope.json form, or undefined (none, or an error). */
@@ -61,6 +96,7 @@
         const dec = declaredMeta(x.declared);
         if (dec) j.declared = dec;
         if (x.route && typeof x.route === 'object') j.route = x.route;
+        if (typeof x.config_hash === 'string' && x.config_hash) j.config_hash = x.config_hash;
         return { json: JSON.stringify(j), files };
     }
 
@@ -83,6 +119,7 @@
             if (j.declared.refs) out.declared.refs = j.declared.refs;
         }
         if (j.route && typeof j.route === 'object') out.route = j.route;
+        if (typeof j.config_hash === 'string') out.config_hash = j.config_hash;
         return out;
     }
 
@@ -162,7 +199,7 @@
         });
     }
 
-    const api = { nodeKey, dirParts, toCache, fromCache, save, load };
+    const api = { nodeKey, dirParts, configHash, toCache, fromCache, save, load };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     root.LastRun = api;
 })(typeof window !== 'undefined' && window ? window : globalThis);

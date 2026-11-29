@@ -150,3 +150,61 @@ test('route is an optional extra (version stays 1): kept and loaded; a cache wit
   await LastRun.save(root, 1, 'e', { text: 'x' }, 0);
   assert.equal((await LastRun.load(root, 1, 'e')).route, undefined);
 });
+
+// ---- config_hash: a kept output records the settings it was produced with ----
+const agentData = () => ({ agent_name: 'A', instructions: 'write the plan', agent_provider: 'anthropic', model: 'm1',
+  settings: { temperature: 0.2, max_tokens: 4096 }, tools: ['read'], skills: [{ dir_name: 'html', order: 1 }],
+  bound_skill: 'html', merge_strategy: 'labeled', uid: 'u1' });
+
+test('configHash: the same settings give the same short hex hash, whatever the key order', () => {
+  const a = LastRun.configHash(agentData());
+  assert.match(a, /^[0-9a-f]{16}$/);
+  assert.equal(LastRun.configHash(agentData()), a);
+  const reordered = { uid: 'u1', settings: { max_tokens: 4096, temperature: 0.2 }, model: 'm1', tools: ['read'],
+    merge_strategy: 'labeled', bound_skill: 'html', skills: [{ order: 1, dir_name: 'html' }], agent_provider: 'anthropic',
+    instructions: 'write the plan', agent_name: 'A' };
+  assert.equal(LastRun.configHash(reordered), a);
+  assert.equal(LastRun.configHash({ ...agentData(), output_schema_id: null, skill_content: undefined }), a,
+    'an unset (null / undefined) key is the same as no key');
+});
+
+test('configHash: what the node does changes it; flags, identity, names and position do not', () => {
+  const base = LastRun.configHash(agentData());
+  const changed = {
+    instructions: { instructions: 'write the plan, with paths' },
+    model: { model: 'm2' },
+    provider: { agent_provider: 'openai' },
+    skill: { skills: [{ dir_name: 'pdf', order: 1 }] },
+    bound_skill: { bound_skill: 'pdf' },
+    settings: { settings: { temperature: 0.2, max_tokens: 8000 } },
+    tools: { tools: ['read', 'write'] },
+    merge: { merge_strategy: 'concat' },
+    code: { code: 'print(1)' },
+    playbook: { playbook_id: 4 },
+    documents: { documents: [{ id: 1, name: 'a.pdf' }] },
+  };
+  for (const [what, patch] of Object.entries(changed)) {
+    assert.notEqual(LastRun.configHash({ ...agentData(), ...patch }), base, what);
+  }
+  const same = {
+    reuse: { reuse: true }, run_again: { run_again: true }, uid: { uid: 'u2' }, db_node_id: { db_node_id: 9 },
+    name: { name: 'Renamed' }, agent_name: { agent_name: 'Renamed' }, description: { description: 'x' },
+    position: { pos_x: 10, pos_y: 20 }, agent_id: { agent_id: 3 }, isTemplate: { isTemplate: false },
+    code_component_missing: { code_component_missing: true },
+  };
+  for (const [what, patch] of Object.entries(same)) {
+    assert.equal(LastRun.configHash({ ...agentData(), ...patch }), base, what);
+  }
+  assert.equal(LastRun.configHash(undefined), LastRun.configHash({}));
+});
+
+test('config_hash is an optional extra (version stays 1): kept and loaded; a cache without it has none', async () => {
+  const root = fakeDir();
+  await LastRun.save(root, 1, 'h', { text: 'x' }, 0, { config_hash: 'abc123' });
+  assert.equal((await LastRun.load(root, 1, 'h')).config_hash, 'abc123');
+  const j = JSON.parse(LastRun.toCache({ text: 'x' }, 'now', { config_hash: 'abc123' }).json);
+  assert.equal(j.version, 1);
+  assert.equal(j.config_hash, 'abc123');
+  await LastRun.save(root, 1, 'e', { text: 'x' }, 0);
+  assert.equal((await LastRun.load(root, 1, 'e')).config_hash, undefined);
+});
