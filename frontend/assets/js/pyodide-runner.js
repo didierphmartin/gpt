@@ -320,8 +320,13 @@
      * outputs/ folder convention existed).
      */
     let outputsMountPath = null;
-    async function ensureOutputsMounted() {
-        if (outputsMountPath) return outputsMountPath;
+    async function ensureOutputsMounted({ reread = false } = {}) {
+        // Pool workers write outputs/ too: a run re-reads it from disk first (outputs-sync.js, as the worker does).
+        // Only a run (runs are queued one at a time): a re-read drops files written in memory and not yet synced.
+        if (outputsMountPath) {
+            if (reread) await window.OutputsSync.repopulate(pyodide.FS, outputsMountPath);
+            return outputsMountPath;
+        }
         if (!window.localFs) {
             throw new Error('window.localFs is not available — cannot resolve outputs folder.');
         }
@@ -341,6 +346,8 @@
             }
         }
         const path = '/outputs';
+        // Its write-back never removes a file on disk the memory lacks (another worker's): outputs-sync.js.
+        window.OutputsSync.install(pyodide.FS, path);
         pyodide.FS.mkdirTree(path);
         await pyodide.mountNativeFS(path, outHandle);
         outputsMountPath = path;
@@ -1352,7 +1359,7 @@ _runner_stderr = _stderr_buf.getvalue()
         // Outputs folder is sibling-mounted at `/outputs/` on every run so
         // skill scripts can write generated documents there via absolute
         // paths (e.g. `-o /outputs/result.html`).
-        await ensureOutputsMounted();
+        await ensureOutputsMounted({ reread: true });
         // Skills root is sibling-mounted at `/skills-root/` so meta-skills
         // (e.g. skill-creator/scripts/create_skill.py) can create new skill
         // folders in place and have them be immediately live. Mounted on
@@ -1710,6 +1717,7 @@ _inline_stderr_str = _inline_stderr.getvalue()
         mountedSkills.clear();
         memCopies.clear();
         skillsRootMountPath = null;
+        outputsMountPath = null;   // the next Pyodide mounts outputs/ afresh
         installedDeps.clear();
         runQueue = Promise.resolve();
     }

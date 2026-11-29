@@ -14,6 +14,8 @@ try {
 }
 // The input_files key check shared with pyodide-runner.js (same folder; ?v= follows index.html's).
 importScripts('input-files-paths.js?v=20261107-inputpaths');
+// How /outputs syncs with the outputs/ folder, shared with pyodide-runner.js (re-read before each script; a write-back never deletes).
+importScripts('outputs-sync.js?v=20261129-outputs-sync');
 
 let pyodide = null;
 const mountedSkills = new Map();   // dirName -> mountPath
@@ -145,10 +147,16 @@ async function mountSkill(dirName, skillHandle, skillFiles) {
   return mountPath;
 }
 
+// Mounted once per worker. Other workers and the main thread write outputs/ too, so a later script re-reads it
+// from disk first, and the write-back never removes what this worker does not hold (outputs-sync.js).
 async function mountOutputs(outputsHandle) {
-  if (outputsMounted) return '/outputs';
+  if (outputsMounted) {
+    await self.OutputsSync.repopulate(pyodide.FS, '/outputs');
+    return '/outputs';
+  }
   const perm = await outputsHandle.queryPermission({ mode: 'readwrite' });
   if (perm !== 'granted') throw new Error('outputs not permitted in worker');
+  self.OutputsSync.install(pyodide.FS, '/outputs');
   pyodide.FS.mkdirTree('/outputs');
   flushables.push(await pyodide.mountNativeFS('/outputs', outputsHandle));
   outputsMounted = true;
