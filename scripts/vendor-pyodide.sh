@@ -9,7 +9,7 @@ BASE="https://cdn.jsdelivr.net/pyodide/v$VERSION/full"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${1:-$ROOT/frontend/vendor/pyodide/v$VERSION}"
 # Keep in step with PREBUILT_PACKAGES in frontend/assets/js/pyodide-runner.js.
-PACKAGES="micropip beautifulsoup4 lxml numpy pandas scipy matplotlib pillow pyyaml regex requests pytz sqlite3 soupsieve markupsafe jinja2"
+PACKAGES="micropip beautifulsoup4 lxml numpy pandas scipy matplotlib pillow pyyaml regex requests pytz sqlite3 soupsieve markupsafe jinja2 jsonschema"
 
 mkdir -p "$DEST"
 for f in pyodide.js pyodide.mjs pyodide.asm.js pyodide.asm.wasm python_stdlib.zip pyodide-lock.json; do
