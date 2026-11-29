@@ -2342,6 +2342,13 @@
       "optional": "optional",
       "mandatory": "Mandatory"
     },
+    "runFolder": {
+      "refused": "This workflow writes to your SynergyAI folder \"{{name}}\" (its skills save their files in outputs/), and Chrome did not grant access to it, so the run did not start. Run again and allow access when Chrome asks.",
+      "notPicked": "This workflow writes to your SynergyAI folder (its skills save their files in outputs/), but no folder is set in this browser. Choose it in Settings → Account → Browser Access, then run again.",
+      "denied": "Access to your SynergyAI folder \"{{name}}\" is blocked in this browser, so the run did not start. Pick the folder again in Settings → Account → Browser Access, then run again.",
+      "unsupported": "This workflow writes to your SynergyAI folder, which this browser cannot open, so the run did not start. Use Chrome, Edge or Brave.",
+      "headless": "This workflow writes to your SynergyAI folder \"{{name}}\", and Chrome needs you to allow access to it again (it forgets it on restart). Open the workflow in the editor and click Run to allow it."
+    },
     "runSettings": {
       "title": "Settings needed before the run",
       "intro": "These servers the workflow uses are missing settings: required ones, or ones that go with settings already filled (such as the organization connection). Fill them in to run the workflow; they are saved with the server, as in Settings → MCP Servers.",

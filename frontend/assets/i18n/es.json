@@ -2342,6 +2342,13 @@
       "optional": "opcional",
       "mandatory": "Obligatorio"
     },
+    "runFolder": {
+      "refused": "Este workflow escribe en tu carpeta SynergyAI \"{{name}}\" (sus skills guardan sus archivos en outputs/) y Chrome no concedió el acceso, así que la ejecución no empezó. Vuelve a ejecutarlo y permite el acceso cuando Chrome lo pida.",
+      "notPicked": "Este workflow escribe en tu carpeta SynergyAI (sus skills guardan sus archivos en outputs/), pero no hay ninguna carpeta elegida en este navegador. Elígela en Configuración → Cuenta → Browser Access y vuelve a ejecutarlo.",
+      "denied": "El acceso a tu carpeta SynergyAI \"{{name}}\" está bloqueado en este navegador, así que la ejecución no empezó. Vuelve a elegir la carpeta en Configuración → Cuenta → Browser Access y vuelve a ejecutarlo.",
+      "unsupported": "Este workflow escribe en tu carpeta SynergyAI, que este navegador no puede abrir, así que la ejecución no empezó. Usa Chrome, Edge o Brave.",
+      "headless": "Este workflow escribe en tu carpeta SynergyAI \"{{name}}\" y Chrome necesita que vuelvas a permitir el acceso (lo olvida al reiniciarse). Abre el workflow en el editor y haz clic en Ejecutar para permitirlo."
+    },
     "runSettings": {
       "title": "Ajustes necesarios antes de ejecutar",
       "intro": "A algunos servidores que usa este flujo les faltan ajustes: obligatorios, o que van con ajustes ya completados (como la conexión de la organización). Complételos para ejecutar el flujo; se guardan con el servidor, como en Ajustes → Servidores MCP.",

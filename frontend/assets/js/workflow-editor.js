@@ -15068,6 +15068,10 @@ class WorkflowEditor {
             return;
         }
 
+        // The folder check is this click's FIRST await: Chrome asks for the folder again only while the
+        // click still counts, and the session save below would use that up. Ingestion runs elsewhere.
+        if (!this._isIngestionWorkflow() && !(await this._ensureRunFolder())) return;
+
         // In swarm mode there is no prompt to collect up front. A swarm takes a
         // stream of prompts typed into the conversation, so asking for one in a
         // separate form first and then opening the conversation anyway is two
@@ -15127,10 +15131,9 @@ class WorkflowEditor {
         // skills behind 300s bridge waits (timeout-retry storms under
         // fan-out). Server-side runs (cron/API) use the backend runner
         // directly and never involve the browser.
-        // Re-promote local FS permission while the Run click's user
-        // gesture is still valid — pool workers need readwrite access
-        // to skills/ and outputs/.
-        await this._ensureLocalFsPermission();
+        // The folder check while the prompt form's click still counts:
+        // pool workers need readwrite access to skills/ and outputs/.
+        if (!(await this._ensureRunFolder())) return;
         return this.executeWorkflowInBrowser(userPrompt);
     }
 
@@ -15198,9 +15201,10 @@ class WorkflowEditor {
         // Populate the drawflow graph — the browser-driven orchestrator
         // walks this.editor's nodes.
         await this.loadWorkflow(workflowId);
-        // Re-promote local FS permission if Chrome silently downgraded it:
-        // pool workers need readwrite on skills/ and outputs/.
-        await this._ensureLocalFsPermission();
+        // Not a click in the editor, so Chrome cannot be asked: a lapsed folder grant stops the run here,
+        // with the message, rather than mid-run at "Could not resolve outputs/ directory".
+        let refusal = '';
+        if (!(await this._ensureRunFolder({ prompt: false, notify: (m) => { refusal = m; } }))) throw new Error(refusal);
         try { onProgress?.({ type: 'workflow_start', workflow_id: workflowId }); } catch (_) {}
         const runResult = await this.executeWorkflowInBrowser(userPrompt, { onProgress, headless: true });
         try { onProgress?.({ type: 'workflow_complete', ...runResult }); } catch (_) {}
@@ -16687,14 +16691,7 @@ class WorkflowEditor {
                 // reaches this push (its session is created without one).
                 this._compiledSession?.transcript?.push({ role: 'user', content: text });
                 try {
-                    const cs = this._compiledSession;
-                    if (this._pbSessionMode === 'batch' && !cs) {
-                        await this._batchTurn(text);
-                    } else if (cs) {
-                        await this._compiledTurn(cs.target, text, cs.session);
-                    } else {
-                        await this._swarmTurn(text, null);
-                    }
+                    await this._pbSendTurn(text);
                 } finally {
                     this._swarmBusy = false;
                     input.disabled = false;
@@ -18487,6 +18484,29 @@ class WorkflowEditor {
         }
     }
 
+    /**
+     * One Send in the conversation window. A browser run (batch or swarm) checks the synergyAI folder first, as
+     * the FIRST await of the click: the turn awaits the session save before it walks the graph, and by then
+     * Chrome would no longer show its prompt. A compiled turn runs on its run server: no check.
+     * Returns false when the folder check stopped the turn (its message is the agent's bubble).
+     */
+    async _pbSendTurn(text) {
+        const cs = this._compiledSession;
+        const batch = this._pbSessionMode === 'batch';
+        if (!cs) {
+            const ok = await this._ensureRunFolder({ notify: (m) => {
+                // A batch turn renders its own prompt (send() leaves it to _batchTurn); a swarm's is shown already.
+                if (batch) { this._pbClearFeed(); this._pbBubble('you', text); }
+                this._pbBubble('agent', m, batch ? { label: this._batchAnswerLabel() } : undefined);
+            } });
+            if (!ok) return false;
+        }
+        if (batch && !cs) await this._batchTurn(text);
+        else if (cs) await this._compiledTurn(cs.target, text, cs.session);
+        else await this._swarmTurn(text, null);
+        return true;
+    }
+
     async _batchTurn(userPrompt) {
         this._pbClearFeed();
         this._pbBubble('you', userPrompt);
@@ -19304,6 +19324,35 @@ class WorkflowEditor {
         const out = await this._runNodeAsChatUnit(node, inputText);
         console.log('[wf-unit] result:', out);
         return out;
+    }
+
+    /**
+     * Before a browser run that needs the synergyAI folder (RunFolderCheck.needsFolder: a reached node with a
+     * skill, or debug mode), make sure it can write there. Called as the first await of the click that starts
+     * the run: on 'prompt' Chrome asks again (localFs.regrantAccess) only while that click still counts.
+     * prompt: false (headless runs, no click) stops on 'prompt' instead. No picker is ever opened here.
+     * Returns true to run; false after notify(message) when the run must not start.
+     */
+    async _ensureRunFolder({ prompt = true, notify = (m) => this.showNotification(m, 'warning') } = {}) {
+        const nodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
+        if (!window.RunFolderCheck?.needsFolder(nodes, { debugMode: !!this.debugMode, wholeGraph: this._isSwarm() })) return true;
+        let s;
+        try { s = window.localFs?.getStatus ? await window.localFs.getStatus() : { state: 'unsupported' }; }
+        catch (_) { s = { state: 'denied' }; }
+        const name = s?.name || 'synergyAI';
+        const stop = (key, n = name) => { notify(this.t(`workflow.runFolder.${key}`, { name: n })); return false; };
+        switch (s?.state) {
+            case 'granted': return true;
+            case 'prompt': {
+                if (!prompt) return stop('headless');
+                let r;
+                try { r = await window.localFs.regrantAccess(); } catch (_) { r = null; }
+                return r?.ok ? true : stop('refused', r?.name || name);
+            }
+            case 'not_picked': return stop('notPicked');
+            case 'denied': return stop('denied');
+            default: return stop('unsupported');
+        }
     }
 
     /**
