@@ -1066,3 +1066,52 @@ test('debug mode off, Reuse on and the settings unchanged: reused with no warnin
     assert.equal(r.ed.nodeExecutionData['2'].reusedAt, KEPT_AT);
     assert.ok(!logOf(r, '2').some(m => /older settings/.test(m)), logOf(r, '2').join(' | '));
 });
+
+// ---- The settings hash survives a save and a reload ----
+// PHP's json_decode(..., true) + json_encode: an empty object comes back as [].
+const phpRoundTrip = (v) => JSON.parse(JSON.stringify(v),
+    (k, x) => (x && typeof x === 'object' && !Array.isArray(x) && !Object.keys(x).length ? [] : x));
+function fakeDrawflow() {
+    const data = {};
+    let next = 1;
+    return {
+        drawflow: { drawflow: { Home: { data } } },
+        addNode(name, ins, outs, x, y, cls, d) {
+            const id = next++;
+            data[id] = { id, name, data: d, pos_x: x, pos_y: y, inputs: ins ? { input_1: { connections: [] } } : {},
+                outputs: Object.fromEntries(Array.from({ length: outs }, (_, i) => [`output_${i + 1}`, { connections: [] }])) };
+            return id;
+        },
+        export() { return { drawflow: { Home: { data: JSON.parse(JSON.stringify(data)) } } }; },
+        addConnection() {},
+        getNodeFromId: (id) => data[id],
+    };
+}
+
+test('a node\'s settings hash is the same after a save and a reload ({} saved as [], the rebuild drops linked copies)', () => {
+    const r = makeRunner({ replies: [] });
+    r.ctx.setTimeout = () => {};
+    Object.assign(r.ed, { createAgentNodeHtml: () => '', hideHelpOverlay() {}, _refreshNodeSkills() {}, _updateForkBadges() {},
+        _refreshReuseSwitches() {}, showNotification() {}, t: (k) => k, escapeHtml: String });
+    const before = [
+        { type: 'agent', agent_name: 'A', agent_type: '', agent_provider: 'openai', model: 'm', instructions: 'x',
+            settings: {}, tools: [], merge_strategy: 'labeled', uid: 'uA' },
+        { type: 'code', node_type: 'code', name: 'C', code: 'print(1)', exits: ['next'], mcp_servers: [], timeout_s: 30,
+            code_component_id: null, code_component_missing: false, args: {}, uid: 'uC' },
+        { type: 'code', node_type: 'code', name: 'L', code: 'print(2)', exits: ['a', 'b'], mcp_servers: [], timeout_s: 30,
+            code_component_id: 7, code_component_missing: false, args: { group: 'g' }, arg_decls: [{ name: 'group' }],
+            provides: ['x'], uid: 'uL' },
+    ];
+    r.ed.editor = fakeDrawflow();
+    before.forEach((d, i) => r.ed.editor.addNode(d.type, 1, (d.exits || [0]).length, 100 * i, 0, d.type, JSON.parse(JSON.stringify(d))));
+    const saved = phpRoundTrip(r.ed.exportWorkflow());
+    r.ed.editor = fakeDrawflow();
+    r.ed.importGraphFromBackend({ nodes: saved.nodes.map(n => ({ ...n, db_id: 100 + Number(n.id) })), edges: saved.edges });
+    const after = Object.values(r.ed.editor.drawflow.drawflow.Home.data);
+    assert.equal(after.length, 3);
+    for (const d of before) {
+        const n = after.find(a => a.data.uid === d.uid);
+        assert.ok(n, d.uid);
+        assert.equal(hashOf(r, n.data), hashOf(r, d), `${d.uid}: ${JSON.stringify(n.data)}`);
+    }
+});

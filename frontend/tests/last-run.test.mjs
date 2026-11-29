@@ -166,6 +166,9 @@ test('configHash: the same settings give the same short hex hash, whatever the k
   assert.equal(LastRun.configHash(reordered), a);
   assert.equal(LastRun.configHash({ ...agentData(), output_schema_id: null, skill_content: undefined }), a,
     'an unset (null / undefined) key is the same as no key');
+  assert.equal(LastRun.configHash({ ...agentData(), args: {}, mcp_servers: [], agent_type: '', tool_settings: { a: [] } }), a,
+    'an empty value ({}, [], \'\', or an object of empty values) is the same as no key: PHP saves {} as []');
+  assert.equal(LastRun.configHash({ x: {} }), LastRun.configHash({ x: [] }));
 });
 
 test('configHash: what the node does changes it; flags, identity, names and position do not', () => {

@@ -44,16 +44,24 @@
         'name', 'agent_name', 'description',       // display: renaming a node doesn't change what it does
         'agent_id', 'isTemplate', 'is_template',   // the template it came from / template state (its settings are copied in)
         'code_component_missing',                  // UI flag: the linked library component could not be found
+        'arg_decls', 'provides',                   // a linked code node's copy of its component's declarations: not kept
+                                                   // by a reload (the component's code and args still count)
     ]);
 
-    // Canonical JSON: object keys sorted, null / undefined properties dropped (unset == absent), so the same settings
-    // always give the same text whatever the key order or how the form wrote empty fields.
+    // Canonical JSON: object keys sorted, and an unset value -- null, undefined, '', [] or {} (also one holding only
+    // unset values) -- the same as no key. A save and a reload must give the same text: the PHP backend re-encodes {}
+    // as [], the export writes agent_type '' as null, and the form adds empty fields (tools: []) on its first save.
+    // canonical() returns '' for an unset value: dropped from an object, null in an array.
     function canonical(v) {
-        if (v === undefined || typeof v === 'function') return 'null';
-        if (v === null || typeof v !== 'object') return JSON.stringify(v);
-        if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-        return '{' + Object.keys(v).sort().filter((k) => v[k] != null && typeof v[k] !== 'function')
-            .map((k) => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+        if (v == null || v === '' || typeof v === 'function') return '';
+        if (typeof v !== 'object') return JSON.stringify(v);
+        if (Array.isArray(v)) return v.length ? '[' + v.map((x) => canonical(x) || 'null').join(',') + ']' : '';
+        const parts = [];
+        for (const k of Object.keys(v).sort()) {
+            const c = canonical(v[k]);
+            if (c) parts.push(JSON.stringify(k) + ':' + c);
+        }
+        return parts.length ? '{' + parts.join(',') + '}' : '';
     }
 
     /** A short, stable hex digest (FNV-1a 64 over the canonical JSON's UTF-16 units) of a node's run-relevant data. */
