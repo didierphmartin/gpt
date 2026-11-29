@@ -588,7 +588,10 @@ const nodeA = (nodes, flags = {}) => { nodes[2].data = { ...nodes[2].data, uid: 
 const reuseA = (nodes) => nodeA(nodes, { reuse: true });
 const logOf = (r, id) => (r.ed.nodeExecutionData[id]?.activity || []).map(a => a.message);
 const KEPT_AT = '2026-11-20T10:00:00.000Z';
-const keepA = (r, env = { text: 'kept' }) => r.ctx.LastRun.save(r.root, 5, 'uA', env, new Date(KEPT_AT));
+// A kept output records its node's settings (config_hash): a fake cache carries the hash of the node as the test builds it.
+const hashOf = (r, data) => r.ctx.LastRun.configHash(data);
+const keepA = (r, env = { text: 'kept' }) => r.ctx.LastRun.save(r.root, 5, 'uA', env, new Date(KEPT_AT),
+    { config_hash: hashOf(r, graph({})[2].data) });
 
 test('debug mode on, a kept output and no Run again: the node is reused although Reuse is off, the next node reads the kept envelope', async () => {
     const r = debugRunner({ replies: [done('B done')] });
@@ -735,7 +738,8 @@ test('debug mode off, Reuse off: the node runs and nothing is written to the fol
 
 test('debug mode on, a code node with a kept output is reused (not run)', async () => {
     const r = debugRunner({ replies: [done('B done')] });
-    await r.ctx.LastRun.save(r.root, 5, 'uC', { data: { n: 7 } }, new Date(KEPT_AT));
+    await r.ctx.LastRun.save(r.root, 5, 'uC', { data: { n: 7 } }, new Date(KEPT_AT),
+        { config_hash: hashOf(r, { type: 'code', name: 'C', uid: 'uC', exits: ['next'] }) });
     let ran = 0;
     r.ed._runNodeAsCodeUnit = async () => { ran++; return { ok: true, route: 'next', output_text: '{"n":2}', stdout: '', tool_calls: [] }; };
     await runGraph(r, withMiddle({ type: 'code', name: 'C', uid: 'uC', exits: ['next'] }));
@@ -849,7 +853,9 @@ const chainABC = (flags = {}) => ({
     4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(5) }, outputs: {} },
 });
 const keepABC = async (r, which = ['uA', 'uB', 'uC']) => {
-    for (const k of which) await r.ctx.LastRun.save(r.root, 5, k, { text: `${k} kept` }, new Date(KEPT_AT));
+    const byKey = Object.fromEntries(Object.values(chainABC()).map(n => [n.data.uid, n.data]));
+    for (const k of which) await r.ctx.LastRun.save(r.root, 5, k, { text: `${k} kept` }, new Date(KEPT_AT),
+        { config_hash: hashOf(r, byKey[k]) });
 };
 
 test('debug mode on, A→B→C all kept and none set to Run again: all three are reused', async () => {
@@ -930,7 +936,9 @@ test('debug mode on, a reused dispatcher replays its kept route: only the chosen
 
 test('debug mode on, a dispatcher whose cache has no route (kept before routes were saved) runs', async () => {
     const r = recording(debugRunner({ replies: [dispReply, dispReply] }));
-    for (const k of ['uD', 'uX', 'uY']) await r.ctx.LastRun.save(r.root, 5, k, { text: `${k} kept` }, new Date(KEPT_AT));
+    const byKey = Object.fromEntries(Object.values(dispGraphU()).map(n => [n.data.uid, n.data]));
+    for (const k of ['uD', 'uX', 'uY']) await r.ctx.LastRun.save(r.root, 5, k, { text: `${k} kept` }, new Date(KEPT_AT),
+        { config_hash: hashOf(r, byKey[k]) });
     await runGraph(r, dispGraphU());
     assert.equal(asks(r, 'INSTR_D'), 1, 'D runs');
     assert.equal(r.ed.nodeExecutionData['2'].reusedAt, undefined);
@@ -940,7 +948,8 @@ test('debug mode on, a dispatcher whose cache has no route (kept before routes w
 
 test('debug mode on, a dispatcher whose kept route points to a node that is gone runs', async () => {
     const r = recording(debugRunner({ replies: [dispReply, dispReply] }));
-    await r.ctx.LastRun.save(r.root, 5, 'uD', { text: 'D kept' }, new Date(KEPT_AT), { route: { to: ['uGone'] } });
+    await r.ctx.LastRun.save(r.root, 5, 'uD', { text: 'D kept' }, new Date(KEPT_AT),
+        { route: { to: ['uGone'] }, config_hash: hashOf(r, dispGraphU()[2].data) });
     await runGraph(r, dispGraphU());
     assert.equal(asks(r, 'INSTR_D'), 1);
     assert.ok(logOf(r, '2').includes('runs again: its kept route points to a node that is gone'), logOf(r, '2').join(' | '));
@@ -981,10 +990,79 @@ test('debug mode on, a node that is never reused (an ingestion step) does not ma
     const r = debugRunner({ replies: [] });
     const nodes = graph({ uid: 'uB' });
     nodes[2].data = { type: 'text_splitter', name: 'Split' };   // Start -> Split (not reusable) -> B (kept)
-    await r.ctx.LastRun.save(r.root, 5, 'uB', { text: 'B kept' }, new Date(KEPT_AT));
+    await r.ctx.LastRun.save(r.root, 5, 'uB', { text: 'B kept' }, new Date(KEPT_AT), { config_hash: hashOf(r, nodes[3].data) });
     const orig = r.ed._runNodeAsChatUnit.bind(r.ed);
     r.ed._runNodeAsChatUnit = async (node, ...a) => node.data.type === 'text_splitter' ? { success: true, output: 'chunks' } : orig(node, ...a);
     const out = await runGraph(r, nodes);
     assert.equal(r.ed.nodeExecutionData['3'].reusedAt, KEPT_AT);
     assert.equal(out.output, 'B kept');
+});
+
+// ---- Debug mode: a kept output is stale when its node's settings changed (config_hash) ----
+
+test('a node that runs in debug mode keeps the hash of its settings with its output', async () => {
+    const r = debugRunner({ replies: [done('A ran'), done('B done')] });
+    const nodes = nodeA(graph({}));
+    await runGraph(r, nodes);
+    const kept = await r.ctx.LastRun.load(r.root, 5, 'uA');
+    assert.match(kept.config_hash, /^[0-9a-f]{16}$/);
+    assert.equal(kept.config_hash, hashOf(r, nodes[2].data));
+});
+
+test('debug mode on, A\'s settings changed since its output was kept: A runs, B (kept, unchanged) runs too, the Activity says why', async () => {
+    const r = debugRunner({ replies: [done('A new'), done('B new')] });
+    await keepABC(r, ['uA', 'uB']);
+    const nodes = chainABC({ A: { instructions: 'a, now with paths' } });
+    delete nodes[5]; nodes[3].outputs = { output_1: conn(4) }; nodes[4].inputs = { input_1: conn(3) };   // Start -> A -> B -> Output
+    const out = await runGraph(r, nodes);
+    assert.equal(r.bodies.length, 2);
+    assert.equal(r.ed.nodeExecutionData['2'].reusedAt, undefined);
+    assert.equal(r.ed.nodeExecutionData['3'].reusedAt, undefined);
+    const date = r.ed._wfReuseDate(KEPT_AT);
+    assert.ok(logOf(r, '2').includes(`runs again: its settings changed since the kept output (${date})`), logOf(r, '2').join(' | '));
+    assert.ok(logOf(r, '3').includes('runs again: A ran in this run'), logOf(r, '3').join(' | '));
+    assert.equal(out.output, 'B new');
+    assert.equal((await r.ctx.LastRun.load(r.root, 5, 'uA')).config_hash, hashOf(r, nodes[2].data), 'kept again with its new settings');
+});
+
+test('debug mode on, changing only a node\'s name, Reuse or position keeps its output reusable', async () => {
+    const r = debugRunner({ replies: [] });
+    await keepABC(r);
+    const out = await runGraph(r, chainABC({ A: { agent_name: 'A renamed', reuse: true, pos_x: 300 } }));
+    assert.equal(r.bodies.length, 0);
+    for (const id of ['2', '3', '5']) assert.equal(r.ed.nodeExecutionData[id].reusedAt, KEPT_AT, id);
+    assert.equal(out.output, 'uC kept');
+});
+
+test('debug mode on, a cache kept before settings were recorded (no config_hash) runs', async () => {
+    const r = debugRunner({ replies: [done('A ran'), done('B done')] });
+    await r.ctx.LastRun.save(r.root, 5, 'uA', { text: 'old' }, new Date(KEPT_AT));
+    const out = await runGraph(r, nodeA(graph({})));
+    assert.equal(r.bodies.length, 2);
+    assert.equal(out.node_outputs['2'], 'A ran');
+    assert.equal(r.ed.nodeExecutionData['2'].reusedAt, undefined);
+    const date = r.ed._wfReuseDate(KEPT_AT);
+    assert.ok(logOf(r, '2').includes(`runs again: its kept output (${date}) does not record its settings`), logOf(r, '2').join(' | '));
+});
+
+test('debug mode off, Reuse on and the settings changed: the node is reused anyway (the user asked) with a warning', async () => {
+    const r = debugRunner({ replies: [done('B done')] }, { debug: false });
+    await keepA(r);
+    const nodes = reuseA(graph({ uid: 'uB' }));
+    nodes[2].data.instructions = 'a, now with paths';
+    const out = await runGraph(r, nodes);
+    assert.equal(r.bodies.length, 1);
+    assert.equal(out.node_outputs['2'], 'kept');
+    assert.equal(r.ed.nodeExecutionData['2'].reusedAt, KEPT_AT);
+    const date = r.ed._wfReuseDate(KEPT_AT);
+    const line = (r.ed.nodeExecutionData['2'].activity || []).find(a => a.message === `kept output is from older settings (${date})`);
+    assert.ok(line && line.level === 'warn', logOf(r, '2').join(' | '));
+});
+
+test('debug mode off, Reuse on and the settings unchanged: reused with no warning', async () => {
+    const r = debugRunner({ replies: [done('B done')] }, { debug: false });
+    await keepA(r);
+    await runGraph(r, reuseA(graph({ uid: 'uB' })));
+    assert.equal(r.ed.nodeExecutionData['2'].reusedAt, KEPT_AT);
+    assert.ok(!logOf(r, '2').some(m => /older settings/.test(m)), logOf(r, '2').join(' | '));
 });

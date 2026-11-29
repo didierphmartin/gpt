@@ -17957,6 +17957,9 @@ class WorkflowEditor {
      * In debug mode a kept output is reused only when no parent ran in this run (this._wfRanThisRun): a parent that
      * ran (Run again, nothing kept, or any node that is not reusable) means the kept output was built from stale input.
      * The Start node never counts as having run. Debug mode off: a ticked Reuse reuses whatever its parents did.
+     * A kept output records its node's settings (config_hash, see last-run.js): in debug mode one kept with other
+     * settings (or before settings were recorded) is stale and the node runs; debug mode off, a ticked Reuse still
+     * reuses it (the user asked) with a warning.
      * Returns { reuse, kept, notes }: `kept` is the loaded output (or null), handed to _wfReuseLastRun so it is read
      * once; `notes` are Activity lines ({ phase, message, level }) explaining the choice, logged by _wfLogDecisionNotes
      * (after the run when the node runs: a node run starts its Activity clean).
@@ -17969,6 +17972,9 @@ class WorkflowEditor {
             if (!d.reuse) return { reuse: false, kept: null, notes };
             const kept = await this._wfLoadLastRun(id, nodes, notes);
             if (!kept) return { reuse: true, kept: null, notes };   // fails with the Reuse message
+            if (this._wfKeptSettingsStale(id, nodes, kept)) {
+                notes.push({ phase: 'warn', message: `kept output is from older settings (${this._wfReuseDate(kept.produced_at)})`, level: 'warn' });
+            }
             return this._wfWithKeptRoute(id, nodes, kept, notes);
         }
         if (d.run_again) return { reuse: false, kept: null, notes };
@@ -17979,7 +17985,25 @@ class WorkflowEditor {
             return { reuse: false, kept: null, notes };
         }
         const kept = await this._wfLoadLastRun(id, nodes, notes);
-        return kept ? this._wfWithKeptRoute(id, nodes, kept, notes) : { reuse: false, kept: null, notes };
+        if (!kept) return { reuse: false, kept: null, notes };
+        const stale = this._wfKeptSettingsStale(id, nodes, kept);
+        if (stale) {
+            const date = this._wfReuseDate(kept.produced_at);
+            notes.push({ phase: 'start', level: 'info', message: stale === 'unrecorded'
+                ? `runs again: its kept output (${date}) does not record its settings`
+                : `runs again: its settings changed since the kept output (${date})` });
+            return { reuse: false, kept: null, notes };
+        }
+        return this._wfWithKeptRoute(id, nodes, kept, notes);
+    }
+
+    /**
+     * Whether a kept output was produced with other settings than the node has now: null (same), 'changed' (its
+     * config_hash differs from the node's current one) or 'unrecorded' (a cache kept before config_hash was saved).
+     */
+    _wfKeptSettingsStale(id, nodes, kept) {
+        if (typeof kept?.config_hash !== 'string' || !kept.config_hash) return 'unrecorded';
+        return kept.config_hash === window.LastRun.configHash(nodes[id]?.data) ? null : 'changed';
     }
 
     /**
@@ -18087,7 +18111,8 @@ class WorkflowEditor {
             // Also what the node showed (its reply when it passed data only) and its declared result (summary, view):
             // a reuse gives the Output node, a playbook receiver and a plain receiver's view block the same values.
             await window.LastRun.save(root, this.currentWorkflowId, this._wfLastRunKey(id, nodes), env, undefined,
-                { output: this._wfOutputs?.[id], declared: this._wfDeclared?.[id] || null, route });
+                { output: this._wfOutputs?.[id], declared: this._wfDeclared?.[id] || null, route,
+                  config_hash: window.LastRun.configHash(nodes[id]?.data) });   // the settings it ran with
         } catch (e) {
             this._wfNodeLog(id, 'warn', `last output not kept: ${e?.message || e}`, 'warn');
         }
@@ -18109,7 +18134,7 @@ class WorkflowEditor {
             this.highlightNode(id, 'error', id, 'agent');
             return false;
         }
-        const { produced_at: producedAt, output, declared, ...envelope } = kept;
+        const { produced_at: producedAt, output, declared, config_hash: _settings, ...envelope } = kept;   // config_hash is not part of the envelope
         // What it showed when it ran; a cache kept before `output` was saved: the envelope's text (else its data).
         const text = output !== undefined ? output
             : (envelope.text ? envelope.text : (envelope.data !== undefined ? JSON.stringify(envelope.data) : ''));
