@@ -2342,6 +2342,13 @@
       "optional": "facultatif",
       "mandatory": "Obligatoire"
     },
+    "runFolder": {
+      "refused": "Ce workflow écrit dans votre dossier SynergyAI « {{name}} » (ses skills enregistrent leurs fichiers dans outputs/), et Chrome n'en a pas accordé l'accès : l'exécution n'a pas démarré. Relancez-le et autorisez l'accès quand Chrome le demande.",
+      "notPicked": "Ce workflow écrit dans votre dossier SynergyAI (ses skills enregistrent leurs fichiers dans outputs/), mais aucun dossier n'est choisi dans ce navigateur. Choisissez-le dans Paramètres → Compte → Browser Access, puis relancez.",
+      "denied": "L'accès à votre dossier SynergyAI « {{name}} » est bloqué dans ce navigateur : l'exécution n'a pas démarré. Choisissez à nouveau le dossier dans Paramètres → Compte → Browser Access, puis relancez.",
+      "unsupported": "Ce workflow écrit dans votre dossier SynergyAI, que ce navigateur ne peut pas ouvrir : l'exécution n'a pas démarré. Utilisez Chrome, Edge ou Brave.",
+      "headless": "Ce workflow écrit dans votre dossier SynergyAI « {{name}} », et Chrome demande que vous en autorisiez à nouveau l'accès (il l'oublie au redémarrage). Ouvrez le workflow dans l'éditeur et cliquez sur Exécuter pour l'autoriser."
+    },
     "runSettings": {
       "title": "Paramètres requis avant l'exécution",
       "intro": "Il manque des paramètres à des serveurs utilisés par ce workflow : des paramètres obligatoires, ou qui vont avec des paramètres déjà remplis (comme la connexion de l'organisation). Remplissez-les pour lancer le workflow ; ils sont enregistrés avec le serveur, comme dans Paramètres → Serveurs MCP.",
