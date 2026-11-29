@@ -33,7 +33,18 @@ const PREBUILT_PACKAGES = new Set([
   'lxml', 'numpy', 'pandas', 'scipy', 'matplotlib',
   'pillow', 'pyyaml', 'regex', 'requests', 'pytz',
   'sqlite3', 'soupsieve', 'markupsafe', 'jinja2',
+  'jsonschema',
 ]);
+
+// Mirror of pyodide-runner.js loadPackagesStrict: a package Pyodide cannot fetch fails the install, named.
+async function loadPackagesStrict(py, names) {
+  const errors = [];
+  await py.loadPackage(names, { messageCallback: () => {}, errorCallback: (m) => errors.push(String(m)) });
+  if (errors.length) {
+    throw new Error(`Python package(s) ${[].concat(names).join(', ')} could not be loaded: ${errors.join(' ').slice(0, 300)} `
+      + "(the app's Pyodide copy lacks them: add them to scripts/vendor-pyodide.sh and the prebuilt lists, then rebuild)");
+  }
+}
 
 // Progress reporter: logs to the worker console (surfaces in DevTools) AND
 // posts a progress event so the main thread can show a per-worker timeline.
@@ -169,7 +180,7 @@ async function installBundle(wheels) {
   const fromBytes = [...plan.wheels];
   const archives = [];
   if (plan.distro.length) {
-    await pyodide.loadPackage(plan.distro.map(d => d.name));
+    await loadPackagesStrict(pyodide, plan.distro.map(d => d.name));
     for (const d of plan.distro) {
       if (pyodide.loadedPackages[d.name] !== undefined) continue;
       if (d.file.endsWith('.whl')) fromBytes.push(d.file);
@@ -201,8 +212,8 @@ async function ensureDeps(deps, wheels) {
   const fresh = deps.filter(d => !installedDeps.has(d));
   if (fresh.length === 0) return;
 
-  const prebuilt = fresh.filter(d => PREBUILT_PACKAGES.has(d));
-  const viaMicropip = fresh.filter(d => !PREBUILT_PACKAGES.has(d));
+  const prebuilt = fresh.filter(d => PREBUILT_PACKAGES.has(String(d).toLowerCase()));
+  const viaMicropip = fresh.filter(d => !PREBUILT_PACKAGES.has(String(d).toLowerCase()));
   const bundled = Object.keys(wheels || {});
 
   const tDeps = Date.now();
@@ -211,7 +222,7 @@ async function ensureDeps(deps, wheels) {
     await installBundle(wheels);
   } else {
     if (prebuilt.length) {
-      await pyodide.loadPackage(prebuilt);
+      await loadPackagesStrict(pyodide, prebuilt.map(d => String(d).toLowerCase()));
     }
     if (viaMicropip.length) {
       await pyodide.loadPackage('micropip');

@@ -47,7 +47,21 @@
         'lxml', 'numpy', 'pandas', 'scipy', 'matplotlib',
         'pillow', 'pyyaml', 'regex', 'requests', 'pytz',
         'sqlite3', 'soupsieve', 'markupsafe', 'jinja2',
+        'jsonschema',
     ]);
+
+    /**
+     * loadPackage that fails loudly. Pyodide reports a package it cannot fetch (not in the app's trimmed copy, see
+     * scripts/vendor-pyodide.sh) through errorCallback and resolves anyway: the script then failed later at import.
+     */
+    async function loadPackagesStrict(py, names) {
+        const errors = [];
+        await py.loadPackage(names, { messageCallback: () => {}, errorCallback: (m) => errors.push(String(m)) });
+        if (errors.length) {
+            throw new Error(`Python package(s) ${[].concat(names).join(', ')} could not be loaded: ${errors.join(' ').slice(0, 300)} `
+                + '(the app\'s Pyodide copy lacks them: add them to scripts/vendor-pyodide.sh and the prebuilt lists, then rebuild)');
+        }
+    }
 
     let pyodide = null;
     let pyodideLoadPromise = null;
@@ -674,8 +688,9 @@
         if (wheels.length) return { fresh, wheels };
         return {
             fresh,
-            prebuilt: fresh.filter(d => PREBUILT_PACKAGES.has(d)),
-            viaMicropip: fresh.filter(d => !PREBUILT_PACKAGES.has(d)),
+            // Case-insensitive: a SKILL.md may write PyYAML for the prebuilt pyyaml.
+            prebuilt: fresh.filter(d => PREBUILT_PACKAGES.has(String(d).toLowerCase())),
+            viaMicropip: fresh.filter(d => !PREBUILT_PACKAGES.has(String(d).toLowerCase())),
         };
     }
 
@@ -726,7 +741,7 @@
         const fromBytes = [...plan.wheels];
         const archives = [];
         if (plan.distro.length) {
-            await py.loadPackage(plan.distro.map(d => d.name));
+            await loadPackagesStrict(py, plan.distro.map(d => d.name));
             for (const d of plan.distro) {
                 if (py.loadedPackages[d.name] !== undefined) continue;   // loaded from the local index
                 if (d.file.endsWith('.whl')) fromBytes.push(d.file);
@@ -777,7 +792,7 @@ await micropip.install(list(_runner_wheel_urls), deps=False)
             await installBundle(pyodide, wheels);
         } else {
             if (plan.prebuilt.length) {
-                await pyodide.loadPackage(plan.prebuilt);
+                await loadPackagesStrict(pyodide, plan.prebuilt.map(d => String(d).toLowerCase()));
             }
             if (plan.viaMicropip.length) {
                 await pyodide.loadPackage('micropip');
@@ -1786,6 +1801,7 @@ _inline_stderr_str = _inline_stderr.getvalue()
         },
         ensureDeps,
         _planDeps: planDeps,         // pure, for tests
+        _loadPackagesStrict: loadPackagesStrict, // (py, names), for tests
         _planBundle: planBundle,     // pure, for tests
         _installBundle: installBundle, // (py, { file: bytes }), for tests against a real Pyodide
         _changedFiles: changedFiles, // pure, for tests
