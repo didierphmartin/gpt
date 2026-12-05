@@ -17819,7 +17819,7 @@ class WorkflowEditor {
             defs.setAttribute('width', '0');
             defs.setAttribute('height', '0');
             defs.style.position = 'absolute';
-            defs.innerHTML = ['wf-loop-arrow:#b45309', 'wf-loop-arrow-error:#dc2626'].map((m) => {
+            defs.innerHTML = ['wf-loop-arrow:#166534', 'wf-loop-arrow-error:#dc2626'].map((m) => {
                 const [id, fill] = m.split(':');
                 return `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" `
                     + `orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="${fill}"/></marker>`;
