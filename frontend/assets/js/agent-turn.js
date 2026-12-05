@@ -47,12 +47,15 @@
         },
 
         /**
-         * The history a workflow node sends: the last `keepRounds` tool rounds whole, older rounds with large
-         * tool results and large call arguments (e.g. input_files) in short form, so a node that loops over many
-         * items does not re-send every earlier item's bundle each round. Returns a new array; the input is not
-         * touched. User turns, assistant text, ids, names, signatures and reasoning are never changed.
+         * The history a workflow node sends, so a node that loops over many items does not re-send every
+         * earlier item each round. A tool result is needed until the model has acted on it: the results of the
+         * last `keepRounds` rounds stay whole (the round that answers it, and one more to redo a refused call).
+         * A call argument the model wrote (e.g. the code in input_files) is needed only in its own round, to fix
+         * it when refused: the arguments of the last `keepArgRounds` rounds stay whole. Older large results and
+         * arguments go in short form. Returns a new array; the input is not touched. User turns, assistant text,
+         * ids, names, signatures and reasoning are never changed.
          */
-        compactForSend(history, { keepRounds = 3, maxChars = 2000 } = {}) {
+        compactForSend(history, { keepRounds = 2, keepArgRounds = 1, maxChars = 2000 } = {}) {
             const src = Array.isArray(history) ? history : [];
             const HEAD = 300;
             const kb = (n) => Math.ceil(n / 1024);
@@ -95,8 +98,8 @@
             const isRound = (t) => t && t.role === 'assistant' && Array.isArray(t.tool_calls) && t.tool_calls.length > 0;
             const roundIdx = [];
             src.forEach((t, i) => { if (isRound(t)) roundIdx.push(i); });
-            const oldRounds = roundIdx.slice(0, Math.max(0, roundIdx.length - keepRounds));
-            const oldAssistant = new Set(oldRounds);
+            const oldAssistant = new Set(roundIdx.slice(0, Math.max(0, roundIdx.length - keepRounds)));
+            const oldArgs = new Set(roundIdx.slice(0, Math.max(0, roundIdx.length - keepArgRounds)));
             const size = (t) => (typeof t.content === 'string' ? t.content.length : 0)
                 + (Array.isArray(t.tool_calls) ? t.tool_calls.reduce((n, c) => n + String(c.function?.arguments || '').length, 0) : 0);
             let fullChars = 0, sentChars = 0, compacted = 0;
@@ -107,13 +110,14 @@
                 fullChars += size(t);
                 let r = t;
                 if (!t || t.role !== 'tool') curRound = oldAssistant.has(i) ? i : -1;
-                if (oldAssistant.has(i)) {
+                if (oldArgs.has(i)) {
                     const calls = t.tool_calls.map(c => {
                         const a = shortArgs(c.function?.arguments);
                         return a === c.function?.arguments ? c : { ...c, function: { ...c.function, arguments: a } };
                     });
                     if (calls.some((c, k) => c !== t.tool_calls[k])) { r = { ...t, tool_calls: calls }; changedRounds.add(i); }
-                } else if (t && t.role === 'tool' && curRound >= 0) {
+                }
+                if (t && t.role === 'tool' && curRound >= 0) {
                     const c = shorten(t.content, shortResult, shortResult);
                     if (c !== t.content) { r = { ...t, content: c }; changedRounds.add(curRound); }
                 }
@@ -122,6 +126,25 @@
             });
             compacted = changedRounds.size;
             return { history: out, compacted, sentChars, fullChars, keptRounds: keepRounds };
+        },
+
+        /**
+         * What a workflow node sends this round, so the provider's prompt cache can read it: the turns sent before
+         * go again exactly as they were sent (a cache reads only a prefix identical to the last request's), the new
+         * turns follow whole, and compactForSend shortens older rounds only when that saves at least `minSave`
+         * characters (a pass rewrites the prefix from its first change, so it is made once, when an answered bundle
+         * can go). `state` is what the previous call returned (null for the first); a history that does not continue
+         * the one sent before starts over. Returns compactForSend's fields plus the state for the next call.
+         */
+        stableForSend(state, history, { minSave = 20000, ...opts } = {}) {
+            const src = Array.isArray(history) ? history : [];
+            const continues = !!state && src.length >= state.src.length && state.src.every((t, i) => t === src[i]);
+            const base = continues ? [...state.history, ...src.slice(state.src.length)] : [...src];
+            const c = AgentTurn.compactForSend(base, opts);
+            const pass = c.fullChars - c.sentChars >= minSave;
+            const out = pass ? c.history : base;
+            return { history: out, compacted: pass ? c.compacted : 0, sentChars: pass ? c.sentChars : c.fullChars,
+                fullChars: c.fullChars, keptRounds: c.keptRounds, src: [...src] };
         },
 
         /**

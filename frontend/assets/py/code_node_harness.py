@@ -72,7 +72,7 @@ def received_meta(parents: list):
         return None
     merged = {}
     for p in parents:
-        decoded = _decode(p["text"])
+        decoded = p["data"] if isinstance(p.get("data"), dict) and p["data"] else _decode(p["text"])
         if isinstance(decoded, dict) and isinstance(decoded.get("meta"), dict):
             merged.update(decoded["meta"])
     return merged
@@ -115,7 +115,14 @@ def decode_input(parents: list, user_prompt: str):
     """input for run(): the prompt (no parent), one parent's output, or {name: output} (spec §3.1)."""
     if not parents:
         return user_prompt
-    value = lambda p: p["text"] if p.get("start") else _decode(p["text"])
+    def value(p):
+        text, data, files = p.get("text") or "", p.get("data"), p.get("files")
+        if files or (text and data):
+            parts = {"text": text, "data": data, "files": files}
+            return {k: v for k, v in parts.items() if v}
+        if data and not text:
+            return data
+        return p["text"] if p.get("start") else _decode(p["text"])
     if len(parents) == 1:
         return value(parents[0])
     out = {}
@@ -166,7 +173,41 @@ def _make_call_tool(servers: set, transport, calls: list, deadline: float, timeo
     return call_tool
 
 
+_PARTS = ("text", "data", "files")
+
+
+class _Parts(dict):
+    """The three parts a run() returned (marks a three-part return apart from a plain dict output)."""
+
+
+def _check_parts(value: dict) -> dict:
+    """The three parts a node may pass on, checked: text a string, data an object, files by reference."""
+    if "output" in value:
+        raise CodeNodeError("run() returned 'output' together with text/data/files: use one or the other")
+    env = _Parts((k, value[k]) for k in _PARTS if k in value)
+    if "text" in env and not isinstance(env["text"], str):
+        raise CodeNodeError("text must be a string")
+    if "data" in env and not isinstance(env["data"], dict):
+        raise CodeNodeError("data must be a JSON object")
+    if "files" in env:
+        files = env["files"]
+        if not isinstance(files, list) or not all(isinstance(f, dict) and f.get("name") and f.get("ref")
+                                                  for f in files):
+            raise CodeNodeError("files must be a list of {name, ref, type} entries, each with a name and a ref")
+    return env
+
+
 def _route_output(value, exits: list):
+    if isinstance(value, dict) and "route" in value and set(value) <= {"route", "output", *_PARTS} \
+            and any(k in value for k in _PARTS):
+        env = _check_parts(value)
+        route = value["route"]
+        if len(exits) > 1:
+            if route not in exits:
+                raise CodeNodeError(f"run() must return {{'route': ..., 'output': ...}} with route in {exits}")
+        elif route != exits[0] and exits != ["next"]:
+            raise CodeNodeError(f"route must be {exits[0]!r}, the node's only exit")
+        return (route if len(exits) > 1 else exits[0]), env
     shaped = isinstance(value, dict) and "route" in value and set(value) <= {"route", "output"}
     if len(exits) > 1:
         if not shaped or value["route"] not in exits:
@@ -209,7 +250,8 @@ def _with_timeout(fn, timeout_s: int):
 
 
 def execute(source: str, input, exits: list, servers: list, transport, timeout_s: int,
-            threaded: bool = True, node_name: str = "", args=None, arg_decls=None, meta=None) -> dict:
+            threaded: bool = True, node_name: str = "", args=None, arg_decls=None, meta=None,
+            loop=None) -> dict:
     """Run the code's run(input, call_tool) once under the contract (spec §3).
 
     node_name is the node's name on the canvas, readable by the code as NODE_NAME (e.g. a dispatcher
@@ -225,6 +267,12 @@ def execute(source: str, input, exits: list, servers: list, transport, timeout_s
 
     meta (the parents' hand-on values, see received_meta) is carried forward: a dict output gets
     meta = {**meta, **its own meta}, also on the error exit, when that is non-empty.
+
+    loop is what the loop link's sender passed back ({"text", "data", "files"}, None on the first pass), readable
+    by the code as the module global LOOP.
+
+    A run() that returns text/data/files (with a route) passes on up to three parts: the result then also holds
+    `envelope` with the parts given; output_text is the text, else the JSON of data, else "".
 
     threaded=True (CPython): run() runs in a daemon thread that is abandoned after timeout_s.
     threaded=False (Pyodide, no threads): the deadline is checked at each call_tool and after run().
@@ -248,7 +296,7 @@ def execute(source: str, input, exits: list, servers: list, transport, timeout_s
     def body():
         check_code(source)
         ns = {"__name__": "code_node", "print": functools.partial(print, file=buf), "NODE_NAME": node_name or "",
-              "ARGS": fill_args(args, arg_decls, meta)}
+              "ARGS": fill_args(args, arg_decls, meta), "LOOP": loop}
         exec(compile(source, "<code node>", "exec"), ns)
         run = ns.get("run")
         if not callable(run):
@@ -257,12 +305,21 @@ def execute(source: str, input, exits: list, servers: list, transport, timeout_s
         if time.monotonic() > deadline:
             raise CodeNodeError(f"timed out after {timeout_s}s")
         route, output = _route_output(value, exits)
-        return route, _to_text(carry(output))
+        if isinstance(output, _Parts):
+            env = dict(output)
+            if "data" in env:
+                env["data"] = carry(env["data"])
+            text = env["text"] if "text" in env else (_to_text(env["data"]) if "data" in env else "")
+            return route, text, env
+        return route, _to_text(carry(output)), None
 
     try:
-        route, text = _with_timeout(body, timeout_s) if threaded else body()
-        return {"ok": True, "route": route, "output_text": text,
-                "stdout": buf.getvalue()[:STDOUT_LIMIT], "tool_calls": calls}
+        route, text, env = _with_timeout(body, timeout_s) if threaded else body()
+        res = {"ok": True, "route": route, "output_text": text,
+               "stdout": buf.getvalue()[:STDOUT_LIMIT], "tool_calls": calls}
+        if env is not None:
+            res["envelope"] = env
+        return res
     except (Exception, SystemExit) as e:
         err = f"{type(e).__name__}: {e}"
         if "error" in exits:

@@ -1139,6 +1139,24 @@ svg.connection.wf-edge-chosen .main-path {
     opacity: 1;
 }
 
+/* A loop's closing link (workflow-loops.js, _wfDrawLoops): drawn as a U back into the loop's code node, amber with
+   an arrowhead; red when the loop cannot run. Static only, like the rules above. */
+#workflow-canvas .drawflow .connection.wf-edge-loop .main-path,
+#drawflow .connection.wf-edge-loop .main-path,
+.drawflow .connection.wf-edge-loop .main-path,
+svg.connection.wf-edge-loop .main-path {
+    stroke: #b45309 !important;
+    marker-end: url(#wf-loop-arrow);
+}
+
+#workflow-canvas .drawflow .connection.wf-edge-loop-error .main-path,
+#drawflow .connection.wf-edge-loop-error .main-path,
+.drawflow .connection.wf-edge-loop-error .main-path,
+svg.connection.wf-edge-loop-error .main-path {
+    stroke: #dc2626 !important;
+    marker-end: url(#wf-loop-arrow-error);
+}
+
 .node-play-btn {
     display: none;
     width: 28px;

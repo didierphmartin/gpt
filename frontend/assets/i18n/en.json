@@ -1478,6 +1478,14 @@
       "thinkingOn": "On",
       "thinkingOff": "Off",
       "thinkingHint": "Reasoning mode for DeepSeek V4, GLM and Kimi K2. Off = faster answers.",
+      "effort": "Effort",
+      "effortDefault": "Default (model)",
+      "effortLow": "Low",
+      "effortMedium": "Medium",
+      "effortHigh": "High",
+      "effortXhigh": "Extra high",
+      "effortMax": "Max",
+      "effortHint": "How much Claude thinks before it answers. Lower = faster, cheaper, shorter replies; leaves more of Max Tokens for the answer.",
       "routing": "Routing",
       "routingLlm": "LLM",
       "routingLlmHint": "The model reads the request and picks a branch with route_to. It can write notes for the child.",
@@ -1597,6 +1605,7 @@
         "empty": "No skills in your library yet.",
         "missing": "not in library",
         "duplicate": "same number",
+        "edit": "Open the skill",
         "duplicateNumbers": "Two skills have the same number. Give each numbered skill its own number, then save."
       },
       "guide": {
@@ -2138,6 +2147,10 @@
       "help": "Compiled programs (LangGraph, ADK, MAF, NOOA) send their traces to the MLflow server named by MLFLOW_TRACKING_URI."
     },
     "disabledDropped": "Some nodes had “Disable execution” set, which no longer exists, so they now run: {{names}}. To skip a node while debugging, turn on Debug mode (Workflow Settings): a node whose output is kept is reused.",
+    "loop": {
+      "maxRunsLabel": "Max loop runs",
+      "maxRunsHelp": "When this node heads a loop, the run stops with an explained error after this many passes. Empty: {{n}}."
+    },
     "debugMode": {
       "label": "Debug mode",
       "help": "For debugging: a node that succeeds keeps its output, and the next run reuses it instead of running the node again (tick Run again in a node's form to run it anyway).",
@@ -2199,6 +2212,13 @@
       "working": "Working…",
       "answerLabel": "workflow answer",
       "routed": "routed to {{name}}",
+      "nodeStarted": "{{name}} started",
+      "nodeMcp": "MCP: {{list}}",
+      "nodeSkills": "skills: {{list}}",
+      "nodeReused": "reusing its last output",
+      "nodeDone": "{{name}} done in {{time}}",
+      "nodeFailed": "{{name}} failed after {{time}}",
+      "functions": "{{count}} functions",
       "failed": "The workflow did not finish.",
       "startHint": "Click to open the conversation",
       "openSession": "Open the workflow conversation",
