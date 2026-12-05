@@ -98,3 +98,21 @@ test('fromBackend keeps each file\'s uri as an mcp-resource ref of the server', 
   assert.deepEqual({ ...d.refs }, { 'model.json': 'mcp-resource://code%20map/codemap://export/t/model.json' });
   assert.deepEqual({ ...fromBackend({ summary: 's', files: [{ path: 'a.json', uri: 'u://a', text: '{}' }] }).refs }, {});
 });
+
+test('an empty reply stopped at the output limit says so, with the limit and the node', () => {
+  const { emptyReply } = globalThis.__NODE_OUTPUT_TEST__;
+  assert.equal(emptyReply({ nodeName: '2 · Code', stopReason: 'max_tokens', outTokens: 64000, maxTokens: 64000 }),
+    'Error: 2 · Code: the reply reached the output limit (64000 tokens, Max Tokens 64000) before any text or tool call. '
+    + 'Raise the node\'s Max Tokens or give it a smaller task.');
+  assert.equal(emptyReply({ nodeName: 'n', stopReason: 'length', outTokens: 900 }),
+    'Error: n: the reply reached the output limit (900 tokens) before any text or tool call. '
+    + 'Raise the node\'s Max Tokens or give it a smaller task.');
+});
+
+test('an empty reply for another reason names the stop reason', () => {
+  const { emptyReply } = globalThis.__NODE_OUTPUT_TEST__;
+  assert.equal(emptyReply({ nodeName: 'n', stopReason: 'end_turn', outTokens: 3 }),
+    'Error: n: the model returned no text and no tool call (stop reason end_turn, 3 output tokens).');
+  assert.equal(emptyReply({ nodeName: 'n' }),
+    'Error: n: the model returned no text and no tool call (stop reason not given, 0 output tokens).');
+});

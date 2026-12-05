@@ -1478,6 +1478,14 @@
       "thinkingOn": "Activado",
       "thinkingOff": "Desactivado",
       "thinkingHint": "Modo de razonamiento para DeepSeek V4, GLM y Kimi K2. Desactivado = respuestas más rápidas.",
+      "effort": "Esfuerzo",
+      "effortDefault": "Predeterminado (modelo)",
+      "effortLow": "Bajo",
+      "effortMedium": "Medio",
+      "effortHigh": "Alto",
+      "effortXhigh": "Muy alto",
+      "effortMax": "Máximo",
+      "effortHint": "Cuánto piensa Claude antes de responder. Más bajo = más rápido, más barato, respuestas más cortas; deja más de Max Tokens para la respuesta.",
       "routing": "Enrutamiento",
       "routingLlm": "LLM",
       "routingLlmHint": "El modelo lee la solicitud y elige una rama con route_to. Puede escribir notas para el hijo.",
@@ -1597,6 +1605,7 @@
         "empty": "Aún no hay skills en tu biblioteca.",
         "missing": "no está en la biblioteca",
         "duplicate": "número repetido",
+        "edit": "Abrir el skill",
         "duplicateNumbers": "Dos skills tienen el mismo número. Da a cada skill numerada su propio número y guarda."
       },
       "guide": {
@@ -2138,6 +2147,10 @@
       "help": "Los programas compilados (LangGraph, ADK, MAF, NOOA) envían sus trazas al servidor MLflow indicado en MLFLOW_TRACKING_URI."
     },
     "disabledDropped": "Algunos nodos tenían “Desactivar ejecución”, que ya no existe, así que ahora se ejecutan: {{names}}. Para omitir un nodo al depurar, activa el modo de depuración (Configuración del workflow): un nodo con una salida conservada se reutiliza.",
+    "loop": {
+      "maxRunsLabel": "Máximo de vueltas del bucle",
+      "maxRunsHelp": "Si este nodo encabeza un bucle, la ejecución se detiene con un error explicado tras este número de pasadas. Vacío: {{n}}."
+    },
     "debugMode": {
       "label": "Modo de depuración",
       "help": "Para depurar: un nodo que termina bien conserva su salida, y la siguiente ejecución la reutiliza en lugar de volver a ejecutarlo (marca Ejecutar de nuevo en el formulario del nodo para ejecutarlo igualmente).",
@@ -2199,6 +2212,13 @@
       "working": "Trabajando…",
       "answerLabel": "respuesta del flujo",
       "routed": "dirigido a {{name}}",
+      "nodeStarted": "{{name}} iniciado",
+      "nodeMcp": "MCP: {{list}}",
+      "nodeSkills": "skills: {{list}}",
+      "nodeReused": "reutiliza su última salida",
+      "nodeDone": "{{name}} terminado en {{time}}",
+      "nodeFailed": "{{name}} falló después de {{time}}",
+      "functions": "{{count}} funciones",
       "failed": "El flujo no se completó.",
       "startHint": "Haz clic para abrir la conversación",
       "openSession": "Abrir la conversación del flujo",

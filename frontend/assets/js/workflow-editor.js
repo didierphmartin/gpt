@@ -150,6 +150,12 @@ class WorkflowEditor {
         this.editor.line_path = 5;
         this.editor.editor_mode = 'edit'; // Ensure edit mode is enabled
         this.editor.start();
+        // Loops: Drawflow redraws every link through updateConnectionNodes (connect, drag, import); after its redraw,
+        // the link that closes a loop is drawn as a U (workflow-loops.js). A removal can end a loop: redraw then too.
+        const drawflowRedraw = this.editor.updateConnectionNodes.bind(this.editor);
+        this.editor.updateConnectionNodes = (id) => { drawflowRedraw(id); this._wfDrawLoops(); };
+        this.editor.on('connectionRemoved', () => this._wfDrawLoops());
+        this.editor.on('nodeRemoved', () => this._wfDrawLoops());
 
         console.log('[WorkflowEditor] Drawflow editor mode:', this.editor.editor_mode);
 
@@ -10219,6 +10225,8 @@ class WorkflowEditor {
                         <div data-f="descwrap" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('codeLibrary.description'))}</label><input data-f="description" type="text"></div>
                         <div class="storage-config-folder"><label>Exits (comma-separated, in connector order)</label><input data-f="exits" type="text" placeholder="None: the output goes to the next node"></div>
                         <div class="storage-config-folder"><label>Timeout (seconds)</label><input data-f="timeout" type="number" min="1" max="300"></div>
+                        ${node ? `<div class="storage-config-folder"><label>${this.escapeHtml(this.t('workflow.loop.maxRunsLabel'))}</label><input data-f="max_loop_runs" type="number" min="1" step="1">
+                            <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.loop.maxRunsHelp', { n: window.WorkflowLoops?.DEFAULT_MAX_RUNS ?? 200 }))}</small></div>` : ''}
                         ${node && this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                             <input data-f="run_again" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.runAgainLabel'))}</label>
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.runAgainHelp'))}</small></div>` : ''}
@@ -10291,6 +10299,11 @@ class WorkflowEditor {
         if (f('reuse')) {
             f('reuse').checked = !!d.reuse;
             f('reuse').addEventListener('change', () => this._setNodeReuse(nodeId, f('reuse').checked));
+        }
+        // Max loop runs: written to the node at once (not to its code component: the limit is this node's in this workflow).
+        if (f('max_loop_runs')) {
+            f('max_loop_runs').value = String(this._nodeLoopRuns(nodeId));
+            f('max_loop_runs').addEventListener('change', () => { f('max_loop_runs').value = this._setNodeLoopRuns(nodeId, f('max_loop_runs').value); });
         }
         if (f('run_again')) {
             f('run_again').checked = !!d.run_again;
@@ -15283,7 +15296,7 @@ class WorkflowEditor {
         return new window.PyodideWorkerPool({
             workerFactory: () => {
                 const wid = ++workerN;
-                const w = new Worker('assets/js/pyodide.worker.js?v=20261129-outputs-sync');
+                const w = new Worker('assets/js/pyodide.worker.js?v=20261204-loop-envelopes');
                 console.log(`[wf-pool] spawned worker w${wid} (each worker loads its own Pyodide — first use is a cold start)`);
                 let seq = 0;
                 const pending = new Map();
@@ -15435,6 +15448,7 @@ class WorkflowEditor {
         const nodeTools = Array.isArray(data.tools) ? data.tools : null;
         const nodeMaxTokens = data.settings?.max_tokens;
         const nodeTemperature = data.settings?.temperature;
+        const nodeEffort = data.settings?.effort || null;
 
         if (!this.nodeExecutionData[dfId]) this.nodeExecutionData[dfId] = {};
         this.nodeExecutionData[dfId].input = inputText;
@@ -15610,11 +15624,11 @@ class WorkflowEditor {
                 if (n > 1) this._wfNodeLog(dfId, 'skill', window.SkillSteps.stepLog(k, n, step.dir_name));
                 stepHistory = [...shared];
                 const res = await this._wfRunStep({
-                    dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
+                    dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, nodeEffort, dispatchTargets, handoffStyle,
                     inputText: stepInput, history: stepHistory, instructions: stepInstructions, step, catalogue,
                     stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills, handoff,
                     // Step 2+ keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
-                    carryInput: k > 1,
+                    carryInput: true,
                 });
 
                 if (res.route !== undefined) {
@@ -15652,8 +15666,15 @@ class WorkflowEditor {
                 // An empty reply after a pass_on is fine: what the node passes on is in the envelope.
                 const passedOn = !!handoff.passOn && !String(finalText || '').trim();
                 const llmFailed = !passedOn && this._wfOutputLooksFailed(finalText);
+                // An empty reply says what stopped the model (the output limit, or the stop reason), never a bare "Error".
+                const emptyText = (!passedOn && !String(finalText || '').trim())
+                    ? window.NodeOutput.emptyReply({ nodeName, stopReason: r?.stop_reason || r?.finish_reason || null,
+                        outTokens: r?.usage?.output_tokens ?? r?.usage?.completion_tokens ?? 0,
+                        maxTokens: data.settings?.max_tokens ?? null })
+                    : null;
+                if (emptyText) this._wfNodeLog(dfId, 'llm', emptyText, 'error');
                 const decision = window.NodeOutput.decide({ declared, failed: llmFailed && !declared, stepFailedAfter,
-                    errorText: finalText, llmText: finalText, nodeName });
+                    errorText: emptyText || finalText, llmText: finalText, nodeName });
                 const failed = (llmFailed && !declared) || !!declared?.error || (!!declared && stepFailedAfter);
                 const last = k >= n;
                 // A numbered step is done when its own script exited 0 (a ✓ skill's run does not count), or for a
@@ -15797,7 +15818,7 @@ class WorkflowEditor {
 
     /**
      * One step of a node run: the /chat round loop (client tool calls answered here) until the model replies.
-     * ctx: {dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, dispatchTargets, handoffStyle,
+     * ctx: {dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, nodeEffort, dispatchTargets, handoffStyle,
      *       inputText, history (pushed onto), instructions, step|null, catalogue, stepIndex, stepCount,
      *       stagedFiles, maxRounds, tok {in,out} (added to), usedSkills (Set), carryInput (step 2+: push inputText
      *       as a user turn before the first tool round)}.
@@ -15821,14 +15842,26 @@ class WorkflowEditor {
         let declared = null;
         let stepFailedAfter = false;   // a script failed after something was declared
         const runs = [];               // this step's script runs: [{dir_name (a ✓ skill, else null = the step's), exitCode, stderr}]
+        // A node whose instructions say to call pass_on and that ends without it (and without a STOP line) is reminded
+        // once: nudge is that round's message.
+        let nudge = null, reminded = false;
+        // A script result's `then` (more work handed out) holds until a status without one: a model that ends its turn
+        // while it holds is sent it back, at most MAX_CONTINUES times in this step.
+        let thenPending = null, continues = 0;
+        const MAX_CONTINUES = 3;
+        const mustPassOn = !!ctx.handoff?.offer && /\bpass_on\b/.test(String(ctx.instructions || ''));
+        let sendState = null;
         for (let round = 0; round < ctx.maxRounds; round++) {
-            // Older tool rounds go out in short form; conversationHistory itself stays whole.
-            const sendHistory = window.AgentTurn.compactForSend(conversationHistory);
+            const sentNudge = nudge;
+            nudge = null;
+            // Older tool rounds go out in short form, in passes that keep the sent prefix for the prompt cache;
+            // conversationHistory itself stays whole.
+            const sendHistory = sendState = window.AgentTurn.stableForSend(sendState, conversationHistory);
             if (sendHistory.compacted > 0) {
                 this._wfNodeLog(dfId, 'llm', `sent ${sendHistory.keptRounds} full rounds, ${sendHistory.compacted} compacted (${Math.ceil(sendHistory.sentChars / 1024)} KB instead of ${Math.ceil(sendHistory.fullChars / 1024)} KB)`);
             }
             const body = {
-                message: round === 0 ? ctx.inputText : '',
+                message: round === 0 ? ctx.inputText : (sentNudge || ''),
                 conversation_history: sendHistory.history,
                 streaming: false,
                 provider: ctx.provider,
@@ -15856,6 +15889,7 @@ class WorkflowEditor {
             if (clientTools.length) body.client_tools = clientTools;
             if (ctx.nodeMaxTokens != null) body.max_tokens = ctx.nodeMaxTokens;
             if (ctx.nodeTemperature != null) body.temperature = ctx.nodeTemperature;
+            if (ctx.nodeEffort) body.effort = ctx.nodeEffort;
             // The node's checked skills, offered through discover_skill + run_skill_script (never forced).
             if (skillCatalogue.length) body.skill_catalogue = skillCatalogue;
             // The step's own script was tried: lifts the forced run_skill_script (a ✓ skill's run does not).
@@ -15900,7 +15934,27 @@ class WorkflowEditor {
                 return { route: this._wfResolveRoute(r.pending_tool_calls, dispatchTargets), r };
             }
             if (!r.pending_client_tool_call) {
-                return { finalText: r.text || r.assistant_text || '', declared, stepFailedAfter, calls: runs, r };
+                const text = r.text || r.assistant_text || '';
+                if (thenPending && !ctx.handoff?.passOn && continues < MAX_CONTINUES && round + 1 < ctx.maxRounds) {
+                    continues += 1;
+                    nudge = window.NodeEnvelope.continueMessage(thenPending);
+                    this._wfNodeLog(dfId, 'llm', `the reply ended while the skill's work was not done: sent back to it (${continues}/${MAX_CONTINUES})`, 'warn');
+                    if (round === 0 && ctx.carryInput) conversationHistory.push({ role: 'user', content: ctx.inputText });
+                    if (sentNudge) conversationHistory.push({ role: 'user', content: sentNudge });
+                    conversationHistory.push({ role: 'assistant', content: text || '(no reply)' });
+                    continue;
+                }
+                if (mustPassOn && !reminded && !ctx.handoff.passOn && text.trim() && !/^\s*STOP:/m.test(text)
+                    && round + 1 < ctx.maxRounds) {
+                    reminded = true;
+                    nudge = window.NodeEnvelope.PASS_ON_REMINDER;
+                    this._wfNodeLog(dfId, 'llm', 'the reply ended without calling pass_on: reminded once', 'warn');
+                    if (round === 0 && ctx.carryInput) conversationHistory.push({ role: 'user', content: ctx.inputText });
+                    if (sentNudge) conversationHistory.push({ role: 'user', content: sentNudge });
+                    conversationHistory.push({ role: 'assistant', content: text });
+                    continue;
+                }
+                return { finalText: text, declared, stepFailedAfter, calls: runs, r };
             }
             const calls = Array.isArray(r.pending_tool_calls) ? r.pending_tool_calls : [];
             const assistantText = r.assistant_text || r.text || '';
@@ -16021,6 +16075,7 @@ class WorkflowEditor {
                 const _exit = result?.exitCode ?? 0;
                 const _stderr = (result?.stderr || '').trim();
                 runs.push({ dir_name: window.SkillSteps.runOwner(input.dir_name, catalogueDirs, dirName), exitCode: _exit, stderr: _stderr });
+                thenPending = window.NodeEnvelope.pendingThen(thenPending, result?.stdout);
                 if (_exit === 0) {
                     const fromScript = window.NodeOutput.fromScript(result?.nodeOutput);
                     if (fromScript) { declared = fromScript; stepFailedAfter = false; }
@@ -16082,6 +16137,7 @@ class WorkflowEditor {
             // Step 2+: its message goes into the conversation before its first tool round, so later rounds
             // (message '') still show it and the turns alternate (step k-1's reply, user, assistant tool call).
             if (round === 0 && ctx.carryInput) conversationHistory.push({ role: 'user', content: ctx.inputText });
+            if (sentNudge) conversationHistory.push({ role: 'user', content: sentNudge });
             conversationHistory.push(assistantTurn, ...toolResultTurns);
         }
         throw new Error(`did not finish within ${ctx.maxRounds} rounds (raise the node's max_rounds setting if it needs more)`);
@@ -16102,6 +16158,27 @@ class WorkflowEditor {
             return { payload: { success: false, error: v.error } };
         }
         const env = v.envelope;
+        if (env.forward) {
+            // A passthrough: the node's output is what it received (every upstream envelope of this run), its own
+            // text or data (when given) replacing the received ones. Files keep their content; a name received
+            // twice keeps the last sender's file.
+            delete env.forward;
+            const got = this._wfEnvelopesFrom(dfId).map(x => x.envelope).filter(Boolean);
+            const files = new Map();
+            for (const e of got) for (const f of e.files || []) files.set(f.name, { ...f });
+            if (env.text === undefined) {
+                const texts = got.map(e => e.text).filter(t => typeof t === 'string' && t !== '');
+                if (texts.length) env.text = texts.join('\n\n');
+            }
+            if (env.data === undefined) {
+                const datas = got.map(e => e.data).filter(d => d && typeof d === 'object');
+                if (datas.length) env.data = Object.assign({}, ...datas);
+            }
+            if (files.size) env.files = [...files.values()];
+            const passed = E.passedSummary(env);
+            this._wfNodeLog(dfId, 'handoff', `pass_on (forward): ${Object.keys(passed).join(', ') || 'nothing'}${files.size ? ` (${files.size} files)` : ''}`);
+            return { envelope: env, payload: { success: true, passed } };
+        }
         const held = new Map();   // ref -> content of the files this step declared
         if (declared && !declared.error) for (const f of E.fromDeclared(declared).files) held.set(f.ref, f.content);
         let servers = null;   // the user's MCP servers, read once per call
@@ -16335,7 +16412,7 @@ class WorkflowEditor {
         return { ...nodes, [id]: { ...nodes[id], data } };
     }
 
-    async _runNodeAsCodeUnit(id, nodes, userPrompt) {
+    async _runNodeAsCodeUnit(id, nodes, userPrompt, { loopFrom = null } = {}) {
         const d = nodes[id].data || {};
         if (d.code_component_missing) {
             const r = window.CodeNode.failureResult(d.exits || ['next'], `Code component ${d.code_component_id ? '#' + d.code_component_id + ' ' : ''}not found (node ${d.name || 'Code'}).`);
@@ -16344,15 +16421,31 @@ class WorkflowEditor {
             return r;
         }
         this.highlightNode(id, 'running', id, 'agent');
-        const parents = window.CodeNode.parentsFor(id, nodes, this._wfOutputs, (u) => this._wfNodeKind(u, nodes),
+        const allParents = window.CodeNode.parentsFor(id, nodes, this._wfOutputs, (u) => this._wfNodeKind(u, nodes),
             (u) => nodes[u]?.data?.agent_type === 'dispatcher');
+        // The loop link's sender is not a parent: it arrives as LOOP.
+        const { parents, inputFiles } = window.CodeNode.withEnvelopes(
+            loopFrom == null ? allParents : allParents.filter((p) => p.id !== String(loopFrom)), this._wfEnvelopes || {});
+        const loop = loopFrom == null ? null
+            : window.CodeNode.loopOf(this._wfNodeKind(String(loopFrom), nodes) === 'start' ? 'start'
+                : (nodes[loopFrom]?.data?.agent_name || nodes[loopFrom]?.data?.name || `node_${loopFrom}`),
+                (this._wfEnvelopes || {})[String(loopFrom)], inputFiles, String(loopFrom));
         // _codeNodeExecute never throws: a timeout or worker failure comes back harness-shaped.
         // The node's args reach the harness as ARGS, as on the server (CodeNodeExecutor).
-        const r = await this._codeNodeExecute(window.CodeNode.runRequest(d, parents, userPrompt, this.currentWorkflowId));
+        const r = await this._codeNodeExecute({ ...window.CodeNode.runRequest(d, parents, userPrompt, this.currentWorkflowId, loop), inputFiles });
+        // What the node received, for envelopeFromRun (kept off the record: contents may be bytes).
+        Object.defineProperty(r, 'received', { value: this._wfReceivedFiles(parents, loopFrom, nodes), enumerable: false, configurable: true });
         // The agent nodes' record shape: the modal's Input, Output and Logs tabs read it.
         this.nodeExecutionData[id] = window.CodeNode.runData(r, { parents, user_prompt: userPrompt, name: d.name || 'Code', ts: Date.now() });
         this.highlightNode(id, r.ok ? 'completed' : 'error', id, 'agent');
         return r;
+    }
+
+    /** Every file in the envelopes of a node's parents and of its loop sender (what its run() may pass on). */
+    _wfReceivedFiles(parents, loopFrom, nodes) {
+        const ids = parents.map((p) => p.id);
+        if (loopFrom != null) ids.push(String(loopFrom));
+        return ids.flatMap((u) => (this._wfEnvelopes || {})[u]?.files || []);
     }
 
     /**
@@ -16370,7 +16463,7 @@ class WorkflowEditor {
 
     async _codeHarness() {
         if (!this._codeHarnessSrc) {
-            const resp = await fetch('assets/py/code_node_harness.py?v=20261028-placeholders');
+            const resp = await fetch('assets/py/code_node_harness.py?v=20261204-loop-envelopes');
             if (!resp.ok) throw new Error(`cannot load the code node harness (HTTP ${resp.status})`);
             this._codeHarnessSrc = await resp.text();
         }
@@ -16427,7 +16520,7 @@ class WorkflowEditor {
     _codeWorkerJob(verb, payload, limitMs, timeoutMsg) {
         const runOne = () => {
             const cold = !this._codeWorker || !this._codeWorkerWarm;
-            if (!this._codeWorker) this._codeWorker = new Worker('assets/js/pyodide.worker.js?v=20261129-outputs-sync');
+            if (!this._codeWorker) this._codeWorker = new Worker('assets/js/pyodide.worker.js?v=20261204-loop-envelopes');
             const w = this._codeWorker;
             const id = (this._codeSeq = (this._codeSeq || 0) + 1);
             const limit = limitMs + (cold ? 90000 : 0);
@@ -17118,6 +17211,58 @@ class WorkflowEditor {
      * Spec §3c — one thin line saying which branch a dispatcher chose. Not a
      * bubble: it is the reason for the answer, not part of it.
      */
+    /** What a node uses, for the run's progress: its MCP servers (from its functions) and its skills. */
+    _wfNodeUses(id, nodes) {
+        const data = nodes[id]?.data || {};
+        const MSP = window.McpServerPick;
+        const tools = Array.isArray(data.tools) ? data.tools : [];
+        let servers = [];
+        if (tools.length && MSP) {
+            servers = MSP.tickedServers(MSP.groupTools(this.availableTools || []), tools)
+                .filter((k) => k !== MSP.UNLISTED && k !== MSP.OTHER)
+                .map((k) => (k === MSP.BUILTIN ? this.t('workflow.agentForm.builtinTile') : k));
+            // The functions catalogue is not loaded: name the count rather than nothing.
+            if (!servers.length) servers = [this.t('workflow.batchSession.functions', { count: tools.length })];
+        }
+        const entries = window.SkillPick ? window.SkillPick.normalize(data) : [];
+        const skills = [
+            ...window.SkillPick.numbered(entries).map((e) => `${e.order}. ${e.name || e.dir_name}`),
+            ...window.SkillPick.checked(entries).map((e) => `✓ ${e.name || e.dir_name}`),
+        ];
+        return { servers, skills };
+    }
+
+    /** "12 s", "3 min 05 s", "1 h 02 min". */
+    _pbDuration(ms) {
+        const s = Math.max(0, Math.round((ms || 0) / 1000));
+        if (s < 60) return `${s} s`;
+        const m = Math.floor(s / 60);
+        if (m < 60) return `${m} min ${String(s % 60).padStart(2, '0')} s`;
+        return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
+    }
+
+    /** One progress line in the run conversation: a node started (what it uses) or ended (how long it took). */
+    _pbNodeLine(ev) {
+        if (!ev || ev.kind === 'start' || ev.kind === 'output') return null;
+        const name = ev.agent_name || '';
+        let text, color = '#6b7280';
+        if (ev.type === 'node_start') {
+            const parts = [];
+            if (ev.servers?.length) parts.push(this.t('workflow.batchSession.nodeMcp', { list: ev.servers.join(', ') }));
+            if (ev.skills?.length) parts.push(this.t('workflow.batchSession.nodeSkills', { list: ev.skills.join(', ') }));
+            if (ev.reused) parts.push(this.t('workflow.batchSession.nodeReused'));
+            text = '▶ ' + this.t('workflow.batchSession.nodeStarted', { name }) + (parts.length ? ' — ' + parts.join(' · ') : '');
+        } else {
+            const time = this._pbDuration(ev.ms);
+            text = ev.success === false
+                ? '✗ ' + this.t('workflow.batchSession.nodeFailed', { name, time })
+                : '✓ ' + this.t('workflow.batchSession.nodeDone', { name, time });
+            color = ev.success === false ? '#dc2626' : '#16a34a';
+        }
+        return this._pbAppend(`
+            <div style="align-self:flex-start;font-size:14px;color:${color};padding:0 4px;">${this.escapeHtml(text)}</div>`);
+    }
+
     _pbRouteLine(to, notes) {
         const label = this.t('workflow.batchSession.routed', { name: to });
         const tail = notes ? ` — ${notes}` : '';
@@ -17661,6 +17806,54 @@ class WorkflowEditor {
         }
     }
 
+    /**
+     * Draw the link that closes each loop as a U (docs/superpowers/specs/2026-12-04-workflow-loops-design.md): out of
+     * the last node's output, under the loop's nodes, into the first node's input. A loop that cannot run (no code
+     * node with an exit out of it) gets the error style and says why on hover. A link bent by hand keeps its route.
+     */
+    _wfDrawLoops() {
+        const L = window.WorkflowLoops;
+        if (!L || !this.container || !this.editor) return;
+        if (!document.getElementById('wf-loop-arrow')) {          // the arrowheads the CSS refers to, defined once
+            const defs = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            defs.setAttribute('width', '0');
+            defs.setAttribute('height', '0');
+            defs.style.position = 'absolute';
+            defs.innerHTML = ['wf-loop-arrow:#b45309', 'wf-loop-arrow-error:#dc2626'].map((m) => {
+                const [id, fill] = m.split(':');
+                return `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" `
+                    + `orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="${fill}"/></marker>`;
+            }).join('');
+            document.body.appendChild(defs);
+        }
+        for (const el of this.container.querySelectorAll('svg.connection.wf-edge-loop')) {
+            el.classList.remove('wf-edge-loop', 'wf-edge-loop-error');
+            el.querySelector('title')?.remove();
+        }
+        const data = this.editor.drawflow?.drawflow?.[this.editor.module]?.data || {};
+        const bottomOf = (id) => {
+            const n = this.container.querySelector(`#node-${id}`);
+            return n ? n.offsetTop + n.offsetHeight : 0;
+        };
+        for (const l of L.loops(data)) {
+            const svg = this.container.querySelector(
+                `svg.connection.node_out_node-${l.from}.node_in_node-${l.to}.${l.output}.${l.input}`);
+            if (!svg || svg.querySelector('.point')) continue;
+            const path = svg.querySelector('.main-path');
+            const ends = path && L.pathEnds(path.getAttribute('d'));
+            if (!ends) continue;
+            const bottom = Math.max(ends.sy, ends.ey, ...l.members.map(bottomOf)) + 30;
+            path.setAttribute('d', L.uPath(ends.sx, ends.sy, ends.ex, ends.ey, bottom));
+            svg.classList.add('wf-edge-loop');
+            if (l.error) {
+                svg.classList.add('wf-edge-loop-error');
+                const t = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+                t.textContent = l.error;
+                svg.appendChild(t);
+            }
+        }
+    }
+
     /** The model picked: that edge goes full strength, its siblings stay faint. */
     _markDispatchChosen(fromId, toId) {
         if (!this.container) return;
@@ -17924,12 +18117,15 @@ class WorkflowEditor {
         const unchosen = new Set(unchosenIds.map(String));
         const from = fromId === null ? null : String(fromId);
         const skipped = from === null ? new Set(unchosen) : new Set();
+        // A browser run's plan; outside one (a server run drawn live), the loops of the graph shown.
+        const lp = window.WorkflowLoops ? (this._wfLoopPlan || window.WorkflowLoops.plan(nodes)) : null;
         let grew = true;
         while (grew) {
             grew = false;
             for (const id of Object.keys(nodes)) {
                 if (skipped.has(id)) continue;
-                const ups = this._wfUpstreamIds(id, nodes);
+                // A loop link is not a parent here either (as in readiness): a loop whose entry is skipped is skipped.
+                const ups = this._wfUpstreamIds(id, nodes).filter(u => !(lp && window.WorkflowLoops.isLoopLink(lp, u, id)));
                 if (ups.length && ups.every(u => skipped.has(u) || (u === from && unchosen.has(id)))) {
                     skipped.add(id); grew = true;
                 }
@@ -17965,6 +18161,7 @@ class WorkflowEditor {
      * (after the run when the node runs: a node run starts its Activity clean).
      */
     async _wfReuseDecision(id, nodes) {
+        if (this._wfLoopPlan?.inLoop?.has(String(id))) return { reuse: false, notes: [] };   // every pass of a loop runs
         const d = nodes[id]?.data || {};
         const notes = [];
         if (!this._wfReusable(id, nodes)) return { reuse: false, kept: null, notes };
@@ -18101,7 +18298,7 @@ class WorkflowEditor {
      * output. A write that fails (no folder granted, quota, ...) is a warning in the node's Activity, never a failure.
      */
     async _wfKeepLastRun(id, nodes, route) {
-        if (!this.debugMode || !this._wfReusable(id, nodes)) return;
+        if (!this.debugMode || !this._wfReusable(id, nodes) || this._wfLoopPlan?.inLoop?.has(String(id))) return;
         try {
             if (!window.LastRun) throw new Error('last-run.js not loaded');
             if (!this.currentWorkflowId) throw new Error('save the workflow first');
@@ -18162,6 +18359,24 @@ class WorkflowEditor {
 
     /** Reuse last output (data.reuse): used only outside debug mode; the flag is kept while debug mode is on. */
     _setNodeReuse(id, on) { this._setNodeDebugFlag(id, 'reuse', 'agent-node-reuse', on); }
+
+    /** Max loop runs of a node (data.max_loop_runs): how many passes a loop it heads may make; the default when unset. */
+    _nodeLoopRuns(id) {
+        const n = Math.trunc(Number(this.editor?.getNodeFromId?.(id)?.data?.max_loop_runs));
+        return n >= 1 ? n : (window.WorkflowLoops?.DEFAULT_MAX_RUNS ?? 200);
+    }
+
+    /** Set Max loop runs on the node at once (like Reuse); an empty or invalid value goes back to the default. Returns the value kept. */
+    _setNodeLoopRuns(id, value) {
+        const node = this.editor?.getNodeFromId?.(id);
+        if (!node) return '';
+        const n = Math.trunc(Number(value));
+        const data = { ...(node.data || {}) };
+        if (n >= 1) data.max_loop_runs = n; else delete data.max_loop_runs;
+        this.editor.updateNodeDataFromId(id, data);
+        this._workflowDirty = true;
+        return String(this._nodeLoopRuns(id));
+    }
 
     /** Run again (data.run_again): used only in debug mode; the node runs although an output is kept. */
     _setNodeRunAgain(id, on) { this._setNodeDebugFlag(id, 'run_again', 'agent-node-run-again', on); }
@@ -18548,12 +18763,15 @@ class WorkflowEditor {
         }
         const st = document.getElementById('pb-ov-status');
         if (st) { st.textContent = this.t('workflow.batchSession.running'); st.style.color = '#9ca3af'; }
+        // The functions catalogue names each node's MCP servers in the progress lines (loaded once).
+        try { await this.loadTools(); } catch (_) {}
         let res;
         try {
             res = await this.executeWorkflowInBrowser(userPrompt, {
                 conversation: true,
                 onProgress: (ev) => {
                     if (ev?.type === 'route') this._pbRouteLine(ev.to, ev.notes);
+                    else if (ev?.type === 'node_start' || ev?.type === 'node_complete') this._pbNodeLine(ev);
                 },
             });
         } catch (e) {
@@ -19042,6 +19260,20 @@ class WorkflowEditor {
         const _wfEndedByRoute = new Set(); // Output ids a code node's exit cut off (an unwired exit)
         const nodes = this.editor.drawflow.drawflow.Home.data;
         const ids = Object.keys(nodes);
+        // Every node_start carries the node's kind and what it uses (MCP servers, skills); every node_complete the
+        // time it took. Added here, once, so each place that reports a node keeps reporting only id and name.
+        if (onProgress) {
+            const report = onProgress, startedAt = {};
+            onProgress = (ev) => {
+                if (ev?.type === 'node_start') {
+                    startedAt[ev.node_id] = Date.now();
+                    Object.assign(ev, { kind: this._wfNodeKind(ev.node_id, nodes) }, this._wfNodeUses(ev.node_id, nodes));
+                } else if (ev?.type === 'node_complete' && startedAt[ev.node_id]) {
+                    ev.ms = Date.now() - startedAt[ev.node_id];
+                }
+                report(ev);
+            };
+        }
         this._nodeFinalTimes = null;   // this run's node times replace the last run's
         this._wfOutputs = {};
         this._wfDeclared = {};      // node id → its declared result (files), when it declared one
@@ -19066,8 +19298,18 @@ class WorkflowEditor {
             walk.push(...this._wfDownstreamIds(id, nodes));
         }
 
+        // Loops (spec 2026-12-04-workflow-loops): the link closing each loop is left out of readiness, the loop's
+        // nodes run again after its closing node, and a loop that cannot run refuses the whole run before any node.
+        const WL = window.WorkflowLoops;
+        const p = this._wfLoopPlan = WL ? WL.plan(Object.fromEntries([...reached].map(id => [id, nodes[id]])))
+            : { loops: [], closing: new Set(), inLoop: new Set(), heads: new Map(), error: null };
+        const refused = p.error || '';
+        if (refused) _wfHadError = true;
+        const loopRuns = new Map();   // loop head id -> its runs this run
+        const kindUI = (id) => ['agent', 'playbook', 'code'].includes(this._wfNodeKind(id, nodes));
+
         // Seed Start node(s) with the prompt; reset agent node UI.
-        for (const id of ids) {
+        for (const id of (refused ? [] : ids)) {
             const kind = this._wfNodeKind(id, nodes);
             // A Start on a Start option runs the component and routes by its exits (spec §10): it waits its turn like a code node.
             if (kind === 'start' && !nodes[id].data?.start_option) { this._wfOutputs[id] = userPrompt; done.add(id); }
@@ -19082,18 +19324,45 @@ class WorkflowEditor {
         }
 
         let guard = 0;
-        while (remaining.size && guard++ < 100) {
-            // Parents outside the workflow never run: only reached ones are waited for.
-            const ready = [...remaining].filter(id => this._wfUpstreamIds(id, nodes).filter(u => reached.has(String(u))).every(u => done.has(u)));
+        const maxRounds = WL ? WL.guardLimit(p, (h) => this._nodeLoopRuns(h)) : 100;
+        while (remaining.size && guard++ < maxRounds) {
+            // Parents outside the workflow never run: only reached ones are waited for; a loop link is not waited for.
+            // A loop head's child also waits for the head to choose it: taking the exit into the loop skips nothing,
+            // so the nodes behind its exit out stay waiting until it takes that exit.
+            const ready = [...remaining].filter(id => this._wfUpstreamIds(id, nodes)
+                .filter(u => reached.has(String(u)) && !(WL && WL.isLoopLink(p, u, id)))
+                .every(u => done.has(u) && (!p.heads.has(String(u)) || (this._wfRoutedTo[String(u)] || []).includes(String(id)))));
             if (!ready.length) break; // cycle or orphan — stop
             await Promise.allSettled(ready.map(async (id) => {
                 const node = { id, data: nodes[id].data || {} };
+                let succeeded = false;   // finished without failing: only then does a loop it closes run again
                 try {
+                    const head = p.heads.get(String(id));
+                    if (head) {
+                        const max = this._nodeLoopRuns(id);
+                        const runs = loopRuns.get(String(id)) || 0;
+                        if (runs >= max) {
+                            // Past its Max loop runs: it does not run again; the run stops with the explained error.
+                            const agentName = node.data.agent_name || node.data.name || `node ${id}`;
+                            const msg = WL.limitError(agentName, max, WL.exitOut(nodes, p, id));
+                            try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
+                            const nd = this.nodeExecutionData[id] || (this.nodeExecutionData[id] = {});
+                            nd.success = false;
+                            nd.error = msg;
+                            nd.activity = [...(Array.isArray(nd.activity) ? nd.activity : []), { ts: Date.now() / 1000, level: 'error', phase: 'error', message: msg }];
+                            this.highlightNode(id, 'error', id, 'agent');
+                            this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, msg));
+                            _wfHadError = true;
+                            try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: false }); } catch (_) {}
+                            return;   // the finally below marks it done
+                        }
+                        loopRuns.set(String(id), runs + 1);
+                    }
                     const decision = await this._wfReuseDecision(id, nodes);
                     if (decision.reuse) {
                         // The node's last kept output is its output; nothing kept (Reuse ticked, debug mode off) fails it.
                         const agentName = node.data.agent_name || node.data.name || `node ${id}`;
-                        try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
+                        try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName, reused: true }); } catch (_) {}
                         this._wfLogDecisionNotes(id, decision.notes);
                         const ok = await this._wfReuseLastRun(id, nodes, decision.kept);
                         if (!ok) {
@@ -19129,8 +19398,10 @@ class WorkflowEditor {
                             try { onProgress?.({ type: 'route', node_id: chosen[0] || '', to: routeTo, from: agentName, notes: rt.notes || '' }); } catch (_) {}
                         }
                         try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: ok }); } catch (_) {}
+                        succeeded = ok;
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
+                        succeeded = true;
                     } else {
                         // It runs: its output is new, so a kept output below it is stale.
                         // Nodes that are never reused (Start, ingestion steps, ...) count like Start: they do not.
@@ -19139,15 +19410,29 @@ class WorkflowEditor {
                         const agentName = nodes[id].data?.agent_name || nodes[id].data?.name || `node ${id}`;
                         try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
                         if (this._wfNodeKind(id, nodes) === 'code' || this._wfNodeKind(id, nodes) === 'start') {
-                            const r = await this._runNodeAsCodeUnit(id, this._wfStartAsCode(id, nodes), userPrompt);
+                            const r = await this._runNodeAsCodeUnit(id, this._wfStartAsCode(id, nodes), userPrompt,
+                                head ? { loopFrom: head.from } : {});
                             // Only the children on the exit taken run; a failed node runs none of
                             // them (compiled stops there) and the run fails.
                             const res = window.CodeNode.routeAfter(id, nodes, r, node.data.exits || ['next']);
                             this._wfOutputs[id] = res.output;
                             // What a code node passes on: a JSON-object result as data, else its text. A Start on a
                             // Start option passes its text with no envelope, as a plain Start passes the prompt.
-                            this._wfEnvelopes[id] = (res.success && this._wfNodeKind(id, nodes) === 'code')
-                                ? window.CodeNode.envelopeOf(res.output, window.NodeEnvelope?.DATA_LIMIT) : null;
+                            let envFail = null;
+                            this._wfEnvelopes[id] = null;
+                            if (res.success && this._wfNodeKind(id, nodes) === 'code') {
+                                const made = window.CodeNode.envelopeFromRun(r, r.received, window.NodeEnvelope?.DATA_LIMIT);
+                                if (made.error) {
+                                    envFail = made.error;
+                                    this.highlightNode(id, 'error', id, 'agent');
+                                    const rec = this.nodeExecutionData[id];
+                                    if (rec) {
+                                        rec.success = false; rec.output = made.error;
+                                        (rec.activity = rec.activity || []).push({ ts: Date.now(), level: 'error', phase: 'error', message: made.error });
+                                    }
+                                } else this._wfEnvelopes[id] = made.envelope;
+                            }
+                            if (envFail) { res.success = false; res.output = envFail; this._wfOutputs[id] = envFail; }
                             if (res.success) {
                                 // An unwired exit leaves every link faint: the run ended there.
                                 this._markDispatchCandidates(id);
@@ -19157,7 +19442,9 @@ class WorkflowEditor {
                             // A failed code node stops the chain as a failed agent does (spec goal A).
                             if (!res.success) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, res.output));
                             else if (this._wfNodeKind(id, nodes) === 'code') await this._wfKeepLastRun(id, nodes, { exit: res.exit });
-                            for (const s of (res.success ? this._wfSkipSet(res.skip, nodes, id) : [])) {
+                            // A loop head taking the exit back into its loop skips nothing (its exit out still waits).
+                            const intoLoop = res.success && res.chosen.length > 0 && WL && WL.skipsNothing(p, id, res.chosen);
+                            for (const s of (res.success && !intoLoop ? this._wfSkipSet(res.skip, nodes, id) : [])) {
                                 if (done.has(s) || String(s) === String(id)) continue;
                                 this._wfOutputs[s] = '';
                                 done.add(s); remaining.delete(s);
@@ -19165,6 +19452,7 @@ class WorkflowEditor {
                                 // An Output cut off by the exit taken: that branch ended (not a failure).
                                 if (res.success && this._wfNodeKind(s, nodes) === 'output') _wfEndedByRoute.add(String(s));
                             }
+                            succeeded = res.success;
                             if (res.success) {
                                 try { onProgress?.({ type: 'route', node_id: res.chosen[0] || '', to: `exit ${res.exit}`, from: agentName, notes: '' }); } catch (_) {}
                             } else {
@@ -19201,6 +19489,7 @@ class WorkflowEditor {
                             try { onProgress?.({ type: 'route', node_id: r.chosen[0] || '', to: `exit ${r.exit}`, from: agentName, notes: '' }); } catch (_) {}
                             if (res.success) await this._wfKeepLastRun(id, nodes, { exit: r.exit });
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: true }); } catch (_) {}
+                            succeeded = true;   // its exit (done or failed) routes: the chain goes on
                         } else {
                         // A node fails on success:false or a reply whose last non-empty line starts with STOP:
                         // (spec goal A); a failed node passes nothing on and the nodes after it are skipped below.
@@ -19272,6 +19561,7 @@ class WorkflowEditor {
                         // _runNodeAsChatUnit already highlighted the node red on a
                         // soft failure (error/refusal text); reflect it in the run.
                         if (failed || res?.unrouted) _wfHadError = true;
+                        succeeded = !failed && !res?.unrouted && !res?.halt;
                         }
                         }
                         // Why it ran instead of reusing (a run starts its Activity clean, so logged after it).
@@ -19281,9 +19571,17 @@ class WorkflowEditor {
                     this._wfOutputs[id] = 'Error: ' + (e?.message || e);
                     this.highlightNode(id, 'error', id, 'agent');
                     _wfHadError = true;
+                    const agentName = nodes[id]?.data?.agent_name || nodes[id]?.data?.name || `node ${id}`;
+                    try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: false }); } catch (_) {}
+                } finally {
+                    done.add(id);
+                    remaining.delete(id);
                 }
-                done.add(id);
-                remaining.delete(id);
+                // The node closed a loop: the loop's nodes run again (a failed node never re-arms).
+                if (succeeded && WL) for (const m of WL.rearm(p, id)) {
+                    done.delete(m); remaining.add(m);
+                    if (kindUI(m)) this.highlightNode(m, 'idle', m, 'agent');
+                }
             }));
         }
 
@@ -19293,7 +19591,7 @@ class WorkflowEditor {
         // The right signal is whether a prompt still exists, not "run done".
         this.updateStartNodeIndicator(!!(this.lastUserPrompt && String(this.lastUserPrompt).trim()));
         const outId = ids.find(id => this._wfNodeKind(id, nodes) === 'output');
-        const finalOutput = outId ? this._wfOutputs[outId] : '';
+        const finalOutput = refused || (outId ? this._wfOutputs[outId] : '');
         console.log('[wf-browser] run complete. outputs:', this._wfOutputs);
         const success = window.CodeNode
             ? window.CodeNode.runSucceeded({ finalOutput, hadError: _wfHadError, remaining: remaining.size,
@@ -19308,6 +19606,8 @@ class WorkflowEditor {
                 console.warn('[WorkflowEditor] Could not save workflow output:', err);
             });
         }
+        // The loop plan belongs to this run: a later server run or another workflow must not read it.
+        this._wfLoopPlan = null;
         const runResult = {
             output: finalOutput,
             node_outputs: this._wfOutputs,
@@ -21406,6 +21706,20 @@ class WorkflowEditor {
                                         </select>
                                         <p class="text-xs text-gray-500 mt-1">${tf('thinkingHint')}</p>
                                     </div>
+                                    <div>
+                                        <label class="block text-sm font-medium text-gray-700 mb-1">${tf('effort')} (${this.t('workflow.package.optional')})</label>
+                                        <select id="agent-effort-select" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-sm bg-white">
+                                            ${['', 'low', 'medium', 'high', 'xhigh', 'max'].map(v => `<option value="${v}" ${(agent.settings?.effort || '') === v ? 'selected' : ''}>${tf(v ? 'effort' + v[0].toUpperCase() + v.slice(1) : 'effortDefault')}</option>`).join('')}
+                                        </select>
+                                        <p class="text-xs text-gray-500 mt-1">${tf('effortHint')}</p>
+                                    </div>
+                                    ${this.editingNodeId != null ? `
+                                    <div>
+                                        <label for="agent-node-loop-runs" class="block text-sm font-medium text-gray-700 mb-1">${this.escapeHtml(this.t('workflow.loop.maxRunsLabel'))}</label>
+                                        <input type="number" id="agent-node-loop-runs" min="1" step="1" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-sm"
+                                            value="${this._nodeLoopRuns(this.editingNodeId)}">
+                                        <p class="text-xs text-gray-500 mt-1">${this.escapeHtml(this.t('workflow.loop.maxRunsHelp', { n: window.WorkflowLoops?.DEFAULT_MAX_RUNS ?? 200 }))}</p>
+                                    </div>` : ''}
                                     <!-- Input Merge Strategy lives here (right of Thinking) except on dispatchers, where
                                          _placeMergeStrategy() moves it beside "Save as template". -->
                                     ${this.editingNodeId || this.pendingTemplateNodeId ? `
@@ -21767,6 +22081,9 @@ class WorkflowEditor {
         });
         document.getElementById('agent-node-run-again')?.addEventListener('change', (e) => {
             if (this.editingNodeId != null) this._setNodeRunAgain(this.editingNodeId, !!e.target.checked);
+        });
+        document.getElementById('agent-node-loop-runs')?.addEventListener('change', (e) => {
+            if (this.editingNodeId != null) e.target.value = this._setNodeLoopRuns(this.editingNodeId, e.target.value);
         });
 
         // Delete agent button (for template agents)
@@ -22234,6 +22551,15 @@ class WorkflowEditor {
         // A click on the box or on the skill's name toggles ✓ (like the servers grid); preventDefault stops the
         // label from forwarding a second click to the box.
         grid.addEventListener('click', (e) => {
+            // The pencil opens the skill's form (the Skills library editor) above the node's form; it never toggles.
+            const edit = e.target.closest?.('.skill-edit');
+            if (edit) {
+                e.preventDefault();
+                e.stopPropagation();
+                const skill = (window.skillsManager?.skills || []).find((s) => s.dir_name === edit.dataset.skillEdit);
+                if (skill && window.SkillEditor) window.SkillEditor.open({ skill, manager: window.skillsManager });
+                return;
+            }
             const box = e.target.closest?.('label')?.querySelector('.skill-box');
             if (box) { e.preventDefault(); change(box.dataset.skill, { type: 'click' }); }
         });
@@ -22276,7 +22602,8 @@ class WorkflowEditor {
             [...states.keys()].map((k) => ({ dir_name: k, name: byDir.get(k)?.name })),
             document.getElementById('node-skills-search')?.value || '');
         grid.innerHTML = rows.length
-            ? SP.gridHtml(rows, states, { esc, labels: { missing: tf('missing'), duplicate: tf('duplicate'), dupes } })
+            ? SP.gridHtml(rows, states, { esc, labels: { missing: tf('missing'), duplicate: tf('duplicate'), dupes,
+                edit: window.SkillEditor ? tf('edit') : '' } })
             : `<div class="text-center text-gray-500 text-sm py-6">${esc(tf('empty'))}</div>`;
     }
 
@@ -23985,6 +24312,10 @@ Based on the analysis...
                 // Only persisted when set so legacy agents stay untouched.
                 ...(document.getElementById('agent-thinking-select')?.value
                     ? { thinking: document.getElementById('agent-thinking-select').value }
+                    : {}),
+                // Effort (Claude: how much it thinks): '' = the model's default; only persisted when set.
+                ...(document.getElementById('agent-effort-select')?.value
+                    ? { effort: document.getElementById('agent-effort-select').value }
                     : {}),
                 // Playbook facet: write policy travels with the agent and the node.
                 ...(document.getElementById('agent-type-select')?.value === 'playbook'

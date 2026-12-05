@@ -237,7 +237,7 @@
                 if (text == null || text === '') continue;
                 const d = nodes[u]?.data || {};
                 const start = kindOf(u) === 'start';
-                res.push({ name: start ? 'start' : (d.agent_name || d.name || `node_${u}`), text: String(text), start });
+                res.push({ id: u, name: start ? 'start' : (d.agent_name || d.name || `node_${u}`), text: String(text), start });
             }
         }
         return res;
@@ -332,6 +332,73 @@
         return { data: v };
     }
 
+    function inputRoot() {
+        const NO = (typeof module === 'object' && module.exports) ? require('./node-output.js') : globalThis.NodeOutput;
+        return { root: NO?.INPUT_ROOT || '/scratch/input', safe: NO?.safeName || ((n) => String(n || 'node').replace(/[^A-Za-z0-9._-]/g, '_')) };
+    }
+
+    /**
+     * One sender's files as the harness lists them (with the path they are staged at) + their contents by path.
+     * They go to <root>/<sender name>/; when another sender of this run already staged files there (two senders
+     * with the same name), to <root>/<sender name>_<sender id>/ so neither overwrites the other.
+     */
+    function stagedFiles(sender, env, inputFiles, senderId = null) {
+        const { root, safe } = inputRoot();
+        const files = env?.files || [];
+        let folder = safe(sender);
+        if (files.length && senderId != null && Object.keys(inputFiles).some((k) => k.startsWith(`${root}/${folder}/`))) {
+            folder = `${folder}_${safe(String(senderId))}`;
+        }
+        return files.map((f) => {
+            const path = `${root}/${folder}/${f.name}`;
+            inputFiles[path] = f.content;
+            return { name: f.name, ref: f.ref, type: f.type, path };
+        });
+    }
+
+    /**
+     * Parents (parentsFor entries, with id) gain the data and files of their envelope (envelopes[id]); inputFiles
+     * maps each staged path to its content. A parent with no envelope, or a text-only one, is unchanged.
+     */
+    function withEnvelopes(parents, envelopes) {
+        const inputFiles = {};
+        const out = parents.map((p) => {
+            const env = envelopes?.[p.id];
+            if (!env) return p;
+            const q = { ...p };
+            q.text = env.text ?? '';
+            if (env.data !== undefined) q.data = env.data;
+            if (env.files?.length) q.files = stagedFiles(p.name, env, inputFiles, p.id);
+            return q;
+        });
+        return { parents: out, inputFiles };
+    }
+
+    /** The loop value for the harness (LOOP): the sender's envelope {text, data, files}, or null when it has none yet. */
+    function loopOf(sender, env, inputFiles, senderId = null) {
+        if (!env) return null;
+        return { text: env.text ?? '', data: env.data ?? null, files: stagedFiles(sender, env, inputFiles, senderId) };
+    }
+
+    /**
+     * What a run passes on: the envelope the run() returned (each file's content taken from the received file with
+     * the same ref), else the result text as envelopeOf reads it. An unknown ref -> {error}.
+     */
+    function envelopeFromRun(r, received, limit) {
+        if (!r?.envelope) return { envelope: envelopeOf(r?.output_text, limit) };
+        const env = { ...r.envelope };
+        if (env.files) {
+            const files = [];
+            for (const f of env.files) {
+                const src = (received || []).find((x) => x.ref === f.ref);
+                if (!src) return { error: `files: ${f.name} was not received by this node` };
+                files.push({ ...f, content: src.content });
+            }
+            env.files = files;
+        }
+        return { envelope: env };
+    }
+
     /**
      * Did the run succeed: nothing failed and nothing is left. An Output node that a code node's
      * routing cut off (an unwired exit) leaves the final output '' -- as compiled returns '' -- and
@@ -387,11 +454,12 @@
      * The worker request for one code-node run (the editor's Run walk), args included as the server sends them.
      * workflowId: the running workflow's id, sent with each call_tool so a robot workflow's calls run as the robot.
      */
-    function runRequest(d, parents, userPrompt, workflowId) {
+    function runRequest(d, parents, userPrompt, workflowId, loop = null) {
         const req = { code: d.code || '', exits: d.exits || ['next'], servers: (d.mcp_servers || []).map(slug),
             timeout_s: Number(d.timeout_s) || 30, parents, user_prompt: userPrompt, name: d.name || 'Code', args: nodeArgs(d.args),
             arg_decls: Array.isArray(d.arg_decls) ? d.arg_decls : [] };
         if (workflowId) req.workflow_id = Number(workflowId);
+        if (loop) req.loop = loop;
         return req;
     }
 
@@ -496,5 +564,5 @@
     }
 
     return { argFieldsFor, placeholderNames, upstreamProvides, argProblems, EXIT_RE, TEMPLATES, DEFAULT_TEMPLATE, slug, hasCall, readCallArgs, writeCallArgs, callTemplate, CONNECT_TOOLS, isConnectable, offersOrganization, showsOrganizationButton, toolJson, connectOrganization, parseExits, isPlain, exitsText, exitsLabel, validateConfig, exitForPort, portForExit, targetsForExit, parentsFor,
-             edgesFrom, exitTags, failureResult, routeAfter, runSucceeded, failureSummary, envelopeOf, remapExits, normalizeConfig, runData, nodeArgs, runRequest, startAsCode };
+             edgesFrom, exitTags, failureResult, routeAfter, runSucceeded, failureSummary, envelopeOf, withEnvelopes, loopOf, envelopeFromRun, remapExits, normalizeConfig, runData, nodeArgs, runRequest, startAsCode };
 });
