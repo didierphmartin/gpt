@@ -3039,6 +3039,9 @@ class GraphWorkflowRunner
                     'system' => $systemPrompt,
                     'messages' => $claudeMessages,
                 ];
+                // The node's Effort setting (how much Claude thinks), when one is set.
+                $payload = \Quantis\AIPortfolioAssistant\Providers\ClaudeProvider::withEffort(
+                    $payload, \Quantis\AIPortfolioAssistant\Providers\ClaudeProvider::effortLevel($settings['effort'] ?? null));
 
                 return [
                     'url' => $url($providerConfig, 'https://api.anthropic.com', '/v1/messages'),
