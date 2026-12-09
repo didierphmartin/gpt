@@ -34,6 +34,7 @@ This is the frontend web application for the AI Portfolio Assistant.
   - [Save payload (frontend → backend)](#save-payload-frontend--backend)
   - [Node and edge shapes](#node-and-edge-shapes)
   - [Validation constraints](#validation-constraints)
+  - [Code nodes: passing on files from MCP tools (`TOOL_FILES`)](#code-nodes-passing-on-files-from-mcp-tools-tool_files)
   - [Compile to LangGraph](#compile-to-langgraph)
   - [Notes for an LLM-builds-workflow integration](#notes-for-an-llm-builds-workflow-integration)
   - [LLM-driven workflow authoring (workflow-builder skill)](#llm-driven-workflow-authoring-workflow-builder-skill)
@@ -669,6 +670,47 @@ An **edge**:
 | `node_type` ≠ `condition` / `switch` | `InvalidArgumentException` thrown by `createNode` |
 
 Empty workflows (no nodes at all) are **allowed** on create — the user can add nodes later.
+
+### Code nodes: passing on files from MCP tools (`TOOL_FILES`)
+
+A code node runs `run(input, call_tool)` under `assets/py/code_node_harness.py`, in the editor's Pyodide worker. Besides `ARGS`, `LOOP` and `NODE_NAME`, the code can read the module global **`TOOL_FILES`**: the files the node's MCP tool calls have declared so far in this run.
+
+**How a tool declares a file.** An MCP tool lists files in its result's `_meta`, by reference, without sending their contents:
+
+```json
+{ "content": [ ... ],
+  "_meta": { "synergyai/node_output": { "files": [
+      { "path": "report.pdf", "uri": "file:///exports/report.pdf", "mimeType": "application/pdf" } ] } } }
+```
+
+After each successful `call_tool`, the harness appends one entry per declared file to `TOOL_FILES`:
+
+```python
+{"name": "report.pdf", "ref": "mcp-resource://<server>/file:///exports/report.pdf", "type": "application/pdf"}
+```
+
+`<server>` is the name the code used in `call_tool`. A file without `path` or `uri` is skipped, and `type` defaults to `text/plain`.
+
+**Passing files on.** `TOOL_FILES` only lists the files. The node passes a file on by returning it in `files`, picking the ones it wants:
+
+```python
+def run(input, call_tool):
+    call_tool("exports", "export_report", {"id": 42})
+    pdfs = [f for f in TOOL_FILES if f["type"] == "application/pdf"]
+    return {"route": "next", "text": f"{len(pdfs)} report(s)", "files": pdfs}
+```
+
+The harness result then holds `tool_files`: the entries of `TOOL_FILES` that the node returned in `files`. Files it didn't return are dropped.
+
+**Reading the contents.** For each entry in `tool_files`, `workflow-editor.js::_wfToolFiles` reads the contents with MCP `resources/read` on that server. It finds the server by its name or by the slug a code node uses (`CodeNode.slug`). The nodes after it then receive the files with their contents, like any other file the node passed on. If a file can't be read, the node fails with `file "<name>" of MCP server <server> could not be read: …`, and takes its `error` exit if it has one.
+
+**Where it works.**
+
+| Run | `TOOL_FILES` |
+|---|---|
+| In the editor (browser) | Works as described above. |
+| On the server (`GraphWorkflowRunner`, e.g. a robot run) | The code can read `TOOL_FILES`, but the server runner passes on only the node's text, not its files. |
+| Compiled (LangGraph, ADK, MAF, NOOA) | Refused at compile time: `CodeNodeEmit` rejects a code node whose code mentions `TOOL_FILES`, with "Run the workflow in the editor." |
 
 ### Compile to LangGraph
 
