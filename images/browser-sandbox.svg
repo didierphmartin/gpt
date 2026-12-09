@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 640" width="1040" height="640" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>Skill scripts run in the user's browser sandbox</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#15803d"/>
+    </marker>
+  </defs>
+
+  <!-- background (readable in GitHub dark mode too) -->
+  <rect x="0" y="0" width="1040" height="640" fill="#ffffff"/>
+
+  <!-- ===== Left column: model + server ===== -->
+  <text x="140" y="40" text-anchor="middle" font-size="14" font-weight="700" fill="#64748b">SERVERS</text>
+
+  <rect x="20" y="60" width="240" height="100" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="140" y="96" text-anchor="middle" font-size="17" font-weight="700" fill="#0f172a">LLM provider</text>
+  <text x="140" y="121" text-anchor="middle" font-size="14" fill="#334155">picks a skill and asks</text>
+  <text x="140" y="140" text-anchor="middle" font-size="14" fill="#334155">to run one of its scripts</text>
+
+  <rect x="20" y="250" width="240" height="130" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="140" y="284" text-anchor="middle" font-size="17" font-weight="700" fill="#0f172a">SynergyAI backend</text>
+  <text x="140" y="312" text-anchor="middle" font-size="14" fill="#334155">runs no skill code:</text>
+  <text x="140" y="332" text-anchor="middle" font-size="14" fill="#334155">it passes run_skill_script</text>
+  <text x="140" y="352" text-anchor="middle" font-size="14" fill="#334155">on to the browser</text>
+
+  <!-- model <-> backend -->
+  <line x1="105" y1="162" x2="105" y2="246" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="97" y="210" text-anchor="end" font-size="13" fill="#334155">tool call</text>
+  <line x1="175" y1="246" x2="175" y2="162" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="183" y="210" font-size="13" fill="#334155">result</text>
+
+  <!-- ===== Right: the user's computer ===== -->
+  <rect x="400" y="20" width="620" height="600" rx="14" fill="#f8fafc" stroke="#475569" stroke-width="2"/>
+  <text x="420" y="48" font-size="17" font-weight="700" fill="#0f172a">Your computer</text>
+
+  <!-- browser -->
+  <rect x="425" y="65" width="570" height="390" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="2"/>
+  <circle cx="445" cy="85" r="5" fill="#f87171"/>
+  <circle cx="462" cy="85" r="5" fill="#fbbf24"/>
+  <circle cx="479" cy="85" r="5" fill="#4ade80"/>
+  <text x="498" y="90" font-size="15" font-weight="700" fill="#1e3a8a">Chromium browser: the SynergyAI page</text>
+
+  <!-- sandbox -->
+  <rect x="445" y="110" width="530" height="325" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="3"/>
+  <text x="465" y="138" font-size="16" font-weight="700" fill="#14532d">Browser sandbox (WebAssembly)</text>
+
+  <!-- pyodide -->
+  <rect x="465" y="155" width="270" height="150" rx="10" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="600" y="182" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">Pyodide 0.27.7</text>
+  <text x="600" y="202" text-anchor="middle" font-size="13" fill="#334155">CPython 3.12 compiled to WebAssembly</text>
+  <rect x="495" y="220" width="210" height="66" rx="8" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.5"/>
+  <text x="600" y="247" text-anchor="middle" font-size="14" font-weight="700" fill="#713f12" font-family="Menlo, Consolas, monospace">scripts/run.py</text>
+  <text x="600" y="270" text-anchor="middle" font-size="13" fill="#713f12">the skill's Python script</text>
+
+  <!-- virtual FS -->
+  <rect x="755" y="155" width="195" height="150" rx="10" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="852" y="182" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">Virtual file system</text>
+  <text x="775" y="215" font-size="13" fill="#0f172a" font-family="Menlo, Consolas, monospace">/skill/&lt;name&gt;</text>
+  <text x="775" y="243" font-size="13" fill="#0f172a" font-family="Menlo, Consolas, monospace">/outputs</text>
+  <text x="775" y="271" font-size="13" fill="#0f172a" font-family="Menlo, Consolas, monospace">/skills-root</text>
+  <line x1="737" y1="230" x2="753" y2="230" stroke="#15803d" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- blocked list -->
+  <rect x="465" y="320" width="485" height="100" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+  <text x="485" y="345" font-size="14" font-weight="700" fill="#7f1d1d">What the script cannot do</text>
+  <text x="485" y="369" font-size="14" fill="#7f1d1d">✕  start processes or call the operating system</text>
+  <text x="485" y="390" font-size="14" fill="#7f1d1d">✕  open raw network sockets (HTTP only through the browser)</text>
+  <text x="485" y="411" font-size="14" fill="#7f1d1d">✕  read or write files outside the mounted folders</text>
+
+  <!-- backend <-> sandbox -->
+  <line x1="262" y1="285" x2="461" y2="285" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="272" y="276" font-size="13" fill="#334155">client_tool_call</text>
+  <line x1="461" y1="340" x2="262" y2="340" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="272" y="360" font-size="13" fill="#334155">stdout, stderr,</text>
+  <text x="272" y="377" font-size="13" fill="#334155">exit code, files</text>
+
+  <!-- disk -->
+  <rect x="425" y="500" width="570" height="100" rx="12" fill="#ffffff" stroke="#475569" stroke-width="1.5"/>
+  <text x="445" y="527" font-size="15" font-weight="700" fill="#0f172a">Your disk: only the folder you picked</text>
+  <text x="465" y="560" font-size="13" fill="#0f172a" font-family="Menlo, Consolas, monospace">skills/&lt;name&gt;/</text>
+  <text x="640" y="560" font-size="13" fill="#0f172a" font-family="Menlo, Consolas, monospace">outputs/</text>
+  <text x="770" y="560" font-size="13" fill="#0f172a" font-family="Menlo, Consolas, monospace">skills/</text>
+  <text x="445" y="586" font-size="13" fill="#475569">the rest of the disk is out of reach</text>
+
+  <!-- vfs <-> disk (routed along the sandbox's right edge) -->
+  <polyline points="952,230 985,230 985,496" fill="none" stroke="#15803d" stroke-width="2" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+  <text x="975" y="474" text-anchor="end" font-size="12" fill="#14532d">read/write through File System Access,</text>
+  <text x="975" y="491" text-anchor="end" font-size="12" fill="#14532d">on the folder you grant</text>
+</svg>
