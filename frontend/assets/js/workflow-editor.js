@@ -16212,10 +16212,11 @@ class WorkflowEditor {
         return servers || [];
     }
 
-    /** MCP resources/read of `uri` on the user's server named `serverName` (case-insensitive): text or bytes. */
+    /** MCP resources/read of `uri` on the user's server named `serverName` (its name, or the slug a code node uses): text or bytes. */
     async _wfReadMcpResource(servers, serverName, uri) {
         const want = String(serverName).toLowerCase();
-        const server = servers.find(s => String(s?.name || '').toLowerCase() === want);
+        const server = servers.find(s => String(s?.name || '').toLowerCase() === want)
+            || servers.find(s => window.CodeNode?.slug(s?.name || '') === want);
         if (!server) throw new Error(`unknown MCP server "${serverName}"`);
         const mc = window.mcpClient;
         const data = await mc.request('/mcp/proxy', {
@@ -16432,13 +16433,33 @@ class WorkflowEditor {
                 (this._wfEnvelopes || {})[String(loopFrom)], inputFiles, String(loopFrom));
         // _codeNodeExecute never throws: a timeout or worker failure comes back harness-shaped.
         // The node's args reach the harness as ARGS, as on the server (CodeNodeExecutor).
-        const r = await this._codeNodeExecute({ ...window.CodeNode.runRequest(d, parents, userPrompt, this.currentWorkflowId, loop), inputFiles });
+        let r = await this._codeNodeExecute({ ...window.CodeNode.runRequest(d, parents, userPrompt, this.currentWorkflowId, loop), inputFiles });
+        let fromTools = [];
+        try {
+            fromTools = await this._wfToolFiles(r.tool_files);
+        } catch (e) {
+            r = { ...window.CodeNode.failureResult(d.exits || ['next'], String(e?.message || e)), tool_calls: r.tool_calls, stdout: r.stdout };
+        }
         // What the node received, for envelopeFromRun (kept off the record: contents may be bytes).
-        Object.defineProperty(r, 'received', { value: this._wfReceivedFiles(parents, loopFrom, nodes), enumerable: false, configurable: true });
+        Object.defineProperty(r, 'received', { value: [...this._wfReceivedFiles(parents, loopFrom, nodes), ...fromTools], enumerable: false, configurable: true });
         // The agent nodes' record shape: the modal's Input, Output and Logs tabs read it.
         this.nodeExecutionData[id] = window.CodeNode.runData(r, { parents, user_prompt: userPrompt, name: d.name || 'Code', ts: Date.now() });
         this.highlightNode(id, r.ok ? 'completed' : 'error', id, 'agent');
         return r;
+    }
+
+    /** The files a code node's MCP calls declared and its run() passes on ([{name, ref, type}]), with their contents. */
+    async _wfToolFiles(files) {
+        if (!files?.length) return [];
+        const servers = await this._wfMcpServers();
+        return Promise.all(files.map(async (f) => {
+            const ref = window.NodeEnvelope.parseRef(f.ref);
+            try {
+                return { ...f, content: await this._wfReadMcpResource(servers, ref.server, ref.uri) };
+            } catch (e) {
+                throw new Error(`file "${f.name}" of MCP server ${ref.server} could not be read: ${e?.message || e}`);
+            }
+        }));
     }
 
     /** Every file in the envelopes of a node's parents and of its loop sender (what its run() may pass on). */
@@ -16463,7 +16484,7 @@ class WorkflowEditor {
 
     async _codeHarness() {
         if (!this._codeHarnessSrc) {
-            const resp = await fetch('assets/py/code_node_harness.py?v=20261204-loop-envelopes');
+            const resp = await fetch('assets/py/code_node_harness.py?v=20261208-tool-files');
             if (!resp.ok) throw new Error(`cannot load the code node harness (HTTP ${resp.status})`);
             this._codeHarnessSrc = await resp.text();
         }
@@ -17261,6 +17282,45 @@ class WorkflowEditor {
         }
         return this._pbAppend(`
             <div style="align-self:flex-start;font-size:14px;color:${color};padding:0 4px;">${this.escapeHtml(text)}</div>`);
+    }
+
+    /** "7 of 32 · ACCOUNT-RECORD", or "pass 7" when the loop's code node gives no count (WorkflowLoops.progress). */
+    _loopProgressText(at) {
+        const n = at.count ? this.t('workflow.loop.itemOf', { n: at.position, count: at.count }) : this.t('workflow.loop.pass', { n: at.pass });
+        return at.label ? `${n} · ${at.label}` : n;
+    }
+
+    /** A loop's pass in the run conversation, and in its status, which stays in view while the feed scrolls. */
+    _pbLoopLine(ev) {
+        const text = this._loopProgressText(ev);
+        const st = document.getElementById('pb-ov-status');
+        if (st) st.textContent = `${this.t('workflow.batchSession.running')} ${text}`;
+        return this._pbAppend(`
+            <div style="align-self:flex-start;font-size:14px;font-weight:600;color:#15803d;padding:0 4px;">↻ ${this.escapeHtml(`${ev.agent_name}: ${text}`)}</div>`);
+    }
+
+    /** The loop's last pass, above its code node on the canvas; kept for a redraw (restoreNodeTimers). */
+    _wfShowLoopProgress(id, at) {
+        if (!this._loopProgress || this._loopProgress.workflowId !== this.currentWorkflowId) {
+            this._loopProgress = { workflowId: this.currentWorkflowId, at: {} };
+        }
+        this._loopProgress.at[id] = at;
+        const node = document.querySelector(`#node-${id}`);
+        if (!node) return;
+        let el = node.querySelector('.node-loop-progress');
+        if (!el) {
+            // On .drawflow-node: .workflow-node hides what is outside its box.
+            el = document.createElement('div');
+            el.className = 'node-loop-progress';
+            node.appendChild(el);
+        }
+        el.textContent = `↻ ${this._loopProgressText(at)}`;
+        el.title = el.textContent;
+    }
+
+    _wfClearLoopProgress() {
+        this._loopProgress = null;
+        document.querySelectorAll?.('.node-loop-progress').forEach((el) => el.remove());
     }
 
     _pbRouteLine(to, notes) {
@@ -18770,7 +18830,10 @@ class WorkflowEditor {
             res = await this.executeWorkflowInBrowser(userPrompt, {
                 conversation: true,
                 onProgress: (ev) => {
-                    if (ev?.type === 'route') this._pbRouteLine(ev.to, ev.notes);
+                    if (ev?.type === 'route') {
+                        if (st) st.textContent = this.t('workflow.batchSession.running');   // a loop left: its count goes
+                        this._pbRouteLine(ev.to, ev.notes);
+                    } else if (ev?.type === 'loop') this._pbLoopLine(ev);
                     else if (ev?.type === 'node_start' || ev?.type === 'node_complete') this._pbNodeLine(ev);
                 },
             });
@@ -19275,6 +19338,7 @@ class WorkflowEditor {
             };
         }
         this._nodeFinalTimes = null;   // this run's node times replace the last run's
+        this._wfClearLoopProgress();
         this._wfOutputs = {};
         this._wfDeclared = {};      // node id → its declared result (files), when it declared one
         this._wfEnvelopes = {};     // node id → what it passed on (NodeEnvelope: text, data, files)
@@ -19453,7 +19517,11 @@ class WorkflowEditor {
                                 if (res.success && this._wfNodeKind(s, nodes) === 'output') _wfEndedByRoute.add(String(s));
                             }
                             succeeded = res.success;
-                            if (res.success) {
+                            if (intoLoop) {
+                                const at = WL.progress(this._wfEnvelopes[id]?.data, loopRuns.get(String(id)));
+                                this._wfShowLoopProgress(id, at);
+                                try { onProgress?.({ type: 'loop', node_id: id, agent_name: agentName, ...at }); } catch (_) {}
+                            } else if (res.success) {
                                 try { onProgress?.({ type: 'route', node_id: res.chosen[0] || '', to: `exit ${res.exit}`, from: agentName, notes: '' }); } catch (_) {}
                             } else {
                                 _wfHadError = true;
@@ -19855,6 +19923,8 @@ class WorkflowEditor {
 
     /** After a redraw of the same workflow: finished nodes show their final time again (a fresh node shows 0:00). */
     restoreNodeTimers() {
+        const lp = this._loopProgress;
+        if (lp && lp.workflowId === this.currentWorkflowId) for (const [id, at] of Object.entries(lp.at)) this._wfShowLoopProgress(id, at);
         const ft = this._nodeFinalTimes;
         if (!ft || ft.workflowId !== this.currentWorkflowId) return;
         for (const [domId, text] of Object.entries(ft.times)) {
@@ -19883,6 +19953,7 @@ class WorkflowEditor {
         // reported would have left the other two still showing the last run's
         // routing over a reset canvas.
         this._clearDispatchEdges();
+        this._wfClearLoopProgress();
         document.querySelectorAll('.drawflow-node').forEach(node => {
             node.classList.remove('node-active', 'node-completed', 'node-error', 'node-warning', 'node-skipped');
 
@@ -21567,6 +21638,8 @@ class WorkflowEditor {
                             <button id="tab-output" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
                                 ${tf('tabs.outputResponse')}
                             </button>
+                            <!-- Tabs the node's skills declare (node-view in SKILL.md), added by _initNodeViewTabs. -->
+                            <span id="node-view-tabs" class="contents"></span>
                             <button id="tab-context" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">
                                 ${tf('tabs.context')}
                             </button>
@@ -21984,6 +22057,9 @@ class WorkflowEditor {
                             </div>
                         </div>
 
+                        <!-- The panels of the tabs the node's skills declare. -->
+                        <div id="node-view-contents"></div>
+
                         <!-- Logs Tab Content (hidden by default) — node status,
                              error text, and the skill's stdout/log_messages. -->
                         <div id="logs-tab-content" class="tab-content hidden">
@@ -22179,6 +22255,7 @@ class WorkflowEditor {
         // Skills (Settings tab, accordion beside the MCP servers): a grid of boxes, a number = run in that order,
         // ✓ = the model may use it.
         this._initNodeSkillsTab();
+        this._initNodeViewTabs();
         document.querySelectorAll('#agent-edit-modal .agent-acc-head').forEach((head) => {
             head.addEventListener('click', () => this._setAgentAccordion(head.dataset.acc));
         });
@@ -22420,6 +22497,63 @@ class WorkflowEditor {
         }
     }
 
+    /**
+     * A tab for each view the node's skills declare (`node-view` in SKILL.md, SkillViews.viewsOf): nothing here knows
+     * which skill it is. Spec 2026-12-05-ontology-node-design.md.
+     */
+    async _initNodeViewTabs() {
+        const bar = document.getElementById('node-view-tabs');
+        const box = document.getElementById('node-view-contents');
+        this._nodeViews = [];
+        if (!bar || !box || !this.editingNodeId || !window.SkillViews || !window.SkillPick || !window.skillsFs?.getSkillFile) return;
+        const nodeId = this.editingNodeId;
+        const nodeData = this.editor?.drawflow?.drawflow?.Home?.data?.[String(nodeId)]?.data || {};
+        const views = [];
+        for (const e of window.SkillPick.normalize(nodeData)) {
+            let md = '';
+            try { md = await window.skillsFs.getSkillFile(e.dir_name, 'SKILL.md', { asRobot: !!this.currentWorkflowIsRobot }); } catch (_) { continue; }
+            views.push(...window.SkillViews.viewsOf(md));
+        }
+        if (this.editingNodeId !== nodeId || !document.getElementById('node-view-tabs')) return;   // the window changed meanwhile
+        this._nodeViews = views;
+        bar.innerHTML = views.map((v, i) => `<button id="tab-nodeview-${i}" class="agent-modal-tab px-4 py-2 text-sm font-medium text-gray-500 hover:text-gray-700 border-b-2 border-transparent">${this.escapeHtml(v.tab)}</button>`).join('');
+        box.innerHTML = views.map((_, i) => `<div id="nodeview-${i}-tab-content" class="tab-content hidden"></div>`).join('');
+        views.forEach((_, i) => document.getElementById(`tab-nodeview-${i}`)?.addEventListener('click', () => this.switchAgentModalTab(`nodeview-${i}`)));
+    }
+
+    /** One declared view: its file from this run's output, else the node's kept last run; a graph and its items. */
+    async _renderNodeView(nodeId, view, panel) {
+        const t = (k, fb) => { const s = this.t(k); return s && s !== k ? s : fb; };
+        const nodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
+        let env = this._wfEnvelopes?.[String(nodeId)] || null;
+        if (!window.SkillViews.fileFrom(env, view.file) && window.LastRun && this.currentWorkflowId) {
+            try {
+                const root = await window.localFs?.getRootHandle?.();
+                env = root ? await window.LastRun.load(root, this.currentWorkflowId, this._wfLastRunKey(String(nodeId), nodes)) : env;
+            } catch (_) { /* no kept run: the empty state */ }
+        }
+        const vm = window.SkillViews.viewModel(window.SkillViews.fileFrom(env, view.file));
+        if (vm.state !== 'ok') {
+            panel.innerHTML = `<p class="text-sm text-gray-600 p-4">${this.escapeHtml(vm.state === 'empty'
+                ? t('workflow.nodeView.empty', 'No result yet: run this node.')
+                : t('workflow.nodeView.bad', "This node's result cannot be shown."))}</p>`;
+            return;
+        }
+        const esc = (x) => this.escapeHtml(x);
+        panel.innerHTML = `<div class="p-2">
+            ${vm.title ? `<h3 class="text-base font-semibold mb-2">${esc(vm.title)}</h3>` : ''}
+            <div class="node-view-graph border border-gray-200 rounded-lg bg-white p-2 overflow-auto" style="max-height: 460px;"><pre><code class="language-mermaid">${esc(vm.graph)}</code></pre></div>
+            <div class="flex flex-wrap gap-2 mt-3">${vm.items.map((it, i) => `<button type="button" data-item="${i}" class="node-view-item px-2 py-1 text-sm border border-gray-300 rounded hover:bg-gray-100">${esc(it.label)}</button>`).join('')}</div>
+            <div class="node-view-detail mt-3 text-sm"></div>
+        </div>`;
+        const detail = panel.querySelector('.node-view-detail');
+        panel.querySelectorAll('.node-view-item').forEach((b) => b.addEventListener('click', () => {
+            const it = vm.items[Number(b.dataset.item)];
+            detail.innerHTML = `<p class="font-semibold">${esc(it.label)}</p>${it.text ? `<p class="mb-1">${esc(it.text)}</p>` : ''}<ul class="list-disc ml-5">${it.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`;
+        }));
+        try { await window.renderMermaidIn?.(panel.querySelector('.node-view-graph')); } catch (_) { /* the source stays shown */ }
+    }
+
     switchAgentModalTab(tabName) {
         const settingsTab = document.getElementById('tab-settings');
         const systemPromptTab = document.getElementById('tab-system-prompt');
@@ -22456,6 +22590,23 @@ class WorkflowEditor {
         [settingsContent, systemPromptContent, docContent, mcpContent, schemaContent, inputContent, outputContent, contextContent, statisticsContent, logsContent].filter(Boolean).forEach(content => {
             content.classList.add('hidden');
         });
+        document.querySelectorAll('#node-view-tabs .agent-modal-tab').forEach((tab) => {
+            tab.classList.remove('text-blue-600', 'border-blue-600');
+            tab.classList.add('text-gray-500', 'border-transparent');
+        });
+        document.querySelectorAll('#node-view-contents .tab-content').forEach((c) => c.classList.add('hidden'));
+        if (String(tabName).startsWith('nodeview-')) {
+            const i = Number(String(tabName).slice('nodeview-'.length));
+            const tab = document.getElementById(`tab-${tabName}`);
+            const panel = document.getElementById(`${tabName}-tab-content`);
+            if (tab && panel && this._nodeViews?.[i]) {
+                tab.classList.add('text-blue-600', 'border-blue-600');
+                tab.classList.remove('text-gray-500', 'border-transparent');
+                panel.classList.remove('hidden');
+                this._renderNodeView(this.editingNodeId, this._nodeViews[i], panel);
+            }
+            return;
+        }
 
         // Activate selected tab
         if (tabName === 'settings') {

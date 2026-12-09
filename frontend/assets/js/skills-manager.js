@@ -217,7 +217,13 @@ class SkillsManager {
             const enriched = await Promise.all(list.map(async s => {
                 let skill_content = '';
                 try {
-                    skill_content = await window.skillsFs.getSkillContent(s.dirName);
+                    // The frontmatter comes with the body: a skill-store row carries almost none of it
+                    // (max_tool_rounds, context-references, ...); the row's own keys win.
+                    const doc = window.skillsFs.getSkillDoc
+                        ? await window.skillsFs.getSkillDoc(s.dirName)
+                        : { meta: {}, body: await window.skillsFs.getSkillContent(s.dirName) };
+                    skill_content = doc.body || '';
+                    s = { ...s, meta: { ...(doc.meta || {}), ...(s.meta || {}) } };
                 } catch (e) {
                     console.warn(`[skillsManager] could not read SKILL.md for ${s.dirName}:`, e);
                 }

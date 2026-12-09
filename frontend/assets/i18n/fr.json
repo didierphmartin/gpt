@@ -2147,9 +2147,15 @@
       "help": "Les programmes compilés (LangGraph, ADK, MAF, NOOA) envoient leurs traces au serveur MLflow indiqué par MLFLOW_TRACKING_URI."
     },
     "disabledDropped": "Certains nœuds avaient « Désactiver l'exécution », qui n'existe plus ; ils s'exécutent donc maintenant : {{names}}. Pour ignorer un nœud pendant le débogage, activez le mode débogage (Paramètres du workflow) : un nœud dont la sortie est conservée est réutilisé.",
+    "nodeView": {
+        "empty": "Pas encore de résultat : lancez ce nœud.",
+        "bad": "Le résultat de ce nœud ne peut pas être affiché."
+    },
     "loop": {
       "maxRunsLabel": "Nombre max. de tours de boucle",
-      "maxRunsHelp": "Si ce nœud est en tête d'une boucle, l'exécution s'arrête avec une erreur expliquée après ce nombre de passages. Vide : {{n}}."
+      "maxRunsHelp": "Si ce nœud est en tête d'une boucle, l'exécution s'arrête avec une erreur expliquée après ce nombre de passages. Vide : {{n}}. Progression : le nœud de code peut renvoyer dans data position (à partir de 0), count et label pour afficher « 7 sur 32 · label » ; sinon, le numéro du passage est affiché.",
+      "itemOf": "{{n}} sur {{count}}",
+      "pass": "passage {{n}}"
     },
     "debugMode": {
       "label": "Mode débogage",

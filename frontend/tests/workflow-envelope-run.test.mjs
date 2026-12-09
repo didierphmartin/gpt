@@ -1163,3 +1163,21 @@ test('a JSON status without then (ALL_DONE) ends it: the stop is accepted', asyn
     assert.equal(r.bodies.length, 3);
     assert.equal(out.output, 'B done');
 });
+
+test('a code node passes on a file its MCP call declared; one that cannot be read fails the node', async () => {
+    const file = (uri) => ({ name: 'cases.json', ref: `mcp-resource://my_map/${uri}`, type: 'application/json' });
+    const { ed, ctx } = makeRunner({ replies: [], servers: [{ id: 7, name: 'My Map' }],
+        resources: { 'x://1/cases.json': { uri: 'x://1/cases.json', mimeType: 'application/json', text: '{"a":1}' } } });
+    const nodes = { 2: { id: 2, data: { type: 'code', name: 'C', exits: ['next'], code: '' }, inputs: {}, outputs: {} } };
+    Object.assign(ed, { _wfOutputs: {}, _wfEnvelopes: {} });
+    const run = (uri) => {
+        ed._codeNodeExecute = async () => ({ ok: true, route: 'next', output_text: '', stdout: '', tool_calls: [],
+            envelope: { files: [file(uri)] }, tool_files: [file(uri)] });
+        return ed._runNodeAsCodeUnit('2', nodes, 'p');
+    };
+    const r = await run('x://1/cases.json');
+    assert.equal(ctx.CodeNode.envelopeFromRun(r, r.received).envelope.files[0].content, '{"a":1}');
+    const bad = await run('x://1/nope.json');
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /cases\.json.*my_map.*unknown resource/);
+});

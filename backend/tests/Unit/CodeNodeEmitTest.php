@@ -59,6 +59,12 @@ final class CodeNodeEmitTest extends TestCase
         }
     }
 
+    public function testPassingOnToolFilesIsRefused(): void
+    {
+        $this->expectExceptionMessageMatches("/'Poll'.*TOOL_FILES/");
+        CodeNodeEmit::nodeData($this->node(['code' => "def run(i, c):\n    return {'route': 'next', 'files': TOOL_FILES}"]), [], ['servicenow' => 'u']);
+    }
+
     public function testSlugAndRefusal(): void
     {
         self::assertSame('service_now_prod_', CodeNodeEmit::slug('Service Now (prod)'));

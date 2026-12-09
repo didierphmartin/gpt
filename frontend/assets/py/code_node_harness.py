@@ -145,7 +145,16 @@ def _result_of(raw: dict):
     return _decode(_text_of(raw))
 
 
-def _make_call_tool(servers: set, transport, calls: list, deadline: float, timeout_s: int):
+def _files_of(server: str, raw: dict) -> list:
+    """The files a tool declared with its result (_meta["synergyai/node_output"]), by reference: {name, ref, type}."""
+    meta = raw.get("_meta")
+    declared = meta.get("synergyai/node_output") if isinstance(meta, dict) else None
+    files = declared.get("files") if isinstance(declared, dict) else None
+    return [{"name": f["path"], "ref": f"mcp-resource://{server}/{f['uri']}", "type": f.get("mimeType") or "text/plain"}
+            for f in (files if isinstance(files, list) else []) if isinstance(f, dict) and f.get("path") and f.get("uri")]
+
+
+def _make_call_tool(servers: set, transport, calls: list, deadline: float, timeout_s: int, tool_files: list):
     def call_tool(server: str, tool: str, args: dict = None):
         key = f"{server}.{tool}"
         if server not in servers:
@@ -166,6 +175,7 @@ def _make_call_tool(servers: set, transport, calls: list, deadline: float, timeo
             if raw.get("isError"):
                 raise ToolError(f"{key}: {_text_of(raw) or 'tool error'}")
             ok = True
+            tool_files.extend(_files_of(server, raw))
             return _result_of(raw)
         finally:
             calls.append({"server": server, "tool": tool, "args": args, "ok": ok,
@@ -271,6 +281,9 @@ def execute(source: str, input, exits: list, servers: list, transport, timeout_s
     loop is what the loop link's sender passed back ({"text", "data", "files"}, None on the first pass), readable
     by the code as the module global LOOP.
 
+    TOOL_FILES lists the files declared by the tools called so far ({"name", "ref", "type"}), for run() to pass on;
+    the result's `tool_files` names those it did pass on, whose contents the caller still has to read.
+
     A run() that returns text/data/files (with a route) passes on up to three parts: the result then also holds
     `envelope` with the parts given; output_text is the text, else the JSON of data, else "".
 
@@ -279,9 +292,9 @@ def execute(source: str, input, exits: list, servers: list, transport, timeout_s
     """
     if not exits:
         return {"ok": False, "error": "CodeNodeError: the node has no exits", "stdout": "", "tool_calls": []}
-    calls, buf = [], io.StringIO()
+    calls, buf, tool_files = [], io.StringIO(), []
     deadline = time.monotonic() + timeout_s
-    call_tool = _make_call_tool(set(servers), transport, calls, deadline, timeout_s)
+    call_tool = _make_call_tool(set(servers), transport, calls, deadline, timeout_s, tool_files)
 
     def carry(output):
         if isinstance(output, dict):
@@ -296,7 +309,7 @@ def execute(source: str, input, exits: list, servers: list, transport, timeout_s
     def body():
         check_code(source)
         ns = {"__name__": "code_node", "print": functools.partial(print, file=buf), "NODE_NAME": node_name or "",
-              "ARGS": fill_args(args, arg_decls, meta), "LOOP": loop}
+              "ARGS": fill_args(args, arg_decls, meta), "LOOP": loop, "TOOL_FILES": tool_files}
         exec(compile(source, "<code node>", "exec"), ns)
         run = ns.get("run")
         if not callable(run):
@@ -319,6 +332,10 @@ def execute(source: str, input, exits: list, servers: list, transport, timeout_s
                "stdout": buf.getvalue()[:STDOUT_LIMIT], "tool_calls": calls}
         if env is not None:
             res["envelope"] = env
+            passed = {f["ref"] for f in env.get("files") or []}
+            mine = [f for f in tool_files if f["ref"] in passed]
+            if mine:
+                res["tool_files"] = mine
         return res
     except (Exception, SystemExit) as e:
         err = f"{type(e).__name__}: {e}"
