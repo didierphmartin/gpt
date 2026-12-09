@@ -128,6 +128,18 @@
         + `on the first pass with no output. Check why it did not end (the last pass's input and output are in the node's window), `
         + `or raise Max loop runs in the node's Settings if the work really needs more passes.`;
 
+    /**
+     * What the UI shows for a pass that goes into the loop: {pass, position, count, label}. The code node may put in
+     * its `data`: position (from 0) and count, whole numbers, and label, the item's name. Without a valid pair,
+     * position and count are null and the pass number is shown.
+     */
+    function progress(data, pass) {
+        const d = data && typeof data === 'object' ? data : {};
+        const known = Number.isInteger(d.position) && Number.isInteger(d.count) && d.position >= 0 && d.position < d.count;
+        return { pass, position: known ? d.position + 1 : null, count: known ? d.count : null,
+            label: typeof d.label === 'string' ? d.label.replace(/\s+/g, ' ').trim().slice(0, 80) : '' };
+    }
+
     /** Safety cap on node runs in a graph with loops: 100 + each head's Max loop runs x its loop's size. */
     function guardLimit(p, maxOf) {
         let total = 100;
@@ -135,5 +147,5 @@
         return total;
     }
 
-    return { loops, plan, isLoopLink, rearm, skipsNothing, exitOut, limitError, guardLimit, pathEnds, uPath, LOOP_NEEDS, DEFAULT_MAX_RUNS };
+    return { loops, plan, isLoopLink, rearm, skipsNothing, exitOut, limitError, progress, guardLimit, pathEnds, uPath, LOOP_NEEDS, DEFAULT_MAX_RUNS };
 });

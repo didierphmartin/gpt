@@ -2147,9 +2147,15 @@
       "help": "Los programas compilados (LangGraph, ADK, MAF, NOOA) envían sus trazas al servidor MLflow indicado en MLFLOW_TRACKING_URI."
     },
     "disabledDropped": "Algunos nodos tenían “Desactivar ejecución”, que ya no existe, así que ahora se ejecutan: {{names}}. Para omitir un nodo al depurar, activa el modo de depuración (Configuración del workflow): un nodo con una salida conservada se reutiliza.",
+    "nodeView": {
+        "empty": "Aún no hay resultado: ejecute este nodo.",
+        "bad": "El resultado de este nodo no se puede mostrar."
+    },
     "loop": {
       "maxRunsLabel": "Máximo de vueltas del bucle",
-      "maxRunsHelp": "Si este nodo encabeza un bucle, la ejecución se detiene con un error explicado tras este número de pasadas. Vacío: {{n}}."
+      "maxRunsHelp": "Si este nodo encabeza un bucle, la ejecución se detiene con un error explicado tras este número de pasadas. Vacío: {{n}}. Progreso: el nodo de código puede devolver en data position (desde 0), count y label para mostrar \"7 de 32 · label\"; si no, se muestra el número de pasada.",
+      "itemOf": "{{n}} de {{count}}",
+      "pass": "pasada {{n}}"
     },
     "debugMode": {
       "label": "Modo de depuración",

@@ -3360,18 +3360,23 @@ class ChatApp {
         // 10 gives real headroom for orchestration while still bounding a
         // runaway model; skills can raise further via max_tool_rounds (≤ ceiling).
         const DEFAULT_MAX_ROUNDS = 10;
-        const HARD_CEILING = 24;
+        // A skill that judges one item per round (build-ontology: two rounds per concept) needs far more than 24;
+        // 200 is the round limit a workflow node already gets.
+        const HARD_CEILING = 200;
         const budgetOf = (skill) => {
             const n = Number.parseInt(skill?.max_tool_rounds, 10);
             return Number.isFinite(n) && n > 0 ? n : 0;
         };
         const skillsById = window.skillsManager?.skills || [];
-        const lookup = (dirName) => skillsById.find(s => s?.dir_name === dirName);
+        const lookup = (dirName) => (dirName ? skillsById.find(s => s?.dir_name === dirName) : undefined);
 
         let cap = DEFAULT_MAX_ROUNDS;
         let source = 'default';
         const bump = (n, why) => { if (n > cap) { cap = n; source = why; } };
-        bump(budgetOf(ctx?.activeSkill), `activeSkill:${ctx?.activeSkill?.dir_name}`);
+        // A dropped or pinned skill is a short copy without max_tool_rounds: take it from the skill list too
+        // (a call without dir_name runs the active skill, so its tool_calls name nothing).
+        bump(Math.max(budgetOf(ctx?.activeSkill), budgetOf(lookup(ctx?.activeSkill?.dir_name))),
+            `activeSkill:${ctx?.activeSkill?.dir_name}`);
         // Scan EVERY call's dir_name — including discover_skill, which carries the
         // orchestrator's dir_name (e.g. GEO/geo-audit) before any sub-skill runs.
         if (Array.isArray(payload?.tool_calls)) {

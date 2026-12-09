@@ -385,6 +385,17 @@ class LoopAndThreeParts(unittest.TestCase):
         lp = {"text": "t", "data": {"position": 1}, "files": []}
         self.assertEqual(json.loads(run(src, loop=lp)["output_text"]), {"loop": lp})
 
+    def test_tool_files(self):
+        raw = {"content": [{"type": "text", "text": "{}"}], "_meta": {"synergyai/node_output": {"files": [
+            {"path": "a.json", "uri": "x://1/a.json", "mimeType": "application/json"}, {"path": "b.txt", "uri": "x://1/b.txt"}]}}}
+        src = ("def run(input, call_tool):\n    call_tool('srv', 't')\n"
+               "    return {'route': 'next', 'files': [f for f in TOOL_FILES if f['name'] == 'a.json']}\n")
+        r = h.execute(src, {}, ["next"], ["srv"], lambda *a: raw, 5)
+        a = {"name": "a.json", "ref": "mcp-resource://srv/x://1/a.json", "type": "application/json"}
+        self.assertEqual((r["envelope"]["files"], r["tool_files"]), ([a], [a]))
+        r = h.execute("def run(input, call_tool):\n    call_tool('srv', 't')\n    return 'x'\n", {}, ["next"], ["srv"], lambda *a: raw, 5)
+        self.assertNotIn("tool_files", r)
+
     def test_returns_text_data_files(self):
         src = ("def run(input, call_tool):\n    return {'route': 'item', 'text': 'hello', 'data': {'n': 1},"
                " 'files': [{'name': 'a.txt', 'ref': 'r', 'type': 'text/plain'}]}\n")

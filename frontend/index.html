@@ -73,7 +73,7 @@
     <link rel="stylesheet" href="assets/css/mcp-protocol-test.css?v=20261105-mcptest">
     <!-- Drawflow workflow editor -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/drawflow@0.0.60/dist/drawflow.min.css">
-    <link rel="stylesheet" href="assets/css/workflow-editor.css?v=20261205-loop-green">
+    <link rel="stylesheet" href="assets/css/workflow-editor.css?v=20261208-loop-progress">
     <link rel="stylesheet" href="assets/css/file-storage.css?v=20260610-fileselect3">
     <!-- driver.js (onboarding tour). v1.4.0 to match local source at frontend/driver.js/.
          Swap to local once that copy is built (pnpm install && pnpm build inside that dir). -->
@@ -4403,7 +4403,7 @@
     <!-- Folder-backed Skills service. Reads <root>/skills/*/SKILL.md.
          Must load after local-fs.js (uses window.localFs) and before
          skills-manager.js (which calls window.skillsFs). -->
-    <script src="assets/js/skills-fs.js?v=20261117-usesmcp"></script>
+    <script src="assets/js/skills-fs.js?v=20261205-store-meta"></script>
     <!-- Pyodide skill-script runner. Lazy-loads Pyodide on first call;
          depends on window.localFs (skill folder resolution) and
          window.skillsFs (frontmatter parsing for declared deps). -->
@@ -4445,7 +4445,7 @@
     <script src="assets/js/skill-editor.js?v=20261105-fold"></script>
     <!-- Milkdown (formatted markdown) loads on first use by dynamic import() of pinned esm.sh URLs, see the file. -->
     <script src="assets/js/skill-md-editor.js?v=20261104-scroll1"></script>
-    <script src="assets/js/skills-manager.js?v=20261117-usesmcp"></script>
+    <script src="assets/js/skills-manager.js?v=20261205-store-meta"></script>
     <script src="assets/js/skillopt-panel.js?v=20261103-skillsfs-fix1"></script>
     <script src="assets/js/heal-panel.js?v=20260929-catalog-ids"></script>
     <script src="assets/js/genesis-panel.js?v=20261126-multi-skills-readers"></script>
@@ -4480,15 +4480,16 @@
     <script src="assets/js/skill-steps.js?v=20261126-skill-steps"></script>
     <script src="assets/js/agent-form-guide.js?v=20261128-auto-reuse"></script>
     <script src="assets/js/run-folder-check.js?v=20261129-run-folder-check"></script>
-    <script src="assets/js/workflow-loops.js?v=20261204-loops-final"></script>
-    <script src="assets/js/workflow-editor.js?v=20261205-loop-green"></script>
+    <script src="assets/js/workflow-loops.js?v=20261208-loop-progress"></script>
+    <script src="assets/js/skill-views.js?v=20261205-node-view"></script>
+    <script src="assets/js/workflow-editor.js?v=20261208-tool-files"></script>
     <script src="assets/js/agents-library.js?v=20260903-playbook-agent"></script>
     <script src="assets/js/mcp-tool-tester.js?v=20261105-functions"></script>
     <script src="assets/js/mcp-protocol-validator.js?v=20261105-mcptest"></script>
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261205-loop-fixes"></script>
+    <script src="assets/js/chat.js?v=20261205-round-budget"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');

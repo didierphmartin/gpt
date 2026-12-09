@@ -201,3 +201,26 @@ test('a broken loop Start does not reach does not refuse the run', async () => {
     assert.equal(out.output, 'Design out');
     assert.ok(!order(r).includes('7') && !order(r).includes('8'));
 });
+
+const loopEvents = async (code) => {
+    const r = makeRunner({ chat: chatFor(), code });
+    const nodes = wf10();
+    r.ed.editor = { drawflow: { drawflow: { Home: { data: nodes } } }, getNodeFromId: (id) => nodes[id] };
+    const seen = [];
+    const out = await r.ed.executeWorkflowInBrowser('the prompt', { conversation: true, onProgress: (ev) => seen.push(ev) });
+    assert.equal(out.success, true);
+    return seen.filter((e) => e.type === 'loop').map((e) => [e.agent_name, e.pass, e.position, e.count, e.label]);
+};
+
+test('each pass into the loop reports the position, count and label its code node gave', async () => {
+    const seen = await loopEvents((req) => {
+        const r = enumerator(req);
+        const n = req.loop ? Number(String(req.loop.text).split(' ').pop()) : 0;
+        return r.route === 'item' ? { ...r, envelope: { data: { position: n, count: 3, label: `REC-${n + 1}` } } } : r;
+    });
+    assert.deepEqual(seen, [1, 2, 3].map((n) => ['Enumerator', n, n, 3, `REC-${n}`]));
+});
+
+test('a loop whose code node gives no count reports its pass number', async () => {
+    assert.deepEqual(await loopEvents(enumerator), [1, 2, 3].map((n) => ['Enumerator', n, null, null, '']));
+});
