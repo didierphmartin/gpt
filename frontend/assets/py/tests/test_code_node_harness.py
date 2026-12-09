@@ -233,7 +233,10 @@ class PollOutlookTemplate(unittest.TestCase):
         calls = []
 
         def transport(server, tool, args):
+            # As outlook_mcp's server._wrap: {"error": ...} is a tool error (isError) whose text is the JSON.
             calls.append(tool)
+            if "error" in poll_result:
+                return {"content": [{"type": "text", "text": json.dumps(poll_result)}], "isError": True}
             return ok_result(poll_result)
         res = run(self.source, input="", exits=("new_mail", "no_mail", "error"), servers=("outlook",), transport=transport)
         return res, calls
@@ -251,6 +254,7 @@ class PollOutlookTemplate(unittest.TestCase):
             with self.subTest(code=code):
                 res, calls = self.run_with({"error": code, "message": "m"})
                 self.assertEqual(res["route"], "error")
+                self.assertIn(code, json.loads(res["output_text"])["error"])
                 self.assertEqual(calls, ["poll_new_mail"])
 
 
