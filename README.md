@@ -667,6 +667,69 @@ or a session issued by one is rejected by the other.
 
 ---
 
+## Security
+
+### How skill scripts run: the browser sandbox
+
+![Skill scripts run on your computer, inside the browser sandbox: the backend only passes the tool call on](images/browser-sandbox.svg)
+
+A skill's Python scripts never run on the web server or as a native process on your machine. They run
+**in your browser**, in [Pyodide](https://pyodide.org/) 0.27.7: CPython 3.12 compiled to WebAssembly.
+Pyodide is served by this app from `frontend/vendor/pyodide/` (`scripts/vendor-pyodide.sh`), not
+from a CDN.
+
+When the model calls `run_skill_script`, the backend does not execute anything. It sends a
+`client_tool_call` event to the browser. The browser runs the script and sends the result
+(stdout, stderr, exit code, output files) back to the model in the next request.
+
+**What the sandbox prevents.** WebAssembly code runs inside the browser's own sandbox, under the
+same rules as any web page:
+
+- **No access to the operating system.** The script cannot start processes, load native libraries
+  or call the OS. `subprocess`, `os.system` and C extensions that were not compiled to WebAssembly
+  do not work.
+- **No raw network sockets.** HTTP goes through the browser's `fetch`, so the browser's
+  same-origin and CORS rules apply. A skill that declares `fetches_urls: true` in its `SKILL.md`
+  has its URL arguments fetched by the backend first, and the script reads a local copy.
+- **No disk access beyond what is mounted.** The script sees a virtual file system. The only real
+  folders in it are the ones mounted for that run:
+
+  | Path in Python | What it is |
+  |---|---|
+  | `/skill/<name>` | the running skill's folder (also the working directory) |
+  | `/outputs` | your `outputs/` folder, where results are written |
+  | `/skills-root` | your skills folder, so a skill such as skill-creator can write a new skill |
+
+  With a local folder, these are mounted through the File System Access API
+  (`showDirectoryPicker`). Chromium asks you once for read/write permission on the folder you pick,
+  and the script cannot reach anything outside it. In the Docker skill store there is no local
+  folder: the skill's files are copied into memory for each run, and only the changes the script
+  makes to your own skills are saved back. A robot run gets a read-only copy.
+
+**Dependencies.** Packages listed under `dependencies:` in `SKILL.md` are installed into the
+Pyodide instance, not onto your machine. Prebuilt Pyodide packages (numpy, pandas, lxml…) come from
+the app's own copy. Other packages are installed by `micropip` from PyPI, unless the skill ships its
+own wheels in `.wheels/pyodide/`; skills exported as zips do that, so they run offline.
+
+**Main thread and workers.** A single script call runs in one Pyodide instance on the page's main
+thread, and calls are queued one after another. When the model asks for several scripts in one
+round, they can run in parallel in a pool of Web Workers (at most 4), each with its own Pyodide.
+
+**What the sandbox does not protect.** The sandbox protects your **machine** from the script. It
+does not protect the **app** from the script:
+
+- A script on the main thread runs with the page's permissions. Through Pyodide's `js` module it
+  can read what the page can read, including your session token in `localStorage`, and it can
+  call the backend's API as you.
+- It can read and change everything in the folders mounted for the run, including your other
+  skills under `/skills-root`.
+
+So a skill is code you choose to run. Only install skills from sources you trust, the same way you
+would install a browser extension. Read a skill's scripts before running it; the skill editor shows
+them. Skills imported from GitHub or a zip are not reviewed by the app.
+
+---
+
 ## Configuration & secrets
 
 All secrets are kept **out of the repository** and gitignored; committed `*.example` templates
