@@ -72,8 +72,8 @@
     <link rel="stylesheet" href="assets/css/mcp-library.css?v=20260904-mcplib">
     <link rel="stylesheet" href="assets/css/mcp-protocol-test.css?v=20261105-mcptest">
     <!-- Drawflow workflow editor -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/jerosoler/Drawflow/dist/drawflow.min.css">
-    <link rel="stylesheet" href="assets/css/workflow-editor.css?v=20261128-auto-reuse">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/drawflow@0.0.60/dist/drawflow.min.css">
+    <link rel="stylesheet" href="assets/css/workflow-editor.css?v=20261208-loop-progress">
     <link rel="stylesheet" href="assets/css/file-storage.css?v=20260610-fileselect3">
     <!-- driver.js (onboarding tour). v1.4.0 to match local source at frontend/driver.js/.
          Swap to local once that copy is built (pnpm install && pnpm build inside that dir). -->
@@ -4390,7 +4390,7 @@
     <script src="assets/js/settings-panel.js?v=20261112-repick-runner"></script>
     <script src="assets/js/agent-teams-panel.js?v=20261005-flush-on-clear"></script>
     <!-- Drawflow workflow editor -->
-    <script src="https://cdn.jsdelivr.net/gh/jerosoler/Drawflow/dist/drawflow.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/drawflow@0.0.60/dist/drawflow.min.js"></script>
     <script src="assets/js/grok-realtime-adapter.js"></script>
     <script src="assets/js/gemini-realtime-adapter.js?v=20261026-voicetoken"></script>
     <script src="assets/js/voice-dictation.js?v=20261026-voicetoken"></script>
@@ -4403,7 +4403,7 @@
     <!-- Folder-backed Skills service. Reads <root>/skills/*/SKILL.md.
          Must load after local-fs.js (uses window.localFs) and before
          skills-manager.js (which calls window.skillsFs). -->
-    <script src="assets/js/skills-fs.js?v=20261117-usesmcp"></script>
+    <script src="assets/js/skills-fs.js?v=20261205-store-meta"></script>
     <!-- Pyodide skill-script runner. Lazy-loads Pyodide on first call;
          depends on window.localFs (skill folder resolution) and
          window.skillsFs (frontmatter parsing for declared deps). -->
@@ -4445,15 +4445,15 @@
     <script src="assets/js/skill-editor.js?v=20261105-fold"></script>
     <!-- Milkdown (formatted markdown) loads on first use by dynamic import() of pinned esm.sh URLs, see the file. -->
     <script src="assets/js/skill-md-editor.js?v=20261104-scroll1"></script>
-    <script src="assets/js/skills-manager.js?v=20261117-usesmcp"></script>
+    <script src="assets/js/skills-manager.js?v=20261205-store-meta"></script>
     <script src="assets/js/skillopt-panel.js?v=20261103-skillsfs-fix1"></script>
     <script src="assets/js/heal-panel.js?v=20260929-catalog-ids"></script>
     <script src="assets/js/genesis-panel.js?v=20261126-multi-skills-readers"></script>
-    <script src="assets/js/agent-turn.js?v=20261127-compact2"></script>
+    <script src="assets/js/agent-turn.js?v=20261204-stable-send"></script>
     <script src="assets/js/swarm-rewrite.js?v=20261126-multi-skills"></script>
-    <script src="assets/js/code-node.js?v=20261127-failstop"></script>
+    <script src="assets/js/code-node.js?v=20261205-loop-fixes"></script>
     <script src="assets/js/mcp-server-pick.js?v=20261123-playbook-greyed"></script>
-    <script src="assets/js/skill-pick.js?v=20261126-skills-accordion"></script>
+    <script src="assets/js/skill-pick.js?v=20261203-pencil"></script>
     <script src="assets/js/code-node-assist.js?v=20261105-ai-note"></script>
     <script src="assets/js/code-components.js?v=20261028-argdecls"></script>
     <script src="assets/js/start-options.js?v=20261101-watch-args"></script>
@@ -4474,20 +4474,22 @@
     <script src="assets/js/workflow-collab-ops.js?v=20261127-debugmode"></script>
     <script src="assets/js/workflow-collab.js?v=20261115-guests2"></script>
     <script src="assets/js/workflow-collab-share.js?v=20261116-gone"></script>
-    <script src="assets/js/node-output.js?v=20261127-refs"></script>
-    <script src="assets/js/node-envelope.js?v=20261127-finalfix"></script>
+    <script src="assets/js/node-output.js?v=20261203-emptyreply"></script>
+    <script src="assets/js/node-envelope.js?v=20261204-continue-then"></script>
     <script src="assets/js/last-run.js?v=20261129-kept-config-reload"></script>
     <script src="assets/js/skill-steps.js?v=20261126-skill-steps"></script>
     <script src="assets/js/agent-form-guide.js?v=20261128-auto-reuse"></script>
     <script src="assets/js/run-folder-check.js?v=20261129-run-folder-check"></script>
-    <script src="assets/js/workflow-editor.js?v=20261129-kept-config"></script>
+    <script src="assets/js/workflow-loops.js?v=20261208-loop-progress"></script>
+    <script src="assets/js/skill-views.js?v=20261205-node-view"></script>
+    <script src="assets/js/workflow-editor.js?v=20261208-tool-files"></script>
     <script src="assets/js/agents-library.js?v=20260903-playbook-agent"></script>
     <script src="assets/js/mcp-tool-tester.js?v=20261105-functions"></script>
     <script src="assets/js/mcp-protocol-validator.js?v=20261105-mcptest"></script>
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261129-outputs-sync"></script>
+    <script src="assets/js/chat.js?v=20261205-round-budget"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');

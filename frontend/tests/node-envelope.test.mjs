@@ -99,3 +99,15 @@ test('a top-level file named data.json is refused: it is where stage() writes da
     assert.match(E.validate({ data: { a: 1 }, ...f('data.json') }).error, /data\.json.*reserved/);
     assert.equal(E.validate(f('sub/data.json')).ok, true);     // only the top level collides
 });
+
+// A script that hands out work says what comes next (`then`); a model that ends its turn while that holds is sent it.
+test('a script result with then keeps the node going until a JSON status without then', () => {
+    const item = JSON.stringify({ status: 'ITEM', then: 'answer it, place it, call next.py again' });
+    let t = E.pendingThen(null, item);
+    assert.equal(t, 'answer it, place it, call next.py again');
+    t = E.pendingThen(t, 'PLACED item:a done=2/9');                // a plain line keeps it
+    assert.equal(t, 'answer it, place it, call next.py again');
+    assert.equal(E.pendingThen(t, JSON.stringify({ status: 'ALL_DONE' })), null);
+    assert.equal(E.pendingThen(null, 'not json'), null);
+    assert.match(E.continueMessage('call next.py'), /not done[\s\S]*call next\.py/);
+});

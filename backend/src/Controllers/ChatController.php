@@ -1116,6 +1116,8 @@ class ChatController
             ? (int) $input['max_tokens'] : null;
         $temperatureOverride = isset($input['temperature']) && is_numeric($input['temperature'])
             ? (float) $input['temperature'] : null;
+        // Effort (how much the model thinks): a level the provider takes, else the model's default. Only Claude reads it.
+        $effortOverride = \Quantis\AIPortfolioAssistant\Providers\ClaudeProvider::effortLevel($input['effort'] ?? null);
 
         // Attachment ids uploaded earlier via /chat/upload. Loaded here, text
         // is extracted (PDF via smalot/pdfparser, plain text read verbatim) and
@@ -1226,7 +1228,8 @@ class ChatController
             $includeMemory,
             $maxTokensOverride,
             $temperatureOverride,
-            !empty($input['return_context'])
+            !empty($input['return_context']),
+            $effortOverride
         );
     }
 
@@ -2121,6 +2124,10 @@ class ChatController
                 'usage' => $response['usage'] ?? [],
                 'provider' => $response['provider_used'] ?? 'claude'
             ];
+            // Why the model stopped (max_tokens / length = the output limit): a workflow node reports it on an empty reply.
+            if (($stop = $response['stop_reason'] ?? $response['finish_reason'] ?? null) !== null) {
+                $responseData['stop_reason'] = $stop;
+            }
 
             // B3: when the LLM invoked a client-side tool, the provider
             // already emitted a `client_tool_call` SSE event from inside
@@ -2567,7 +2574,8 @@ class ChatController
         bool $includeMemory = true,
         ?int $maxTokensOverride = null,
         ?float $temperatureOverride = null,
-        bool $returnContext = false
+        bool $returnContext = false,
+        ?string $effortOverride = null
     ): array {
         // Apply database provider settings first (overrides hardcoded config)
         $config = $this->applyDatabaseProviderSettings($this->config);
@@ -2582,13 +2590,15 @@ class ChatController
         // defaults. Write into the provider's config block at its actual location — root
         // ($config[$provider]) for claude/openai, nested ($config['providers'][$provider])
         // for the rest — matching LLMProviderResolver so the provider ctor reads them.
-        if (($maxTokensOverride !== null || $temperatureOverride !== null) && $provider) {
+        if (($maxTokensOverride !== null || $temperatureOverride !== null || $effortOverride !== null) && $provider) {
             if (isset($config[$provider]) && is_array($config[$provider])) {
                 if ($maxTokensOverride !== null)   $config[$provider]['max_tokens'] = $maxTokensOverride;
                 if ($temperatureOverride !== null) $config[$provider]['temperature'] = $temperatureOverride;
+                if ($effortOverride !== null)      $config[$provider]['effort'] = $effortOverride;
             } elseif (isset($config['providers'][$provider]) && is_array($config['providers'][$provider])) {
                 if ($maxTokensOverride !== null)   $config['providers'][$provider]['max_tokens'] = $maxTokensOverride;
                 if ($temperatureOverride !== null) $config['providers'][$provider]['temperature'] = $temperatureOverride;
+                if ($effortOverride !== null)      $config['providers'][$provider]['effort'] = $effortOverride;
             }
         }
 
@@ -2798,6 +2808,10 @@ class ChatController
                 'provider' => $response['provider'] ?? $response['provider_used'] ?? 'claude',
                 'status_code' => 200,
             ];
+            // Why the model stopped (max_tokens / length = the output limit): a workflow node reports it on an empty reply.
+            if (($stop = $response['stop_reason'] ?? $response['finish_reason'] ?? null) !== null) {
+                $payload['stop_reason'] = $stop;
+            }
 
             // Surface client-side tool dispatch flags so the frontend
             // dispatcher can run pyodide and re-issue /chat with the

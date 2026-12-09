@@ -89,6 +89,7 @@
             return `<label class="flex items-center gap-2 px-1 py-0.5 hover:bg-gray-100 rounded cursor-pointer" style="min-width:0;" title="${esc(r.title ?? '')}">
                     <input type="text" inputmode="numeric" class="skill-box text-center text-sm border border-gray-300 rounded" style="flex:none;width:2.25rem;height:1.5rem;cursor:pointer;caret-color:transparent;" data-skill="${esc(r.key)}" value="${esc(value)}" autocomplete="off">
                     <span class="text-sm text-gray-800 truncate">${esc(r.label)}</span> ${badges}
+                    ${labels.edit && !r.missing ? `<button type="button" class="skill-edit text-gray-400 hover:text-blue-600" style="flex:none;margin-left:auto;padding:0 4px;font-size:15px;line-height:1;" data-skill-edit="${esc(r.key)}" title="${esc(labels.edit)}" aria-label="${esc(labels.edit)}">✎</button>` : ''}
                 </label>`;
         }).join('')}</div>`;
     }

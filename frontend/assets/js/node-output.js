@@ -111,7 +111,21 @@
         return { output: String(llmText ?? ''), files: null };
     }
 
-    const api = { fromBackend, fromScript, decide, safeName, manifest, viewFor, stage, INPUT_ROOT };
+    /**
+     * The error shown when a node's model ends with neither text nor a tool call: what stopped it, so the run never
+     * reports a bare "Error". stopReason is the provider's (max_tokens / length = the output limit).
+     */
+    function emptyReply({ nodeName = 'node', stopReason = null, outTokens = 0, maxTokens = null } = {}) {
+        if (stopReason && /max_tokens|length/i.test(stopReason)) {
+            const limit = maxTokens ? `${outTokens} tokens, Max Tokens ${maxTokens}` : `${outTokens} tokens`;
+            return `Error: ${nodeName}: the reply reached the output limit (${limit}) before any text or tool call. `
+                + 'Raise the node\'s Max Tokens or give it a smaller task.';
+        }
+        return `Error: ${nodeName}: the model returned no text and no tool call (stop reason ${stopReason || 'not given'}, `
+            + `${outTokens} output tokens).`;
+    }
+
+    const api = { fromBackend, fromScript, decide, emptyReply, safeName, manifest, viewFor, stage, INPUT_ROOT };
     root.NodeOutput = api;
     root.__NODE_OUTPUT_TEST__ = api;
 })(typeof window !== 'undefined' && window ? window : globalThis);

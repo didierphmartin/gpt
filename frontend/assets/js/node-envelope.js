@@ -13,7 +13,26 @@
     const INPUT_ROOT = NO.INPUT_ROOT || '/scratch/input';
     const safeName = NO.safeName || ((n) => String(n || 'node').replace(/[^A-Za-z0-9._-]/g, '_'));
 
-    const INSTRUCTION_LINE = 'Only what you pass with pass_on(text, data, files) reaches the next node; your reply alone is passed as text.';
+    // Sent once to a node whose instructions say to call pass_on and whose reply ended without it.
+    const PASS_ON_REMINDER = 'You ended your turn without calling pass_on, so nothing reaches the next node. If your task '
+        + 'succeeded, call pass_on now with the text and data your instructions ask for, then reply with the same lines. '
+        + 'If it failed, reply with your STOP line instead.';
+    const INSTRUCTION_LINE = 'Only what you pass with pass_on(text, data, files) reaches the next node; your reply alone is passed as text. pass_on(forward: true) passes on everything this node received (text, data, files) unchanged.';
+
+    /** What a script said comes next: a JSON result's `then` replaces it, a JSON result with a status and no `then`
+     *  ends it (null), any other output (a plain status line) leaves it as it was. */
+    function pendingThen(prev, stdout) {
+        let j = null;
+        try { j = JSON.parse(String(stdout || '').trim()); } catch { return prev || null; }
+        if (!j || typeof j !== 'object') return prev || null;
+        if (typeof j.then === 'string' && j.then.trim()) return j.then.trim();
+        return j.status ? null : (prev || null);
+    }
+
+    /** The message that sends a model back to work its scripts say is not done. */
+    function continueMessage(then) {
+        return `The work is not done, so do not stop or reply yet: ${then}`;
+    }
 
     function passOnTool() {
         return {
@@ -25,6 +44,7 @@
             input_schema: {
                 type: 'object',
                 properties: {
+                    forward: { type: 'boolean', description: 'true: pass on everything this node received (text, data and files) unchanged, as a passthrough; text or data given with it replace the received ones.' },
                     text: { type: 'string', description: 'Markdown text for the next node.' },
                     data: { type: 'object', description: 'JSON object (at most 256 KB serialized).' },
                     files: {
@@ -72,6 +92,10 @@
     function validate(args) {
         const a = (args && typeof args === 'object') ? args : {};
         const env = {};
+        if (a.forward !== undefined) {
+            if (typeof a.forward !== 'boolean') return { ok: false, error: 'forward must be true or false' };
+            if (a.forward) env.forward = true;
+        }
         if (a.text !== undefined) {
             if (typeof a.text !== 'string') return { ok: false, error: 'text must be a string' };
             env.text = a.text;
@@ -180,6 +204,6 @@
         return out;
     }
 
-    root.NodeEnvelope = { tabModel, PROTOCOLS, DATA_LIMIT, INSTRUCTION_LINE, passOnTool, parseRef, validate, fromDeclared, merge, isStop, inputBlock, stage, passedSummary, carriesParts };
+    root.NodeEnvelope = { tabModel, PROTOCOLS, DATA_LIMIT, INSTRUCTION_LINE, PASS_ON_REMINDER, pendingThen, continueMessage, passOnTool, parseRef, validate, fromDeclared, merge, isStop, inputBlock, stage, passedSummary, carriesParts };
     if (typeof module !== 'undefined' && module.exports) module.exports = root.NodeEnvelope;
 })(typeof window !== 'undefined' && window ? window : globalThis);

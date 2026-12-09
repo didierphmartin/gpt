@@ -14,13 +14,33 @@ def ok_result(data):
 
 
 def run(source, input=None, exits=("next",), servers=(), transport=None, timeout_s=5, threaded=True, args=None,
-        arg_decls=None, meta=None):
+        arg_decls=None, meta=None, loop=None):
     transport = transport or (lambda s, t, a: ok_result({}))
     return h.execute(source, input, list(exits), list(servers), transport, timeout_s, threaded=threaded, args=args,
-                     arg_decls=arg_decls, meta=meta)
+                     arg_decls=arg_decls, meta=meta, loop=loop)
 
 
 class DecodeInput(unittest.TestCase):
+    def test_two_ordinary_parents_unchanged(self):
+        got = h.decode_input([{"name": "A", "text": '{"a": 1}', "start": False},
+                              {"name": "B", "text": "hi", "start": False}], "p")
+        self.assertEqual(got, {"A": {"a": 1}, "B": "hi"})
+
+    def test_parent_with_files_is_three_parts(self):
+        f = [{"name": "m.json", "ref": "r1", "type": "application/json", "path": "/x/m.json"}]
+        got = h.decode_input([{"name": "A", "text": "notes", "data": {"k": 1}, "files": f, "start": False}], "p")
+        self.assertEqual(got, {"text": "notes", "data": {"k": 1}, "files": f})
+        got = h.decode_input([{"name": "A", "text": "", "files": f, "start": False}], "p")
+        self.assertEqual(got, {"files": f})
+        got = h.decode_input([{"name": "A", "text": "t", "data": {"k": 1}, "start": False}], "p")
+        self.assertEqual(got, {"text": "t", "data": {"k": 1}})
+
+    def test_data_only_parent_is_the_object(self):
+        self.assertEqual(h.decode_input([{"name": "A", "text": "", "data": {"k": 1}, "start": False}], "p"), {"k": 1})
+
+    def test_received_meta_reads_data(self):
+        self.assertEqual(h.received_meta([{"name": "A", "text": "", "data": {"meta": {"x": 1}}}]), {"x": 1})
+
     def test_no_parent_is_the_prompt(self):
         self.assertEqual(h.decode_input([], "hello"), "hello")
 
@@ -355,6 +375,96 @@ class ArgsAndMetaTest(unittest.TestCase):
     def test_text_output_untouched(self):
         r = run("def run(i, c):\n    return 'hi'\n", {}, ["next"], meta={"a": "1"})
         self.assertEqual(r["output_text"], "hi")
+
+
+
+class LoopAndThreeParts(unittest.TestCase):
+    def test_loop_global(self):
+        src = "def run(input, call_tool):\n    return {'loop': LOOP}\n"
+        self.assertEqual(json.loads(run(src)["output_text"]), {"loop": None})
+        lp = {"text": "t", "data": {"position": 1}, "files": []}
+        self.assertEqual(json.loads(run(src, loop=lp)["output_text"]), {"loop": lp})
+
+    def test_tool_files(self):
+        raw = {"content": [{"type": "text", "text": "{}"}], "_meta": {"synergyai/node_output": {"files": [
+            {"path": "a.json", "uri": "x://1/a.json", "mimeType": "application/json"}, {"path": "b.txt", "uri": "x://1/b.txt"}]}}}
+        src = ("def run(input, call_tool):\n    call_tool('srv', 't')\n"
+               "    return {'route': 'next', 'files': [f for f in TOOL_FILES if f['name'] == 'a.json']}\n")
+        r = h.execute(src, {}, ["next"], ["srv"], lambda *a: raw, 5)
+        a = {"name": "a.json", "ref": "mcp-resource://srv/x://1/a.json", "type": "application/json"}
+        self.assertEqual((r["envelope"]["files"], r["tool_files"]), ([a], [a]))
+        r = h.execute("def run(input, call_tool):\n    call_tool('srv', 't')\n    return 'x'\n", {}, ["next"], ["srv"], lambda *a: raw, 5)
+        self.assertNotIn("tool_files", r)
+
+    def test_returns_text_data_files(self):
+        src = ("def run(input, call_tool):\n    return {'route': 'item', 'text': 'hello', 'data': {'n': 1},"
+               " 'files': [{'name': 'a.txt', 'ref': 'r', 'type': 'text/plain'}]}\n")
+        r = run(src, exits=("item", "end"))
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["route"], "item")
+        self.assertEqual(r["output_text"], "hello")
+        self.assertEqual(r["envelope"], {"text": "hello", "data": {"n": 1},
+                                         "files": [{"name": "a.txt", "ref": "r", "type": "text/plain"}]})
+
+    def test_data_only_output_text_is_json_and_meta_carries(self):
+        src = "def run(input, call_tool):\n    return {'route': 'next', 'data': {'n': 1}}\n"
+        r = run(src, meta={"m": 2})
+        self.assertEqual(r["envelope"], {"data": {"n": 1, "meta": {"m": 2}}})
+        self.assertEqual(json.loads(r["output_text"]), {"n": 1, "meta": {"m": 2}})
+
+    def test_bad_file_entry_refused(self):
+        for bad in ("[{'name': 'a'}]", "['a']", "[{'name': '', 'ref': 'r'}]", "'x'"):
+            src = f"def run(input, call_tool):\n    return {{'route': 'next', 'text': 't', 'files': {bad}}}\n"
+            r = run(src)
+            self.assertFalse(r["ok"], bad)
+            self.assertIn("CodeNodeError", r["error"])
+
+    def test_mixing_output_with_parts_refused(self):
+        r = run("def run(input, call_tool):\n    return {'route': 'next', 'output': 1, 'text': 't'}\n")
+        self.assertFalse(r["ok"])
+        self.assertIn("CodeNodeError", r["error"])
+
+    def test_route_output_unchanged(self):
+        r = run("def run(input, call_tool):\n    return {'route': 'b', 'output': {'x': 1}}\n", exits=("a", "b"))
+        self.assertEqual((r["route"], r["output_text"]), ("b", '{"x": 1}'))
+        self.assertNotIn("envelope", r)
+        r = run("def run(input, call_tool):\n    return {'route': 'c', 'text': 't'}\n", exits=("a", "b"))
+        self.assertFalse(r["ok"])
+
+    def test_enumerator_example(self):
+        import tempfile
+        root = Path(__file__).resolve().parents[4]
+        src = (root / "docs/superpowers/specs/wf10/enumerator.py").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "model.json").write_text(json.dumps({"languages": ["cobol"]}))
+            (d / "order.json").write_text(json.dumps({"steps": [{"items": ["A", "B"]}, {"items": ["C"]}]}))
+            files = [{"name": n, "ref": "ref-" + n, "type": "application/json", "path": str(d / n)}
+                     for n in ("model.json", "order.json")]
+            inp = {"text": "m", "data": {"repo": "r", "package": "p"}, "files": files}
+            r = run(src, inp, exits=("item", "end"))
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["route"], "item")
+            self.assertEqual(r["envelope"]["data"]["position"], 0)
+            self.assertEqual(r["envelope"]["data"]["item"], "A")
+            self.assertTrue(all("path" not in f for f in r["envelope"]["files"]))
+            self.assertEqual([f["ref"] for f in r["envelope"]["files"]], ["ref-model.json", "ref-order.json"])
+            lp = {"text": "summary lines", "data": {"position": 2, "item": "C", "status": "ok"}}
+            r = run(src, inp, exits=("item", "end"), loop=lp)
+            self.assertEqual(r["route"], "end")
+            self.assertEqual(r["envelope"]["text"], "summary lines")
+            self.assertEqual(r["output_text"], "summary lines")
+            # Behind the design node: {sender name: parts}; the model is the sender with order.json.
+            two = {"1 · Model": inp, "3 · Design": {"text": "APPROVED", "data": {"repo": "x"}}}
+            r = run(src, two, exits=("item", "end"))
+            self.assertEqual((r["route"], r["envelope"]["data"]["settings"]["repo"]), ("item", "r"), r)
+            r = run(src, {**two, "3 · Design": {"text": "STOP: approve: 2 problems"}}, exits=("item", "end"))
+            self.assertFalse(r["ok"])
+            self.assertIn("STOP: approve: 2 problems", r["error"])
+
+
+def test_decode_input_data_only_parent_is_the_object():
+    assert h.decode_input([{"name": "A", "text": "", "data": {"k": 1}}], "p") == {"k": 1}
 
 
 if __name__ == "__main__":
