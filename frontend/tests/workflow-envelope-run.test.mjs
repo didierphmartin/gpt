@@ -11,7 +11,7 @@ const read = (f) => readFileSync(new URL('../assets/js/' + f, import.meta.url), 
 const LIBS = ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'node-envelope.js', 'skill-steps.js', 'decision-routing.js', 'code-node.js', 'last-run.js'];
 const editorSrc = read('workflow-editor.js');
 
-function makeRunner({ replies, skills = {}, nodeOutput = () => null, servers = [], resources = {} }) {
+function makeRunner({ replies, skills = {}, nodeOutput = () => null, servers = [], resources = {}, stdout = () => 'ok' }) {
     const bodies = [];
     const runs = [];
     const proxied = [];
@@ -54,7 +54,7 @@ function makeRunner({ replies, skills = {}, nodeOutput = () => null, servers = [
         _wfDecisionList: { default: null, providers: [] },
         _runSkillPooledOrMain: async (a) => {
             runs.push(a);
-            return { exitCode: 0, stdout: 'ok', stderr: '', outputs: {}, nodeOutput: nodeOutput(a, runs.length) };
+            return { exitCode: 0, stdout: stdout(a, runs.length), stderr: '', outputs: {}, nodeOutput: nodeOutput(a, runs.length) };
         },
     });
     return { ed, bodies, runs, proxied, ctx };
@@ -530,7 +530,7 @@ test('a pass_on in the same round as the script that writes its node-output file
 });
 
 test('a node sends older rounds shortened but keeps its own history whole', async () => {
-    const stdout = 'y'.repeat(9000);
+    const stdout = 'y'.repeat(25000);                         // over the 20 KB a shortening pass must save
     const { ed, bodies } = makeRunner({ skills: SKILLS, replies: [
         call('a', 'run_skill_script', { script: 'create.py' }), call('b', 'run_skill_script', { script: 'create.py' }),
         call('c', 'run_skill_script', { script: 'create.py' }), call('d', 'run_skill_script', { script: 'create.py' }),
@@ -1114,4 +1114,70 @@ test('a node\'s settings hash is the same after a save and a reload ({} saved as
         assert.ok(n, d.uid);
         assert.equal(hashOf(r, n.data), hashOf(r, d), `${d.uid}: ${JSON.stringify(n.data)}`);
     }
+});
+
+test('a node told to call pass_on that ends without it is reminded once, then passes on', async () => {
+    const r = makeRunner({ replies: [done('## Model exported'), call('p', 'pass_on', { text: 'exported', data: { k: 1 } }), done(''), done('B done')] });
+    const nodes = graph({});
+    nodes[2].data.instructions = 'On success call pass_on(text, data).';
+    const out = await runGraph(r, nodes);
+    assert.match(r.bodies[1].message, /without calling pass_on/);
+    const asked = r.bodies[1].conversation_history;
+    assert.equal(asked[asked.length - 1].role, 'assistant');
+    assert.equal(asked[asked.length - 1].content, '## Model exported');
+    assert.deepEqual(plain(r.ed.nodeExecutionData['2'].envelope), { text: 'exported', data: { k: 1 } });
+    assert.equal(out.output, 'B done');
+});
+
+test('a STOP reply, or a node whose instructions never name pass_on, is not reminded', async () => {
+    const stop = makeRunner({ replies: [done('STOP: settings: source_folder is missing')] });
+    const n1 = graph({});
+    n1[2].data.instructions = 'On success call pass_on(text, data).';
+    await runGraph(stop, n1);
+    assert.equal(stop.bodies.length, 1);
+    const plainNode = makeRunner({ replies: [done('plain A'), done('plain B')] });
+    await runGraph(plainNode, graph({}));
+    assert.equal(plainNode.bodies.length, 2);
+});
+
+test('a node that stops while its script says more work is handed out is sent back to it, at most 3 times', async () => {
+    const item = JSON.stringify({ status: 'ITEM', then: 'answer it, place it, call next.py again' });
+    const r = makeRunner({ skills: SKILLS, stdout: () => item, replies: [
+        done('A done'),
+        call('a', 'run_skill_script', { script: 'create.py' }),
+        done('I have reached a practical stopping point.\nSTOP: translate: not finished'),
+        done('STOP: again'), done('STOP: again'), done('STOP: final'),
+    ] });
+    const out = await runGraph(r, graph({ skills: [{ dir_name: 'html', order: 1 }] }));
+    const sentBack = r.bodies.filter(b => /not done, so do not stop[\s\S]*call next\.py again/.test(b.message));
+    assert.equal(sentBack.length, 3);
+    assert.equal(r.bodies.length, 6);
+    assert.match(out.output, /STOP: final/);
+});
+
+test('a JSON status without then (ALL_DONE) ends it: the stop is accepted', async () => {
+    const r = makeRunner({ skills: SKILLS, stdout: () => JSON.stringify({ status: 'ALL_DONE' }), replies: [
+        done('A done'), call('a', 'run_skill_script', { script: 'create.py' }), done('B done'),
+    ] });
+    const out = await runGraph(r, graph({ skills: [{ dir_name: 'html', order: 1 }] }));
+    assert.equal(r.bodies.length, 3);
+    assert.equal(out.output, 'B done');
+});
+
+test('a code node passes on a file its MCP call declared; one that cannot be read fails the node', async () => {
+    const file = (uri) => ({ name: 'cases.json', ref: `mcp-resource://my_map/${uri}`, type: 'application/json' });
+    const { ed, ctx } = makeRunner({ replies: [], servers: [{ id: 7, name: 'My Map' }],
+        resources: { 'x://1/cases.json': { uri: 'x://1/cases.json', mimeType: 'application/json', text: '{"a":1}' } } });
+    const nodes = { 2: { id: 2, data: { type: 'code', name: 'C', exits: ['next'], code: '' }, inputs: {}, outputs: {} } };
+    Object.assign(ed, { _wfOutputs: {}, _wfEnvelopes: {} });
+    const run = (uri) => {
+        ed._codeNodeExecute = async () => ({ ok: true, route: 'next', output_text: '', stdout: '', tool_calls: [],
+            envelope: { files: [file(uri)] }, tool_files: [file(uri)] });
+        return ed._runNodeAsCodeUnit('2', nodes, 'p');
+    };
+    const r = await run('x://1/cases.json');
+    assert.equal(ctx.CodeNode.envelopeFromRun(r, r.received).envelope.files[0].content, '{"a":1}');
+    const bad = await run('x://1/nope.json');
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /cases\.json.*my_map.*unknown resource/);
 });

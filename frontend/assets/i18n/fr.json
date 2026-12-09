@@ -1478,6 +1478,14 @@
       "thinkingOn": "Activée",
       "thinkingOff": "Désactivée",
       "thinkingHint": "Mode raisonnement pour DeepSeek V4, GLM et Kimi K2. Désactivée = réponses plus rapides.",
+      "effort": "Effort",
+      "effortDefault": "Défaut (modèle)",
+      "effortLow": "Faible",
+      "effortMedium": "Moyen",
+      "effortHigh": "Élevé",
+      "effortXhigh": "Très élevé",
+      "effortMax": "Maximum",
+      "effortHint": "Combien Claude réfléchit avant de répondre. Plus bas = plus rapide, moins cher, réponses plus courtes ; laisse plus de Max Tokens pour la réponse.",
       "routing": "Routage",
       "routingLlm": "LLM",
       "routingLlmHint": "Le modèle lit la demande et choisit une branche avec route_to. Il peut écrire des notes pour l'enfant.",
@@ -1597,6 +1605,7 @@
         "empty": "Aucune skill dans votre bibliothèque pour l'instant.",
         "missing": "absente de la bibliothèque",
         "duplicate": "numéro en double",
+        "edit": "Ouvrir le skill",
         "duplicateNumbers": "Deux skills ont le même numéro. Donnez à chaque skill numérotée son propre numéro, puis enregistrez."
       },
       "guide": {
@@ -2138,6 +2147,16 @@
       "help": "Les programmes compilés (LangGraph, ADK, MAF, NOOA) envoient leurs traces au serveur MLflow indiqué par MLFLOW_TRACKING_URI."
     },
     "disabledDropped": "Certains nœuds avaient « Désactiver l'exécution », qui n'existe plus ; ils s'exécutent donc maintenant : {{names}}. Pour ignorer un nœud pendant le débogage, activez le mode débogage (Paramètres du workflow) : un nœud dont la sortie est conservée est réutilisé.",
+    "nodeView": {
+        "empty": "Pas encore de résultat : lancez ce nœud.",
+        "bad": "Le résultat de ce nœud ne peut pas être affiché."
+    },
+    "loop": {
+      "maxRunsLabel": "Nombre max. de tours de boucle",
+      "maxRunsHelp": "Si ce nœud est en tête d'une boucle, l'exécution s'arrête avec une erreur expliquée après ce nombre de passages. Vide : {{n}}. Progression : le nœud de code peut renvoyer dans data position (à partir de 0), count et label pour afficher « 7 sur 32 · label » ; sinon, le numéro du passage est affiché.",
+      "itemOf": "{{n}} sur {{count}}",
+      "pass": "passage {{n}}"
+    },
     "debugMode": {
       "label": "Mode débogage",
       "help": "Pour le débogage : un nœud qui réussit conserve sa sortie, et l'exécution suivante la réutilise au lieu de le relancer (cochez Relancer dans le formulaire du nœud pour l'exécuter quand même).",
@@ -2199,6 +2218,13 @@
       "working": "Traitement en cours…",
       "answerLabel": "réponse du flux",
       "routed": "dirigé vers {{name}}",
+      "nodeStarted": "{{name}} démarré",
+      "nodeMcp": "MCP : {{list}}",
+      "nodeSkills": "skills : {{list}}",
+      "nodeReused": "reprend sa dernière sortie",
+      "nodeDone": "{{name}} terminé en {{time}}",
+      "nodeFailed": "{{name}} en échec après {{time}}",
+      "functions": "{{count}} fonctions",
       "failed": "Le flux ne s'est pas terminé.",
       "startHint": "Cliquez pour ouvrir la conversation",
       "openSession": "Ouvrir la conversation du flux",

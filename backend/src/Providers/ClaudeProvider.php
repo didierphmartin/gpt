@@ -35,6 +35,8 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
     private string $model;
     private int $maxTokens;
     private float $temperature;
+    /** How much the model thinks (output_config.effort): low | medium | high | xhigh | max, null = the model's default. */
+    private ?string $effort;
     private string $baseUrl;
     // gpt_admin's "API URL" field stores origin + path split, so a gateway's
     // prefix lives in chat_endpoint; '/v1/messages' when unset.
@@ -70,6 +72,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         $this->model = $claudeConfig['model'] ?? 'claude-sonnet-4-5-20250929';
         $this->maxTokens = $claudeConfig['max_tokens'] ?? 4000;
         $this->temperature = $claudeConfig['temperature'] ?? 0.7;
+        $this->effort = self::effortLevel($claudeConfig['effort'] ?? null);
         $this->baseUrl = rtrim(($claudeConfig['base_url'] ?? '') ?: 'https://api.anthropic.com', '/');
         $this->chatEndpoint = ($claudeConfig['chat_endpoint'] ?? '') ?: '/v1/messages';
         $this->apiVersion = $claudeConfig['api_version'] ?? '2023-06-01';
@@ -226,7 +229,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         $response = $this->makeRequest($messages, $systemPrompt, $tools, $toolChoice);
 
         // Track tokens and tool calls
-        $inputTokens = $response['usage']['input_tokens'] ?? 0;
+        $inputTokens = self::promptTokens($response['usage'] ?? []);
         $outputTokens = $response['usage']['output_tokens'] ?? 0;
         $functionCallCount = 0;
         $functionsCalled = [];
@@ -311,6 +314,8 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
             'functions_called' => $functionsCalled,
             'mcp_tools_called' => $mcpToolsCalled,
             'mcp_calls_count' => count($mcpToolsCalled),
+            // Why the model stopped: max_tokens with no text tells a workflow node it hit the output limit.
+            'stop_reason' => $response['stop_reason'] ?? null,
         ];
     }
 
@@ -427,7 +432,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         $response = $this->makeStreamingRequest($messages, $systemPrompt, $tools, $toolChoice);
 
         // Track tokens and tool calls
-        $inputTokens = $response['usage']['input_tokens'] ?? 0;
+        $inputTokens = self::promptTokens($response['usage'] ?? []);
         $outputTokens = $response['usage']['output_tokens'] ?? 0;
         $functionCallCount = 0;
         $functionsCalled = [];
@@ -562,6 +567,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
             'system' => self::buildCachedSystemBlocks($systemPrompt),
             'messages' => $messages,
         ];
+        $payload = self::withAutoCache(self::withEffort($payload, $this->effort));
         if (self::acceptsTemperature($this->model)) {
             $payload['temperature'] = $this->temperature;
         }
@@ -739,6 +745,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
             'messages' => $messages,
             'stream' => true, // Enable streaming
         ];
+        $payload = self::withAutoCache(self::withEffort($payload, $this->effort));
         if (self::acceptsTemperature($this->model)) {
             $payload['temperature'] = $this->temperature;
         }
@@ -895,7 +902,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
                         } elseif ($parsedEvent['event'] === 'message_start' && isset($parsedEvent['data']['message']['usage'])) {
                             // Initial usage (input tokens)
                             $messageUsage = $parsedEvent['data']['message']['usage'];
-                            $usage['input_tokens'] = $messageUsage['input_tokens'] ?? 0;
+                            $usage['input_tokens'] = self::promptTokens($messageUsage);
                             $this->emitContextWarningIfHigh($usage['input_tokens']);
                         } elseif ($parsedEvent['event'] === 'error') {
                             // Handle error event
@@ -933,7 +940,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
                         }
                     } elseif ($parsedEvent['event'] === 'message_start' && isset($parsedEvent['data']['message']['usage'])) {
                         $messageUsage = $parsedEvent['data']['message']['usage'];
-                        $usage['input_tokens'] = $messageUsage['input_tokens'] ?? 0;
+                        $usage['input_tokens'] = self::promptTokens($messageUsage);
                         $this->emitContextWarningIfHigh($usage['input_tokens']);
                     }
                 }
@@ -1241,7 +1248,7 @@ class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
         }
 
         // Accumulate tokens
-        $inputTokens += $continuationResponse['usage']['input_tokens'] ?? 0;
+        $inputTokens += self::promptTokens($continuationResponse['usage'] ?? []);
         $outputTokens += $continuationResponse['usage']['output_tokens'] ?? 0;
 
         // Check if there are more tool uses
@@ -1752,6 +1759,46 @@ PROMPT;
      * Mythos) answer 400 "temperature is deprecated for this model"; only Claude 3.x and 4.0-4.6 accept it, so an
      * unknown or newer name gets none (the API's default applies).
      */
+    /** The effort level a setting names (low | medium | high | xhigh | max), or null for the model's default. */
+    public static function effortLevel(mixed $value): ?string
+    {
+        $v = is_string($value) ? strtolower(trim($value)) : '';
+        return in_array($v, ['low', 'medium', 'high', 'xhigh', 'max'], true) ? $v : null;
+    }
+
+    /** The request payload with output_config.effort when a level is set; unchanged otherwise. */
+    public static function withEffort(array $payload, ?string $effort): array
+    {
+        if ($effort !== null) {
+            $payload['output_config'] = ($payload['output_config'] ?? []) + ['effort' => $effort];
+            error_log("[ClaudeProvider] effort={$effort}");
+        }
+        return $payload;
+    }
+
+    /**
+     * The request payload asking for automatic prompt caching: the API puts the cache point on the last block, so the
+     * next request of the same conversation (a workflow node's next tool round) reads everything before it from the
+     * cache instead of paying for it again.
+     */
+    public static function withAutoCache(array $payload): array
+    {
+        $payload['cache_control'] = ['type' => 'ephemeral'];
+        return $payload;
+    }
+
+    /** The whole prompt's size: the uncached part plus the parts written to and read from the cache. */
+    public static function promptTokens(array $usage): int
+    {
+        if (isset($usage['cache_read_input_tokens']) || isset($usage['cache_creation_input_tokens'])) {
+            error_log('[ClaudeProvider] cache read=' . (int) ($usage['cache_read_input_tokens'] ?? 0)
+                . ' write=' . (int) ($usage['cache_creation_input_tokens'] ?? 0)
+                . ' uncached=' . (int) ($usage['input_tokens'] ?? 0));
+        }
+        return (int) ($usage['input_tokens'] ?? 0) + (int) ($usage['cache_creation_input_tokens'] ?? 0)
+            + (int) ($usage['cache_read_input_tokens'] ?? 0);
+    }
+
     public static function acceptsTemperature(string $model): bool
     {
         return (bool) preg_match('/^claude-(3[-.]|(opus|sonnet|haiku)-4(-[0-6])?(-\d{8})?$)/', $model);

@@ -79,6 +79,9 @@ final class CodeNodeEmit
         if (!is_int($timeout) || $timeout < 1 || $timeout > 300) {
             $fail('timeout_s must be 1 to 300 seconds');
         }
+        if (preg_match('/\bTOOL_FILES\b/', (string) ($cfg['code'] ?? ''))) {
+            $fail('it passes on files from an MCP server (TOOL_FILES), which compiled programs do not support yet. Run the workflow in the editor.');
+        }
         $targets = self::exitTargets($nid, array_values($exits), $rawEdges, $nodeIds);
         // args: a component's settings, or a Start option's Start args (StartOptionGraph); the code reads them as ARGS.
         $args = is_array($cfg['args'] ?? null) ? $cfg['args'] : [];

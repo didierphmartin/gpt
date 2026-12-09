@@ -59,6 +59,17 @@ test('gridHtml', () => {
   assert.equal((h.match(/DUP/g) || []).length, 1);
 });
 
+test('gridHtml: a pencil on each library skill opens its form, none on a missing one', () => {
+  const rows = [{ key: 'a', label: 'A' }, { key: 'b', label: 'B', missing: true }];
+  const h = S.gridHtml(rows, new Map(), { esc: String, labels: { missing: 'M', duplicate: 'D', edit: 'Open the skill' } });
+  assert.equal((h.match(/class="skill-edit/g) || []).length, 1);
+  assert.match(h, /data-skill-edit="a"/);
+  assert.match(h, /title="Open the skill"/);
+  assert.doesNotMatch(h, /data-skill-edit="b"/);
+  const none = S.gridHtml(rows, new Map(), { esc: String, labels: { missing: 'M', duplicate: 'D' } });
+  assert.doesNotMatch(none, /skill-edit/);               // no edit label: no pencil (other grids)
+});
+
 const lib = [
   { dir_name: 'pdf', name: 'PDF', description: 'make a pdf', group: null },
   { dir_name: 'office/docx', name: 'DOCX', description: 'word files', group: 'office' },

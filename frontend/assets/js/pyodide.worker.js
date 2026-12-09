@@ -743,13 +743,17 @@ def _transport(server, tool, args):
 _res = _h.execute(_req["code"], _h.decode_input(_req["parents"], _req["user_prompt"]),
                   _req["exits"], _req["servers"], _transport, _req["timeout_s"], threaded=False,
                   node_name=_req.get("name") or "", args=_req.get("args"),
-                  arg_decls=_req.get("arg_decls"), meta=_h.received_meta(_req["parents"]))
+                  arg_decls=_req.get("arg_decls"), meta=_h.received_meta(_req["parents"]), loop=_req.get("loop"))
 _code_res_json = json.dumps(_res, ensure_ascii=False)
 `;
 
 async function runCodeNode(payload) {
   await ensureLoaded();
-  pyodide.globals.set('_code_req_json', JSON.stringify(payload));
+  const { inputFiles, ...req } = payload;
+  // The files of the node's senders, staged where the node's code reads them (as runSkillScript does).
+  clearTree(pyodide, '/scratch/input');
+  for (const [path, data] of Object.entries(inputFiles || {})) writeInput(path, data);
+  pyodide.globals.set('_code_req_json', JSON.stringify(req));
   await pyodide.runPythonAsync(CODE_DRIVER);
   return JSON.parse(pyodide.globals.get('_code_res_json'));
 }

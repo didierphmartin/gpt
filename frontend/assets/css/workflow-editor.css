@@ -1139,6 +1139,24 @@ svg.connection.wf-edge-chosen .main-path {
     opacity: 1;
 }
 
+/* A loop's closing link (workflow-loops.js, _wfDrawLoops): drawn as a U back into the loop's code node, dark green with
+   an arrowhead; red when the loop cannot run. Static only, like the rules above. */
+#workflow-canvas .drawflow .connection.wf-edge-loop .main-path,
+#drawflow .connection.wf-edge-loop .main-path,
+.drawflow .connection.wf-edge-loop .main-path,
+svg.connection.wf-edge-loop .main-path {
+    stroke: #166534 !important;
+    marker-end: url(#wf-loop-arrow);
+}
+
+#workflow-canvas .drawflow .connection.wf-edge-loop-error .main-path,
+#drawflow .connection.wf-edge-loop-error .main-path,
+.drawflow .connection.wf-edge-loop-error .main-path,
+svg.connection.wf-edge-loop-error .main-path {
+    stroke: #dc2626 !important;
+    marker-end: url(#wf-loop-arrow-error);
+}
+
 .node-play-btn {
     display: none;
     width: 28px;
@@ -2054,6 +2072,25 @@ svg.connection.wf-edge-chosen .main-path {
     text-align: center;
     pointer-events: none;
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+/* A loop's pass, above its code node (the loop link runs below it) */
+.node-loop-progress {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 320px;
+    padding: 2px 10px;
+    background: #15803d;
+    color: #ffffff;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
 }
 
 /* Node timer display */

@@ -665,6 +665,15 @@
         return b ? parseFrontmatter(dec.decode(b)).body : '';
     }
 
+    /** {meta, body} of a skill's SKILL.md (a store row carries almost none of its frontmatter). */
+    async function getSkillDoc(skillPath, { asRobot = false } = {}) {
+        if (!skillPath) return { meta: {}, body: '' };
+        const text = await mode() !== 'volume'
+            ? await folder_getSkillFile(skillPath, 'SKILL.md')
+            : await volumeFile(skillPath, 'SKILL.md', asRobot).then((b) => (b ? dec.decode(b) : null));
+        return text ? parseFrontmatter(text) : { meta: {}, body: '' };
+    }
+
     async function getSkillFile(dirName, relativePath, { asRobot = false } = {}) {
         if (!dirName || !relativePath) return null;
         if (await mode() !== 'volume') return folder_getSkillFile(dirName, relativePath);
@@ -1121,6 +1130,7 @@
         listSkillScripts,
         listSkillReferences,
         getSkillContent,
+        getSkillDoc,
         getSkillFile,
         getSkillFileBytes,
         createFolder,
