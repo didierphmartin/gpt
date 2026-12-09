@@ -183,11 +183,12 @@ Folder-backed Skills can ship executable Python scripts under their `scripts/` s
 
 ### TL;DR
 
-- **Runtime**: [Pyodide](https://pyodide.org/) `v0.27.7` (CPython 3.12 compiled to WebAssembly, served from `cdn.jsdelivr.net`).
+- **Runtime**: [Pyodide](https://pyodide.org/) `v0.27.7` (CPython 3.12 compiled to WebAssembly, served by this app from `vendor/pyodide/v0.27.7/`, installed by `scripts/vendor-pyodide.sh`, never from a CDN).
 - **Trigger**: backend emits `event: client_tool_call` over SSE; `chat.js::dispatchClientToolCall` reacts.
 - **Filesystem**: the Skill's folder is mounted into Pyodide's virtual FS via `pyodide.mountNativeFS(...)` against an FSA `FileSystemDirectoryHandle`. Reads/writes go through to the user's real disk.
 - **Dependencies**: declared in `SKILL.md` frontmatter as `dependencies: [pkg, ...]` — pre-built Pyodide packages load via `loadPackage`, the rest fall through to `micropip`.
 - **Browser support**: Chromium only (Chrome / Edge / Brave / Arc) — the constraint comes from FSA, not Pyodide.
+- **Security**: the sandbox protects the user's machine, not the app: a script on the main thread can reach the page through Pyodide's `js` module (session token included) and can change everything in its mounted folders. See [Security](../README.md#security) in the main README.
 
 ### What is Pyodide / WebAssembly?
 
@@ -333,9 +334,11 @@ Three functions cooperate:
 | `_executeSingleClientToolCall(call, ctx, depth, isLastCallInRound)` | Per-call body (Task / discover_skill / run_skill_script). Returns `{ toolResultPayload, followUpExtras }` — pure execution, no continuation. `isLastCallInRound` gates UI-finalization side effects so they fire once per round, not once per call. |
 | `_continueAfterClientToolResults(payload, results, ctx, depth, followUpExtras)` | Builds the continuation `POST /chat`: assistant turn with N `tool_calls`, user turn with N `role: "tool"` entries paired by `tool_use_id`. Owns the SSE consumption + nested-recursion loop on the response. |
 
-#### Sequential execution, semantically parallel result
+#### Parallel rounds on a worker pool, sequential fallback
 
-Pyodide is a **single shared instance** — concurrent runs would trample `sys.argv` / `cwd` / `sys.stdout`. The N calls run sequentially (`for (let i = 0; i < total; i++) { await ... }` — no `Promise.all`). The N `tool_result` blocks are returned to the LLM together in the next round, so from the model's perspective the round remains semantically parallel even though execution wasn't.
+The main-thread Pyodide is a **single shared instance**: concurrent runs would trample `sys.argv` / `cwd` / `sys.stdout`, so calls to it are queued. When one round holds **two or more** `run_skill_script` calls, `dispatchClientToolCall` runs them in parallel on a pool of Web Workers instead (`pyodide-pool.js` + `pyodide.worker.js`): each worker loads its own Pyodide, the pool holds at most `min(cores − 1, 4)` workers, and idle workers are stopped after 2 minutes. The folder handles are passed to the workers with read/write already granted, because a worker cannot show the permission prompt.
+
+A round stays on the sequential main-thread path when any of its skills declares `fetches_urls: true` (its URL prefetch rewrites argv on the main thread), or when the pool fails; partial pool results are then dropped. Either way, the N `tool_result` blocks go back to the LLM together in the next round.
 
 #### Depth counter
 
@@ -431,13 +434,13 @@ A group folder cannot contain other group folders. `listSkills` recurses exactly
 
 | Phase | Cost (typical) |
 |---|---|
-| First-ever load (Pyodide CDN bundle) | ~7 MB download, ~2-3 s on a fast link |
+| First-ever load (Pyodide bundle, served by this app) | ~7 MB download, ~2-3 s on a fast link |
 | First call into runtime | additional ~1 s for Python initialization |
 | First dep install (`beautifulsoup4` + `cssutils`) | ~3 s (loadPackage parallel + micropip) |
 | Cold-start total for a new tab | ~9 s |
 | Warm rerun of the same script | < 100 ms |
 
-Once Pyodide is loaded it stays in memory for the whole tab session. Mounts are cached per `dirName`. Installed deps are cached in an `installedDeps` Set. Concurrent calls are serialized through a `runQueue` (the runtime is shared and we mutate `sys.argv`/`cwd`/`sys.stdout` per call — queueing is simpler than per-call isolation).
+Once Pyodide is loaded it stays in memory for the whole tab session. Mounts are cached per `dirName`. Installed deps are cached in an `installedDeps` Set. Concurrent calls to the main-thread instance are serialized through a `runQueue` (the runtime is shared and we mutate `sys.argv`/`cwd`/`sys.stdout` per call). Rounds of several calls use the worker pool instead (see above); each worker keeps its own warm Pyodide until it is reaped.
 
 ### Constraints and limits
 
@@ -445,7 +448,7 @@ Once Pyodide is loaded it stays in memory for the whole tab session. Mounts are 
 |---|---|---|
 | 1 | **Chromium-only** (Chrome / Edge / Brave / Arc) | We need `showDirectoryPicker` (FSA). Firefox / Safari don't support it. Pyodide itself works in any modern browser; this is a host FS limitation. |
 | 2 | **Skill folder must NOT live under `/Applications/`** on macOS | macOS TCC (Transparency, Consent and Control) silently blocks the directory picker for paths under `/Applications/`. Use `~/Documents/...` instead. The user's configured root (e.g. `~/Documents/synergyAI/`) is what matters. |
-| 3 | **One run at a time per tab** | A serialized `runQueue` ensures concurrent calls don't trample each other's `sys.argv` / `cwd` / `sys.stdout`. Two tabs are independent. |
+| 3 | **One run at a time on the main thread** | A serialized `runQueue` ensures concurrent calls don't trample each other's `sys.argv` / `cwd` / `sys.stdout`. Rounds of several calls run in parallel on the worker pool (up to 4 workers). Two tabs are independent. |
 | 4 | **No subprocess / no raw sockets** | Pyodide WebAssembly limit. Scripts that shell out (`subprocess.run`, `os.system`) or open raw TCP/UDP fail. HTTP through `pyodide.http.pyfetch` works. |
 | 5 | **Memory ceiling** | Hundreds of MB per tab, OS-dependent. Don't load multi-GB datasets. |
 | 6 | **Single-threaded** | Pure Python `threading` works (cooperative); CPU-bound parallelism doesn't speed up. |
@@ -453,7 +456,6 @@ Once Pyodide is loaded it stays in memory for the whole tab session. Mounts are 
 | 8 | **Tool-result body capped at 16 KB** | `chat.js::dispatchClientToolCall` truncates per-field (stdout, stderr, each output file) before re-issuing pass 2 — protects the model's context window. Adjust `MAX_OUTPUT_CHARS` if a real Skill needs more. |
 | 9 | **B3 dispatch recursion bounded** | `MAX_DEPTH = 6` continuation rounds per turn. N tool_uses in one round = depth+1, not depth+N. If the model loops, the user gets a clear error. |
 | 10 | **Output truncation does NOT affect the file on disk** | The truncation only applies to what we forward to the LLM. The full output remains on the user's filesystem after `syncfs`. |
-| 11 | **B3 is currently Claude-only** | `ChatController` only declares `run_skill_script` when `provider === 'claude'`. The other providers (OpenAI / Gemini / Grok / Kimi / DeepSeek) need matching client-side dispatch wiring before that gate is relaxed. |
 
 ### Failure modes worth knowing
 
@@ -461,13 +463,12 @@ Once Pyodide is loaded it stays in memory for the whole tab session. Mounts are 
 - **Picker silently fails to open**: macOS TCC blocking. Move the storage folder out of `/Applications/`.
 - **Permission revoked between sessions**: handled gracefully by `local-fs.js::getStatus`. The user gets a UI prompt to re-grant.
 - **`mountNativeFS` throws on second mount of same path**: handled — the runner caches mounts per `dirName`.
-- **`pyodide.asm.js` 404 / network error**: CDN unreachable. There's currently no offline mirror; future work could host a local copy.
+- **"Pyodide is not installed on this server"** or a `pyodide.asm.js` 404: the app's copy under `frontend/vendor/pyodide/` is missing. Run `scripts/vendor-pyodide.sh`.
+- **Loading hangs on "Running scripts/…"**: the `.wasm` file is served without the `application/wasm` MIME type. `frontend/.htaccess` sets it for Apache; Chrome may need a cache clear after the fix.
 
 ### What would be different in future iterations
 
-- **Multi-provider support**: porting B3 to OpenAI / Gemini / Grok / Kimi / DeepSeek requires interception in each provider's tool-dispatch loop on the backend; the frontend dispatcher is provider-agnostic and won't change. The `LLMManager::normalizeConversationHistory` pass-through is already in place. (See backend README's *Client-side Tool Execution* section.)
-- **Worker isolation**: today the Pyodide instance lives on the main thread. Moving it to a Web Worker would unlock real concurrency (multiple scripts in flight) and prevent long-running scripts from blocking the UI. Not necessary today — typical scripts run < 1 s warm.
-- **Self-hosted Pyodide bundle**: the CDN URL is hardcoded; bundling Pyodide as a static asset would remove the external dependency and let the runtime work offline. Cost: +7 MB on the initial app payload.
+- **Single calls off the main thread**: a single `run_skill_script` call still runs on the main thread, so a long script blocks the UI. Only rounds of several calls use the worker pool today.
 - **Streaming script stdout**: currently captured and returned as a final string. A future iteration could stream stdout to the chat UI in real time for long-running scripts.
 - **Mixed client/server tool turns**: currently fail-closed in the backend. A real flow that needs e.g. an MCP web search alongside a `run_skill_script` call in one assistant turn would need partial server execution + partial client surface.
 - **Tool-result truncation policy**: 16 KB hardcoded. A future iteration could let the LLM ask for "next chunk" instead of receiving a single truncated blob.
