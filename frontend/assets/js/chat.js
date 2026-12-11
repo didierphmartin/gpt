@@ -1642,6 +1642,23 @@ class ChatApp {
             }
             if (viewUUID) params.set('viewUUID', viewUUID);
 
+            // The iframe cannot send the session header: ask for a ticket that opens this app only.
+            try {
+                const tr = await fetch(window.apiUrl('/mcp/app-ticket'), {
+                    method: 'POST',
+                    headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ server: serverUrl, resource: resourceUri || '' }),
+                });
+                const tj = await tr.json().catch(() => ({}));
+                if (tr.ok && tj?.data?.ticket) {
+                    params.set('ticket', tj.data.ticket);
+                } else {
+                    console.error('❌ No ticket for the MCP app:', tr.status, tj?.message);
+                }
+            } catch (e) {
+                console.error('❌ No ticket for the MCP app:', e);
+            }
+
             const appUrl = window.apiUrl(`/mcp/app?${params.toString()}`);
             console.log('📍 Loading app from proxy:', appUrl);
             console.log('📍 URL params:', Object.fromEntries(params.entries()));

@@ -12,8 +12,9 @@ import re
 import httpx
 
 from app.providers._http import SHARED_SSL_CONTEXT
+from app.services import mcp_app_ticket
 from app.services.mcp_endpoint import McpEndpoint
-from app.support.phpcompat import php_empty, php_floatval, php_strval, php_trim
+from app.support.phpcompat import php_empty, php_floatval, php_intval, php_strval, php_trim
 from app.support.phpjson import php_json_arrays as _php_json_arrays
 from app.support.phpjson import php_json_encode
 
@@ -22,6 +23,25 @@ class MCPAppController:
     def __init__(self, db, config: dict):
         self.db = db
         self.config = config
+
+    def appTicket(self, request) -> dict:
+        """POST /api/v1/mcp/app-ticket {server, resource}: a ticket for the iframe that shows this app
+        (mcp_app_ticket). Needs the session, like every other call."""
+        user_id = php_intval(request.get('user_id') or 0)
+        body = request.get('body') or {}
+        server = body.get('server') if body.get('server') is not None else ''
+        resource = body.get('resource') if body.get('resource') is not None else ''
+        if user_id <= 0:
+            return {'success': False, 'message': 'Authentication required', 'status_code': 401}
+        if not isinstance(server, str) or not isinstance(resource, str) or server == '' or resource == '':
+            return {'success': False, 'message': 'server and resource are required', 'status_code': 400}
+        if not self._isRegisteredServer(server):
+            return {'success': False, 'message': 'Unknown MCP server', 'status_code': 404}
+        ticket = mcp_app_ticket.mint(user_id, server, resource, self._secret())
+        return {'success': True, 'data': {'ticket': ticket, 'expires_in': mcp_app_ticket.TTL}}
+
+    def _secret(self) -> str:
+        return php_strval((self.config.get('auth') or {}).get('jwt_secret', '') or '')
 
     # ─── getResource (PHP 32-170) ───────────────────────────────────────────
 
@@ -49,8 +69,11 @@ class MCPAppController:
         if not resourceUri:
             return {'error': 'Missing resource parameter', 'status_code': 400, 'content_type': 'text/plain'}
 
-        # This route is public (an iframe cannot send the session header), so
-        # it only reaches MCP servers someone registered, never any URL.
+        # An iframe cannot send the session header: it brings a ticket made for this server and
+        # resource by /mcp/app-ticket instead. And it only reaches MCP servers someone registered.
+        ticket = query.get('ticket') if query.get('ticket') is not None else ''
+        if not isinstance(ticket, str) or mcp_app_ticket.check(ticket, serverUrl, resourceUri, self._secret()) is None:
+            return {'error': 'Authentication required', 'status_code': 401, 'content_type': 'text/plain'}
         if not self._isRegisteredServer(serverUrl):
             return {'error': 'Unknown MCP server', 'status_code': 404, 'content_type': 'text/plain'}
 

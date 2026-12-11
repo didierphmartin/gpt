@@ -25,10 +25,11 @@ final class McpAppEndpointTest extends TestCase
         $db = new PDO('sqlite::memory:');
         $db->exec('CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY, url TEXT, enabled INTEGER)');
         $db->prepare('INSERT INTO mcp_servers (url, enabled) VALUES (?, 1)')->execute([$server]);
-        $app = new MCPAppController($db, []);
+        $app = new MCPAppController($db, ['auth' => ['jwt_secret' => 's']]);
         $r = $app->getResource(['query' => [
             'server' => $server,
             'resource' => 'ui://none',
+            'ticket' => \Quantis\AIPortfolioAssistant\Services\McpAppTicket::mint(1, $server, 'ui://none', 's'),
         ]]);
         $this->assertStringStartsWith('Failed to fetch MCP resource', $r['error'] ?? '', json_encode($r));
     }

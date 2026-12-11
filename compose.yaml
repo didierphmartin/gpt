@@ -222,6 +222,7 @@ services:
     environment:
       # Same edition as web (see there): the robot rules read it.
       GPT_EDITION: ${GPT_EDITION-individual}
+      GPT_BIND: ${GPT_BIND:-127.0.0.1}   # automatic sign-in (local-session) only on a local-only port
       DB_HOST: db
       CTX_DB_HOST: db
       DB_NAME: ${MYSQL_DATABASE:-gpt_chatbot}
@@ -260,6 +261,7 @@ services:
     environment:
       # Same edition as web (see there): the robot rules read it.
       GPT_EDITION: ${GPT_EDITION-individual}
+      GPT_BIND: ${GPT_BIND:-127.0.0.1}   # automatic sign-in (local-session) only on a local-only port
       DB_HOST: db
       CTX_DB_HOST: db
       DB_NAME: ${MYSQL_DATABASE:-gpt_chatbot}

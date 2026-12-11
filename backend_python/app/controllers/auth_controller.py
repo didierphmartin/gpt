@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import time
+from urllib.parse import urlsplit
 
 import bcrypt
 import jwt
@@ -76,6 +77,24 @@ def _user_payload(user: dict, user_id: int, provider_default: str, provider_over
         'app_key_prefix': user.get('app_key_prefix'),
         'app_key_created_at': user.get('app_key_created_at'),
     }
+
+
+def _is_loopback_host(host: str) -> bool:
+    """localhost, 127.0.0.1 or [::1], with or without a port."""
+    return re.sub(r':\d+$', '', host) in ('localhost', '127.0.0.1', '[::1]')
+
+
+def _origin_host(origin: str) -> str | None:
+    """An http(s) Origin's host[:port] as PHP parse_url gives it (IPv6 in brackets), lowercased; None otherwise."""
+    try:
+        o = urlsplit(origin)
+        port = o.port
+    except ValueError:
+        return None
+    if o.scheme not in ('http', 'https') or o.hostname is None:
+        return None
+    name = f'[{o.hostname}]' if ':' in o.hostname else o.hostname
+    return (name + (f':{port}' if port is not None else '')).lower()
 
 
 class AuthController:
@@ -163,6 +182,39 @@ class AuthController:
             user = None
         if not user or not password_verify(str(password), user.get('password')):
             return {'success': False, 'message': 'Invalid email or password', 'status_code': 401}
+        return self._session_for(user)
+
+    def localSession(self, request) -> dict:
+        """Individual edition: the one user's session, for a page served from this machine. Three checks, each
+        against a different caller:
+        - Host must be a loopback name. A DNS-rebinding page reaches 127.0.0.1 under a name its owner controls,
+          and that name is what the browser sends.
+        - Sec-Fetch-Site, which browsers set and pages cannot, must be same-origin when present.
+        - Origin, when present, must be this same host.
+        A process that is not a browser can forge all three, so this is on (auto_signin) only when the port is
+        published on loopback: such a process then runs on this machine."""
+        from app.middleware.processor import without_sign_in
+        if not without_sign_in(self.config):
+            return {'success': False, 'message': 'Not found', 'status_code': 404}
+
+        headers = {str(k).lower(): v for k, v in (request.get('headers') or {}).items()}
+        host = str(headers.get('host') or '').strip().lower()
+        site = str(headers.get('sec-fetch-site', 'same-origin')).lower()
+        origin = headers.get('origin')
+        refused = {'success': False, 'message': 'Automatic sign-in only works from this machine', 'status_code': 403}
+        if not _is_loopback_host(host) or site != 'same-origin':
+            return refused
+        if origin is not None and _origin_host(str(origin)) != host:
+            return refused
+
+        # The first person with the admin role: the account bootstrap-admin seeded (the robot is a service row).
+        for user in self.db.fetch_all("SELECT * FROM users WHERE role = 'admin' ORDER BY id"):
+            if not self._is_service_user(user):
+                return self._session_for(user)
+        return {'success': False, 'message': 'No account to sign in yet', 'status_code': 503}
+
+    def _session_for(self, user: dict) -> dict:
+        """Tokens and the user payload for a signed-in user; records the sign-in (PHP sessionFor)."""
         tokens = self._tokens(int(user['id']))
         self.db.execute("UPDATE users SET last_login = NOW() WHERE id = ?", [user['id']])
         return {

@@ -47,6 +47,8 @@ test('both routes are registered', () => {
   assert.ok(registered('GET', '/api/v1/debug/auth'));
   assert.ok(registered('GET', '/api/mcp-app.php'));
   assert.ok(registered('GET', '/api/v1/mcp/app'));
+  assert.ok(registered('POST', '/api/v1/mcp/app-ticket'));
+  assert.ok(registered('POST', '/api/v1/auth/local-session'));
 });
 
 /** Runs the auth middleware for a credential-less request: 'next' when it lets the request through, else the status. */
@@ -64,4 +66,6 @@ test('/api/mcp-app.php is public (like /api/v1/mcp/app); /api/v1/debug/auth need
   assert.equal(await runAuth('GET', '/api/v1/mcp/app'), 'next');
   assert.equal(await runAuth('POST', '/api/mcp-app.php'), 401);
   assert.equal(await runAuth('GET', '/api/v1/debug/auth'), 401);
+  assert.equal(await runAuth('POST', '/api/v1/mcp/app-ticket'), 401);
+  assert.equal(await runAuth('POST', '/api/v1/auth/local-session'), 'next');
 });

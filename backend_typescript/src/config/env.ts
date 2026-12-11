@@ -15,6 +15,18 @@ function intEnv(key: string, fallback: number): number {
   return v ? parseInt(v, 10) : fallback;
 }
 
+/**
+ * Automatic sign-in of the individual edition (PHP config['auto_signin'], from GPT_AUTO_SIGNIN, which the
+ * web container's entrypoint sets). GPT_AUTO_SIGNIN wins when set; otherwise it is derived by the
+ * entrypoint's rule: on only when the port is published on loopback (GPT_BIND, which compose passes in).
+ */
+export function autoSigninFrom(env: Record<string, string | undefined>): boolean {
+  const explicit = env.GPT_AUTO_SIGNIN;
+  if (explicit !== undefined && explicit !== '') return explicit === '1';
+  // as docker/web/entrypoint.sh: no GPT_BIND means no automatic sign-in (compose always passes it)
+  return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(env.GPT_BIND ?? '');
+}
+
 export interface DbConfig {
   host: string;
   port: number;
@@ -29,6 +41,9 @@ export const config = {
   // Which edition this backend runs as (PHP config['edition'] from GPT_EDITION):
   // 'individual', 'corporate', or '' (hosted). The container entrypoint sets it.
   edition: process.env.GPT_EDITION ?? '',
+
+  // The individual edition's automatic sign-in (PHP config['auto_signin']): see autoSigninFrom.
+  autoSignin: autoSigninFrom(process.env),
 
   // Main app DB (PHP env DB_*).
   database: {

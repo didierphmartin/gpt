@@ -330,6 +330,7 @@ function createRouteDispatcher(): \FastRoute\Dispatcher
         // MCP APP ROUTES (Public - serves HTML)
         // ============================================
         $r->get('/api/v1/mcp/app', ['MCPAppController', 'getResource']);
+        $r->post('/api/v1/mcp/app-ticket', ['MCPAppController', 'appTicket']);
         $r->get('/api/mcp-app.php', ['MCPAppController', 'getResource']); // Legacy path
 
         // ============================================
