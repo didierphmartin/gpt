@@ -403,6 +403,7 @@ class LangGraphGenerator
         $lines[] = 'from langchain_core.messages import AIMessage, HumanMessage, SystemMessage';
         $lines[] = 'from langchain_core.tools import StructuredTool';
         $lines[] = 'from langgraph.graph import END, START, StateGraph';
+        $lines[] = 'from langgraph.types import Command';
         $lines[] = 'try:';
         $lines[] = '    from langchain.agents import create_agent as create_react_agent';
         $lines[] = 'except ImportError:';
@@ -486,7 +487,7 @@ class LangGraphGenerator
         $lines[] = '#';
         $lines[] = '# WFState is the shared state that flows through the graph.';
         $lines[] = '# - user_prompt: the original user input (immutable after start)';
-        $lines[] = "# - node_outputs: dict of node_id -> {source, text} -- each node";
+        $lines[] = "# - node_outputs: dict of node_id -> {source, text, data?, files?} -- each node";
         $lines[] = '#   writes its output here. Uses a merge reducer so parallel';
         $lines[] = '#   branches can both contribute without conflicts.';
         $lines[] = '# - final_output: set by the output node as the workflow result';
@@ -683,12 +684,16 @@ class LangGraphGenerator
         $lines[] = '# EDGES: directed connections as (from_node_id, to_node_id) tuples.';
         $lines[] = "# ORDER: topological execution order (Kahn's algorithm).";
         $lines[] = '#        Guarantees every node runs after all its predecessors.';
+        $lines[] = '# FLOW_PLAN: what Flow schedules the run on, as the editor does: the nodes';
+        $lines[] = '#        a Start reaches, their parents and children, exits, loops and';
+        $lines[] = '#        each loop\'s closing link (not waited for), Max loop runs.';
         $lines[] = "# NODE_TYPES: maps node_id -> type ('start', 'agent', 'playbook', 'output').";
         $lines[] = "#              A code node's type is 'code'.";
         $lines[] = $sep;
         $lines[] = '';
         $lines[] = 'EDGES = ' . PythonEmitHelpers::jsonToPython($edgeList);
         $lines[] = 'ORDER = ' . PythonEmitHelpers::jsonToPython($order);
+        $lines[] = self::flowPlanLine($flowPlan);
         $typeMap = [];
         foreach ($order as $nid) {
             $t = self::nodeType($byId[$nid]);
@@ -1394,11 +1399,14 @@ class LangGraphGenerator
             $defaultWatch['args'] = StartTriggerFacts::watchArgs($defaultWatch['args'], $startArgs, is_array($pass) ? $pass : []);
         }
         $workExit = $startTrigger !== null ? (string) ($startTrigger['work_exit'] ?? '') : null;
+        // The plan the program's Flow runs on (readiness, loops, skips): only the nodes a Start reaches.
+        $flowPlan = WorkflowGraphAnalyzer::flowPlan($gdata, $graph['edges'] ?? []);
         $startOptionLabel = $startTrigger !== null ? (string) ($startTrigger['label'] ?? 'Start option') : null;
         return compact('workflow', 'workflowId', 'userId', 'wfName', 'safeName', 'gdata', 'byId', 'order', 'edges',
             'startPrompt', 'startDocuments', 'providerDefaults', 'serverRegistry', 'toolCatalog', 'availableById',
             'dispatchTargets', 'routedBy', 'agentData', 'playbookData', 'publishedPlaybooks', 'publishedSkipped', 'codeData', 'codeSlugs', 'serverSlugs', 'usedCatalog', 'usedServers', 'missing', 'edgeList',
-            'orchestration', 'mlflowTracing', 'serverSettings', 'defaultCron', 'defaultWatch', 'startMode', 'triggerNodeId', 'workExit', 'startOptionLabel');
+            'orchestration', 'mlflowTracing', 'serverSettings', 'defaultCron', 'defaultWatch', 'startMode', 'triggerNodeId', 'workExit', 'startOptionLabel',
+            'flowPlan');
     }
 
     /** The workflow's active cron schedule (newest scheduled_workflows row), baked as DEFAULT_CRON for --cron. */
@@ -1753,6 +1761,7 @@ class LangGraphGenerator
         $L[] = '';
         $L[] = 'import httpx';
         $L[] = 'from langgraph.graph import END, START, StateGraph';
+        $L[] = 'from langgraph.types import Command';
         $L[] = 'from a2a import types as T';
         $L[] = 'from a2a.client import create_client, ClientConfig';
         $L[] = 'from a2a.helpers.proto_helpers import new_data_part, get_data_parts, get_text_parts';
@@ -1784,6 +1793,7 @@ class LangGraphGenerator
         $L[] = $sep; $L[] = '# GRAPH STRUCTURE (same shape as the single-file script)'; $L[] = $sep;
         $L[] = 'EDGES = ' . PythonEmitHelpers::jsonToPython($facts['edgeList']);
         $L[] = 'ORDER = ' . PythonEmitHelpers::jsonToPython($facts['order']);
+        $L[] = self::flowPlanLine($facts['flowPlan']);
         $typeMap = [];
         foreach ($facts['order'] as $nid) $typeMap[$nid] = isset($layout['agents'][$nid]) ? ($layout['agents'][$nid]['kind'] === 'playbook' ? 'playbook' : 'agent') : self::nodeType($facts['byId'][$nid]);
         $L[] = 'NODE_TYPES = ' . PythonEmitHelpers::jsonToPython($typeMap, true);
@@ -1802,6 +1812,10 @@ class LangGraphGenerator
         $L[] = LangGraphRuntime::runEventsBlock();
         $L[] = LangGraphRuntime::runRecordBlock();
         $L[] = LangGraphRuntime::consoleBlock();
+        $L[] = CompiledRuntimeEmit::handoffBlock();   // the node output contract WorkflowGraph frames requests with
+        $L[] = '';
+        $L[] = CompiledRuntimeEmit::flowBlock();   // WorkflowGraph schedules on Flow (A2A refuses loops: a DAG here)
+        $L[] = '';
         $L[] = LangGraphRuntime::workflowGraphBlock();
         $L[] = LangGraphRuntime::outputBlock();
         $L[] = LangGraphRuntime::cronBlock();
@@ -1914,7 +1928,7 @@ NODE_DURATIONS = {}   # display name -> seconds of A2A round trip (RUN SUMMARY)
 
 def build_graph() -> WorkflowGraph:
     """The workflow's graph (WorkflowGraph above): agent nodes call their A2A servers."""
-    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS,
+    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS, plan=FLOW_PLAN,
                          run_node=_run_remote_node, start_documents=START_DOCUMENTS)
 
 
@@ -3640,6 +3654,7 @@ TXT;
         $L[] = 'from langchain_core.messages import AIMessage, HumanMessage, SystemMessage';
         $L[] = 'from langchain_core.tools import StructuredTool';
         $L[] = 'from langgraph.graph import END, START, StateGraph';
+        $L[] = 'from langgraph.types import Command';
         $L[] = 'try:';
         $L[] = '    from langchain.agents import create_agent as create_react_agent';
         $L[] = 'except ImportError:';
@@ -3938,7 +3953,7 @@ TXT;
         $L[] = '';
         $L[] = '# Running this file puts its own folder on sys.path, so `common` and the';
         $L[] = '# `agents` package below resolve wherever the workflow folder is copied.';
-        $L[] = 'from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, ConsoleView, ErrorExitTaken, RunRecorder, '
+        $L[] = 'from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, SKILLS, ConsoleView, ErrorExitTaken, RunRecorder, '
             . 'WorkflowGraph, is_quiet, print_run_summary, save_output';
         foreach ($layout['agents'] as $nid => $e) {
             $L[] = 'from ' . $e['module'] . ' import run_node as ' . $e['name'] . '_run';
@@ -3990,6 +4005,7 @@ TXT;
         $L[] = $sep;
         $L[] = 'EDGES = ' . PythonEmitHelpers::jsonToPython($facts['edgeList']);
         $L[] = 'ORDER = ' . PythonEmitHelpers::jsonToPython($facts['order']);
+        $L[] = self::flowPlanLine($facts['flowPlan']);
         $typeMap = [];
         foreach ($facts['order'] as $nid) {
             $t = self::nodeType($facts['byId'][$nid]);
@@ -4042,9 +4058,9 @@ async def _run_node_module(nid: str, request_text: str) -> dict:
 
     out = await _NODE_RUNNERS[nid](request_text, trace)
     dt = time.monotonic() - t0
-    # The node's whole time (model turns and skills), written once per node, so
-    # the RUN SUMMARY counts each node exactly once.
-    NODE_DURATIONS[ad["display"]] = dt
+    # The node's whole time (model turns and skills), summed over its passes (a loop runs
+    # it again), so the RUN SUMMARY counts each node once.
+    NODE_DURATIONS[ad["display"]] = NODE_DURATIONS.get(ad["display"], 0.0) + dt
     RUN_OUT(f"[node] [{nid}] {ad['display']!r} done -- {len(out['text'])} chars ({dt:.1f}s)")
     # A playbook node already streamed its own transcript through the sink --
     # re-posting its answer here would double it in the overlay.
@@ -4059,8 +4075,9 @@ async def _run_node_module(nid: str, request_text: str) -> dict:
 # ==============================================================
 def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     """The workflow's graph (common.WorkflowGraph): agent nodes call their modules; `recorder` records the run."""
-    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS,
-                         run_node=_run_node_module, start_documents=START_DOCUMENTS, recorder=recorder)
+    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS, plan=FLOW_PLAN,
+                         run_node=_run_node_module, start_documents=START_DOCUMENTS, recorder=recorder,
+                         scratch_dir=SKILLS.scratch_dir)
 
 
 async def run(user_prompt: str, session: str | None = None) -> str:
@@ -4458,6 +4475,12 @@ response, text content back to the model.
 TXT;
     }
 
+    /** FLOW_PLAN = WorkflowGraphAnalyzer::flowPlan() as a Python literal (pretty-printed, like ORDER). */
+    private static function flowPlanLine(array $plan): string
+    {
+        return 'FLOW_PLAN = ' . PythonEmitHelpers::pyLiteral($plan, true);
+    }
+
     private static function stateBlock(): string
     {
         return <<<'PY'
@@ -4478,12 +4501,13 @@ class WFState(TypedDict, total=False):
 
     Attributes:
         user_prompt: The original user input, set once at the start.
-        node_outputs: Each node stores its output as {source, text}.
+        node_outputs: Each node stores its last pass's output as {source, text, data?, files?}:
+                      its name, its text, and the data and files it passed on.
                       Annotated with _merge so parallel nodes don't conflict.
         final_output: The final text result, set by the output node.
     """
     user_prompt: str
-    node_outputs: Annotated[dict[str, dict[str, str]], _merge]
+    node_outputs: Annotated[dict[str, dict], _merge]
     routes: Annotated[dict[str, str], _merge]
     final_output: str
 
@@ -4586,7 +4610,7 @@ async def _run_local_node(nid: str, request: str) -> dict:
 
     t0 = time.monotonic()
     out = await node.run(request, trace)
-    NODE_DURATIONS[node.display] = time.monotonic() - t0
+    NODE_DURATIONS[node.display] = NODE_DURATIONS.get(node.display, 0.0) + time.monotonic() - t0   # every pass of a loop
     return out
 
 
@@ -4594,7 +4618,8 @@ def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     """The workflow's graph over this file's nodes (AGENTS, PLAYBOOKS and CODE_NODES, run in this process);
     `recorder` records the run."""
     return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents={**AGENTS, **PLAYBOOKS, **CODE_NODES},
-                         run_node=_run_local_node, start_documents=START_DOCUMENTS, recorder=recorder)
+                         plan=FLOW_PLAN, run_node=_run_local_node, start_documents=START_DOCUMENTS, recorder=recorder,
+                         scratch_dir=SKILLS.scratch_dir)
 
 
 async def run(user_prompt: str, graph: WorkflowGraph | None = None) -> str:

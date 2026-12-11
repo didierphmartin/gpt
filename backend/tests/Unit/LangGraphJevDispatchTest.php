@@ -204,9 +204,9 @@ class LangGraphJevDispatchTest extends TestCase
     public function testDispatcherWithNoRouteReachesEndInEveryGraph(): void
     {
         // The graph-level half of the harness's "no branch runs": a dispatcher
-        // result whose route is not a menu id takes the conditional edge to END
-        // (WorkflowGraph, the same code in the single script and the modular /
-        // A2A orchestrators).
+        // result whose route is not a menu id chooses no child, so Flow skips them all
+        // and the run ends (WorkflowGraph, the same code in the single script and
+        // the modular / A2A orchestrators).
         $gen = $this->generator(self::withSettings(['routing_mode' => 'jev']));
         $byPath = fn(array $m) => array_column($m['files'], 'code', 'path');
         $graphs = [
@@ -215,8 +215,8 @@ class LangGraphJevDispatchTest extends TestCase
             'a2a' => $byPath($gen->generate(44, '3', ['a2a' => true]))['orchestrator.py'] ?? '',
         ];
         foreach ($graphs as $mode => $code) {
-            $this->assertStringContainsString('return lambda state: state.get("routes", {}).get(nid) or END', $code, $mode);
-            $this->assertStringContainsString('sg.add_conditional_edges(nid, router, {t: t for t in menu} | {END: END})', $code, $mode);
+            $this->assertStringContainsString('chosen_ids = [] if route == END else [route]', $code, $mode);
+            $this->assertStringContainsString('ready = self.flow.finish(nid, ok=True, chosen=chosen, envelope=envelope)', $code, $mode);
             $this->assertStringContainsString('route = out["route"] if out["route"] in {t["id"] for t in ad["dispatch"]} else END', $code, $mode);
         }
     }

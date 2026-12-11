@@ -94,6 +94,7 @@ class Node(ABC):
 
         trace(line) is an async callback that reports progress: a print in a package, a task status update in an A2A agent server.
         Returns {"text": str, "route": str ("" when none), "notes": str, "status": str}.
+        A code node's result also has "envelope" (the text, data and files it passes on) and "contents" ({ref: bytes}).
         Exceptions propagate to the caller (workflow.py's node runner, or the A2A executor, which fails the task).
         """
 
@@ -336,7 +337,9 @@ class CodeNode(Node):
         return self.cfg["source"]
 
     async def run(self, request: str, trace) -> dict:
-        """request is JSON {"user_prompt", "parents"}; the chosen exit travels back as "route"."""
+        """request is JSON {"user_prompt", "parents", "loop"?}: each parent's text, data and staged files, and
+        LOOP (what the loop link's sender passed back) for a loop head after its first pass. The chosen exit
+        travels back as "route"; what the node passes on as "envelope" and the bytes of its files as "contents"."""
         c = self.cfg
         req = json.loads(request)
         await trace(f"{self.display!r} code -- exits={c['exits']}, mcp_servers={c['mcp_servers']}")
@@ -344,15 +347,40 @@ class CodeNode(Node):
         res = await asyncio.to_thread(CODE_HARNESS.execute, self.source(), value, c["exits"], c["mcp_servers"],
                                       _code_transport, c["timeout_s"], node_name=self.display,
                                       args=c.get("args"), arg_decls=c.get("arg_decls"),
-                                      meta=CODE_HARNESS.received_meta(req["parents"]))
+                                      meta=CODE_HARNESS.received_meta(req["parents"]), loop=req.get("loop"))
         for call in res["tool_calls"]:
             await trace(f"tool {call['server']}.{call['tool']} ok={call['ok']} ({call['ms']} ms)")
         if res["stdout"]:
             await trace("stdout: " + res["stdout"][:2000])
         if not res["ok"]:
             raise RuntimeError(f"code node {self.display!r} failed: {res['error']}")
+        envelope, contents = self._passed_on(res, req)
         await trace(f"exit {res['route']!r}")
-        return {"text": res["output_text"], "route": res["route"], "notes": "", "status": "ok"}
+        return {"text": res["output_text"], "route": res["route"], "notes": "", "status": "ok",
+                "envelope": envelope, "contents": contents}
+
+    def _passed_on(self, res: dict, req: dict) -> tuple[dict, dict]:
+        """What the run passes on (CodeNode.envelopeFromRun in the editor): the text/data/files run() returned, each
+        file's bytes read from the received file with the same ref; else the result text, a JSON object as data
+        (one larger than DATA_LIMIT stays text)."""
+        env = res.get("envelope")
+        if env is None:
+            text = res["output_text"]
+            try:
+                v = json.loads(text)
+            except ValueError:
+                v = None
+            return ({"data": v} if isinstance(v, dict) and len(text) <= DATA_LIMIT else {"text": text}), {}
+        received = {f["ref"]: f for p in req["parents"] for f in p.get("files") or []}
+        received |= {f["ref"]: f for f in (req.get("loop") or {}).get("files") or []}
+        contents = {}
+        for f in env.get("files") or []:
+            src = received.get(f["ref"])
+            if src is None:
+                raise RuntimeError(f"code node {self.display!r} failed: files: {f['name']} was not received by this node")
+            with open(src["path"], "rb") as fh:
+                contents[f["ref"]] = fh.read()
+        return dict(env), contents
 
 
 
@@ -1321,22 +1349,24 @@ PY;
 
     /**
      * WorkflowGraph: the workflow as a LangGraph StateGraph, built from the frozen
-     * EDGES / ORDER / NODE_TYPES and one node table. Written once for every mode: the
+     * EDGES / ORDER / NODE_TYPES, one node table and FLOW_PLAN, scheduled by Flow
+     * (CompiledRuntimeEmit::flowBlock, embedded before it). Written once for every mode: the
      * single file and orchestrator.py carry it inline, the modular package in common.py.
      * The mode supplies only `run_node(nid, request)` -- a Node in this process, an agent
      * module, or an A2A task -- so the graph code (Start, Output, the request framing,
-     * the dispatcher's conditional edge) is the same everywhere.
+     * the scheduling) is the same everywhere.
      */
     public static function workflowGraphBlock(): string
     {
         return str_replace('{RUN_CONTEXT}', self::runContextBlock() . "\n", <<<'PY'
 # ==============================================================
 # WORKFLOW GRAPH
-# WorkflowGraph builds the LangGraph, wires edges, and executes it.
+# WorkflowGraph builds the LangGraph and executes it on Flow.
 # Each node type has a method (_start_node, _module_node, _output_node)
-# that returns a callable for LangGraph to invoke. Agent and playbook
-# nodes go through the run_node the mode supplies; Start and Output
-# run here, with no LLM.
+# that runs one pass of it; _scheduled() wraps it so that Flow, not
+# static edges, says which nodes run next (Command goto). Agent,
+# playbook and code nodes go through the run_node the mode supplies;
+# Start and Output run here, with no LLM.
 # ==============================================================
 
 {RUN_CONTEXT}
@@ -1360,26 +1390,34 @@ class ErrorExitTaken(Exception):
 
 
 class WorkflowGraph:
-    """The workflow as a LangGraph StateGraph built from its frozen EDGES / ORDER / NODE_TYPES.
+    """The workflow as a LangGraph StateGraph, scheduled by Flow as the editor's runner schedules it.
 
-    Start and Output run here with no LLM; every agent/playbook node goes through `run_node`
-    (in this process, in an agent module, or over A2A -- the graph does not care). A dispatcher's
-    menu children hang off one conditional edge, so only the chosen child runs.
+    One graph node per workflow node. Each node runs, then tells the run's Flow how its pass went
+    (FLOW_PLAN: readiness without loop links, loop passes, Max loop runs, skips) and returns
+    Command(goto=...) with the nodes that became ready: a join runs once, after all its parents, and
+    a loop runs pass by pass. Start and Output run here with no LLM; every agent/playbook/code node
+    goes through `run_node` (in this process, in an agent module, or over A2A -- the graph does not care).
     """
 
     def __init__(self, *, edges: list, order: list[str], node_types: dict[str, str], agents: dict[str, dict],
-                 run_node: Callable[[str, str], Awaitable[dict]], start_documents: list[dict],
-                 recorder: "RunRecorder | None" = None):
-        """agents maps an agent/playbook node id to its entry (display, kind, dispatch menu);
-        run_node(nid, request) runs that node and returns {"text", "route", "notes", "status"}."""
+                 plan: dict, run_node: Callable[[str, str], Awaitable[dict]], start_documents: list[dict],
+                 recorder: "RunRecorder | None" = None, scratch_dir: str | None = None):
+        """agents maps an agent/playbook/code node id to its entry (display, kind, dispatch menu); plan is
+        FLOW_PLAN (WorkflowGraphAnalyzer::flowPlan); run_node(nid, request) runs that node and returns
+        {"text", "route", "notes", "status"} (a code node also "envelope" and "contents"). scratch_dir: where the
+        files a code node receives are staged (<scratch_dir>/input/<sender>/), the skill runtime's scratch dir."""
         self.edges, self.order, self.node_types = edges, order, node_types
-        self.agents, self.run_node, self.start_documents = agents, run_node, start_documents
+        self.agents, self.plan, self.run_node, self.start_documents = agents, plan, run_node, start_documents
         self.started: float | None = None   # time.monotonic() when the run began (RUN SUMMARY)
-        self.routes: dict[str, str] = {}     # the last run's exit per code node / child per dispatcher
+        self.routes: dict[str, str] = {}     # the last run's exit per code node / child per dispatcher (last pass)
         self.outputs: dict[str, dict] = {}   # the last run's node_outputs (an error exit's output says why)
         self.recorder = recorder or NULL_RECORDER
-        self.ran: list[str] = []             # ids of the nodes that ran this run (the quiet rule)
+        self.ran: list[str] = []             # ids of the nodes that ran this run, once per pass (the quiet rule)
         self.unattended = False              # a listener's run (--watch, --listen): playbook gates hand the job back
+        self.scratch_dir = scratch_dir
+        self.flow: Flow | None = None        # the run's scheduler: run() makes a fresh one per run
+        self.contents: dict[str, dict] = {}  # node id -> {ref: bytes} of the files its last pass passed on
+        self.errors: list[BaseException] = []   # why nodes failed this run, in finish order (run() raises the first)
 
     def parents(self, nid: str) -> list[str]:
         """Get direct predecessor node IDs (nodes with edges INTO this node)."""
@@ -1389,9 +1427,14 @@ class WorkflowGraph:
         """Get direct successor node IDs (nodes this node has edges TO)."""
         return [t for f, t in self.edges if f == nid]
 
+    def _live_parents(self, nid: str, outs: dict) -> list[str]:
+        """nid's parents in EDGES order that passed this run, the loop link's sender left out (it arrives as LOOP)."""
+        passed = set(self.flow.reached_parents(nid)) if nid in self.plan["nodes"] else set()
+        return [p for p in self.parents(nid) if p in passed and p in outs]
+
     def _start_node(self, nid: str):
         """The Start node: the prompt, with attached documents converted to Markdown placed before it."""
-        def _run(state):
+        async def _run(state):
             text = state.get("user_prompt", "")
             if self.start_documents:
                 doc_parts = []
@@ -1419,34 +1462,51 @@ class WorkflowGraph:
             self.ran.append(nid)
             self.recorder.node_start(nid, "Start", "start", input=state.get("user_prompt", ""))
             self.recorder.node_complete(nid, "Start", "start", output=text)
-            return {"node_outputs": {nid: {"source": "start", "text": text}}}
+            return {"node_outputs": {nid: {"source": "start", "text": text}}}, None, {"text": text}, {}
         return _run
 
-    def _code_parents(self, nid: str, seen: frozenset = frozenset()) -> list[str]:
-        """A code node's parents, a dispatcher standing for its own parents: a branch receives what
+    def _code_parents(self, nid: str, outs: dict, seen: frozenset = frozenset()) -> list[str]:
+        """A code node's parents that passed, a dispatcher standing for its own parents: a branch receives what
         the dispatcher received (the email), not the agent-framed context it was handed."""
         out = []
-        for p in self.parents(nid):
+        for p in self._live_parents(nid, outs):
             if (self.agents.get(p) or {}).get("dispatch"):
                 if p not in seen:
-                    out += self._code_parents(p, seen | {p})
+                    out += self._code_parents(p, outs, seen | {p})
             else:
                 out.append(p)
         return out
+
+    def _code_request(self, nid: str, state: dict) -> str:
+        """A code node's request: its parents one by one (the harness decodes them) with the data and files they
+        passed on (files staged under the scratch dir's input/<sender>/), and LOOP for a loop head after its
+        first pass. A parent whose branch was not taken has no output and is left out."""
+        outs, taken, parents = state.get("node_outputs", {}), set(), []
+        for p in self._code_parents(nid, outs):
+            env = self.flow.envelope_of(p) or {"text": outs[p]["text"]}
+            entry = {"name": outs[p]["source"], "text": env.get("text", ""), "start": self.node_types.get(p) == "start"}
+            if "data" in env:
+                entry["data"] = env["data"]
+            if env.get("files"):
+                entry["files"] = stage_for_code(self.scratch_dir, outs[p]["source"], p, env, self.contents.get(p), taken)
+            parents.append(entry)
+        request = {"user_prompt": state.get("user_prompt", ""), "parents": parents}
+        loop = self.flow.loop_value(nid)
+        if loop is not None:
+            sender = next(lp["from"] for lp in self.plan["loops"] if lp["head"] == nid)
+            name = "start" if self.node_types.get(sender) == "start" else self.plan["nodes"][sender]["name"]
+            request["loop"] = {"text": loop.get("text", ""), "data": loop.get("data"),
+                               "files": stage_for_code(self.scratch_dir, name, sender, loop, self.contents.get(sender), taken)}
+        return json.dumps(request, ensure_ascii=False)
 
     def _request_for(self, nid: str, state: dict) -> str:
         """What a node receives: a playbook gets its parents' texts joined, an agent the labelled context."""
         outs = state.get("node_outputs", {})
         if self.agents[nid]["kind"] == "code":
-            # A code node gets its parents one by one (the harness decodes them); a parent
-            # whose branch was not taken has no output and is left out.
-            return json.dumps({"user_prompt": state.get("user_prompt", ""),
-                               "parents": [{"name": outs[p]["source"], "text": outs[p]["text"],
-                                            "start": self.node_types.get(p) == "start"}
-                                           for p in self._code_parents(nid) if p in outs]}, ensure_ascii=False)
+            return self._code_request(nid, state)
         if self.agents[nid]["kind"] == "playbook":
-            return "\n\n".join(outs[p]["text"] for p in self.parents(nid) if p in outs) or state.get("user_prompt", "")
-        return build_context(state.get("user_prompt", ""), self.parents(nid), outs)
+            return "\n\n".join(outs[p]["text"] for p in self._live_parents(nid, outs)) or state.get("user_prompt", "")
+        return build_context(state.get("user_prompt", ""), self._live_parents(nid, outs), outs)
 
     @staticmethod
     def _routes_by_exit(entry: dict) -> bool:
@@ -1454,18 +1514,18 @@ class WorkflowGraph:
         return entry.get("kind") == "code" or (entry.get("kind") == "playbook" and bool(entry.get("exits")))
 
     def _module_node(self, nid: str):
-        """An agent/playbook node: run it, then turn a dispatcher's choice into the conditional edge's input."""
+        """An agent/playbook/code node: run it; the exit it took or the dispatcher's choice picks its children."""
         async def _run(state):
             ad = self.agents[nid]
             outs = state.get("node_outputs", {})
             request = self._request_for(nid, state)
             # the Input a node form shows: a code node's parents' texts (its request is the harness's JSON envelope)
-            shown = ("\n\n".join(outs[p]["text"] for p in self._code_parents(nid) if p in outs)
+            shown = ("\n\n".join(outs[p]["text"] for p in self._code_parents(nid, outs))
                      or state.get("user_prompt", "")) if ad.get("kind") == "code" else request
             self.recorder.node_start(nid, ad["display"], self.node_types.get(nid, ""), input=shown)
             # The job text is the FIRST parent's (PHP CodeNodeStep::parents[0]): a dispatcher stands
             # for its own parents, and a parent with an empty text is skipped.
-            first = next((outs[p]["text"] for p in self._code_parents(nid) if p in outs and outs[p].get("text")), None)
+            first = next((outs[p]["text"] for p in self._code_parents(nid, outs) if outs[p].get("text")), None)
             token = PLAYBOOK_JOB_TEXT.set(first if ad.get("kind") == "playbook" else None)
             try:
                 out = await self.run_node(nid, request)
@@ -1481,19 +1541,25 @@ class WorkflowGraph:
                 route_info = {"id": chosen["id"], "name": chosen["name"]} if chosen else None
             self.recorder.node_complete(nid, ad["display"], self.node_types.get(nid, ""), output=out["text"],
                                         exit=out["route"] if self._routes_by_exit(ad) else None, route=route_info)
-            result = {"node_outputs": {nid: {"source": ad["display"], "text": out["text"]}}}
+            # What it passes on: a code node's envelope; an agent or a playbook passes its text.
+            envelope = out.get("envelope") or {"text": out["text"]}
+            entry = {"source": ad["display"], "text": out["text"]}
+            entry |= {k: envelope[k] for k in ("data", "files") if k in envelope}
+            result = {"node_outputs": {nid: entry}}
+            chosen_ids = None   # every child
             if self._routes_by_exit(ad):
-                # Code node, playbook node with exits: the exit it took selects its children (conditional edge).
+                # Code node, playbook node with exits: the exit it took selects its children (failed is an exit too).
                 result["routes"] = {nid: out["route"]}
+                chosen_ids = ((self.plan["nodes"][nid].get("exit_targets") or {}).get(out["route"]) or [])
             if ad.get("dispatch"):
-                # Dispatcher: the node chose a child (or none) -> conditional edge input;
-                # a request it did not route ends the run with its message.
+                # Dispatcher: only the child it chose runs; a request it did not route ends the run with its message.
                 route = out["route"] if out["route"] in {t["id"] for t in ad["dispatch"]} else END
                 if route == END:
                     RUN_OUT(f"[node] [{nid}] ⚠ dispatcher did not route; ending the run")
                     result["final_output"] = out["text"]
                 result["routes"] = {nid: route}
-            return result
+                chosen_ids = [] if route == END else [route]
+            return result, chosen_ids, envelope, out.get("contents") or {}
         return _run
 
     def _took_link(self, pid: str, nid: str, routes: dict) -> bool:
@@ -1507,10 +1573,10 @@ class WorkflowGraph:
         """The Output node: the lone parent's text verbatim, else every parent's text under its name.
         A parent counts once, only through the exit it took (two exits to one Output are one parent),
         and only when it produced text on this run (a branch that was not taken is not a parent)."""
-        def _run(state):
+        async def _run(state):
             routes = state.get("routes", {})
             outs = state.get("node_outputs", {})
-            pids = [p for p in dict.fromkeys(self.parents(nid))
+            pids = [p for p in dict.fromkeys(self._live_parents(nid, outs))
                     if self._took_link(p, nid, routes) and outs.get(p, {}).get("text")]
             if len(pids) == 1:
                 final = outs[pids[0]]["text"]
@@ -1521,72 +1587,92 @@ class WorkflowGraph:
             self.ran.append(nid)
             self.recorder.node_start(nid, "Output", "output", input="\n\n".join(outs[p]["text"] for p in pids))
             self.recorder.node_complete(nid, "Output", "output", output=final)
-            return {"final_output": final}
+            return {"final_output": final}, None, {"text": final}, {}
         return _run
 
-    def _router(self, nid: str):
-        """The conditional-edge function of dispatcher `nid`: the child it chose, or END."""
-        return lambda state: state.get("routes", {}).get(nid) or END
+    def _scheduled(self, nid: str, body):
+        """The graph node of `nid`: one pass of `body`, then Flow says which nodes run next (Command goto).
 
-    def _code_router(self, nid: str):
-        """The conditional-edge function of code node (or playbook node with exits) `nid`: the children on the exit it took, or END."""
-        targets = self.agents[nid].get("exit_targets", {})
-        return lambda state: targets.get(state.get("routes", {}).get(nid), []) or END
+        body(state) returns (state update, the children it chose or None for all, envelope, contents). A loop
+        head past its Max loop runs does not run: it fails with the editor's text. A node that raises fails;
+        the nodes after it are skipped and the run raises its error once nothing is left to run."""
+        name = self.plan["nodes"][nid]["name"]
 
-    def _wire_edges(self, sg) -> None:
-        """Plain edges forward in ORDER; a dispatcher's menu children only through its conditional edge."""
-        # Wire edges. A dispatcher's menu children hang off a conditional edge:
-        # only the child named in state["routes"] runs (siblings are skipped).
-        pos = {n: i for i, n in enumerate(self.order)}
-        sg.add_edge(START, self.order[0])
-        for nid in self.order:
-            entry = self.agents.get(nid, {})
-            is_code = self._routes_by_exit(entry)
-            menu = set(self.children(nid)) if is_code else {t["id"] for t in entry.get("dispatch", [])}
-            for child in self.children(nid):
-                if child in pos and pos[child] > pos[nid] and child not in menu:
-                    sg.add_edge(nid, child)
-            if menu:
-                router = self._code_router(nid) if is_code else self._router(nid)
-                sg.add_conditional_edges(nid, router, {t: t for t in menu} | {END: END})
-        for nid in self.order:
-            if not self.children(nid):
-                sg.add_edge(nid, END)
+        async def _run(state):
+            limit = self.flow.begin(nid)
+            if limit is not None:
+                ntype = self.node_types.get(nid, "")
+                display = (self.agents.get(nid) or {}).get("display", name)
+                self.recorder.node_start(nid, display, ntype)
+                self.recorder.node_complete(nid, display, ntype, success=False, error=limit)
+                return self._failed(nid, RuntimeError(limit), limit)
+            try:
+                update, chosen, envelope, contents = await body(state)
+            except Exception as e:  # noqa: BLE001 -- the node failed; the run goes on without what follows it
+                return self._failed(nid, e, f"{type(e).__name__}: {e}")
+            self.contents[nid] = contents
+            ready = self.flow.finish(nid, ok=True, chosen=chosen, envelope=envelope)
+            at = self.flow.progress(nid)
+            if at:
+                where = f"{at['position']} of {at['count']}" if at["count"] else f"pass {at['pass']}"
+                RUN_OUT(f"[loop] ↻ {name}: {where}" + (f" · {at['label']}" if at["label"] else ""))
+            return Command(update=update, goto=ready or END)
+        return _run
+
+    def _failed(self, nid: str, error: BaseException, text: str):
+        """nid failed: say so, record why, and go on with the nodes Flow still releases (none after it)."""
+        RUN_OUT(f"[node] [{nid}] ✗ {text}")
+        self.errors.append(error)
+        return Command(goto=self.flow.finish(nid, ok=False, error=text) or END)
 
     def compile(self):
-        """The compiled LangGraph: one graph node per workflow node, chosen by its type."""
+        """The compiled LangGraph: one graph node per node a Start reaches, chosen by its type; START leads to
+        each Start, and every other step is a Command(goto=...) from the node before it (Flow decides)."""
         sg = StateGraph(WFState)
-        for nid in self.order:
+        for nid in self.plan["nodes"]:
             ntype = self.node_types.get(nid, "")
             match ntype:
                 case "start":
-                    sg.add_node(nid, self._start_node(nid))
+                    body = self._start_node(nid)
                 case "agent" | "playbook" | "code":
-                    sg.add_node(nid, self._module_node(nid))
+                    body = self._module_node(nid)
                 case "output":
-                    sg.add_node(nid, self._output_node(nid))
+                    body = self._output_node(nid)
                 case _:
-                    sg.add_node(nid, lambda s: {})
-        self._wire_edges(sg)
+                    async def body(state):
+                        return {}, None, None, {}
+            sg.add_node(nid, self._scheduled(nid, body))
+        for nid in self.plan["start"]:
+            sg.add_edge(START, nid)
         return sg.compile()
 
     async def run(self, prompt: str) -> str:
         """Run the workflow once on `prompt`; returns the final output ('' if the run stopped with none).
 
-        Steps: compile the graph (nodes from ORDER, edges from EDGES in topological
-        order), invoke it on the prompt, and return the final output text.
+        A fresh Flow schedules the run: the Start nodes first, then each node once all its parents are done
+        (a loop pass by pass). Raises the first node's error when a node failed (a loop past its Max loop
+        runs included), and RuntimeError when the run ended with nodes that never became ready.
         """
-        self.ran = []
+        self.ran, self.contents, self.errors = [], {}, []
+        self.flow = Flow(self.plan)
+        self.flow.start()
         graph = self.compile()
         RUN_OUT("[info] Running...")
         self.started = time.monotonic()
         token = RUN_GATE_MODE.set("unattended" if self.unattended else "")
         try:
-            result = await graph.ainvoke({"user_prompt": prompt, "node_outputs": {}})
+            result = await graph.ainvoke({"user_prompt": prompt, "node_outputs": {}},
+                                         {"recursion_limit": self.flow.guard_limit()})
         finally:
             RUN_GATE_MODE.reset(token)
         self.routes = result.get("routes", {})
         self.outputs = result.get("node_outputs", {})
+        if self.errors:
+            raise self.errors[0]
+        stuck = self.flow.waiting()
+        if stuck:
+            raise RuntimeError("the run ended before these nodes could run: "
+                               + ", ".join(self.plan["nodes"][n]["name"] for n in stuck))
         return result.get("final_output", "")
 
     def check_error_exits(self) -> None:

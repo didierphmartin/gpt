@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace Quantis\AIPortfolioAssistant\Tests\Unit;
 
+use AgentTeam\Services\CompiledRuntimeEmit;
 use AgentTeam\Services\LangGraphRuntime;
 use PHPUnit\Framework\TestCase;
 
@@ -118,6 +119,26 @@ PY;
         return $py;
     }
 
+    /**
+     * plan_of(): a FLOW_PLAN for a hand-built WorkflowGraph (no loops); passed(g, ids): a fresh Flow for g in which
+     * those nodes already passed, so a node can be run on its own as the graph would run it after them.
+     */
+    private const GRAPH_HELPERS = <<<'PY'
+def plan_of(edges, order, types, agents):
+    nodes = {n: {"kind": types.get(n, ""), "name": n, "parents": [f for f, t in edges if t == n],
+                 "children": [t for f, t in edges if f == n], "exit_targets": (agents.get(n) or {}).get("exit_targets"),
+                 "dispatch": None, "max_loop_runs": 200} for n in order}
+    return {"start": [], "nodes": nodes, "loops": [], "closing": []}
+
+
+def passed(g, ids):
+    g.flow = Flow(g.plan)
+    for n in ids:
+        g.flow._state[n] = "passed"
+
+
+PY;
+
     /** The playbook runtime + node classes + HARNESS + $tail; the last output line decoded as JSON. */
     private function py(string $tail, array $env = []): mixed
     {
@@ -129,7 +150,8 @@ PY;
             . implode('', array_map(fn($k, $v) => 'os.environ[' . json_encode($k) . '] = ' . json_encode($v) . "\n", array_keys($env), $env))
             . self::HARNESS . "\n"
             . LangGraphRuntime::playbookBlock() . "\n" . LangGraphRuntime::nodeClassesBlock(true) . "\n"
-            . LangGraphRuntime::runRecordBlock() . "\n" . LangGraphRuntime::workflowGraphBlock() . "\n" . $tail);
+            . LangGraphRuntime::runRecordBlock() . "\n" . CompiledRuntimeEmit::flowBlock() . "\n"
+            . LangGraphRuntime::workflowGraphBlock() . "\n" . self::GRAPH_HELPERS . $tail);
         exec($this->python() . ' ' . escapeshellarg($file) . ' </dev/null 2>&1', $out, $rc);
         unlink($file);
         self::assertSame(0, $rc, implode("\n", $out));
@@ -287,12 +309,13 @@ PY;
         // from the first (PHP's parents[0]); the playbook's request is still both texts joined.
         $r = $this->py("async def run_node(nid, request):\n    return await node(**FROM_INPUT).run(request, _trace)\n"
             . "SCRIPT[:] = [RESOLVE]\n"
-            . "g = WorkflowGraph(edges=[['1','2'],['5','2'],['2','3']], order=['1','5','2','3'],\n"
-            . "    node_types={'1':'code','5':'code','2':'playbook','3':'output'},\n"
-            . "    agents={'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}},\n"
+            . "edges, order, types = [['1','2'],['5','2'],['2','3']], ['1','5','2','3'], {'1':'code','5':'code','2':'playbook','3':'output'}\n"
+            . "agents = {'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}}\n"
+            . "g = WorkflowGraph(edges=edges, order=order, node_types=types, agents=agents, plan=plan_of(edges, order, types, agents),\n"
             . "    run_node=run_node, start_documents=[])\n"
             . "outs = {'1': {'source': 'Claim', 'text': '## Claim\\n{\"playbook\": \"test\"}'}, '5': {'source': 'Other', 'text': 'more context'}}\n"
-            . "res = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
+            . "passed(g, outs)\n"
+            . "res, _chosen, _env, _contents = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
             . "print(json.dumps({'routes': res['routes'], 'text': res['node_outputs']['2']['text'], 'request': SEEN['request'],\n"
             . "    'after': PLAYBOOK_JOB_TEXT.get()}))\n");
         self::assertSame(['2' => 'done'], $r['routes']);
@@ -306,12 +329,13 @@ PY;
     {
         return $this->py("async def run_node(nid, request):\n    return await node(**FROM_INPUT).run(request, _trace)\n"
             . "SCRIPT[:] = [RESOLVE]\n"
+            . "agents = {'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}{$agentsExtra}}\n"
             . "g = WorkflowGraph(edges={$edges}, order={$order},\n"
-            . "    node_types={$types},\n"
-            . "    agents={'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}{$agentsExtra}},\n"
+            . "    node_types={$types}, agents=agents, plan=plan_of({$edges}, {$order}, {$types}, agents),\n"
             . "    run_node=run_node, start_documents=[])\n"
             . "outs = {$outs}\n"
-            . "res = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
+            . "passed(g, outs)\n"
+            . "res, _chosen, _env, _contents = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
             . "print(json.dumps({'routes': res['routes'], 'text': res['node_outputs']['2']['text']}))\n");
     }
 
@@ -340,14 +364,16 @@ PY;
     {
         $file = tempnam(sys_get_temp_dir(), 'pbg') . '.py';
         file_put_contents($file, "from __future__ import annotations\nimport asyncio, json, os, time, uuid\nfrom datetime import datetime\nfrom typing import Awaitable, Callable\n"
-            . LangGraphRuntime::runRecordBlock() . "\n" . LangGraphRuntime::workflowGraphBlock() . "\n"
+            . LangGraphRuntime::runRecordBlock() . "\n" . CompiledRuntimeEmit::flowBlock() . "\n"
+            . LangGraphRuntime::workflowGraphBlock() . "\n" . self::GRAPH_HELPERS
             . "async def run_node(nid, request):\n    return {'text': 'Playbook failed: bad_input', 'route': 'failed', 'notes': '', 'status': 'failed'}\n"
-            . "g = WorkflowGraph(edges=[['1','2'],['2','3'],['2','4']], order=['1','2','3','4'],\n"
-            . "    node_types={'1':'start','2':'playbook','3':'output','4':'output'},\n"
-            . "    agents={'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':['4']}}},\n"
+            . "edges, order, types = [['1','2'],['2','3'],['2','4']], ['1','2','3','4'], {'1':'start','2':'playbook','3':'output','4':'output'}\n"
+            . "agents = {'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':['4']}}}\n"
+            . "g = WorkflowGraph(edges=edges, order=order, node_types=types, agents=agents, plan=plan_of(edges, order, types, agents),\n"
             . "    run_node=run_node, start_documents=[])\n"
-            . "res = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': {'1': {'source': 'start', 'text': 'x'}}}))\n"
-            . "print(json.dumps([res.get('routes'), g._code_router('2')({'routes': res['routes']})]))\n");
+            . "passed(g, ['1'])\n"
+            . "res, chosen, _env, _contents = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': {'1': {'source': 'start', 'text': 'x'}}}))\n"
+            . "print(json.dumps([res.get('routes'), chosen]))\n");
         exec($this->python() . ' ' . escapeshellarg($file) . ' 2>&1', $out, $rc);
         unlink($file);
         self::assertSame(0, $rc, implode("\n", $out));

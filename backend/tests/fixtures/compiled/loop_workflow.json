@@ -1,0 +1,17 @@
+{
+  "nodes": [
+    {"id": "1", "node_type": "start", "config": {"type": "start", "prompt": "go"}},
+    {"id": "2", "node_type": "code", "config": {"type": "code", "name": "Enum", "exits": ["item", "end"], "mcp_servers": [], "timeout_s": 30,
+      "args": {"items": ["a", "b", "c"]},
+      "code": "def run(input, call_tool):\n    items = ARGS[\"items\"]\n    pos = 0 if LOOP is None else LOOP[\"data\"][\"position\"] + 1\n    if pos >= len(items):\n        return {\"route\": \"end\", \"text\": \"enumerated \" + \",\".join(items)}\n    return {\"route\": \"item\", \"data\": {\"position\": pos, \"count\": len(items), \"label\": items[pos], \"item\": items[pos]}}\n"}},
+    {"id": "3", "node_type": "code", "config": {"type": "code", "name": "Work", "exits": ["next"], "mcp_servers": [], "timeout_s": 30,
+      "code": "def run(input, call_tool):\n    return {\"route\": \"next\", \"data\": {\"position\": input[\"position\"], \"item\": input[\"item\"], \"done\": True}}\n"}},
+    {"id": "4", "node_type": "output", "config": {"type": "output"}}
+  ],
+  "edges": [
+    {"from": "1", "to": "2", "from_port": "output_1"},
+    {"from": "2", "to": "3", "from_port": "output_1"},
+    {"from": "2", "to": "4", "from_port": "output_2"},
+    {"from": "3", "to": "2", "from_port": "output_1"}
+  ]
+}
