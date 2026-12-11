@@ -67,7 +67,7 @@ def test_every_request_uses_server_headers():
     src = LangGraphRuntime.mcpClientBlock()
     assert src.count('headers=self.HEADERS') == 0, 'all requests go through _headers()'
     assert src.count('headers=h,') == 2
-    assert src.count('headers=self._headers(server_url)') == 2
+    assert src.count('headers=self._headers(server_url)') == 3   # tools/call twice, resources/read
 
 
 _DDL = ('CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY, user_id TEXT, name TEXT, url TEXT, enabled INTEGER, headers TEXT)',

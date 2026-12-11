@@ -314,6 +314,16 @@ class CompiledRuntimeEmit:
     def idRecordingHelpers() -> str:
         return T.idRecordingHelpers__ret
 
+    @staticmethod
+    def handoffBlock() -> str:
+        """The node output contract as plain Python (stdlib only): text, data and files (CompiledRuntimeEmit.php)."""
+        return T.handoffBlock__ret
+
+    @staticmethod
+    def flowBlock() -> str:
+        """The editor runner's scheduling rules as plain Python (readiness, loops, skips)."""
+        return T.flowBlock__ret
+
 
 def json_encode_unicode(s: str) -> str:
     """json_encode($s, JSON_UNESCAPED_UNICODE): slashes stay escaped."""

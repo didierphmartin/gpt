@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import re
 
-from app.agent_team.services.compiler_php import j, json_to_python, obj, py_str, sprintf_pad
+from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
+from app.agent_team.services.compiler_php import j, json_to_python, obj, py_literal, py_str, sprintf_pad
 from app.agent_team.services.compiler_text import lang_graph_generator as T
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.lang_graph_runtime import LangGraphRuntime
@@ -48,6 +49,11 @@ class LangGraphLayouts:
     # ==============================================================
     # A2A MODE -- one agent server per node, an orchestrator driving them
     # ==============================================================
+
+    @staticmethod
+    def _flowPlanLine(plan: dict) -> str:
+        """FLOW_PLAN = WorkflowGraphAnalyzer.flowPlan() as a Python literal (pretty-printed, like ORDER)."""
+        return 'FLOW_PLAN = ' + py_literal(plan, True)
 
     @staticmethod
     def _a2aVersion(facts: dict) -> str:
@@ -117,7 +123,7 @@ class LangGraphLayouts:
                  + '  2. Each agent node = one A2A task: the framed input goes in as text, status updates are\n'
                  + '     relayed as [<agent>] lines, an input-required status is a GATE (answered on the console,\n'
                  + "     or by PLAYBOOK_GATE_MODE when no terminal), the 'result' artifact is the node output\n"
-                 + "     (+ data {route, notes, status}; a dispatcher's route drives the conditional edge).\n"
+                 + "     (+ data {route, notes, status}; Flow runs only the child a dispatcher's route names).\n"
                  + '  3. Start and Output run locally; the Output merges parent outputs verbatim.\n'
                  + '  4. Agents are stopped at the end unless --keep-serving; --no-spawn expects them reachable.')
 
@@ -137,6 +143,7 @@ class LangGraphLayouts:
               '',
               'import httpx',
               'from langgraph.graph import END, START, StateGraph',
+              'from langgraph.types import Command',
               'from a2a import types as T',
               'from a2a.client import create_client, ClientConfig',
               'from a2a.helpers.proto_helpers import new_data_part, get_data_parts, get_text_parts',
@@ -169,6 +176,7 @@ class LangGraphLayouts:
         L += [sep, '# GRAPH STRUCTURE (same shape as the single-file script)', sep]
         L.append('EDGES = ' + json_to_python(facts['edgeList']))
         L.append('ORDER = ' + json_to_python(facts['order']))
+        L.append(self._flowPlanLine(facts['flowPlan']))
         typeMap: dict = {}
         for nid in facts['order']:
             typeMap[nid] = (('playbook' if layout['agents'][nid]['kind'] == 'playbook' else 'agent')
@@ -181,6 +189,10 @@ class LangGraphLayouts:
         L.append(LangGraphRuntime.runEventsBlock())
         L.append(LangGraphRuntime.runRecordBlock())
         L.append(LangGraphRuntime.consoleBlock())
+        L.append(CompiledRuntimeEmit.handoffBlock())   # the node output contract WorkflowGraph frames requests with
+        L.append('')
+        L.append(CompiledRuntimeEmit.flowBlock())   # WorkflowGraph schedules on Flow (A2A refuses loops: a DAG here)
+        L.append('')
         L.append(LangGraphRuntime.workflowGraphBlock())
         L.append(LangGraphRuntime.outputBlock())
         L.append(LangGraphRuntime.cronBlock())
@@ -345,6 +357,7 @@ class LangGraphLayouts:
         L.append(LangGraphRuntime.mcpClientBlock())
         L += [sep, '# TOOL BUILDER + SKILL RUNTIME', sep]
         L.append(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock())
+        L.append(CompiledRuntimeEmit.handoffBlock())   # the node output contract the Node classes and NodePass use
         L.append(LangGraphRuntime.runEventsBlock())
         L.append(LangGraphRuntime.dispatcherBlock(self._decisionProtocolsUsed(facts.get('agentData') or {})))
         L.append(self._datetimeInjectorBlock())
@@ -1072,6 +1085,7 @@ class LangGraphLayouts:
               'from langchain_core.messages import AIMessage, HumanMessage, SystemMessage',
               'from langchain_core.tools import StructuredTool',
               'from langgraph.graph import END, START, StateGraph',
+              'from langgraph.types import Command',
               'try:',
               '    from langchain.agents import create_agent as create_react_agent',
               'except ImportError:',
@@ -1108,6 +1122,10 @@ class LangGraphLayouts:
         L += [self._stateBlock(), '', self.contextBuilderBlock()]
         L += [sep, '# ATTACHMENT CONVERTER (Start-node documents)', sep]
         L.append(LangGraphRuntime.documentConverterBlock())
+        L.append(CompiledRuntimeEmit.handoffBlock())   # the node output contract (text, data, files)
+        L.append('')
+        L.append(CompiledRuntimeEmit.flowBlock())      # the editor's scheduling rules (readiness, loops, skips)
+        L.append('')
         L.append(LangGraphRuntime.runRecordBlock())
         L.append(LangGraphRuntime.liveFeedBlock())
         L.append(LangGraphRuntime.consoleBlock())
@@ -1200,8 +1218,8 @@ class LangGraphLayouts:
               'from typing import Callable', '',
               '# Running this file puts its own folder on sys.path, so `common` and the',
               '# `agents` package below resolve wherever the workflow folder is copied.',
-              'from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, ConsoleView, ErrorExitTaken, RunRecorder, '
-              + 'WorkflowGraph, is_quiet, print_run_summary, save_output']
+              'from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, SKILLS, ConsoleView, ErrorExitTaken, RunRecorder, '
+              + 'WorkflowGraph, agent_pass, is_quiet, print_run_summary, save_output']
         for e in layout['agents'].values():
             L.append('from ' + e['module'] + ' import run_node as ' + e['name'] + '_run')
         L.append('')
@@ -1233,6 +1251,7 @@ class LangGraphLayouts:
         L += ['}', '', sep, '# GRAPH STRUCTURE -- frozen from the workflow editor', sep]
         L.append('EDGES = ' + json_to_python(facts['edgeList']))
         L.append('ORDER = ' + json_to_python(facts['order']))
+        L.append(self._flowPlanLine(facts['flowPlan']))
         L.append('NODE_TYPES = ' + json_to_python(self._typeMap(facts), True))
         L.append('')
         L.append(LangGraphRuntime.cronBlock())

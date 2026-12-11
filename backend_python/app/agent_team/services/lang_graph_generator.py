@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 
 from app.agent_team.services.code_node_emit import CodeNodeEmit
+from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
 from app.agent_team.services.compiler_php import (
     PhpObj, array_values, j, json_decode_obj, json_to_python, obj, py_literal, py_str, var_export_float,
 )
@@ -155,6 +156,11 @@ class LangGraphGenerator(LangGraphLayouts):
         options = options or {}
         facts = self._analyzeForEmit(workflowId, userId)
         orchestration = facts.get('orchestration') or 'workflow'
+        # Loops compile in the single-file and modular forms only; swarm and A2A packaging refuse them.
+        if orchestration == 'swarm':
+            WorkflowGraphAnalyzer.refuseLoops(facts['gdata'], 'LangGraph swarm')
+        elif options.get('a2a'):
+            WorkflowGraphAnalyzer.refuseLoops(facts['gdata'], 'A2A')
         if facts['triggerNodeId'] is not None and (options.get('a2a') or orchestration == 'swarm'):
             raise RuntimeError('A Start option (' + facts['startOptionLabel'] + ') needs the single-file or modular format.')
         if facts['codeData'] and orchestration == 'swarm':
@@ -264,6 +270,7 @@ class LangGraphGenerator(LangGraphLayouts):
         lines.append('from langchain_core.messages import AIMessage, HumanMessage, SystemMessage')
         lines.append('from langchain_core.tools import StructuredTool')
         lines.append('from langgraph.graph import END, START, StateGraph')
+        lines.append('from langgraph.types import Command')
         lines.append('try:')
         lines.append('    from langchain.agents import create_agent as create_react_agent')
         lines.append('except ImportError:')
@@ -324,7 +331,7 @@ class LangGraphGenerator(LangGraphLayouts):
         # ---------- state ----------
         lines += ['', sep, '# LANGGRAPH STATE', '#', '# WFState is the shared state that flows through the graph.',
                   '# - user_prompt: the original user input (immutable after start)',
-                  '# - node_outputs: dict of node_id -> {source, text} -- each node',
+                  '# - node_outputs: dict of node_id -> {source, text, data?, files?} -- each node',
                   '#   writes its output here. Uses a merge reducer so parallel',
                   '#   branches can both contribute without conflicts.',
                   '# - final_output: set by the output node as the workflow result', sep, '']
@@ -365,6 +372,10 @@ class LangGraphGenerator(LangGraphLayouts):
         lines.append(LangGraphRuntime.documentConverterBlock())
 
         # ---------- the graph, output storage and run summary (shared with every mode) ----------
+        lines.append('')
+        lines.append(CompiledRuntimeEmit.handoffBlock())   # the node output contract (text, data, files)
+        lines.append('')
+        lines.append(CompiledRuntimeEmit.flowBlock())      # the editor's scheduling rules (readiness, loops, skips)
         lines.append('')
         lines.append(LangGraphRuntime.runRecordBlock())
         lines.append(LangGraphRuntime.consoleBlock())
@@ -451,10 +462,14 @@ class LangGraphGenerator(LangGraphLayouts):
         lines += [sep, '# GRAPH STRUCTURE', '#', '# EDGES: directed connections as (from_node_id, to_node_id) tuples.',
                   "# ORDER: topological execution order (Kahn's algorithm).",
                   '#        Guarantees every node runs after all its predecessors.',
+                  '# FLOW_PLAN: what Flow schedules the run on, as the editor does: the nodes',
+                  '#        a Start reaches, their parents and children, exits, loops and',
+                  "#        each loop's closing link (not waited for), Max loop runs.",
                   "# NODE_TYPES: maps node_id -> type ('start', 'agent', 'playbook', 'output').",
                   "#              A code node's type is 'code'.", sep, '']
         lines.append('EDGES = ' + json_to_python(f['edgeList']))
         lines.append('ORDER = ' + json_to_python(f['order']))
+        lines.append(self._flowPlanLine(f['flowPlan']))
         lines.append('NODE_TYPES = ' + json_to_python(self._typeMap(f), True))
         lines.append('')
 
@@ -855,6 +870,8 @@ class LangGraphGenerator(LangGraphLayouts):
             defaultWatch['args'] = StartTriggerFacts.watchArgs(defaultWatch['args'], startArgs, p if isinstance(p, list) else [])
         workExit = php_strval(_first(startTrigger.get('work_exit'), '')) if startTrigger is not None else None
         startOptionLabel = php_strval(_first(startTrigger.get('label'), 'Start option')) if startTrigger is not None else None
+        # The plan the program's Flow runs on (readiness, loops, skips): only the nodes a Start reaches.
+        flowPlan = WorkflowGraphAnalyzer.flowPlan(gdata, graph.get('edges') or [])
         return {
             'workflow': workflow, 'workflowId': workflowId, 'userId': userId, 'wfName': wfName, 'safeName': safeName,
             'gdata': gdata, 'byId': byId, 'order': order, 'edges': edges,
@@ -865,7 +882,7 @@ class LangGraphGenerator(LangGraphLayouts):
             'codeSlugs': codeSlugs, 'serverSlugs': serverSlugs, 'usedCatalog': usedCatalog, 'usedServers': usedServers,
             'missing': missing, 'edgeList': edgeList, 'orchestration': orchestration, 'defaultCron': defaultCron,
             'defaultWatch': defaultWatch, 'startMode': startMode, 'triggerNodeId': triggerNodeId, 'workExit': workExit,
-            'startOptionLabel': startOptionLabel,
+            'startOptionLabel': startOptionLabel, 'flowPlan': flowPlan,
         }
 
     @staticmethod

@@ -112,7 +112,7 @@ class ADKGenerator:
             'package_files': CompiledPackage.singleFiles(analyzed, ADKPackage.TARGET, filename),
         }, analyzed, 'adk', 'single')
 
-    def _analyzeWorkflow(self, workflowId: int, userId: str | None) -> dict:
+    def _analyzeWorkflow(self, workflowId: int, userId: str | None, loopTarget: str = 'Google ADK') -> dict:
         """Everything emitAdk() needs, read from the database at compile time."""
         # A swarm is a different architecture, not a packaging choice (spec section 9: not built yet here).
         wfForArch = self.workflowRepo.findById(workflowId)
@@ -123,6 +123,7 @@ class ADKGenerator:
             )
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
+        WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
 
         # Platform default model per provider (system_llm_settings): an empty node/agent model means
         # "use the platform default", resolved at generation time.
@@ -298,7 +299,7 @@ class ADKGenerator:
     def generateA2A(self, workflowId: int, userId: str | None = None) -> dict:
         """One A2A agent server per node plus an orchestrator (CompiledA2AEmit), with the agents-in-separate-files
         runtime each server imports. Code nodes and Start options are refused."""
-        analyzed = self._analyzeWorkflow(workflowId, userId)
+        analyzed = self._analyzeWorkflow(workflowId, userId, 'A2A')
         CompiledA2AEmit.refuse(analyzed)
         docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
         analyzed['startDocuments'] = docs['docs']

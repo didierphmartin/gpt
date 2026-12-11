@@ -85,7 +85,7 @@ def test_orchestrator_drives_agents_over_a2a():
     code = _orchestrator()
     for needle in ['"""A2A orchestrator for workflow "Dispatcher demo"', 'AGENT ENDPOINTS', 'A2A RUN',
                    'from a2a.client import create_client, ClientConfig', 'class AgentSupervisor', 'async def _run_remote_node(',
-                   'def _handle_gate(', 'add_conditional_edges', 'A2A_AGENT_2_URL', '"file": "agents/2_techbuddy.py"',
+                   'def _handle_gate(', 'return Command(update=update, goto=ready or END)', 'A2A_AGENT_2_URL', '"file": "agents/2_techbuddy.py"',
                    '"port": 8701', '--keep-serving', '--no-spawn', 'TASK_STATE_INPUT_REQUIRED', '[gate] ', '[gate-answer] ',
                    '# ---- node 2: techBuddy (agent)', 'case "agent" | "playbook" | "code":', 'PLAYBOOK_GATE_MODE',
                    '    "2": {"display": "techBuddy"',

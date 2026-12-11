@@ -298,8 +298,8 @@ class LangGraphArchitectureDoc:
         text = {
             'WorkflowGraph': 'Builds the LangGraph `StateGraph` from the frozen `EDGES`, `ORDER` and `NODE_TYPES` and runs '
                 + 'it (`run(prompt)`). Start and Output run inside it with no LLM; every agent or playbook node goes through '
-                + f"the `run_node` the mode supplies, here {runNode}. A dispatcher's menu children hang off one conditional "
-                + 'edge, so only the chosen child runs.',
+                + f"the `run_node` the mode supplies, here {runNode}. Each node returns `Command(goto=...)` with the nodes "
+                + "`Flow` releases: a dispatcher's other menu children are skipped, so only the chosen child runs.",
             'Node': "Abstract base of the node kinds. Holds the node's frozen settings (`cfg`) and builds its chat model "
                 + '(`llm`, through `_make_llm`) and its catalog tools on first use, so a missing provider package or key '
                 + 'fails only that node. `run(request, trace)` returns `{"text", "route", "notes", "status"}`; '
@@ -406,7 +406,7 @@ class LangGraphArchitectureDoc:
             adapterList = ', '.join(adapters.keys()) if adapters else '`JevRouter`'
             steps.append('A dispatcher node (`DispatcherNode`) asks its `Dispatcher`, which routes with a decision model (' + adapterList + ') or '
                          + 'with one forced `route_to` model call, never both (' + '; '.join(modes) + '). The chosen '
-                         + "child's id comes back as `route` and drives the conditional edge, so only that child runs. When "
+                         + "child's id comes back as `route`; `Flow` skips the other children, so only that child runs. When "
                          + 'nothing is chosen (the decision model unclear or below its confidence floor, no key, an error), the run stops there '
                          + "and the dispatcher's message is the result.")
         if hasPb:

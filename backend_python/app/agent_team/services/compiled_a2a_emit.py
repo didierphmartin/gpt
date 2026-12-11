@@ -22,7 +22,8 @@ class CompiledA2AEmit:
 
     @staticmethod
     def refuse(analyzed: dict) -> None:
-        """What the A2A layout does not support yet: a Start option, code nodes."""
+        """What the A2A layout does not support yet: loops, a Start option, code nodes."""
+        WorkflowGraphAnalyzer.refuseLoops(analyzed, 'A2A')
         if analyzed.get('triggerNodeId') is not None:
             raise RuntimeError('A Start option (an event or schedule trigger) needs the single-file or modular format: '
                                'compile this workflow as a single file or with agents in separate files.')

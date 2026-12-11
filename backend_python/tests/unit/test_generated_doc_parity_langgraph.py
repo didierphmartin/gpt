@@ -85,7 +85,7 @@ def test_playbook_and_dispatcher_support_is_stated_honestly():
 
 
 def test_every_target_routes_the_dispatcher_menu():
-    assert 'add_conditional_edges' in _code()
+    assert 'chosen_ids = [] if route == END else [route]' in _code()
 
 
 _CHECKER = '''import ast, builtins, sys
