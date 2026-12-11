@@ -566,6 +566,7 @@ PY;
         self::assertSame([], $r['start']);
         self::assertSame(100, $r['guard']);
         $src = file_get_contents(__DIR__ . '/../../src/AgentTeam/Services/LangGraphGenerator.php');
-        self::assertSame(2, substr_count($src, 'CompiledRuntimeEmit::flowBlock()'));
+        // the single file, common.py and the A2A orchestrator.py (whose WorkflowGraph uses it too)
+        self::assertSame(3, substr_count($src, 'CompiledRuntimeEmit::flowBlock()'));
     }
 }

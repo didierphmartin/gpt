@@ -48,13 +48,14 @@ class PythonEmitHelpers
 
     /**
      * A value as a one-line Python literal: compact JSON with the bare true / false / null
-     * (never those words inside a string) spelled True / False / None.
+     * (never those words inside a string) spelled True / False / None. $pretty: JSON_PRETTY_PRINT
+     * (several lines, four-space indents), the same spelling otherwise.
      *
      * @param mixed $value
      */
-    public static function pyLiteral($value): string
+    public static function pyLiteral($value, bool $pretty = false): string
     {
-        $raw = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $raw = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | ($pretty ? JSON_PRETTY_PRINT : 0));
         // unrolled and possessive: a long string value must not exhaust the PCRE JIT stack
         $out = preg_replace_callback('/"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"|\b(?:true|false|null)\b/',
             fn($m) => ['true' => 'True', 'false' => 'False', 'null' => 'None'][$m[0]] ?? $m[0], $raw);

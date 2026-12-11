@@ -162,14 +162,14 @@ class GeneratedDocParityTest extends TestCase
     /**
      * Every target ROUTES the menu: a dispatcher's children must be reachable
      * only through the choice, never scheduled beside one another. Each target
-     * expresses that differently -- a conditional edge (LangGraph), nested
+     * expresses that differently -- Flow's goto to the chosen child (LangGraph), nested
      * sub_agents (ADK), a routed message (MAF), an if/elif chain (NOOA) -- so
      * the assertions are per target, but the rule behind them is one rule.
      */
     public function testEveryTargetRoutesTheDispatcherMenu(): void
     {
         $all = $this->generateAll();
-        $this->assertStringContainsString('add_conditional_edges', $all['LangGraph']);
+        $this->assertStringContainsString('chosen_ids = [] if route == END else [route]', $all['LangGraph']);
         // ADK: the menu is nested under the dispatcher, so the children are NOT
         // layer members -- a ParallelAgent over them would be the fan-out again.
         $adk = $all['ADK'];

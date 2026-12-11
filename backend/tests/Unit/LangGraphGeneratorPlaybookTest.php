@@ -325,7 +325,7 @@ TXT;
         $this->assertStringContainsString('## Routed request', $code, 'children carry the routed-to fragment');
         $this->assertSame(2, substr_count($code, '## Routed request'), 'both menu children are routed-to');
         $this->assertStringContainsString('The dispatcher "techBuddy" reviewed this request', $code);
-        $this->assertStringContainsString('add_conditional_edges', $code);
+        $this->assertStringContainsString('chosen_ids = [] if route == END else [route]', $code);   // only the chosen child runs
         $this->assertStringContainsString('"route_to"', $code);
         $this->assertStringContainsString('routes: Annotated[dict[str, str], _merge]', $code);
     }

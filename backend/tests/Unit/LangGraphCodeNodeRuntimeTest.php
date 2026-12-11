@@ -41,27 +41,39 @@ final class LangGraphCodeNodeRuntimeTest extends TestCase
     {
         $g = LangGraphRuntime::workflowGraphBlock();
         self::assertStringContainsString('case "agent" | "playbook" | "code":', $g);
-        self::assertStringContainsString('def _code_router(self, nid: str):', $g);
+        // the exit taken picks the children (Flow skips the others) and Flow says what runs next
+        self::assertStringContainsString('chosen_ids = ((self.plan["nodes"][nid].get("exit_targets") or {}).get(out["route"]) or [])', $g);
+        self::assertStringContainsString('return Command(update=update, goto=ready or END)', $g);
         self::assertStringContainsString('"start": self.node_types.get(p) == "start"', $g);
     }
 
     public function testACodeBranchOfADispatcherReceivesWhatTheDispatcherReceived(): void
     {
-        // Start(1) -> Poll(2, code) -> triage(3, dispatcher) -> claims(4, code): claims gets the email.
+        // Start(1) -> Poll(2, code) -> triage(3, dispatcher) -> claims(4, code): claims gets the email Poll passed
+        // on as data (a code node's JSON-object result), as the editor hands it on.
+        $node = fn(string $kind, array $parents, array $children, $dispatch = null) => ['kind' => $kind, 'name' => $kind,
+            'parents' => $parents, 'children' => $children, 'exit_targets' => null, 'dispatch' => $dispatch, 'max_loop_runs' => 200];
+        $plan = ['start' => ['1'], 'nodes' => ['1' => $node('start', [], ['2']), '2' => $node('code', ['1'], ['3']),
+            '3' => $node('agent', ['2'], ['4'], ['4']), '4' => $node('code', ['3'], [])], 'loops' => [], 'closing' => []];
         $py = "from __future__ import annotations\nimport json, os, time, uuid\nfrom datetime import datetime\nfrom typing import Awaitable, Callable\n"
+            . \AgentTeam\Services\CompiledRuntimeEmit::flowBlock() . "\n"
             . LangGraphRuntime::runRecordBlock() . "\n" . LangGraphRuntime::workflowGraphBlock() . "\n"
             . "g = WorkflowGraph(edges=[['1','2'],['2','3'],['3','4']], order=['1','2','3','4'],\n"
             . "    node_types={'1':'start','2':'code','3':'agent','4':'code'},\n"
             . "    agents={'2': {'kind':'code','display':'Poll'}, '3': {'kind':'dispatcher','display':'triage','dispatch':[{'id':'4','name':'claims'}]},\n"
-            . "            '4': {'kind':'code','display':'claims'}}, run_node=None, start_documents=[])\n"
-            . "outs = {'1': {'source':'start','text':'poll'}, '2': {'source':'Poll','text':'{\\\"id\\\": \\\"m1\\\"}'},\n"
+            . "            '4': {'kind':'code','display':'claims'}}, plan=json.loads(" . var_export(json_encode($plan), true) . "), run_node=None, start_documents=[])\n"
+            . "g.flow = Flow(g.plan)\ng.flow.start()\n"
+            . "g.flow.finish('1', ok=True, envelope={'text': 'poll'})\n"
+            . "g.flow.finish('2', ok=True, envelope={'data': {'id': 'm1'}})\n"
+            . "g.flow.finish('3', ok=True, chosen=['4'], envelope={'text': '### Input from: Poll'})\n"
+            . "outs = {'1': {'source':'start','text':'poll'}, '2': {'source':'Poll','text':'{\\\"id\\\": \\\"m1\\\"}','data':{'id':'m1'}},\n"
             . "        '3': {'source':'triage','text':'### Input from: Poll'}}\n"
             . "print(json.dumps(json.loads(g._request_for('4', {'user_prompt':'poll','node_outputs':outs}))['parents']))\n";
         $file = tempnam(sys_get_temp_dir(), 'cn') . '.py';
         file_put_contents($file, $py);
         exec('python3 ' . escapeshellarg($file) . ' 2>&1', $out, $rc);
         self::assertSame(0, $rc, implode("\n", $out));
-        self::assertSame('[{"name": "Poll", "text": "{\\"id\\": \\"m1\\"}", "start": false}]', end($out));
+        self::assertSame('[{"name": "Poll", "text": "", "start": false, "data": {"id": "m1"}}]', end($out));
     }
 
     public function testCodeNodesAreCheckedAtStartup(): void

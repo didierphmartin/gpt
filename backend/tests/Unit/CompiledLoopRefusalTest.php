@@ -131,15 +131,18 @@ final class CompiledLoopRefusalTest extends TestCase
         ];
     }
 
-    /** @dataProvider langGraphForms */
-    public function testLangGraphSingleFileAndModularDoNotRefuse(array $options): void
+    /**
+     * The single file and the modular package compile the loop: workflow.py carries the plan Flow runs it on, with
+     * Worker's link back to Gate as the loop's closing link.
+     * @dataProvider langGraphForms
+     */
+    public function testLangGraphSingleFileAndModularCompileTheLoop(array $options): void
     {
-        try {
-            (new LangGraphGenerator(...$this->repos()))->generate(44, '3', $options);
-        } catch (\Throwable $e) {
-            $this->assertStringNotContainsString('cannot run loops yet', $e->getMessage());
-        }
-        $this->assertTrue(true);
+        $gen = (new LangGraphGenerator(...$this->repos()))->generate(44, '3', $options);
+        $files = isset($gen['files']) ? array_column($gen['files'], 'code', 'path') : ['workflow.py' => $gen['code']];
+        $this->assertArrayHasKey('workflow.py', $files);
+        $this->assertMatchesRegularExpression('~^FLOW_PLAN = \{~m', $files['workflow.py']);
+        $this->assertMatchesRegularExpression('~"closing": \[\s*"4>3"\s*\]~', $files['workflow.py']);
     }
 
     /** @return array<string,array> */

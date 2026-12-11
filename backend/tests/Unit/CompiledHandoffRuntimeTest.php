@@ -229,6 +229,7 @@ PY;
         $block = CompiledRuntimeEmit::handoffBlock();
         self::assertStringContainsString('def stage_for_code(', $block);
         $src = file_get_contents(__DIR__ . '/../../src/AgentTeam/Services/LangGraphGenerator.php');
-        self::assertSame(2, substr_count($src, 'CompiledRuntimeEmit::handoffBlock()'));
+        // the single file, common.py and the A2A orchestrator.py (whose WorkflowGraph uses it too)
+        self::assertSame(3, substr_count($src, 'CompiledRuntimeEmit::handoffBlock()'));
     }
 }
