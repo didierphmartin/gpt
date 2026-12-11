@@ -1047,9 +1047,8 @@ PY;
      * The browser runner's scheduling rules as plain Python (stdlib only): which nodes run, when, and how often -- a
      * port of the run loop of workflow-editor.js (executeWorkflowInBrowser) and of workflow-loops.js. Every compiled
      * runtime embeds it next to handoffBlock(); its plan is WorkflowGraphAnalyzer::flowPlan(). Deliberate differences
-     * from the editor: a loop is rearmed only when its closing node's pass took the link back into the loop (so a code
-     * node linked to itself ends when it takes its exit out); a node is skipped when all its parents are skipped,
-     * whichever route skipped them; a loop head that never ran (skipped) does not hold back a child another parent feeds.
+     * from the editor: a code node linked to itself (closing node = head) is not rearmed when it takes its exit out,
+     * so it ends there; a loop head that never ran (skipped) does not hold back a child another parent feeds.
      */
     public static function flowBlock(): string
     {
@@ -1116,6 +1115,8 @@ class Flow:
         dispatcher's choice (unchosen ones, and what only they feed, are skipped), None for all children. A failed
         node skips everything after it and the run fails."""
         with self._lock:
+            if self._state.get(nid) != "running":
+                return []   # not released (or already finished): a caller bug, nothing becomes ready
             node = self.nodes[nid]
             kids = node["children"]
             self._state[nid] = "passed" if ok else "failed"
@@ -1127,8 +1128,6 @@ class Flow:
                 self._stop_after(nid)
                 return self._release()
             routed = set(kids) if chosen is None else {str(c) for c in chosen}
-            if chosen is not None and node.get("dispatch"):
-                routed |= {c for c in kids if c not in node["dispatch"]}   # a dispatcher's other links always run
             self._routed[nid] = routed
             head = self.heads.get(nid)
             if head is not None and routed and routed <= set(head["members"]):
@@ -1137,8 +1136,9 @@ class Flow:
             else:
                 self._skip({c for c in kids if c not in routed}, nid)
             loop = next((lp for lp in self.loops if lp["from"] == nid), None)
-            if loop is not None and loop["head"] in routed:
-                for m in loop["members"]:   # the loop runs again (WorkflowLoops.rearm)
+            # The loop runs again (WorkflowLoops.rearm), except a node linked to itself that took its exit out.
+            if loop is not None and (loop["from"] != loop["head"] or loop["head"] in routed):
+                for m in loop["members"]:
                     if self._state.get(m) != "running":
                         self._state[m] = "waiting"
             return self._release()
@@ -1176,8 +1176,14 @@ class Flow:
         with self._lock:
             return self._progress.get(nid)
 
+    def waiting(self):
+        """The ids still armed and never released: when the run ends with some, it did not finish (runSucceeded)."""
+        with self._lock:
+            return [nid for nid, st in self._state.items() if st == "waiting"]
+
     def guard_limit(self):
-        """Safety cap on node runs: 100 + each head's Max loop runs x its loop's size (WorkflowLoops.guardLimit)."""
+        """Safety cap on scheduling rounds, as the editor's maxRounds: 100 + each head's Max loop runs x its loop's
+        size (WorkflowLoops.guardLimit). A compiled program uses it as LangGraph's recursion_limit (supersteps)."""
         return 100 + sum(self._max(h) * len(lp["members"]) for h, lp in self.heads.items())
 
     def _max(self, nid):
@@ -1213,8 +1219,8 @@ class Flow:
         return out
 
     def _skip(self, unchosen, frm):
-        # The editor's _wfSkipSet: the unchosen children, then every node all of whose parents are skipped (loop
-        # links left out); a node another live parent feeds still runs.
+        # The editor's _wfSkipSet: the unchosen children, then every node all of whose parents this call skipped
+        # (loop links left out; nodes skipped by an earlier call do not count); a node another live parent feeds runs.
         dead, grew = set(), True
         while grew:
             grew = False
@@ -1222,8 +1228,7 @@ class Flow:
                 if nid in dead:
                     continue
                 ups = [p for p in node["parents"] if f"{p}>{nid}" not in self.closing]
-                if ups and all(p in dead or self._state.get(p) == "skipped" or (p == frm and nid in unchosen)
-                               for p in ups):
+                if ups and all(p in dead or (p == frm and nid in unchosen) for p in ups):
                     dead.add(nid)
                     grew = True
         for nid in dead:

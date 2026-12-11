@@ -402,7 +402,7 @@ PY);
         self::assertSame([], $r, 'D is returned exactly once');
     }
 
-    public function testADispatcherSkipsItsUnchosenMenuChildrenAndKeepsItsOtherLinks(): void
+    public function testADispatcherSkipsItsUnchosenChildrenAndAnOutputAnotherBranchFeedsRuns(): void
     {
         $g = self::graph([1 => ['start', 'Start'], 2 => ['agent', 'Router', ['agent_type' => 'dispatcher']],
             3 => ['agent', 'Billing'], 4 => ['agent', 'Support'], 5 => ['output', 'Output']],
@@ -470,6 +470,81 @@ PY);
         self::assertNull($n['2']['exit_targets']);
         // JSON: nodes and exit_targets stay objects whatever the ids.
         self::assertStringStartsWith('{"start":["1"],"nodes":{"1":{', json_encode($p));
+    }
+
+    // ---- fix round 1: the editor's decisions ----
+
+    /** A closing node that is not the head: the editor rearms whenever it passes, whatever exit it took (WE 19658). */
+    public function testAClosingNodeThatIsNotTheHeadRearmsTheLoopAsTheEditorDoes(): void
+    {
+        $g = self::graph([1 => ['start', 'Start'], 2 => ['code', 'Head', ['exits' => ['item', 'end']]],
+            3 => ['code', 'Check', ['exits' => ['retry', 'ok']]], 4 => ['output', 'Out1'], 5 => ['output', 'Out2']],
+            [[1, 2], [2, 3, 1], [3, 2, 1], [3, 4, 2], [2, 5, 2]]);
+        $plan = self::plan($g);
+        self::assertSame([['head' => '2', 'from' => '3', 'members' => ['2', '3'], 'exit_out' => 'end']], $plan['loops']);
+        $r = $this->py($plan, <<<'PY'
+order = simulate(lambda nid, k: (True, "item" if k == 1 else "end", {"text": "h"}) if nm(nid) == "Head"
+                 else (True, "ok", {"text": "c"}) if nm(nid) == "Check" else text(nm(nid)))
+print(_j.dumps({"order": order, "skipped": FLOW.skipped(), "waiting": FLOW.waiting()}))
+PY);
+        self::assertSame(['Start', 'Head', 'Check', 'Head', 'Out2'], $r['order']);
+        self::assertSame(['3', '4'], $r['skipped']);
+        self::assertSame([], $r['waiting']);
+    }
+
+    /** A dispatcher skips every child but the chosen one (WE ~19608, GraphWorkflowRunner): its lone Output too. */
+    public function testADispatcherSkipsEveryUnchosenChildEvenOffItsMenu(): void
+    {
+        $g = self::graph([1 => ['start', 'Start'], 2 => ['agent', 'Router', ['agent_type' => 'dispatcher']],
+            3 => ['agent', 'Billing'], 4 => ['agent', 'Support'], 5 => ['output', 'Output']],
+            [[1, 2], [2, 3], [2, 4], [2, 5]]);
+        $r = $this->py(self::plan($g), <<<'PY'
+order = simulate(lambda nid, k: (True, ["4"], {"text": "route"}) if nm(nid) == "Router" else text(nm(nid)))
+print(_j.dumps({"order": order, "skipped": FLOW.skipped()}))
+PY);
+        self::assertSame(['Start', 'Router', 'Support'], $r['order']);
+        self::assertSame(['3', '5'], $r['skipped']);
+    }
+
+    /** Each route skips from an empty set (_wfSkipSet, DispatchRouting::skipSet): parents skipped by two calls do not add up. */
+    public function testSkipsFromSeparateRoutesDoNotAddUp(): void
+    {
+        $g = self::graph([1 => ['start', 'Start'], 2 => ['code', 'G1', ['exits' => ['a', 'b']]], 3 => ['code', 'G2', ['exits' => ['c', 'd']]],
+            4 => ['agent', 'P1'], 5 => ['agent', 'X'], 6 => ['agent', 'P2'], 7 => ['agent', 'Y'], 8 => ['agent', 'J']],
+            [[1, 2], [1, 3], [2, 4, 1], [2, 5, 2], [3, 6, 1], [3, 7, 2], [4, 8], [6, 8]]);
+        $r = $this->py(self::plan($g), <<<'PY'
+order = simulate(lambda nid, k: (True, "b", None) if nm(nid) == "G1" else (True, "d", None) if nm(nid) == "G2" else text(nm(nid)))
+print(_j.dumps({"order": sorted(order), "skipped": FLOW.skipped(), "parents": FLOW.reached_parents("8")}))
+PY);
+        self::assertSame(['G1', 'G2', 'J', 'Start', 'X', 'Y'], $r['order'], 'the editor runs J');
+        self::assertSame(['4', '6'], $r['skipped']);
+        self::assertSame([], $r['parents']);
+    }
+
+    public function testFinishOfANodeNotRunningReleasesNothingAndWaitingListsWhatWasNeverReleased(): void
+    {
+        $g = self::graph([1 => ['start', 'Start'], 2 => ['agent', 'A'], 3 => ['agent', 'B']], [[1, 2], [2, 3]]);
+        $r = $this->py(self::plan($g), <<<'PY'
+early = FLOW.finish("2", ok=True, chosen=None, envelope=None)
+FLOW.start()
+first = FLOW.finish("1", ok=True, chosen=None, envelope=None)
+twice = FLOW.finish("1", ok=True, chosen=None, envelope=None)
+print(_j.dumps({"early": early, "first": first, "twice": twice, "waiting": FLOW.waiting(), "env": FLOW.envelope_of("2")}))
+PY);
+        self::assertSame([], $r['early']);
+        self::assertSame(['2'], $r['first']);
+        self::assertSame([], $r['twice']);
+        self::assertSame(['3'], $r['waiting']);
+        self::assertNull($r['env']);
+    }
+
+    public function testAStartWithExitsGetsExitTargets(): void
+    {
+        $g = self::graph([1 => ['start', 'Start', ['exits' => ['go', 'stop']]], 2 => ['agent', 'A'], 3 => ['agent', 'B'],
+            4 => ['start', 'Plain'], 5 => ['agent', 'C']], [[1, 2, 1], [1, 3, 2], [4, 5]]);
+        $p = self::plan($g);
+        self::assertEquals((object) ['go' => ['2'], 'stop' => ['3']], $p['nodes']->{'1'}['exit_targets']);
+        self::assertNull($p['nodes']->{'4'}['exit_targets']);
     }
 
     public function testTheFlowBlockDefinesOnlyFlowAndBothLangGraphFormsEmbedIt(): void
