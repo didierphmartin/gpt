@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { installFakeDb } from './support/fakeDb';
 import { MCPAppController } from '../src/Controllers/MCPAppController';
+import { McpAppTicket } from '../src/Services/McpAppTicket';
 import type { Ctx } from '../src/Support/Http';
 
-// The route only reaches enabled, registered servers (twin of MCPAppRegisteredServerTest.php).
+// /mcp/app (an iframe: no session header) needs a ticket for its server and resource, and only reaches
+// enabled, registered servers (twin of MCPAppRegisteredServerTest.php).
+const SECRET = 's';
+const controller = () => new MCPAppController({ auth: { jwtSecret: SECRET } });
+const ticket = (server: string, resource: string, userId = 1) => McpAppTicket.mint(userId, server, resource, SECRET);
 beforeEach(() => {
   const d = new DatabaseSync(':memory:');
   d.exec('CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY, url TEXT, enabled INTEGER)');
@@ -28,14 +33,14 @@ function ctx(query: Record<string, unknown>): Ctx {
 }
 
 test('missing server param → 400 text/plain (no network)', async () => {
-  const r = await new MCPAppController().getResource(ctx({}));
+  const r = await controller().getResource(ctx({}));
   assert.equal(r.status_code, 400);
   assert.equal(r.raw_body, 'Missing server parameter');
   assert.match(r.headers['Content-Type'], /text\/plain/);
 });
 
 test('missing resource param → 400', async () => {
-  const r = await new MCPAppController().getResource(ctx({ server: 'https://x.example/mcp' }));
+  const r = await controller().getResource(ctx({ server: 'https://x.example/mcp' }));
   assert.equal(r.status_code, 400);
   assert.equal(r.raw_body, 'Missing resource parameter');
 });
@@ -65,8 +70,8 @@ test('happy path: fetches resource HTML and injects init script', async () => {
   }) as any;
 
   try {
-    const r = await new MCPAppController().getResource(
-      ctx({ server: 'https://x.example', resource: 'ui://form', viewUUID: 'abc' }),
+    const r = await controller().getResource(
+      ctx({ server: 'https://x.example', resource: 'ui://form', viewUUID: 'abc', ticket: ticket('https://x.example', 'ui://form') }),
     );
     assert.equal(r.status_code, 200);
     assert.match(r.headers['Content-Type'], /text\/html/);
@@ -85,7 +90,7 @@ test('MCP init failure → 502', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => new Response('', { status: 500 })) as any;
   try {
-    const r = await new MCPAppController().getResource(ctx({ server: 'https://x.example', resource: 'ui://form' }));
+    const r = await controller().getResource(ctx({ server: 'https://x.example', resource: 'ui://form', ticket: ticket('https://x.example', 'ui://form') }));
     assert.equal(r.status_code, 502);
     assert.match(r.raw_body, /Failed to initialize MCP session/);
   } finally {
@@ -99,7 +104,7 @@ test('unregistered or disabled server → 404 Unknown MCP server, no request sen
   globalThis.fetch = (async () => { sent++; return new Response('', { status: 500 }); }) as any;
   try {
     for (const server of ['http://169.254.169.254/latest', 'http://127.0.0.1:1/off']) {
-      const r = await new MCPAppController().getResource(ctx({ server, resource: 'ui://x' }));
+      const r = await controller().getResource(ctx({ server, resource: 'ui://x', ticket: ticket(server, 'ui://x') }));
       assert.equal(r.status_code, 404, server);
       assert.equal(r.raw_body, 'Unknown MCP server');
       assert.match(r.headers['Content-Type'], /text\/plain/);
@@ -111,19 +116,60 @@ test('unregistered or disabled server → 404 Unknown MCP server, no request sen
 });
 
 test('array server/resource parameter → 400', async () => {
-  const r = await new MCPAppController().getResource(ctx({ server: ['http://x'], resource: 'ui://x' }));
+  const r = await controller().getResource(ctx({ server: ['http://x'], resource: 'ui://x' }));
   assert.equal(r.status_code, 400);
   assert.equal(r.raw_body, 'Invalid server or resource parameter');
-  const r2 = await new MCPAppController().getResource(ctx({ server: 'https://x.example', resource: { a: '1' } }));
+  const r2 = await controller().getResource(ctx({ server: 'https://x.example', resource: { a: '1' } }));
   assert.equal(r2.status_code, 400);
 });
 
 test('every answer carries the CSP sandbox header', async () => {
-  const r = await new MCPAppController().getResource(ctx({}));
+  const r = await controller().getResource(ctx({}));
   assert.equal(r.headers['Content-Security-Policy'], 'sandbox allow-scripts allow-forms allow-downloads allow-modals');
 });
 
 test('injected values are JSON with PHP HEX flags', () => {
   assert.equal(MCPAppController.jsonHex(`</script>'"&/é`), '"\\u003C\\/script\\u003E\\u0027\\u0022\\u0026\\/\\u00e9"');
   assert.equal(MCPAppController.jsonHex({ a: 'x\\', b: 1 }), '{"a":"x\\\\","b":1}');
+});
+
+test('no ticket, or a ticket for another app, user secret or time → 401 text/plain, no request sent', async () => {
+  const original = globalThis.fetch;
+  let sent = 0;
+  globalThis.fetch = (async () => { sent++; return new Response('', { status: 500 }); }) as any;
+  try {
+    const server = 'https://x.example';
+    const expired = McpAppTicket.mint(1, server, 'ui://x', SECRET, Math.floor(Date.now() / 1000) - McpAppTicket.TTL - 5);
+    for (const t of [undefined, 'garbage', ['a'], ticket(server, 'ui://other'), McpAppTicket.mint(1, server, 'ui://x', 'not-s'), expired]) {
+      const q: Record<string, unknown> = { server, resource: 'ui://x' };
+      if (t !== undefined) q.ticket = t;
+      const r = await controller().getResource(ctx(q));
+      assert.equal(r.status_code, 401, String(t));
+      assert.equal(r.raw_body, 'Authentication required');
+      assert.match(r.headers['Content-Type'], /text\/plain/);
+    }
+    // checked before the registered-server check: an unregistered server without a ticket is a 401 too
+    assert.equal((await controller().getResource(ctx({ server: 'http://169.254.169.254/latest', resource: 'ui://x' }))).status_code, 401);
+    assert.equal(sent, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+function post(body: Record<string, unknown>, userId: number | null): Ctx {
+  return { ...ctx({}), method: 'POST', uri: '/api/v1/mcp/app-ticket', body, user_id: userId };
+}
+
+test('a ticket needs a session and a registered server', async () => {
+  const body = { server: 'https://x.example/', resource: 'ui://x' };
+  assert.equal((await controller().appTicket(post(body, null))).status_code, 401);
+  assert.equal((await controller().appTicket(post({ ...body, server: 'http://evil/' }, 3))).status_code, 404);
+  assert.equal((await controller().appTicket(post({ ...body, server: 'http://127.0.0.1:1/off' }, 3))).status_code, 404);
+  for (const bad of [{ server: '', resource: 'ui://x' }, { server: body.server }, { server: ['x'], resource: 'ui://x' }]) {
+    assert.equal((await controller().appTicket(post(bad, 3))).status_code, 400, JSON.stringify(bad));
+  }
+  const r = await controller().appTicket(post(body, 3));
+  assert.equal(r.success, true);
+  assert.equal(r.data.expires_in, 120);
+  assert.equal(McpAppTicket.check(r.data.ticket, body.server, 'ui://x', SECRET), 3);
 });

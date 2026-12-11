@@ -35,13 +35,14 @@ class SettingsController
 
     private PDO $db;
     private array $config;
-    private string $encryptionKey;
+    /** @var array{current: ?string, legacy: string} ApiKeyCrypto::keys() */
+    private array $encryptionKey;
 
     public function __construct(PDO $db, array $config)
     {
         $this->db = $db;
         $this->config = $config;
-        $this->encryptionKey = ApiKeyCrypto::secret($config);
+        $this->encryptionKey = ApiKeyCrypto::keys($config);
     }
 
     /**
@@ -989,7 +990,7 @@ class SettingsController
      */
     private function encryptApiKey(string $apiKey): string
     {
-        return ApiKeyCrypto::encrypt($apiKey, $this->encryptionKey);
+        return ApiKeyCrypto::seal($apiKey, $this->encryptionKey);
     }
 
     /**

@@ -33,7 +33,7 @@ final class VoiceKeys
             return '';
         }
 
-        $secret = ApiKeyCrypto::secret($config);
+        $secret = ApiKeyCrypto::keys($config);
         if ($userId !== null && $userId > 0) {
             $voiceKey = self::userVoiceKey($db, $secret, $userId, $provider);
             if ($voiceKey !== '') {
@@ -66,7 +66,7 @@ final class VoiceKeys
     }
 
     /** The user's own key from Settings -> voice ('' when none or switched off). */
-    private static function userVoiceKey(PDO $db, string $secret, int $userId, string $provider): string
+    private static function userVoiceKey(PDO $db, array|string $secret, int $userId, string $provider): string
     {
         try {
             $stmt = $db->prepare("SELECT api_key FROM user_provider_settings

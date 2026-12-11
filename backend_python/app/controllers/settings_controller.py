@@ -9,8 +9,6 @@ Handles user settings including:
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import os
 import re
@@ -24,7 +22,6 @@ from app.services.decision_providers import DecisionProviders
 from app.services.package_resolver import PackageResolver
 from app.services.pricing_resolver import PricingResolver
 from app.services.provider_kinds import decision_provider_list
-from app.support.crypto import aes256cbc_encrypt
 from app.support.db_presence import DbPresence
 from app.support.logger import error_log
 from app.support.phpcompat import (
@@ -61,9 +58,10 @@ class SettingsController:
     def __init__(self, db, config):
         self.db = db
         self.config = config
-        auth = config.get('auth') or {}
-        self.encryptionKey = auth['jwt_secret'] if auth.get('jwt_secret') is not None \
-            else 'default-encryption-key-change-this'
+        # The legacy secret (kept as an attribute for callers/tests) and the
+        # keys ApiKeyCrypto seals and reveals with.
+        self.encryptionKey = ApiKeyCrypto.secret(config)
+        self.apiKeys = ApiKeyCrypto.keys(config)
         self._presence = DbPresence(db, 'SettingsController')
 
     # ─── endpoints ─────────────────────────────────────────────────────────
@@ -805,16 +803,14 @@ class SettingsController:
     # ─── crypto ────────────────────────────────────────────────────────────
 
     def encryptApiKey(self, apiKey: str) -> str:
-        """Encrypt API key for storage."""
-        key = hashlib.sha256(self.encryptionKey.encode()).digest()
-        iv = os.urandom(16)
-        encrypted = aes256cbc_encrypt(apiKey.encode('utf-8'), key, iv)
-        return base64.b64encode(iv + encrypted).decode('ascii')
+        """Encrypt API key for storage (ApiKeyCrypto::seal: v2 under
+        API_KEYS_SECRET, else the legacy format)."""
+        return ApiKeyCrypto.seal(apiKey, self.apiKeys)
 
     def decryptApiKey(self, encryptedKey: str) -> str:
         """The usable key from storage: encrypted here, in the clear when set
         from gpt_admin. '' = none (same rule as the chat path)."""
-        return ApiKeyCrypto.reveal(encryptedKey, self.encryptionKey)
+        return ApiKeyCrypto.reveal(encryptedKey, self.apiKeys)
 
     # ─── Auto-heal settings (self-healing mode + cost guards) ───────────────
     # Persisted per-user as columns on `users` (mirrors storage settings).

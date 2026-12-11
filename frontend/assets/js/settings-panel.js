@@ -106,7 +106,8 @@ class SettingsPanel {
      */
     async loadModelCatalog() {
         try {
-            const res = await fetch(window.apiUrl('/models/catalog'));
+            // the session where there is one: the individual edition serves nothing without it
+            const res = await fetch(window.apiUrl('/models/catalog'), { headers: window.authManager?.token ? { Authorization: `Bearer ${window.authManager.token}` } : {} });
             const body = await res.json();
             if (!body.success || !body.providers) {
                 console.warn('[SettingsPanel] Model catalog fetch returned error:', body.error);

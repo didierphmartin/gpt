@@ -13,6 +13,7 @@ from starlette.datastructures import Headers
 
 from app.controllers.mcp_app_controller import MCPAppController
 from app.controllers.mcp_proxy_controller import MCPProxyController
+from app.services import mcp_app_ticket
 from app.services.mcp_endpoint import McpEndpoint
 from app.support.http import Ctx
 
@@ -70,8 +71,12 @@ def proxy(db=None, config=None):
     return MCPProxyController(db if db is not None else FakeDb(), config if config is not None else {})
 
 
+APP_SECRET = 'jwt-secret'
+
+
 def app_ctl(db=None, config=None):
-    return MCPAppController(db if db is not None else FakeDb(), config if config is not None else {})
+    config = config if config is not None else {'auth': {'jwt_secret': APP_SECRET}}
+    return MCPAppController(db if db is not None else FakeDb(), config)
 
 
 def mock(handler):
@@ -561,6 +566,10 @@ def test_sanitize_schema_scalar_passthrough():
 # ─── MCPAppController.getResource (PHP 32-170) ──────────────────────────────
 
 def app_ctx(query=None):
+    """The iframe's request, with a ticket for its server and resource (minted by /mcp/app-ticket)."""
+    query = dict(query or {})
+    if 'server' in query and 'resource' in query and 'ticket' not in query:
+        query['ticket'] = mcp_app_ticket.mint(1, query['server'], query['resource'], APP_SECRET)
     return Ctx(method='GET', uri='/api/v1/mcp/app', headers=Headers({}), query=query or {}, body={},
                raw_body='', params={}, user_id=None, authenticated=False, remote_addr='')
 

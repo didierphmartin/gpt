@@ -7,7 +7,8 @@ a single-use Live token minted with it.
 """
 from __future__ import annotations
 
-from app.services.decision_key_resolver import NOT_ALLOWED, DecisionKeyResolver, secret
+from app.services.api_key_crypto import ApiKeyCrypto
+from app.services.decision_key_resolver import NOT_ALLOWED, DecisionKeyResolver
 from app.services.llm_provider_resolver import LLMProviderResolver
 from app.support.phpcompat import php_strval, php_trim
 
@@ -20,7 +21,7 @@ class GeminiVoiceKey:
             return ''
 
         if userId is not None and userId > 0:
-            userKey, _ = DecisionKeyResolver.userRow(db, secret(config), userId, 'gemini')
+            userKey, _ = DecisionKeyResolver.userRow(db, ApiKeyCrypto.keys(config), userId, 'gemini')
             if userKey != '':
                 return userKey
 
@@ -28,7 +29,7 @@ class GeminiVoiceKey:
         if packageKey != '':
             return packageKey
 
-        providers = LLMProviderResolver.applyDbSettings(db, {}).get('providers') or {}
+        providers = LLMProviderResolver.applyDbSettings(db, {}, ApiKeyCrypto.keys(config)).get('providers') or {}
         adminKey = php_trim(php_strval((providers.get('gemini') or {}).get('api_key')))
         if adminKey != '':
             return adminKey

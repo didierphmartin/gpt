@@ -18,6 +18,8 @@ export const PHP_VERSION = '8.2.4';
 /** The part of the config AuthController reads beyond the JWT settings. */
 export type AuthConfig = {
   edition?: string | null;
+  /** PHP config['auto_signin']: the individual edition's automatic sign-in (local-session) is on. */
+  autoSignin?: boolean | null;
   auth: { loginJwtSecret?: string };
   loginDb?: DbConfig;
 };
@@ -150,6 +152,68 @@ export class AuthController {
     const ok = await bcrypt.compare(String(password), user.password.replace(/^\$2y\$/, '$2b$'));
     if (!ok) return { status_code: 401, success: false, message: 'Invalid email or password' };
 
+    return this.sessionFor(user);
+  }
+
+  /**
+   * POST /api/v1/auth/local-session — PHP AuthController::localSession. Individual edition: the one
+   * user's session, for a page served from this machine. Three checks, each against a different caller:
+   * - Host must be a loopback name. A DNS-rebinding page reaches 127.0.0.1 under a name its owner
+   *   controls, and that name is what the browser sends.
+   * - Sec-Fetch-Site, which browsers set and pages cannot, must be same-origin when present.
+   * - Origin, when present, must be this same host.
+   * A process that is not a browser can forge all three, so this is on (autoSignin) only when the port is
+   * published on loopback: such a process then runs on this machine.
+   */
+  async localSession(ctx: Ctx): Promise<ControllerResult> {
+    if (Edition.current(this.cfg) !== 'individual' || !this.cfg.autoSignin) {
+      return { success: false, message: 'Not found', status_code: 404 };
+    }
+
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(ctx.headers ?? {})) {
+      if (v !== undefined) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+    }
+    const host = (headers['host'] ?? '').trim().toLowerCase();
+    const site = (headers['sec-fetch-site'] ?? 'same-origin').toLowerCase();
+    const origin = headers['origin'];
+    const refused = { success: false, message: 'Automatic sign-in only works from this machine', status_code: 403 };
+    if (!AuthController.isLoopbackHost(host) || site !== 'same-origin') return refused;
+    if (origin !== undefined) {
+      const o = AuthController.originParts(origin);
+      if (o === null || !['http', 'https'].includes(o.scheme) || o.hostPort.toLowerCase() !== host) return refused;
+    }
+
+    // The first person with the admin role: the account the bootstrap seeded (the robot is a service row).
+    const admins = await db.selectFrom('users').selectAll().where('role', '=', 'admin').orderBy('id').execute();
+    for (const user of admins) {
+      if (!isServiceUser(user)) return this.sessionFor(user);
+    }
+    return { success: false, message: 'No account to sign in yet', status_code: 503 };
+  }
+
+  /** localhost, 127.0.0.1 or [::1], with or without a port. */
+  static isLoopbackHost(host: string): boolean {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(host.replace(/:\d+$/, ''));
+  }
+
+  /**
+   * An Origin's scheme and host[:port], as PHP parse_url() splits them (the port kept as written, even
+   * the scheme's default), or null when it has no scheme://authority.
+   */
+  private static originParts(origin: string): { scheme: string; hostPort: string } | null {
+    const m = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)/.exec(origin);
+    if (!m) return null;
+    const authority = m[2].slice(m[2].lastIndexOf('@') + 1);
+    const hp = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(authority);
+    if (!hp) return null;
+    if (hp[2] !== undefined && hp[2] !== '' && parseInt(hp[2], 10) > 65535) return null; // parse_url() fails
+    const port = hp[2] !== undefined && hp[2] !== '' ? ':' + String(parseInt(hp[2], 10)) : '';
+    return { scheme: m[1], hostPort: hp[1] + port };
+  }
+
+  /** Tokens and the user payload for a signed-in user; records the sign-in (PHP sessionFor). */
+  private async sessionFor(user: any): Promise<ControllerResult> {
     const last = this.nowString();
     await db.updateTable('users').set({ last_login: last }).where('id', '=', user.id).execute();
     const tokens = this.generateTokens(user.id);

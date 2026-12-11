@@ -28,6 +28,11 @@ services:
     environment:
       GPT_EDITION: corporate
       LOGIN_DB_NAME: ${LOGIN_DB_NAME:-gpt_login}
+    # A corporate server serves its users over the network (usually behind the
+    # company's reverse proxy), so it keeps publishing on every interface;
+    # compose.yaml's localhost default is the individual edition's.
+    ports: !override
+      - "${GPT_BIND:-0.0.0.0}:${GPT_PORT:-8080}:80"
   backend-node:
     environment:
       GPT_EDITION: corporate

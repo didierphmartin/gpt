@@ -197,6 +197,8 @@ router.post('/api/v1/agent', handle((ctx) => chat.agent(ctx)));
 // Auth (public)
 router.post('/api/v1/auth', handle((ctx) => auth.handleAction(ctx)));
 router.post('/api/v1/auth/login', handle((ctx) => auth.login(ctx)));
+// Individual edition: the session of the one user, for a page served from this machine (checks its caller).
+router.post('/api/v1/auth/local-session', handle((ctx) => auth.localSession(ctx)));
 router.post('/api/v1/auth/register', handle((ctx) => auth.register(ctx)));
 router.post('/api/v1/auth/firebase', handle((ctx) => auth.firebaseAuth(ctx)));
 router.post('/api/v1/auth/verify', handle((ctx) => auth.verify(ctx)));
@@ -214,9 +216,9 @@ router.post('/api/v1/webauthn/register', handle((ctx) => webauthn.register(ctx))
 router.post('/api/v1/webauthn/authenticate', handle((ctx) => webauthn.authenticate(ctx)));
 router.delete('/api/v1/webauthn/register', handle((ctx) => webauthn.delete(ctx)));
 
-// MCP App UI proxy (PUBLIC — in MiddlewareProcessor.PUBLIC_ROUTES). Serves raw HTML into an
-// iframe that cannot send an auth header, so it uses a raw handler (like generate-python) rather
-// than the JSON handle() wrapper. Mirrors MCPAppController.php / PHP route GET /api/v1/mcp/app.
+// MCP App UI proxy (PUBLIC — in MiddlewareProcessor.PUBLIC_ROUTES; the controller requires a ticket
+// from /mcp/app-ticket instead). Serves raw HTML into an iframe that cannot send an auth header, so
+// it uses a raw handler (like generate-python) rather than the JSON handle() wrapper. Mirrors MCPAppController.php / PHP route GET /api/v1/mcp/app.
 // GET /api/mcp-app.php is PHP's legacy path for the same handler (also public).
 const serveMcpApp = async (req: Request, res: Response) => {
   try {
@@ -230,6 +232,8 @@ const serveMcpApp = async (req: Request, res: Response) => {
   }
 };
 router.get('/api/v1/mcp/app', serveMcpApp);
+// The ticket the iframe brings to /mcp/app (protected: needs the session). Mirrors PHP POST /api/v1/mcp/app-ticket.
+router.post('/api/v1/mcp/app-ticket', handle((ctx) => mcpApp.appTicket(ctx)));
 router.get('/api/mcp-app.php', serveMcpApp); // Legacy path
 
 // MCP JSON-RPC proxy (protected) — forwards frontend requests to configured MCP

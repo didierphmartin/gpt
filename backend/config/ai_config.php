@@ -87,6 +87,17 @@ return [
     // 'individual' | 'corporate' | '' (hosted). See Services\Edition.
     'edition' => $_ENV['GPT_EDITION'] ?? '',
 
+    // Individual edition: POST /auth/local-session signs the one user in (AuthController::localSession). The
+    // entrypoint sets 1 only when the port is published on loopback; reached from the network, sign in with the
+    // password instead.
+    'auto_signin' => ($_ENV['GPT_AUTO_SIGNIN'] ?? '') === '1',
+
+    // Which other sites may call this API from a browser. The individual edition is its own only client, and
+    // its session is the owner's: no other site. The hosted and corporate installs keep '*'.
+    'cors' => [
+        'allowed_origins' => ($_ENV['GPT_EDITION'] ?? '') === 'individual' ? [] : ['*'],
+    ],
+
     // Read-only access to the shared login-service DB (email lookup for SSO).
     'login_db' => [
         'host'     => $_ENV['LOGIN_DB_HOST'] ?? ($_ENV['DB_HOST'] ?? ''),
@@ -125,6 +136,8 @@ return [
     // Authentication Configuration
     'auth' => [
         'jwt_secret' => $_ENV['JWT_SECRET'] ?? '',
+        // Encrypts the stored provider keys (Services\ApiKeyCrypto). Empty: the legacy format under jwt_secret.
+        'api_keys_secret' => $_ENV['API_KEYS_SECRET'] ?? '',
         'jwt_expiry' => 28800,     // 8 hours
         'refresh_expiry' => 604800, // 7 days
         // HMAC pepper for app_keys.key_hash. A DB leak alone cannot forge

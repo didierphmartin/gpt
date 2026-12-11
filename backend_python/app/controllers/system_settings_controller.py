@@ -27,6 +27,7 @@ import json
 
 from app.controllers.model_catalog_controller import CATALOG_PATH
 from app.controllers.requires_admin import require_admin
+from app.services.api_key_crypto import ApiKeyCrypto
 from app.services.decision_protocols import DECISION_PROTOCOLS, decision_protocol_catalog
 from app.services.provider_kinds import ROUTER_FORMAT, router_row_error
 from app.support.db_presence import DbPresence
@@ -37,6 +38,7 @@ from app.support.phpcompat import (
     php_floatval,
     php_intval,
     php_items,
+    php_strval,
     php_trim,
     ucfirst,
 )
@@ -163,8 +165,9 @@ class SystemSettingsController:
                 return self._get_providers_from_config()
 
             for provider in providers:
+                # Keep actual api_key for admin editing (admin-only endpoint); stored sealed.
+                provider['api_key'] = self._reveal(provider.get('api_key'))
                 provider['api_key_masked'] = self._mask_api_key(provider.get('api_key'))
-                # Keep actual api_key for admin editing (admin-only endpoint)
                 raw_models = provider['supported_models'] if provider.get('supported_models') is not None else '[]'
                 provider['supported_models'] = php_json_decode(raw_models)
                 provider['streaming'] = php_bool(provider['streaming'])
@@ -312,8 +315,9 @@ class SystemSettingsController:
             if not provider:
                 return {'success': False, 'error': 'Provider not found', 'status_code': 404}
 
+            # Keep actual api_key for admin editing (admin-only endpoint); stored sealed.
+            provider['api_key'] = self._reveal(provider.get('api_key'))
             provider['api_key_masked'] = self._mask_api_key(provider.get('api_key'))
-            # Keep actual api_key for admin editing (admin-only endpoint)
             raw_models = provider['supported_models'] if provider.get('supported_models') is not None else '[]'
             provider['supported_models'] = php_json_decode(raw_models)
             provider['streaming'] = php_bool(provider['streaming'])
@@ -392,7 +396,14 @@ class SystemSettingsController:
 
             api_key = body.get('api_key')
             if existing and (php_empty(api_key) or (isinstance(api_key, str) and '***' in api_key)):
-                api_key = existing['api_key']
+                # Re-saving the stored key: open it and seal it again (sealSystem: v2, or
+                # clear without a keys secret) -- never seal the stored blob itself, which would
+                # wrap it twice. One that will not open is kept exactly as it is.
+                stored = existing['api_key']
+                plain = self._reveal(stored)
+                api_key = self._seal(plain) if plain != '' else stored
+            elif not php_empty(api_key):
+                api_key = self._seal(api_key)
 
             supported_models = body.get('supported_models')
             if supported_models is None:
@@ -580,7 +591,7 @@ class SystemSettingsController:
         self.db.execute(sql, {
             ':provider_key': key,
             ':display_name': php_coalesce(config.get('display_name'), ucfirst(str(key))),
-            ':api_key': config.get('api_key'),
+            ':api_key': self._seal(config['api_key']) if not php_empty(config.get('api_key')) else config.get('api_key'),
             ':model': php_coalesce(config.get('model'), ''),
             ':base_url': config.get('base_url'),
             ':max_tokens': php_intval(php_coalesce(config.get('max_tokens'), 4096)),
@@ -598,6 +609,14 @@ class SystemSettingsController:
         })
 
     # ─── maskApiKey (php:663-669) ────────────────────────────────────────
+
+    def _seal(self, api_key) -> str:
+        """ApiKeyCrypto::sealSystem: v2 under API_KEYS_SECRET, else the key in the clear as before."""
+        return ApiKeyCrypto.sealSystem(php_strval(api_key), ApiKeyCrypto.keys(self.config))
+
+    def _reveal(self, stored):
+        """The usable key in a stored value; NULL stays None so the response shape is unchanged."""
+        return ApiKeyCrypto.reveal(stored, ApiKeyCrypto.keys(self.config)) if stored is not None else None
 
     def _mask_api_key(self, api_key) -> str:
         if php_empty(api_key) or len(api_key) < 12:

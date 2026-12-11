@@ -7,6 +7,7 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 use PDO;
 use Exception;
 use AgentTeam\Services\PythonEmitHelpers;
+use Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto;
 use Quantis\AIPortfolioAssistant\Services\DecisionProtocols;
 use Quantis\AIPortfolioAssistant\Services\DecisionProviders;
 use Quantis\AIPortfolioAssistant\Services\ProviderKinds;
@@ -84,7 +85,9 @@ class SystemSettingsController
             // Check if we have any providers in the database
             $sql = "SELECT * FROM system_llm_settings ORDER BY sort_order ASC, display_name ASC";
             $stmt = $this->db->query($sql);
-            $providers = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            // stored encrypted (ApiKeyCrypto); the admin sees and edits the key itself
+            $keys = ApiKeyCrypto::keys($this->config);
+            $providers = array_map(fn(array $r) => ApiKeyCrypto::openRow($r, $keys), $stmt->fetchAll(PDO::FETCH_ASSOC));
 
             if (empty($providers)) {
                 // Fall back to config file
@@ -348,6 +351,7 @@ class SystemSettingsController
                 ];
             }
 
+            $provider = ApiKeyCrypto::openRow($provider, ApiKeyCrypto::keys($this->config));
             $provider['api_key_masked'] = $this->maskApiKey($provider['api_key'] ?? '');
             // Keep actual api_key for admin editing (admin-only endpoint)
             $provider['supported_models'] = json_decode($provider['supported_models'] ?? '[]', true);
@@ -489,8 +493,13 @@ class SystemSettingsController
             // Handle API key - only update if a new one is provided
             $apiKey = $body['api_key'] ?? null;
             if ($existing && (!$apiKey || $apiKey === '' || strpos($apiKey, '***') !== false)) {
-                // Keep existing API key
-                $apiKey = $existing['api_key'];
+                // Keep existing API key: opened first, so a legacy blob is not sealed as if it were the key;
+                // one that will not open is kept exactly as stored
+                $kept = (string) ($existing['api_key'] ?? '');
+                $plain = ApiKeyCrypto::reveal($kept, ApiKeyCrypto::keys($this->config));
+                $apiKey = $plain !== '' ? ApiKeyCrypto::sealSystem($plain, ApiKeyCrypto::keys($this->config)) : $kept;
+            } elseif ($apiKey !== null) {
+                $apiKey = ApiKeyCrypto::sealSystem((string) $apiKey, ApiKeyCrypto::keys($this->config));
             }
 
             $supportedModels = $body['supported_models'] ?? [];
@@ -755,7 +764,7 @@ class SystemSettingsController
         $stmt->execute([
             ':provider_key' => $key,
             ':display_name' => $config['display_name'] ?? ucfirst($key),
-            ':api_key' => $config['api_key'] ?? null,
+            ':api_key' => isset($config['api_key']) ? ApiKeyCrypto::sealSystem((string) $config['api_key'], ApiKeyCrypto::keys($this->config)) : null,
             ':model' => $config['model'] ?? '',
             ':base_url' => $config['base_url'] ?? null,
             ':max_tokens' => (int)($config['max_tokens'] ?? 4096),

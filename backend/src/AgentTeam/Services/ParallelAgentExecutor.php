@@ -381,6 +381,7 @@ class ParallelAgentExecutor
             $stmt = $this->db->prepare($sql);
             $stmt->execute([':key1' => $primaryName, ':key2' => $alternateName ?? $primaryName]);
             $dbConfig = $stmt->fetch(\PDO::FETCH_ASSOC);
+            $dbConfig = $dbConfig ? \Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto::openRow($dbConfig, \Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto::keys($this->config)) : $dbConfig;
 
             // Get config file for API key fallback - try both names
             $configSettings = $this->config[$primaryName]

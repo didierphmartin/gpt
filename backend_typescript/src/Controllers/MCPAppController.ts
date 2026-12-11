@@ -1,8 +1,13 @@
 import { sql } from 'kysely';
 import { db } from '../db/pools';
-import { Ctx } from '../Support/Http';
+import { Ctx, ControllerResult } from '../Support/Http';
 import { McpEndpoint } from '../Services/McpEndpoint';
 import { phpJsonEscape } from '../Support/PhpJson';
+import { McpAppTicket } from '../Services/McpAppTicket';
+import { config } from '../config/env';
+
+/** The part of the config MCPAppController reads: the session secret signs the tickets. */
+export type MCPAppConfig = { auth: { jwtSecret?: string } };
 
 /** Raw (non-JSON) response: the route handler writes raw_body with these headers/status. */
 export interface RawResult {
@@ -17,15 +22,39 @@ export interface RawResult {
  * Fetches an MCP app's UI HTML via the `resources/read` protocol and serves it
  * directly (raw HTML, not JSON) so the frontend can load it in an iframe. Because
  * an iframe `src` cannot carry an Authorization header, `GET /api/v1/mcp/app` is a
- * PUBLIC route (see `MiddlewareProcessor.PUBLIC_ROUTES`) — matching the PHP backend.
+ * PUBLIC route (see `MiddlewareProcessor.PUBLIC_ROUTES`) that requires a ticket
+ * (McpAppTicket) from the authenticated `POST /api/v1/mcp/app-ticket` — matching PHP.
  */
 export class MCPAppController {
+  constructor(private readonly cfg: MCPAppConfig = config) {}
+
   /**
    * The HTML comes from an MCP server: run it in an opaque origin (no allow-same-origin), so it
    * cannot read this site's storage or session token, even when opened directly. Sent on every
    * answer, as PHP's index.php does.
    */
   static readonly SANDBOX_CSP = 'sandbox allow-scripts allow-forms allow-downloads allow-modals';
+
+  /**
+   * POST /api/v1/mcp/app-ticket {server, resource}: a ticket for the iframe that shows this app
+   * (McpAppTicket). Needs the session, like every other call.
+   */
+  async appTicket(ctx: Ctx): Promise<ControllerResult> {
+    const userId = Number(ctx.user_id ?? 0);
+    const server = ctx.body?.server ?? '';
+    const resource = ctx.body?.resource ?? '';
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return { success: false, message: 'Authentication required', status_code: 401 };
+    }
+    if (typeof server !== 'string' || typeof resource !== 'string' || server === '' || resource === '') {
+      return { success: false, message: 'server and resource are required', status_code: 400 };
+    }
+    if (!(await this.isRegisteredServer(server))) {
+      return { success: false, message: 'Unknown MCP server', status_code: 404 };
+    }
+    const ticket = McpAppTicket.mint(userId, server, resource, String(this.cfg.auth.jwtSecret ?? ''));
+    return { success: true, data: { ticket, expires_in: McpAppTicket.TTL } };
+  }
 
   /** GET /api/v1/mcp/app — returns HTML (or text/plain on error). */
   async getResource(ctx: Ctx): Promise<RawResult> {
@@ -52,8 +81,13 @@ export class MCPAppController {
     if (!serverUrl) return textErr('Missing server parameter', 400);
     if (!resourceUri) return textErr('Missing resource parameter', 400);
 
-    // This route is public (an iframe cannot send the session header), so it only reaches MCP
-    // servers someone registered, never any URL.
+    // An iframe cannot send the session header: it brings a ticket made for this server and
+    // resource by /mcp/app-ticket instead. And it only reaches MCP servers someone registered.
+    const ticket = q.ticket ?? '';
+    const secret = String(this.cfg.auth.jwtSecret ?? '');
+    if (typeof ticket !== 'string' || McpAppTicket.check(ticket, serverUrl, resourceUri, secret) === null) {
+      return textErr('Authentication required', 401);
+    }
     if (!(await this.isRegisteredServer(serverUrl))) return textErr('Unknown MCP server', 404);
 
     // The endpoint is the first candidate (McpEndpoint: the URL as given,

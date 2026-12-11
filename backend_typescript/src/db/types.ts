@@ -47,7 +47,7 @@ export interface SystemLlmSettingsTable {
   id: Generated<number>;
   provider_key: string;
   display_name: string | null;
-  api_key: string | null; // plaintext (no encryption at rest), per PHP
+  api_key: string | null; // ApiKeyCrypto: v2-sealed (older rows: in the clear)
   model: string;
   base_url: string | null;
   max_tokens: number | null;

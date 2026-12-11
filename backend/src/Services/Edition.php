@@ -15,6 +15,11 @@ final class Edition
         return (string) ($config['edition'] ?? '');
     }
 
+    public static function isIndividual(array $config): bool
+    {
+        return self::current($config) === 'individual';
+    }
+
     public static function isCorporate(array $config): bool
     {
         return self::current($config) === 'corporate';

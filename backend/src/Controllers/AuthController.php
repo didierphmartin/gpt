@@ -290,10 +290,66 @@ class AuthController
             ];
         }
 
-        // Generate tokens
+        return $this->sessionFor($user);
+    }
+
+    /**
+     * Individual edition: the one user's session, for a page served from this machine. Replaces the admin password
+     * the container used to write into config.js, which every other site, and every machine that could reach the
+     * port, could read. Three checks, each against a different caller:
+     * - Host must be a loopback name. A DNS-rebinding page reaches 127.0.0.1 under a name its owner controls, and
+     *   that name is what the browser sends.
+     * - Sec-Fetch-Site, which browsers set and pages cannot, must be same-origin when present.
+     * - Origin, when present, must be this same host.
+     * A process that is not a browser can forge all three, so the entrypoint turns this on (auto_signin) only when
+     * the port is published on loopback: such a process then runs on this machine, as someone who could read the
+     * secrets volume anyway.
+     */
+    public function localSession(array $request): array
+    {
+        if (Edition::current($this->config) !== 'individual' || empty($this->config['auto_signin'])) {
+            return ['success' => false, 'message' => 'Not found', 'status_code' => 404];
+        }
+
+        $headers = array_change_key_case($request['headers'] ?? [], CASE_LOWER);
+        $host = strtolower(trim((string) ($headers['host'] ?? '')));
+        $site = strtolower((string) ($headers['sec-fetch-site'] ?? 'same-origin'));
+        $origin = $headers['origin'] ?? null;
+        $refused = ['success' => false, 'message' => 'Automatic sign-in only works from this machine', 'status_code' => 403];
+        if (!self::isLoopbackHost($host) || $site !== 'same-origin') {
+            return $refused;
+        }
+        if ($origin !== null) {
+            $o = parse_url((string) $origin);
+            $originHost = strtolower(($o['host'] ?? '') . (isset($o['port']) ? ':' . $o['port'] : ''));
+            if (!in_array($o['scheme'] ?? '', ['http', 'https'], true) || $originHost !== $host) {
+                return $refused;
+            }
+        }
+
+        // The first person with the admin role: the account bootstrap-admin.php seeded (the robot is a service row).
+        $stmt = $this->db->prepare("SELECT * FROM users WHERE role = 'admin' ORDER BY id");
+        $stmt->execute();
+        foreach ($stmt->fetchAll() as $user) {
+            if (!$this->isServiceUser($user)) {
+                return $this->sessionFor($user);
+            }
+        }
+        return ['success' => false, 'message' => 'No account to sign in yet', 'status_code' => 503];
+    }
+
+    /** localhost, 127.0.0.1 or [::1], with or without a port. */
+    private static function isLoopbackHost(string $host): bool
+    {
+        $name = preg_replace('/:\d+$/', '', $host);
+        return in_array($name, ['localhost', '127.0.0.1', '[::1]'], true);
+    }
+
+    /** Tokens and the user payload for a signed-in user; records the sign-in. */
+    private function sessionFor(array $user): array
+    {
         $tokens = $this->generateTokens((int)$user['id']);
 
-        // Update last login
         $stmt = $this->db->prepare("UPDATE users SET last_login = NOW() WHERE id = ?");
         $stmt->execute([$user['id']]);
 
