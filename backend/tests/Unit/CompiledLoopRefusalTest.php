@@ -1,7 +1,15 @@
 <?php
 declare(strict_types=1);
 
+use AgentTeam\Models\Workflow;
+use AgentTeam\Services\ADKGenerator;
+use AgentTeam\Services\AgentRepository;
 use AgentTeam\Services\CompiledA2AEmit;
+use AgentTeam\Services\LangGraphGenerator;
+use AgentTeam\Services\MAFGenerator;
+use AgentTeam\Services\NOOAGenerator;
+use AgentTeam\Services\WorkflowGraphRepository;
+use AgentTeam\Services\WorkflowRepository;
 use AgentTeam\Services\WorkflowGraphAnalyzer as A;
 use PHPUnit\Framework\TestCase;
 
@@ -50,5 +58,93 @@ final class CompiledLoopRefusalTest extends TestCase
     {
         A::refuseLoops(['loops' => [], 'byId' => []], 'Google ADK');
         $this->assertTrue(true);
+    }
+
+    // ---- through the real generator entry points (mocked repositories, in-memory sqlite) ----
+
+    private function loopGraph(): array
+    {
+        $agent = fn(string $id, string $name) => ['id' => $id, 'node_type' => 'agent', 'config' => ['type' => 'agent',
+            'agent_name' => $name, 'name' => $name, 'systemPrompt' => 'x', 'provider' => 'claude', 'model' => 'm', 'selectedTools' => []]];
+        $edge = fn($f, $t, $p = 1) => ['from' => (string) $f, 'to' => (string) $t, 'from_port' => 'output_' . $p];
+        return [
+            'nodes' => [
+                ['id' => '1', 'node_type' => 'start', 'config' => ['type' => 'start', 'prompt' => 'go']],
+                $agent('2', 'First'),
+                ['id' => '3', 'node_type' => 'code', 'config' => ['type' => 'code', 'name' => 'Gate', 'exits' => ['again', 'done'],
+                    'code' => "def run(input, call_tool):\n    return {'route': 'done', 'output': input}\n"]],
+                $agent('4', 'Worker'),
+                $agent('5', 'After'),
+                ['id' => '6', 'node_type' => 'output', 'config' => ['type' => 'output']],
+            ],
+            'edges' => [$edge(1, 2), $edge(2, 3), $edge(2, 4), $edge(3, 4, 1), $edge(4, 3), $edge(3, 5, 2), $edge(5, 6)],
+        ];
+    }
+
+    /** @return array{\PDO, WorkflowRepository, WorkflowGraphRepository, AgentRepository} */
+    private function repos(string $orchestration = 'workflow'): array
+    {
+        $pdo = new \PDO('sqlite::memory:');
+        $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $pdo->exec('CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY, user_id TEXT, name TEXT, url TEXT, enabled INTEGER)');
+        $pdo->exec('CREATE TABLE mcp_server_tools (id INTEGER PRIMARY KEY, server_id INTEGER, tool_name TEXT, description TEXT, input_schema TEXT)');
+        $pdo->exec('CREATE TABLE system_llm_settings (provider_key TEXT, model TEXT, enabled INTEGER)');
+        $wf = $this->createMock(WorkflowRepository::class);
+        $wf->method('findById')->willReturn(new Workflow(['id' => 44, 'name' => 'Loopy', 'user_id' => '3', 'orchestration' => $orchestration]));
+        $gr = $this->createMock(WorkflowGraphRepository::class);
+        $gr->method('getGraph')->willReturn($this->loopGraph());
+        $ar = $this->createMock(AgentRepository::class);
+        $ar->method('findById')->willReturn(null);
+        return [$pdo, $wf, $gr, $ar];
+    }
+
+    private function loopMessage(string $target): string
+    {
+        return 'This workflow has a loop ("Gate" → "Worker" → back to "Gate"). ' . $target
+            . ' programs cannot run loops yet: compile it for LangGraph, or run it in the editor.';
+    }
+
+    /** @dataProvider entryPoints */
+    public function testGeneratorEntryPointsRefuse(string $class, string $method, array $args, string $target, string $orchestration): void
+    {
+        $gen = new $class(...$this->repos($orchestration));
+        try {
+            $gen->$method(44, '3', ...$args);
+            $this->fail('expected the loop refusal');
+        } catch (RuntimeException $e) {
+            $this->assertSame($this->loopMessage($target), $e->getMessage());
+        }
+    }
+
+    /** @return array<string,array> */
+    public static function entryPoints(): array
+    {
+        return [
+            'ADK' => [ADKGenerator::class, 'generate', [], 'Google ADK', 'workflow'],
+            'MAF' => [MAFGenerator::class, 'generate', [], 'Microsoft Agent Framework', 'workflow'],
+            'NOOA' => [NOOAGenerator::class, 'generate', [], 'NVIDIA OO Agents', 'workflow'],
+            'ADK A2A' => [ADKGenerator::class, 'generateA2A', [], 'A2A', 'workflow'],
+            'MAF A2A' => [MAFGenerator::class, 'generateA2A', [], 'A2A', 'workflow'],
+            'NOOA A2A' => [NOOAGenerator::class, 'generateA2A', [], 'A2A', 'workflow'],
+            'LangGraph A2A' => [LangGraphGenerator::class, 'generate', [['a2a' => true]], 'A2A', 'workflow'],
+            'LangGraph swarm' => [LangGraphGenerator::class, 'generate', [['modular' => true]], 'LangGraph swarm', 'swarm'],
+        ];
+    }
+
+    /** @dataProvider langGraphForms */
+    public function testLangGraphSingleFileAndModularDoNotRefuse(array $options): void
+    {
+        try {
+            (new LangGraphGenerator(...$this->repos()))->generate(44, '3', $options);
+        } catch (\Throwable $e) {
+            $this->assertStringNotContainsString('cannot run loops yet', $e->getMessage());
+        }
+        $this->assertTrue(true);
+    }
+
+    /** @return array<string,array> */
+    public static function langGraphForms(): array
+    {
+        return ['single file' => [[]], 'modular' => [['modular' => true]]];
     }
 }
