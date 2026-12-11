@@ -265,4 +265,110 @@ class LangGraphHandoffRunTest extends TestCase
         self::assertSame(0, $rc, $console);
         self::assertSame('got from the script / see file', $final, $console);
     }
+    /** A skill whose scripts are given as name => code. */
+    private function skill(string $dir, array $scripts): void
+    {
+        @mkdir("{$this->tmp}/skills/{$dir}/scripts", 0777, true);
+        file_put_contents("{$this->tmp}/skills/{$dir}/SKILL.md", "---\nname: {$dir}\n---\nRun the scripts.\n");
+        foreach ($scripts as $name => $code) {
+            file_put_contents("{$this->tmp}/skills/{$dir}/scripts/{$name}", $code);
+        }
+    }
+
+    /**
+     * Fix round 1: a pass_on in the same turn as the script that writes its file, even listed first, finds it.
+     * @dataProvider forms
+     */
+    public function test_pass_on_in_the_same_round_as_its_script(string $form): void
+    {
+        $this->skill('writer', ['w.py' => "import os, sys, time\ntime.sleep(0.5)\nopen(os.path.join(sys.argv[1], 'a.txt'), 'w').write('from the script')\n"]);
+        $graph = self::chain([['agent', self::agent('Maker', ['bound_skill' => ['dir_name' => 'writer']])],
+            ['code', self::code('Check', "return 'got ' + open(input['files'][0]['path']).read() + ' / ' + input['text']")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ["running the 'writer' skill" => [[
+            ['name' => 'pass_on', 'args' => ['text' => 'see file', 'files' => [['name' => 'a.txt', 'ref' => 'node-output:/a.txt', 'type' => 'text/plain']]]],
+            ['name' => 'run_skill_script', 'args' => ['script' => 'scripts/w.py', 'argv' => ['/node-output']]],
+        ]]]);
+        self::assertSame(0, $rc, $console);
+        self::assertSame('got from the script / see file', $final, $console);
+    }
+
+    /**
+     * Fix round 1: a declaration is per step: the tool's (main turn) is not passed on when the last step declares nothing.
+     * @dataProvider forms
+     */
+    public function test_the_last_steps_declaration_is_passed_on(string $form): void
+    {
+        $this->skill('plain', []);
+        $graph = self::chain([['agent', self::agent('Maker', ['tools' => ['make_report'], 'bound_skill' => ['dir_name' => 'plain']])],
+            ['code', self::code('Check', "return 'got ' + repr(input)")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ['You are Maker.' => [['name' => 'make_report', 'args' => []]]]);
+        self::assertSame(0, $rc, $console);
+        self::assertStringStartsWith("got 'answer to: ", (string) $final, "the step's reply, not the tool's report.md\n{$console}");
+    }
+
+    /**
+     * Fix round 1: a skill that declares through $CONVERT_NODE_OUTPUT (convert-to-*'s core_finish.py) declares as in the browser.
+     * @dataProvider forms
+     */
+    public function test_a_script_declares_through_convert_node_output(string $form): void
+    {
+        $this->skill('conv', ['c.py' => "import os\nfrom pathlib import Path\nout = Path(os.environ.get('CONVERT_NODE_OUTPUT', '/node-output'))\n"
+            . "if out.is_dir():\n    (out / 'index.md').write_text('# Converted')\n    (out / '_summary.txt').write_text('converted 3/3')\n"]);
+        $graph = self::chain([['agent', self::agent('Maker', ['bound_skill' => ['dir_name' => 'conv']])],
+            ['code', self::code('Check', "return 'got ' + input['text'] + ' / ' + open(input['files'][0]['path']).read()")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ["running the 'conv' skill" => [
+            ['name' => 'run_skill_script', 'args' => ['script' => 'scripts/c.py']]]]);
+        self::assertSame(0, $rc, $console);
+        self::assertSame('got converted 3/3 / # Converted', $final, $console);
+    }
+
+    /**
+     * Fix round 1 (stepFailedAfter): a script failing after the step declared its output fails the node.
+     * @dataProvider forms
+     */
+    public function test_a_script_failing_after_a_declaration_fails_the_node(string $form): void
+    {
+        $this->skill('twice', ['ok.py' => "import sys\nopen(sys.argv[1] + '/a.txt', 'w').write('x')\n", 'bad.py' => "import sys\nsys.exit(3)\n"]);
+        $graph = self::chain([['agent', self::agent('Maker', ['bound_skill' => ['dir_name' => 'twice']])],
+            ['code', self::code('Check', "return 'got ' + repr(input)")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ["running the 'twice' skill" => [
+            ['name' => 'run_skill_script', 'args' => ['script' => 'scripts/ok.py', 'argv' => ['/node-output']]],
+            ['name' => 'run_skill_script', 'args' => ['script' => 'scripts/bad.py']],
+        ]]);
+        self::assertNotSame(0, $rc, $console);
+        self::assertNull($final, $console);
+        self::assertStringContainsString('[node] [2] ✗ RuntimeError: answer to: ', $console);
+        self::assertStringNotContainsString('[node] [9] output', $console);
+    }
+
+    /**
+     * An mcp-resource:// ref is read from the server it names.
+     * @dataProvider forms
+     */
+    public function test_pass_on_an_mcp_resource(string $form): void
+    {
+        $graph = self::chain([['agent', self::agent('Maker', ['tools' => ['make_report']])],
+            ['code', self::code('Check', "return 'got ' + open(input['files'][0]['path']).read()")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ['You are Maker.' => [['name' => 'pass_on', 'args' => [
+            'files' => [['name' => 'r.md', 'ref' => 'mcp-resource://Files/mem://report.md', 'type' => 'text/markdown']]]]]]);
+        self::assertSame(0, $rc, $console);
+        self::assertSame('got ' . self::REPORT, $final, $console);
+    }
+
+    /**
+     * An mcp-resource:// ref the server cannot read fails the node with the editor's text; what follows is skipped.
+     * @dataProvider forms
+     */
+    public function test_pass_on_an_unreadable_mcp_resource_fails_the_node(string $form): void
+    {
+        $graph = self::chain([['agent', self::agent('Maker', ['tools' => ['make_report']])],
+            ['code', self::code('Check', "return 'got ' + repr(input)")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ['You are Maker.' => [['name' => 'pass_on', 'args' => [
+            'files' => [['name' => 'r.md', 'ref' => 'mcp-resource://Files/mem://missing', 'type' => 'text/markdown']]]]]]);
+        self::assertNotSame(0, $rc, $console);
+        self::assertNull($final, $console);
+        self::assertStringContainsString('pass_on: file "r.md" (mcp-resource://Files/mem://missing) could not be read: resource not found', $console);
+        self::assertStringNotContainsString('[node] [9] output', $console);
+        self::assertStringNotContainsString('got ', $console);
+    }
 }

@@ -117,7 +117,7 @@ class AgentNode(Node):
         await trace(f"inputs: system={len(c.get('system_prompt') or '')} chars, context={len(request)} chars")
         # Per-agent LLM. Each agent uses the provider/model
         # it was configured with in the workflow editor.
-        agent = create_react_agent(self.llm, tools)
+        agent = npass.react(self.llm, tools) if npass is not None else create_react_agent(self.llm, tools)
         t0 = time.monotonic()
         result = await agent.ainvoke({"messages": self._messages(system, request)})
         text = self._final_text(result)
@@ -173,6 +173,9 @@ class AgentNode(Node):
         declared = npass.declared
         if declared is not None and declared.get("error"):
             raise RuntimeError(declared["error"])
+        if declared is not None and npass.failed_after:
+            # A script failed after the declaration: the result is partial, the failure wins (NodeOutput.decide).
+            raise RuntimeError(reply.strip() or "Error")
         env = merge(declared, npass.passed, reply)
         held = {}
         for p, content in ((declared or {}).get("files") or {}).items():
@@ -3125,7 +3128,7 @@ class McpClient:
             del result["_meta"]
         npass = NODE_PASS.get()
         if isinstance(declared, dict) and npass is not None and not result.get("isError"):
-            npass.declared = self.read_declared(server_url, declared)
+            npass.declare(self.read_declared(server_url, declared))
         content = result.get("content", []) if isinstance(result, dict) else []
         texts = [c.get("text", "") for c in content
                  if isinstance(c, dict) and c.get("type") == "text"]
@@ -3388,9 +3391,14 @@ class NodePass:
       envelopes      [(sender name, envelope, {ref: bytes})] it received (pass_on forward)
       out_dir        the real dir of /node-output/ for this pass: emptied before each script, read after it
       script_files   what its scripts wrote under /node-output/ (a `node-output:/<path>` ref reads it)
-      declared       the last declared result of a tool or script: {summary, files: {path: content}, refs?} | {error}
+      declared       the last declared result of a tool or script in the current step (a skill step starts with
+                     none): {summary, files: {path: content}, refs?} | {error}
+      failed_after   a script of the step failed after something was declared: the node fails
       passed         its last valid pass_on (file entries carry their "content")
       fatal          the error of a pass_on whose file could not be read: it fails the node
+
+    Its turns run their tool calls through react(): one call at a time, a round's pass_on calls answered after
+    its other calls, as the editor awaits each call and answers pass_on last.
     """
 
     def __init__(self, name: str, received: dict | None = None, envelopes: list | None = None):
@@ -3402,38 +3410,93 @@ class NodePass:
         self.declared: dict | None = None
         self.passed: dict | None = None
         self.fatal: BaseException | None = None
-        self._scripts = 0                       # scripts of this pass running now (a pass_on waits for them)
-        self._idle = threading.Condition()
+        self.failed_after = False
+        self._answered: set = set()            # ids of the tool calls of this pass already answered
+        self._turn = asyncio.Condition()        # signalled whenever a call is answered
+        self._one = asyncio.Lock()              # one tool call at a time
+
+    def new_step(self) -> None:
+        """A skill step starts: its declaration is its own (the editor's per-step `declared`); what pass_on passed
+        and what scripts wrote under /node-output/ stay."""
+        self.declared = None
+        self.failed_after = False
+
+    def declare(self, declared: dict) -> None:
+        """A tool or script declared the node's output: it replaces any earlier one and clears a failure after it."""
+        self.declared = declared
+        self.failed_after = False
+
+    def react(self, llm, tools: list):
+        """A turn's ReAct agent (create_react_agent: langchain's create_agent, else langgraph's) whose tool calls run
+        one at a time, a round's pass_on calls after the round's other calls (and its earlier pass_on calls), so a
+        pass_on finds what a script of the same round wrote under /node-output/ (the editor's _wfRunStep order)."""
+        if str(getattr(create_react_agent, "__module__", "")).startswith("langchain."):
+            from langchain.agents.middleware import AgentMiddleware
+
+            class InOrder(AgentMiddleware):
+                """A pass's tool-call order (NodePass._in_order), as create_agent middleware."""
+
+                def __init__(self, npass):
+                    super().__init__()
+                    self.npass = npass
+
+                async def awrap_tool_call(self, request, handler):
+                    return await self.npass._in_order(request, handler)
+            return create_react_agent(llm, tools, middleware=[InOrder(self)])
+        from langgraph.prebuilt import ToolNode
+        return create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))
+
+    async def _in_order(self, request, execute):
+        """The tool-call wrapper of react(): the order and the one-at-a-time rule."""
+        call = request.tool_call
+        cid = call.get("id")
+        if call.get("name") == "pass_on" and cid is not None:
+            state = request.state
+            msgs = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", state) or []
+            calls = next((list(m.tool_calls) for m in reversed(msgs)
+                          if any(c.get("id") == cid for c in (getattr(m, "tool_calls", None) or []))), [])
+            at = next((i for i, c in enumerate(calls) if c.get("id") == cid), 0)
+            before = [c.get("id") for i, c in enumerate(calls)
+                      if c.get("id") is not None and (c.get("name") != "pass_on" or i < at)]
+            async with self._turn:
+                await self._turn.wait_for(lambda: all(i in self._answered for i in before))
+        try:
+            if call.get("name") == "pass_on":
+                return await execute(request)
+            async with self._one:
+                return await execute(request)
+        finally:
+            async with self._turn:
+                self._answered.add(cid)
+                self._turn.notify_all()
 
     def close(self) -> None:
         """Remove the pass's /node-output/ dir (what pass_on read from it is kept in memory)."""
         shutil.rmtree(self.out_dir, ignore_errors=True)
 
     def script_started(self) -> None:
-        """A script of this pass starts: /node-output/ is emptied first, as the browser empties it before each run."""
-        with self._idle:
-            self._scripts += 1
-            shutil.rmtree(self.out_dir, ignore_errors=True)
-            os.makedirs(self.out_dir, exist_ok=True)
+        """A script of this pass starts: /node-output/ is emptied first, as the browser empties it before each run
+        (the pass's tool calls run one at a time: react)."""
+        shutil.rmtree(self.out_dir, ignore_errors=True)
+        os.makedirs(self.out_dir, exist_ok=True)
 
     def script_done(self, exit_code: int) -> None:
-        """A script ended: one that exited 0 and wrote files under /node-output/ declares them (NodeOutput.fromScript)."""
-        with self._idle:
-            try:
-                if exit_code == 0:
-                    written = {}
-                    for root, _dirs, names in os.walk(self.out_dir):
-                        for n in names:
-                            full = os.path.join(root, n)
-                            with open(full, "rb") as fh:
-                                written[os.path.relpath(full, self.out_dir).replace(os.sep, "/")] = fh.read()
-                    summary = written.pop("_summary.txt", b"").decode("utf-8", "replace").strip()
-                    if written:
-                        self.declared = {"summary": summary, "files": written}
-                        self.script_files.update(written)
-            finally:
-                self._scripts -= 1
-                self._idle.notify_all()
+        """A script ended: one that exited 0 and wrote files under /node-output/ declares them (NodeOutput.fromScript);
+        one that failed after something was declared fails the node (the editor's stepFailedAfter)."""
+        if exit_code != 0:
+            if self.declared is not None:
+                self.failed_after = True
+            return
+        written = {}
+        for root, _dirs, names in os.walk(self.out_dir):
+            for n in names:
+                full = os.path.join(root, n)
+                with open(full, "rb") as fh:
+                    written[os.path.relpath(full, self.out_dir).replace(os.sep, "/")] = fh.read()
+        summary = written.pop("_summary.txt", b"").decode("utf-8", "replace").strip()
+        if written:
+            self.declare({"summary": summary, "files": written})
+            self.script_files.update(written)
 
     def pass_on(self, args) -> dict:
         """A pass_on call (the editor's _wfPassOn): a valid call becomes what the node passes on, its file refs read
@@ -3472,8 +3535,6 @@ class NodePass:
                 if f["ref"] in held:
                     f["content"] = held[f["ref"]]
                 elif ref["protocol"] == "node-output":
-                    with self._idle:   # a script of the same round may still be writing it
-                        self._idle.wait_for(lambda: self._scripts == 0, timeout=600)
                     if ref["path"] not in self.script_files:
                         raise RuntimeError(f"this node's scripts wrote no /node-output/{ref['path']} in this run")
                     f["content"] = self.script_files[ref["path"]]
@@ -3769,6 +3830,10 @@ class SkillRuntime:
             SYNERGYAI_SKILL_DIR_NAME=dir_name,
             SYNERGYAI_SKILL_GROUP=(dir_name.split("/")[0] if "/" in dir_name else ""),
         )
+        if NODE_PASS.get() is not None:
+            # In an agent pass its /node-output/ exists: a skill that declares through $CONVERT_NODE_OUTPUT (else
+            # the literal /node-output, the browser's) declares as it does in the browser.
+            env["CONVERT_NODE_OUTPUT"] = self.node_output_dir()
         cmd = [sys.executable, script_path] + [str(a) for a in argv]
         node_print(f"  [run_skill_script] → {dir_name}/{script} argv={argv}")
         _t0 = time.monotonic()
@@ -3880,12 +3945,14 @@ class SkillRuntime:
         tools = [self.scoped_tool(dir_name)] if dir_name else []
         npass = NODE_PASS.get()
         if npass is not None:
-            # A step of a workflow's agent pass is offered pass_on, as every step is in the editor.
+            # A step of a workflow's agent pass is offered pass_on, as every step is in the editor, and declares
+            # its own output (the node's last step's declaration is the one passed on).
+            npass.new_step()
             tools.append(npass.tool)
             system += "\n\n" + INSTRUCTION_LINE
         if dir_name:
             self._last_outputs.pop(dir_name, None)
-        agent = create_react_agent(llm, tools)
+        agent = npass.react(llm, tools) if npass is not None else create_react_agent(llm, tools)
         msgs = [SystemMessage(content=system),
                 HumanMessage(content="## INPUT (apply the skill to this)\n" + str(prior))]
         result = await agent.ainvoke({"messages": msgs})

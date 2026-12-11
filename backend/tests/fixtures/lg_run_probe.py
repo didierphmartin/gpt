@@ -12,7 +12,8 @@ The stub answers "answer to: <last 40 chars of the request>". Bound to route_to 
 $STUB_ROUTE_TO; bound to run_skill_script with $STUB_SKILL_CALL (JSON args) set, it calls that
 tool once and then answers. $STUB_BLOCK_IMPORT=<module> makes that import fail (missing package).
 $STUB_SCRIPT={"<marker>": [{"name", "args"}, ...]}: a model whose system message contains <marker> makes those
-tool calls in order, one per turn (pass_on, an MCP tool, run_skill_script ...), then answers. $STUB_LOG=<file>
+tool calls in order, one per turn (pass_on, an MCP tool, run_skill_script ...; a list is one turn of several
+calls), then answers. $STUB_LOG=<file>
 appends one JSON line per model turn: {system, tools, messages}.
 Prints the code's own console lines, then one line: RESULT <json>.
 """
@@ -48,8 +49,9 @@ class StubChatModel(BaseChatModel):
         calls = next((v for k, v in script.items() if k in system), None)
         made = sum(1 for m in messages if isinstance(m, AIMessage) and m.tool_calls)
         if calls is not None and made < len(calls):
-            c = calls[made]
-            msg = AIMessage(content="", tool_calls=[{"name": c["name"], "args": c.get("args") or {}, "id": f"t{made}"}])
+            turn = calls[made] if isinstance(calls[made], list) else [calls[made]]   # a list: several calls in one turn
+            msg = AIMessage(content="", tool_calls=[{"name": c["name"], "args": c.get("args") or {}, "id": f"t{made}_{i}"}
+                                                    for i, c in enumerate(turn)])
         elif calls is not None:
             last = messages[-1].content if messages else ""
             msg = AIMessage(content=f"answer to: {str(last)[-40:]}")
