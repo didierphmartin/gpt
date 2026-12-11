@@ -11,6 +11,10 @@ def current(config: dict) -> str:
     return str(value or '')
 
 
+def is_individual(config: dict) -> bool:
+    return current(config) == 'individual'
+
+
 def is_corporate(config: dict) -> bool:
     return current(config) == 'corporate'
 

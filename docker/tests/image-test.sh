@@ -59,7 +59,7 @@ rm -f "$env_file"
 
 catalog_body="$(mktemp)"
 catalog_status="$(curl -sS -o "$catalog_body" -w '%{http_code}' \
-  "http://localhost:18081/gpt/backend/api/v1/models/catalog")"
+  "http://localhost:18081/gpt/backend/")"
 [ "$catalog_status" = "500" ] \
   || fail "catalog route: expected HTTP 500 with DB unreachable, got $catalog_status"
 grep -q "Database connection failed" "$catalog_body" \

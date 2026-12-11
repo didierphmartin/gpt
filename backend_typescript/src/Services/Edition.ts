@@ -13,6 +13,10 @@ export class Edition {
     return String(cfg.edition ?? '');
   }
 
+  static isIndividual(cfg: EditionConfig = config): boolean {
+    return Edition.current(cfg) === 'individual';
+  }
+
   static isCorporate(cfg: EditionConfig = config): boolean {
     return Edition.current(cfg) === 'corporate';
   }

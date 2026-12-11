@@ -77,11 +77,11 @@ curl -sI "http://localhost:${GPT_PORT}/gpt/frontend/index.html" | tr -d '\r' \
   | grep -qix "content-security-policy: frame-ancestors 'self'" \
   || fail "the individual edition may be framed by other sites"
 
-# The password, kept in secrets.env, still signs in (automatic sign-in off, or another tool),
-# and is not printed to the log.
+# With automatic sign-in on there is no password sign-in at all, not even with the right
+# password (it signs in when the port is published on the network: see below).
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$api/auth/login" -H 'Content-Type: application/json' \
   -d "{\"email\":\"admin@localhost\",\"password\":\"$secret_pass\"}")
-[ "$code" = "200" ] || fail "the password in secrets.env does not sign in (HTTP $code)"
+[ "$code" = "404" ] || fail "password sign-in exists beside automatic sign-in (HTTP $code)"
 docker compose logs web 2>/dev/null | grep -qF "$secret_pass" && fail "the admin password is printed to the log"
 
 # And it must survive a restart, or secrets.env and the DB row diverge.
@@ -131,6 +131,29 @@ docker compose logs web 2>/dev/null | grep -qE "sk-admin-clear-1|sk-user-legacy-
 docker compose exec -T web sh -c '. /run/gpt/secrets.env && [ -n "$API_KEYS_SECRET" ]' \
   || fail "no API_KEYS_SECRET in secrets.env"
 echo "PASS: provider keys are encrypted at rest and still read back"
+
+# --- every call needs the session; there is no sign-in ------------------------
+# The browser's session comes from local-session. Credential sign-in does not
+# exist (404), and nothing else answers without the session, except the callers
+# that bring their own token.
+st() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+for route in auth/login auth/register auth/firebase webauthn/challenge setup/admin; do
+  c=$(st -X POST "$api/$route" -H 'Content-Type: application/json' -d '{"email":"admin@localhost","password":"x"}')
+  [ "$c" = "404" ] || fail "POST /$route answered HTTP $c (expected 404: no sign-in in this edition)"
+done
+[ "$(st "$api/setup/status")" = "404" ] || fail "setup/status still answers"
+for action in login register sso_exchange; do
+  c=$(st -X POST "$api/auth" -H 'Content-Type: application/json' -d "{\"action\":\"$action\",\"email\":\"admin@localhost\",\"password\":\"x\"}")
+  [ "$c" = "404" ] || fail "legacy auth action $action answered HTTP $c (expected 404)"
+done
+[ "$(st "$api/models/catalog")" = "401" ] || fail "models/catalog answers without the session"
+[ "$(st "$api/models/catalog" -H "Authorization: Bearer $tok")" = "200" ] || fail "models/catalog refuses the session"
+[ "$(st -X POST "$api/auth" -H 'Content-Type: application/json' -d '{"action":"verify"}')" = "401" ] \
+  || fail "the legacy auth route answers without the session"
+[ "$(st "$api/mcp/app?server=http://mcps:8790/x&resource=ui://x")" = "401" ] || fail "mcp/app answers without a ticket"
+[ "$(st -X POST "$api/mcp/app-ticket" -H 'Content-Type: application/json' -d '{"server":"http://x","resource":"ui://x"}')" = "401" ] \
+  || fail "mcp/app-ticket answers without the session"
+echo "PASS: no sign-in, and every call needs the session"
 
 # --- upgrade path: a volume from before GPT_AUTO_PASSWORD existed -----------
 # secrets.env on a volume created by an earlier version holds only
@@ -188,6 +211,16 @@ echo "$cfg3" | grep -q "gpt-auto-login" && fail "GPT_BIND=0.0.0.0 still writes t
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:${GPT_PORT}/gpt/backend/api/v1/auth/local-session" \
   -H 'Content-Type: application/json' -H 'Sec-Fetch-Site: same-origin' -d '{}')
 [ "$code" = "404" ] || fail "GPT_BIND=0.0.0.0: local-session answered HTTP $code (expected 404)"
+# ...and the password is then the way in: login must exist (a wrong password is refused, not unknown)
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:${GPT_PORT}/gpt/backend/api/v1/auth/login" \
+  -H 'Content-Type: application/json' -d '{"email":"admin@localhost","password":"wrong"}')
+[ "$code" = "401" ] || fail "GPT_BIND=0.0.0.0: login answered HTTP $code (expected 401 for a wrong password)"
+# The admin's password is the one secrets.env held when the admin was created ($secret_pass): the
+# upgrade test above stripped GPT_AUTO_PASSWORD and the entrypoint backfilled a fresh one, which no
+# account has (a volume from before GPT_AUTO_PASSWORD keeps the password printed at its creation).
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:${GPT_PORT}/gpt/backend/api/v1/auth/login" \
+  -H 'Content-Type: application/json' -d "{\"email\":\"admin@localhost\",\"password\":\"$secret_pass\"}")
+[ "$code" = "200" ] || fail "GPT_BIND=0.0.0.0: the password in secrets.env does not sign in (HTTP $code)"
 GPT_EDITION=individual docker compose up -d web >/dev/null 2>&1   # back to localhost
 echo "PASS: automatic sign-in is off on a network-facing port"
 
@@ -212,6 +245,10 @@ curl -fsS "http://localhost:${GPT_PORT}/gpt/frontend/assets/js/config.js" -o "$h
 
 cmp -s "$hosted_cfg" frontend/assets/js/config.example.js \
   || fail "hosted config.js differs from config.example.js -- the edition path leaked into production"
+hapi="http://localhost:${GPT_PORT}/gpt/backend/api/v1"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$hapi/models/catalog")" = "200" ] || fail "hosted: models/catalog needs a session"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$hapi/auth/login" -H 'Content-Type: application/json' -d '{"email":"nobody@x","password":"wrong"}')
+[ "$code" = "401" ] || fail "hosted: login answered HTTP $code (expected 401)"
 
 sentinel_count=$(grep -cF "container-generated below this line" "$hosted_cfg" || true)
 [ "$sentinel_count" -eq 0 ] \

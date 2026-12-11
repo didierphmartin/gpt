@@ -55,6 +55,17 @@ def _db(prefix: str) -> dict:
     }
 
 
+LOOPBACK_BINDS = ('127.0.0.1', 'localhost', '::1', '[::1]')
+
+
+def _auto_signin() -> bool:
+    """Automatic sign-in (/auth/local-session) only when the port is published on this machine only."""
+    explicit = _e('GPT_AUTO_SIGNIN')
+    if explicit != '':
+        return explicit == '1'
+    return _e('GPT_BIND') in LOOPBACK_BINDS   # unset: off, as in the entrypoint
+
+
 def load_config(env_file: str | None = '__default__') -> dict:
     """Build the config dict. env_file=None skips dotenv (tests); default picks .env."""
     load_env(default_env_file() if env_file == '__default__' else env_file)
@@ -108,6 +119,9 @@ def load_config(env_file: str | None = '__default__') -> dict:
             'model': 'gemini-2.5-flash-native-audio-preview-12-2025', 'default_voice': 'Zephyr',
         },
         'edition': _e('GPT_EDITION'),   # ai_config.php: 'individual' | 'corporate' | '' (hosted)
+        # ai_config.php: GPT_AUTO_SIGNIN === '1' (the PHP entrypoint sets it). This container gets GPT_BIND from
+        # compose instead, so without GPT_AUTO_SIGNIN it is the entrypoint's rule: on only when GPT_BIND is loopback.
+        'auto_signin': _auto_signin(),
         'scheduler': {'token': _e('SCHEDULER_TOKEN'), 'max_concurrent': 5, 'timeout_minutes': 30},
         'code_nodes': {
             # Run workflow code nodes on this server (scheduled/server runs). 0 switches it off.

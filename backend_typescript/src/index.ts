@@ -57,7 +57,10 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
   });
 });
 
-// Global auth (JWT + uak_ app keys) with PUBLIC_ROUTES allowlist.
+// Sign-in routes of an edition without sign-in do not exist (404, before auth).
+app.use(middleware.closed);
+
+// Global auth (JWT + uak_ app keys) with the edition's public-routes allowlist.
 app.use(middleware.auth.handle);
 
 // Routes.

@@ -2813,7 +2813,8 @@ Model Context Protocol server integration.
 | `/api/v1/mcp/servers/tools` | GET | **Yes** | Get server tools |
 | `/api/v1/mcp/servers/all-tools` | GET | **Yes** | Get all MCP tools |
 | `/api/v1/mcp/proxy` | POST | **Yes** | Proxy request to MCP server |
-| `/api/v1/mcp/app` | GET | No | Get MCP app UI resource |
+| `/api/v1/mcp/app` | GET | Ticket | Get MCP app UI resource (ticket from `/mcp/app-ticket`) |
+| `/api/v1/mcp/app-ticket` | POST | **Yes** | Ticket for one MCP app iframe |
 | `/api/v1/mcp/agents` | POST | **Yes** | MCP JSON-RPC for agents |
 
 > **Note:** Admin-level MCP server management (across all users) lives under `/api/v1/admin/mcp/servers` — see the [Admin API](#admin-api).
@@ -2938,9 +2939,11 @@ Returns 404 if the server is not found.
 
 ### MCP App Resource
 
-**Endpoint:** `GET /api/v1/mcp/app` | **Auth:** No
+**Endpoint:** `GET /api/v1/mcp/app?server=…&resource=…&ticket=…` | **Auth:** ticket
 
-Serves HTML for MCP tool UIs in iframes. Public endpoint for iframe embedding.
+Serves HTML for MCP tool UIs in iframes. An iframe cannot send the session header, so the page first asks
+`POST /api/v1/mcp/app-ticket {server, resource}` (session required) for a ticket. A ticket opens only that
+server and resource, for 120 seconds; without a valid one the route answers 401.
 
 ### MCP Agents (JSON-RPC)
 
