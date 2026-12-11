@@ -50,27 +50,31 @@ class CorsMiddleware
      */
     public function setHeaders(): void
     {
-        $origin = $this->getAllowedOriginHeader();
+        $origin = $this->allowOriginFor($_SERVER['HTTP_ORIGIN'] ?? null);
+        if ($origin === null) {
+            return;   // no other site may call this API: the browser then refuses their requests
+        }
         header("Access-Control-Allow-Origin: {$origin}");
         header('Access-Control-Allow-Methods: ' . implode(', ', $this->allowedMethods));
         header('Access-Control-Allow-Headers: ' . implode(', ', $this->allowedHeaders));
     }
 
     /**
-     * Get the appropriate Access-Control-Allow-Origin header value
+     * The Access-Control-Allow-Origin value for a request from $requestOrigin; null when no origin is allowed.
      */
-    private function getAllowedOriginHeader(): string
+    public function allowOriginFor(?string $requestOrigin): ?string
     {
-        if (in_array('*', $this->allowedOrigins)) {
+        if ($this->allowedOrigins === []) {
+            return null;
+        }
+        if (in_array('*', $this->allowedOrigins, true)) {
             return '*';
         }
-
-        $requestOrigin = $_SERVER['HTTP_ORIGIN'] ?? '';
-        if (in_array($requestOrigin, $this->allowedOrigins)) {
+        if (in_array($requestOrigin ?? '', $this->allowedOrigins, true)) {
             return $requestOrigin;
         }
 
         // Return first allowed origin as fallback
-        return $this->allowedOrigins[0] ?? '*';
+        return $this->allowedOrigins[0];
     }
 }

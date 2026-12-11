@@ -43,28 +43,56 @@ count=$(echo "$cfg" | grep -cF "container-generated below this line" || true)
 echo "$cfg" | grep -q "gpt-auto-login" \
   || fail "individual edition has no auto-login block"
 
-# The credential it uses must actually work against the API.
-email=$(echo "$cfg" | sed -n "s/.*autoEmail *= *'\([^']*\)'.*/\1/p" | head -1)
-pass=$(echo  "$cfg" | sed -n "s/.*autoPass *= *'\([^']*\)'.*/\1/p"  | head -1)
-[ -n "$email" ] && [ -n "$pass" ] || fail "auto-login credentials not found in config.js"
+# config.js is served to anyone who asks, other sites included: it must hold no
+# credential. The session comes from /auth/local-session, for this machine only.
+api="http://localhost:${GPT_PORT}/gpt/backend/api/v1"
+echo "$cfg" | grep -qE "autoPass|password" && fail "config.js carries a password"
+secret_pass=$(docker compose exec -T web sh -c '. /run/gpt/secrets.env && printf %s "$GPT_AUTO_PASSWORD"')
+[ -n "$secret_pass" ] || fail "no GPT_AUTO_PASSWORD in secrets.env"
+echo "$cfg" | grep -qF "$secret_pass" && fail "config.js carries the admin password"
+echo "$cfg" | grep -q "auth/local-session" || fail "config.js does not use /auth/local-session"
 
-code=$(curl -s -o /tmp/edition-login.json -w '%{http_code}' \
-  -X POST "http://localhost:${GPT_PORT}/gpt/backend/api/v1/auth/login" \
-  -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$email\",\"password\":\"$pass\"}")
-[ "$code" = "200" ] || fail "auto-login credentials rejected by the API (HTTP $code)"
-grep -q access_token /tmp/edition-login.json || fail "login returned no token"
+code=$(curl -s -o /tmp/edition-login.json -w '%{http_code}' -X POST "$api/auth/local-session" \
+  -H 'Content-Type: application/json' -H 'Sec-Fetch-Site: same-origin' -d '{}')
+[ "$code" = "200" ] || fail "local-session refused a page on this machine (HTTP $code)"
+grep -q access_token /tmp/edition-login.json || fail "local-session returned no token"
 rm -f /tmp/edition-login.json
 
-# And the password must survive a restart, or config.js and the DB row diverge.
+# DNS rebinding (a foreign Host), another site (Sec-Fetch-Site, Origin): no session.
+for hdr in "Host: rebind.evil.example:${GPT_PORT}" "Sec-Fetch-Site: cross-site" "Origin: https://evil.example"; do
+  code=$(curl -s -o /tmp/edition-login.json -w '%{http_code}' -X POST "$api/auth/local-session" \
+    -H 'Content-Type: application/json' -H "$hdr" -d '{}')
+  [ "$code" = "403" ] || fail "local-session answered HTTP $code to '$hdr' (expected 403)"
+  grep -q access_token /tmp/edition-login.json && fail "local-session gave a token to '$hdr'"
+done
+rm -f /tmp/edition-login.json
+
+# No other site may read the pages or the API, nor frame the app.
+curl -sI "http://localhost:${GPT_PORT}/gpt/frontend/assets/js/config.js" -H 'Origin: https://evil.example' \
+  | grep -qi '^access-control-allow-origin' && fail "config.js is readable by other sites (CORS)"
+curl -s -o /dev/null -D - -X OPTIONS "$api/auth/login" -H 'Origin: https://evil.example' \
+  -H 'Access-Control-Request-Method: POST' | grep -qi '^access-control-allow-origin' \
+  && fail "the API answers other sites' preflight (CORS)"
+curl -sI "http://localhost:${GPT_PORT}/gpt/frontend/index.html" | tr -d '\r' \
+  | grep -qix "content-security-policy: frame-ancestors 'self'" \
+  || fail "the individual edition may be framed by other sites"
+
+# The password, kept in secrets.env, still signs in (automatic sign-in off, or another tool),
+# and is not printed to the log.
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$api/auth/login" -H 'Content-Type: application/json' \
+  -d "{\"email\":\"admin@localhost\",\"password\":\"$secret_pass\"}")
+[ "$code" = "200" ] || fail "the password in secrets.env does not sign in (HTTP $code)"
+docker compose logs web 2>/dev/null | grep -qF "$secret_pass" && fail "the admin password is printed to the log"
+
+# And it must survive a restart, or secrets.env and the DB row diverge.
 docker compose restart web >/dev/null 2>&1
 for i in $(seq 1 60); do
   sleep 2
   [ "$(docker compose ps --format '{{.Health}}' web 2>/dev/null)" = "healthy" ] && break
 done
 cfg2=$(curl -fsS "http://localhost:${GPT_PORT}/gpt/frontend/assets/js/config.js")
-pass2=$(echo "$cfg2" | sed -n "s/.*autoPass *= *'\([^']*\)'.*/\1/p" | head -1)
-[ "$pass" = "$pass2" ] || fail "the auto-login password changed across a restart"
+pass2=$(docker compose exec -T web sh -c '. /run/gpt/secrets.env && printf %s "$GPT_AUTO_PASSWORD"')
+[ "$secret_pass" = "$pass2" ] || fail "the admin password changed across a restart"
 
 # Two restarts now: neither block may have accumulated a second copy.
 count=$(echo "$cfg2" | grep -cF "container-generated below this line" || true)
@@ -113,6 +141,23 @@ echo "$reg_html" | grep -q "gpt-edition-guard" \
   || fail "register.html has no edition guard"
 
 echo "PASS: the edition reaches the browser"
+
+# --- published beyond localhost: automatic sign-in is off -------------------
+# Headers are the only thing local-session can check, and a client that is not
+# a browser forges them: on a network-facing port nobody gets a free session.
+GPT_EDITION=individual GPT_BIND=0.0.0.0 docker compose up -d web >/dev/null 2>&1 \
+  || fail "compose up with GPT_BIND=0.0.0.0 failed"
+for i in $(seq 1 60); do
+  sleep 2
+  [ "$(docker compose ps --format '{{.Health}}' web 2>/dev/null)" = "healthy" ] && break
+done
+cfg3=$(curl -fsS "http://localhost:${GPT_PORT}/gpt/frontend/assets/js/config.js")
+echo "$cfg3" | grep -q "gpt-auto-login" && fail "GPT_BIND=0.0.0.0 still writes the auto-login block"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:${GPT_PORT}/gpt/backend/api/v1/auth/local-session" \
+  -H 'Content-Type: application/json' -H 'Sec-Fetch-Site: same-origin' -d '{}')
+[ "$code" = "404" ] || fail "GPT_BIND=0.0.0.0: local-session answered HTTP $code (expected 404)"
+GPT_EDITION=individual docker compose up -d web >/dev/null 2>&1   # back to localhost
+echo "PASS: automatic sign-in is off on a network-facing port"
 
 # --- hosted: GPT_EDITION unset must take NO new code path -------------------
 # Every frontend branch in this feature tests for GPT_EDITION being present,

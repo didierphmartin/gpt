@@ -20,7 +20,14 @@
     # level only — path-level enforcement happens in the postMessage handshake.
     # Add prod domains here as they come online.
     <FilesMatch "\.html$">
-        Header set Content-Security-Policy "frame-ancestors 'self' https://finmind.org http://localhost:3000"
+        # The individual edition signs its user in automatically, so a page that framed it could steer clicks
+        # through the owner's session: only its own pages may frame it (GPT_INDIVIDUAL: the container entrypoint).
+        <IfDefine GPT_INDIVIDUAL>
+            Header set Content-Security-Policy "frame-ancestors 'self'"
+        </IfDefine>
+        <IfDefine !GPT_INDIVIDUAL>
+            Header set Content-Security-Policy "frame-ancestors 'self' https://finmind.org http://localhost:3000"
+        </IfDefine>
         Header unset X-Frame-Options
         # Revalidate the page on every load (ETag, cheap): a cached index.html keeps loading the previous ?v= scripts.
         Header set Cache-Control "no-cache"

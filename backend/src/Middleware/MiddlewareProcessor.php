@@ -23,6 +23,7 @@ class MiddlewareProcessor
         // Authentication routes (must be public)
         ['pattern' => '/api/v1/auth', 'methods' => ['POST']], // Legacy action-based auth
         ['pattern' => '/api/v1/auth/login', 'methods' => ['POST']],
+        ['pattern' => '/api/v1/auth/local-session', 'methods' => ['POST']],   // checks its caller itself
         ['pattern' => '/api/v1/auth/register', 'methods' => ['POST']],
         ['pattern' => '/api/v1/auth/firebase', 'methods' => ['POST']],
         ['pattern' => '/api/v1/auth/verify', 'methods' => ['POST']],

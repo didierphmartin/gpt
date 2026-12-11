@@ -6,9 +6,13 @@
 # DirectoryIndex below still serves index.html/index.php normally.
 Options -Indexes +FollowSymLinks
 DirectoryIndex index.html index.php
-<IfModule mod_headers.c>
-    Header set Access-Control-Allow-Origin "*"
-</IfModule>
+# Not in the individual edition (the container entrypoint defines GPT_INDIVIDUAL): its pages and API are for its
+# one user only, and '*' would let every other site the browser visits read them.
+<IfDefine !GPT_INDIVIDUAL>
+    <IfModule mod_headers.c>
+        Header set Access-Control-Allow-Origin "*"
+    </IfModule>
+</IfDefine>
 
 # Hidden files and folders (.env, .git/, ...) are never served, in any
 # subfolder: backend_typescript/ and backend_python/ have no .htaccess of their
