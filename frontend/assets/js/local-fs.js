@@ -377,6 +377,10 @@
         const os = windows ? 'windows' : /^mac/i.test(platform) ? 'mac' : 'other';
         const PATH_KEY = 'synergyai.runnerFolderPath';
         const READY_MARKER = '.synergyai-ready';
+        // The Pythons the runner's venv accepts (see venvSetup): a check that exits 0 on one of them.
+        const PY_CHECK = 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)';
+        const PY_MISSING = 'SynergyAI needs Python 3.12 or 3.13, and none was found. Install one from '
+            + 'https://www.python.org/downloads/ (on Windows, tick "Add python.exe to PATH"), then run this same command again.';
         const FOLDER_ID_FILE = '.synergyai-folder-id';
         // Windows and macOS folder names are case-insensitive; Linux's are not.
         const endsIn = (p, name) => {
@@ -446,12 +450,39 @@
              * .venv/<READY_MARKER>, only once pip has succeeded: .venv itself
              * appears in the first second, long before the packages are in,
              * so the marker is what tells the wizard the install is done.
+             *
+             * It needs Python 3.12 or 3.13 (PY_CHECK): the runner's own
+             * requirements need 3.10 or later (google-adk, agent-framework,
+             * a2a-sdk), and NOOA, added to the same venv on its first Run,
+             * exists only for 3.12 and 3.13. A bare `python3` was macOS's 3.9
+             * on a fresh Mac: pip failed deep in the install and the wizard
+             * waited for a marker that never came. So the command keeps a
+             * .venv already on a suitable Python, else looks for one
+             * (python3.13, python3.12, python3; `py -3.13`, `py -3.12` on
+             * Windows) and builds .venv with it (--clear replaces a venv an
+             * earlier attempt left on another Python), and when none is found
+             * says so, with where to get one.
              */
             venvSetup() {
-                const mark = windows
-                    ? 'New-Item -ItemType File -Force .venv\\' + READY_MARKER + ' | Out-Null'
-                    : 'touch .venv/' + READY_MARKER;
-                return this.then((windows ? 'py -3' : 'python3') + ' -m venv .venv', this.pip('install -r requirements.txt'), mark);
+                const install = this.then(this.pip('install -r requirements.txt'),
+                    windows ? 'New-Item -ItemType File -Force .venv\\' + READY_MARKER + ' | Out-Null'
+                            : 'touch .venv/' + READY_MARKER);
+                const ok = sq(PY_CHECK);
+                const missing = sq(PY_MISSING);
+                if (windows) {
+                    return '$synOk = ' + ok + '; $synReuse = $false; '
+                        + 'if (Test-Path .venv\\Scripts\\python.exe) { .\\.venv\\Scripts\\python.exe -c $synOk 2>$null; $synReuse = ($LASTEXITCODE -eq 0) }; '
+                        + 'if ($synReuse) { ' + install + ' } else { $synPy = \'\'; '
+                        + "foreach ($v in '3.13', '3.12') { py \"-$v\" -c $synOk 2>$null; if ($LASTEXITCODE -eq 0) { $synPy = $v; break } }; "
+                        + 'if (-not $synPy) { Write-Host ' + missing + ' -ForegroundColor Red } '
+                        + 'else { ' + this.then('py "-$synPy" -m venv --clear .venv', install) + ' } }';
+                }
+                return 'SYN_OK=' + ok + '; '
+                    + 'if [ -x .venv/bin/python ] && .venv/bin/python -c "$SYN_OK" 2>/dev/null; then ' + install + '; '
+                    + 'else SYN_PY=; for p in python3.13 python3.12 python3; do '
+                    + 'if command -v "$p" >/dev/null 2>&1 && "$p" -c "$SYN_OK" 2>/dev/null; then SYN_PY=$p; break; fi; done; '
+                    + 'if [ -z "$SYN_PY" ]; then echo ' + missing + '; '
+                    + 'else ' + this.then('"$SYN_PY" -m venv --clear .venv', install) + '; fi; fi';
             },
             /**
              * Run `cmd` only in the folder the browser can see: the one holding

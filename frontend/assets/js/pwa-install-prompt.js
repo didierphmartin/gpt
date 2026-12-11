@@ -91,8 +91,9 @@
             'folder.pathChange':   'Change path',
             'folder.pathErrAbsolute': 'Enter the full path, starting with {start}',
             'folder.pathErrName':  'This path does not end with “{name}”, the folder you picked. Copy the path of that folder itself, not of a folder inside it.',
-            'folder.runnerVenvNote':'Needed once. It builds the virtual environment; a browser cannot do that part.',
-            'folder.venvWaiting': 'Waiting for the command to finish… the wizard moves on by itself.',
+            'folder.runnerVenvNote':'Needed once, and it takes a few minutes. It needs Python 3.12 or 3.13 on this computer (python.org/downloads): the command finds it, and says so if it is missing. A browser cannot do this part.',
+            'folder.runnerStartLater': 'The first time you run a compiled workflow, the editor gives you the command that starts the runner.',
+            'folder.venvWaiting': 'Waiting for the command to finish… the wizard moves on by itself. If the terminal shows a message instead, it says what is missing: fix it and run the same command again.',
             'folder.venvReady':   '✓ Python environment ready',
             'folder.runnerCopy':    'Copy',
             'folder.runnerCopied':  'Copied',
@@ -164,8 +165,9 @@
             'folder.pathChange':   'Changer le chemin',
             'folder.pathErrAbsolute': 'Saisissez le chemin complet, commençant par {start}',
             'folder.pathErrName':  'Ce chemin ne se termine pas par « {name} », le dossier choisi. Copiez le chemin de ce dossier lui-même, pas d\'un dossier qu\'il contient.',
-            'folder.runnerVenvNote':'Une seule fois. Cela construit l\'environnement virtuel ; un navigateur ne peut pas le faire.',
-            'folder.venvWaiting': 'En attente de la fin de la commande… l\'assistant passera à la suite tout seul.',
+            'folder.runnerVenvNote':'Une seule fois, et cela prend quelques minutes. Il faut Python 3.12 ou 3.13 sur cet ordinateur (python.org/downloads) : la commande le trouve, et le dit s\'il manque. Un navigateur ne peut pas faire cette partie.',
+            'folder.runnerStartLater': 'La première fois que vous exécutez un workflow compilé, l\'éditeur vous donne la commande qui démarre le runner.',
+            'folder.venvWaiting': 'En attente de la fin de la commande… l\'assistant passera à la suite tout seul. Si le terminal affiche plutôt un message, il dit ce qui manque : corrigez-le et relancez la même commande.',
             'folder.venvReady':   '✓ Environnement Python prêt',
             'folder.runnerCopy':    'Copier',
             'folder.runnerCopied':  'Copié',
@@ -237,8 +239,9 @@
             'folder.pathChange':   'Cambiar ruta',
             'folder.pathErrAbsolute': 'Escriba la ruta completa, empezando por {start}',
             'folder.pathErrName':  'Esta ruta no termina en “{name}”, la carpeta elegida. Copie la ruta de esa carpeta, no de una carpeta dentro de ella.',
-            'folder.runnerVenvNote':'Solo una vez. Crea el entorno virtual; un navegador no puede hacerlo.',
-            'folder.venvWaiting': 'Esperando a que termine el comando… el asistente pasará al siguiente paso solo.',
+            'folder.runnerVenvNote':'Solo una vez, y tarda unos minutos. Necesita Python 3.12 o 3.13 en este ordenador (python.org/downloads): el comando lo encuentra, y lo indica si falta. Un navegador no puede hacer esta parte.',
+            'folder.runnerStartLater': 'La primera vez que ejecute un workflow compilado, el editor le da el comando que inicia el runner.',
+            'folder.venvWaiting': 'Esperando a que termine el comando… el asistente pasará al siguiente paso solo. Si la terminal muestra un mensaje, indica lo que falta: corríjalo y vuelva a ejecutar el mismo comando.',
             'folder.venvReady':   '✓ Entorno de Python listo',
             'folder.runnerCopy':    'Copiar',
             'folder.runnerCopied':  'Copiado',
@@ -491,7 +494,7 @@
             wizardState.venvReady = true;
             render();
             setTimeout(() => {
-                if (wizardState.step === 'folder') { wizardState.step = 'keys'; render(); }
+                if (wizardState.step === 'folder') { wizardState.step = SHOW_KEYS_STEP ? 'keys' : 'install'; render(); }
             }, 1200);
         }, 2000);
     }
@@ -690,6 +693,7 @@
                 <p class="mt-1 text-base font-bold text-green-900">${esc(t(wizardState.venvReady ? 'folder.venvReady' : 'folder.venvWaiting'))}</p>
                 <p class="mt-1 text-base text-green-900">${esc(t('folder.runnerVenvNote'))}
                     <button type="button" data-pwa-action="change-path" class="ml-1 underline">${esc(t('folder.pathChange'))}</button></p>
+                <p class="mt-1 text-base text-green-900">${esc(t('folder.runnerStartLater'))}</p>
                 ${partial}
             </div>`;
     }
