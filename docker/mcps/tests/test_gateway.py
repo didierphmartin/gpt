@@ -107,8 +107,58 @@ class GatewayTest(unittest.TestCase):
                                                    "X-Forwarded-Prefix": ["/ok_server"]})
 
     def test_forwarded_proto_from_client_is_kept(self):
-        _, raw = self.request("GET", "/ok_server/x", None, {"Host": "h", "X-Forwarded-Proto": "https"})
+        _, raw = self.request("GET", "/ok_server/x", None, {"Host": "localhost", "X-Forwarded-Proto": "https"})
         self.assertEqual(json.loads(raw)["fwd"]["X-Forwarded-Proto"], ["https"])
+
+    # DNS rebinding: a page on evil.example whose name now resolves to 127.0.0.1 sends Host: evil.example.
+    def test_foreign_host_is_refused(self):
+        for host in ("evil.example", "evil.example:8790", "10.0.0.5:8790", "localhost.evil.example"):
+            with self.subTest(host=host):
+                self.assertEqual(self.request("GET", "/ok_server/x", None, {"Host": host})[0], 403)
+
+    def test_local_and_compose_hosts_pass(self):
+        for host in ("localhost", "localhost:8790", "127.0.0.1:8790", "[::1]:8790", "mcps:8790",
+                     "host.docker.internal:8790", "LOCALHOST:8790"):
+            with self.subTest(host=host):
+                self.assertEqual(self.request("GET", "/ok_server/x", None, {"Host": host})[0], 201)
+
+    def test_missing_host_is_refused(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.putrequest("GET", "/ok_server/x", skip_host=True)
+        c.endheaders()
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 403)
+
+    # Any page in the browser can send a no-preflight POST to localhost: its Origin says where it came from.
+    def test_foreign_origin_is_refused(self):
+        for origin in ("https://evil.example", "null", "http://localhost.evil.example"):
+            with self.subTest(origin=origin):
+                status, _ = self.request("POST", "/ok_server/mcp", b"{}", {"Host": "localhost:8790", "Origin": origin})
+                self.assertEqual(status, 403)
+
+    def test_local_origin_passes(self):
+        for origin in ("http://localhost:8080", "http://127.0.0.1:8790"):
+            with self.subTest(origin=origin):
+                status, _ = self.request("POST", "/ok_server/mcp", b"{}", {"Host": "localhost:8790", "Origin": origin})
+                self.assertEqual(status, 201)
+
+    def test_extra_hosts_from_environment(self):
+        with mock.patch.dict("os.environ", {"MCPS_ALLOWED_HOSTS": "gpt.lan, Other.Lan"}):
+            srv = gateway.make_server(self.registry, port=0)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        for host, want in (("gpt.lan:8790", 201), ("other.lan", 201), ("evil.example", 403)):
+            with self.subTest(host=host):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                c.request("GET", "/ok_server/x", None, {"Host": host})
+                r = c.getresponse()
+                r.read()
+                c.close()
+                self.assertEqual(r.status, want)
 
     def test_other_methods_and_bare_folder(self):
         self.assertEqual(json.loads(self.request("DELETE", "/ok_server/a/b")[1])["path"], "/a/b")

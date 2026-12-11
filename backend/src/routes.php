@@ -21,6 +21,8 @@ function createRouteDispatcher(): \FastRoute\Dispatcher
         $r->post('/api/v1/auth', ['AuthController', 'handleAction']);
         // New RESTful routes
         $r->post('/api/v1/auth/login', ['AuthController', 'login']);
+        // Individual edition: the one user's session, for a page on this machine (no password in the page)
+        $r->post('/api/v1/auth/local-session', ['AuthController', 'localSession']);
         $r->post('/api/v1/auth/register', ['AuthController', 'register']);
         $r->post('/api/v1/auth/firebase', ['AuthController', 'firebaseAuth']);
         $r->post('/api/v1/auth/verify', ['AuthController', 'verify']);
