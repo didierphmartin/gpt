@@ -2053,7 +2053,7 @@
       "titleFolder": "Accès au dossier SynergyAI requis",
       "titleReady": "Environnement Python prêt",
       "checked": "Ce que cette vérification a trouvé dans le dossier",
-      "body": "Les scripts générés s'exécutent depuis le dossier « python » dans {{folder}}, le dossier choisi pour SynergyAI. Ce dossier a besoin une fois d'un environnement virtuel Python — un navigateur ne peut pas le créer. Ouvrez un terminal dans {{folder}}/python et exécutez :",
+      "body": "Les scripts générés s'exécutent depuis le dossier « python » dans {{folder}}, le dossier choisi pour SynergyAI. Ce dossier a besoin une fois d'un environnement virtuel Python, construit avec Python 3.12 ou 3.13 — un navigateur ne peut pas le créer. Ouvrez un terminal dans {{folder}}/python et exécutez :",
       "copy": "Copier la commande",
       "copyFailed": "Impossible de copier le runner Python (main.py, requirements.txt) dans {{folder}}/python : {{error}}. Vérifiez que SynergyAI a toujours accès à ce dossier, puis réessayez.",
       "regrant": "Votre navigateur a de nouveau besoin de votre autorisation pour utiliser le dossier {{folder}} (les navigateurs l'oublient après un redémarrage). Cliquez sur « Autoriser l'accès à {{folder}} », puis choisissez « Autoriser » dans la demande du navigateur.",
