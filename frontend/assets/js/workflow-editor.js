@@ -4054,8 +4054,7 @@ class WorkflowEditor {
                 // writes one, the ARCHITECTURE.md text under `architecture`.
                 const resp = await this._compileFetch(`${this.apiBase}/workflows/${this.currentWorkflowId}/generate-python`);
                 if (!resp.ok) {
-                    const err = await resp.text();
-                    throw new Error(err || `HTTP ${resp.status}`);
+                    throw new Error(await this._failureText(resp));
                 }
                 const j = await resp.json();
                 if (j?.success === false) throw new Error(j.error || 'Generation failed');
@@ -4686,6 +4685,16 @@ class WorkflowEditor {
     }
 
 
+    /** A failed response as plain text: the JSON body's `error` string when it has one, else the text, else the HTTP status. */
+    async _failureText(resp) {
+        const text = await resp.text();
+        try {
+            const e = JSON.parse(text)?.error;
+            if (typeof e === 'string' && e) return e;
+        } catch { /* not JSON: the body is the text */ }
+        return text || `HTTP ${resp.status}`;
+    }
+
     /**
      * Generate a target's script fresh and write it into python/scripts/ so
      * Run always executes the CURRENT workflow (and the runner-down modal's
@@ -4698,7 +4707,7 @@ class WorkflowEditor {
                 `${this.apiBase}/workflows/${this.currentWorkflowId}/${endpoint}?download=1`,
                 { headers: this.getAuthHeaders() }
             );
-            if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+            if (!resp.ok) throw new Error(await this._failureText(resp));
             const dispo = resp.headers.get('Content-Disposition') || '';
             const m = dispo.match(/filename="([^"]+)"/);
             const filename = m ? m[1] : fallbackName;
@@ -5502,7 +5511,7 @@ class WorkflowEditor {
             throw new Error('the local runner is running an older version (no workflow-server route). '
                 + `Restart it — stop the running runner, then: ${this._runnerStartCmd()}`);
         }
-        if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+        if (!resp.ok) throw new Error(await this._failureText(resp));
         const { url } = await resp.json();
         return { url };
     }
@@ -5910,7 +5919,7 @@ class WorkflowEditor {
             ? `${this.apiBase}/workflows/${this.currentWorkflowId}/generate-python?${mode === 'modular' ? 'modular=1' : 'a2a=1'}`
             : `${this.apiBase}/workflows/${this.currentWorkflowId}/generate-${target}?${mode === 'a2a' ? 'a2a=1' : 'modular=1'}`;
         const resp = await this._compileFetch(url);
-        if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+        if (!resp.ok) throw new Error(await this._failureText(resp));
         const j = await resp.json();
         if (j?.success === false) throw new Error(j.error || 'Manifest request failed');
         // A backend without the multi-file path (e.g. the TypeScript backend)
@@ -6176,7 +6185,7 @@ class WorkflowEditor {
                     `${this.apiBase}/workflows/${this.currentWorkflowId}/generate-${target || 'python'}`,
                     { headers: this.getAuthHeaders() }
                 );
-                if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+                if (!resp.ok) throw new Error(await this._failureText(resp));
                 const j = await resp.json();
                 if (j?.success === false) throw new Error(j.error || 'Generation failed');
                 data = j?.data ?? j;
@@ -6276,7 +6285,7 @@ class WorkflowEditor {
     async _singleFiles(target = 'langgraph') {
         const resp = await this._compileFetch(
             `${this.apiBase}/workflows/${this.currentWorkflowId}/generate-${target === 'langgraph' ? 'python' : target}`);
-        if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+        if (!resp.ok) throw new Error(await this._failureText(resp));
         const j = await resp.json();
         if (j?.success === false) throw new Error(j.error || 'Generation failed');
         const d = j?.data ?? j;

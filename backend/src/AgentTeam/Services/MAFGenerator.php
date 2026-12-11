@@ -48,7 +48,7 @@ class MAFGenerator
     }
 
     /** Everything emitMaf() needs, read from the database at compile time (the program itself never reads it). */
-    private function analyzeWorkflow(int $workflowId, ?string $userId): array
+    private function analyzeWorkflow(int $workflowId, ?string $userId, string $loopTarget = 'Microsoft Agent Framework'): array
     {
         // A swarm is a different architecture, not a packaging choice: one active
         // agent at a time with control moving by hand-off, against this target's
@@ -64,6 +64,7 @@ class MAFGenerator
         }
         $analyzer = new WorkflowGraphAnalyzer($this->db, $this->workflowRepo, $this->graphRepo, $this->agentRepo);
         $analyzed = $analyzer->analyze($workflowId, $userId);
+        WorkflowGraphAnalyzer::refuseLoops($analyzed, $loopTarget);
         // The workflow's "MLflow tracing" setting (MlflowTracing in the emitted header).
         $analyzed['mlflowTracing'] = $wfForArch !== null && $wfForArch->isMlflowTracing();
         // The README's first section and its MCP server settings (PackageDocs::head's $about).
@@ -111,7 +112,7 @@ class MAFGenerator
      */
     public function generateA2A(int $workflowId, ?string $userId = null): array
     {
-        $analyzed = $this->analyzeWorkflow($workflowId, $userId);
+        $analyzed = $this->analyzeWorkflow($workflowId, $userId, 'A2A');
         CompiledA2AEmit::refuse($analyzed);
         $docs = LangGraphPackage::startDocuments($analyzed['startDocuments'] ?? [], $this->startDocuments);
         $analyzed['startDocuments'] = $docs['docs'];

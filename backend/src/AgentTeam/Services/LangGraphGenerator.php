@@ -265,6 +265,12 @@ class LangGraphGenerator
     public function generate(int $workflowId, ?string $userId = null, array $options = []): array
     {
         $facts = $this->analyzeForEmit($workflowId, $userId);
+        // Loops compile in the single-file and modular forms only; swarm and A2A packaging refuse them.
+        if (($facts['orchestration'] ?? 'workflow') === 'swarm') {
+            WorkflowGraphAnalyzer::refuseLoops($facts['gdata'], 'LangGraph swarm');
+        } elseif (!empty($options['a2a'])) {
+            WorkflowGraphAnalyzer::refuseLoops($facts['gdata'], 'A2A');
+        }
         if ($facts['triggerNodeId'] !== null && (!empty($options['a2a']) || ($facts['orchestration'] ?? 'workflow') === 'swarm')) {
             throw new RuntimeException('A Start option (' . $facts['startOptionLabel'] . ') needs the single-file or modular format.');
         }
