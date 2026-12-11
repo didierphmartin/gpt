@@ -167,6 +167,7 @@ class LangGraphLoopRunTest extends TestCase
         self::assertSame(1, self::starts($events)['D'] ?? 0, $text);
         self::assertMatchesRegularExpression('~FINAL OUTPUT\n=+\nD saw from A \| from B after from A\n~', $text);
     }
+
     /**
      * A loop head with two loops: LOOP is the envelope of the loop Flow keeps for the head (the last, as the editor's
      * heads.set), and its files are staged under that same sender's folder, with that sender's contents. The

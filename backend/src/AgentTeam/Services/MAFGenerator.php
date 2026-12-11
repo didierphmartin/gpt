@@ -1656,9 +1656,9 @@ PY;
         class DispatcherNodeExecutor(AgentNodeExecutor):
             """A DISPATCHER node: its outgoing edges are a MENU, not a fan-out.
 
-            INTENT: the twin of LangGraph's conditional edge and of
-            DispatchRouting in the PHP runner -- the node names ONE child and
-            only that child runs.
+            INTENT: the twin of LangGraph's dispatcher (Flow runs only the chosen
+            child) and of DispatchRouting in the PHP runner -- the node names ONE
+            child and only that child runs.
 
             MAF's graph is fixed at build time, so the edges to every menu child
             stay drawn; the choice travels in the message instead. This executor

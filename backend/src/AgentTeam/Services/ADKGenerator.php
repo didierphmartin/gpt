@@ -1446,8 +1446,8 @@ PY;
      * The _DispatcherAgent class definition — a DISPATCHER node's menu.
      *
      * A dispatcher's outgoing edges are a CHOICE, not a fan-out: the node names
-     * one child and only that child runs (twin of LangGraph's conditional edge
-     * and of DispatchRouting in the PHP runner). The menu children are nested as
+     * one child and only that child runs (twin of LangGraph's dispatcher, whose Flow
+     * skips the other children, and of DispatchRouting in the PHP runner). The menu children are nested as
      * this agent's sub_agents rather than left in their topological layer, so
      * ADK never schedules the ones that were not picked — an agent has exactly
      * one parent in ADK, which is also why rootBlock() must drop them from the
