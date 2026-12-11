@@ -1,0 +1,121 @@
+{
+ "description": "A loop through agents (CompiledLoopRefusalTest's graph): Gate (code, Max loop runs 5) and Worker loop; the single file and modular forms compile it, A2A, ADK, MAF and NOOA refuse it",
+ "workflow": {
+  "id": 72,
+  "name": "Loop agents",
+  "user_id": "3",
+  "output_storage_enabled": 0
+ },
+ "graph": {
+  "nodes": [
+   {
+    "id": "1",
+    "node_type": "start",
+    "config": {
+     "type": "start",
+     "prompt": "go"
+    }
+   },
+   {
+    "id": "2",
+    "node_type": "agent",
+    "config": {
+     "type": "agent",
+     "agent_name": "First",
+     "name": "First",
+     "instructions": "You are First.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": []
+    }
+   },
+   {
+    "id": "3",
+    "node_type": "code",
+    "config": {
+     "type": "code",
+     "name": "Gate",
+     "exits": [
+      "again",
+      "done"
+     ],
+     "max_loop_runs": 5,
+     "code": "def run(input, call_tool):\n    return {'route': 'done', 'output': input}\n"
+    }
+   },
+   {
+    "id": "4",
+    "node_type": "agent",
+    "config": {
+     "type": "agent",
+     "agent_name": "Worker",
+     "name": "Worker",
+     "instructions": "You are Worker.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": []
+    }
+   },
+   {
+    "id": "5",
+    "node_type": "agent",
+    "config": {
+     "type": "agent",
+     "agent_name": "After",
+     "name": "After",
+     "instructions": "You are After.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": []
+    }
+   },
+   {
+    "id": "6",
+    "node_type": "output",
+    "config": {
+     "type": "output"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "1",
+    "to": "2",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "3",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "4",
+    "from_port": "output_1"
+   },
+   {
+    "from": "3",
+    "to": "4",
+    "from_port": "output_1"
+   },
+   {
+    "from": "4",
+    "to": "3",
+    "from_port": "output_1"
+   },
+   {
+    "from": "3",
+    "to": "5",
+    "from_port": "output_2"
+   },
+   {
+    "from": "5",
+    "to": "6",
+    "from_port": "output_1"
+   }
+  ]
+ },
+ "sql": [
+  "INSERT INTO system_llm_settings (provider_key, model, enabled) VALUES ('claude', 'claude-sonnet-4-5', 1)"
+ ]
+}

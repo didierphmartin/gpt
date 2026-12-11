@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/PythonEmitHelpers.php:95
+# backend/src/AgentTeam/Services/PythonEmitHelpers.php:96
 mcpClientBlock__ret = r'''def _mcp_candidates(url: str) -> list:
     """The endpoints to try for a registered MCP server URL, in order.
 
@@ -129,7 +129,7 @@ def _call_mcp_tool(server_url: str, tool_name: str,
     return "\n".join(t for t in texts if t) or json.dumps(data.get("result"))[:8000]
 '''
 
-# backend/src/AgentTeam/Services/PythonEmitHelpers.php:236
+# backend/src/AgentTeam/Services/PythonEmitHelpers.php:237
 skillDepsBlock__ret = r'''# ---------------------------------------------------------------------------
 # Local run_skill_script — execute a folder-backed skill's Python script as a
 # subprocess. Skills are real CPython (the browser runs them in Pyodide; here
@@ -255,7 +255,7 @@ def _ensure_skill_deps(skill_dir: str) -> None:
                 print(f"  [run_skill_script] pip install {d} error: {e}", flush=True)
 '''
 
-# backend/src/AgentTeam/Services/PythonEmitHelpers.php:380
+# backend/src/AgentTeam/Services/PythonEmitHelpers.php:381
 skillFsSyncBlock__ret = (
     '\n'
     '\n'
@@ -391,7 +391,7 @@ skillFsSyncBlock__ret = (
     '    return text.strip()\n'
 )
 
-# backend/src/AgentTeam/Services/PythonEmitHelpers.php:535
+# backend/src/AgentTeam/Services/PythonEmitHelpers.php:536
 eventSinkBlock__ret = r'''# ==============================================================
 # EVENT SINK + GATE RENDEZVOUS
 # Inert until a host installs a sink (see api.py). With no sink the
@@ -442,7 +442,7 @@ def take_gate_answer(tool_call_id: str):
     return slot["answer"] if slot else None
 '''
 
-# backend/src/AgentTeam/Services/PythonEmitHelpers.php:601
+# backend/src/AgentTeam/Services/PythonEmitHelpers.php:602
 documentConverterBlock__ret = r'''def _convert_doc_to_markdown(path: str) -> str:
     """Read a file and return its contents as Markdown.
 

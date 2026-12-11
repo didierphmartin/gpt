@@ -3,16 +3,16 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:1763
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:1829
 a2aOrchestratorDataFlowDoc__ret = r'''The orchestrator owns the graph and the human; the agents own the models,
 tools and playbooks. Every agent node is one A2A task on that node's
 server: the orchestrator sends the framed input (original prompt + labelled
 parent outputs), relays status updates, answers gates, and takes the
 'result' artifact as the node output. A dispatcher's chosen child comes back
-in the artifact's data part and drives a LangGraph conditional edge, so only
-that child runs. Start and Output nodes are local (no LLM).'''
+in the artifact's data part; Flow skips its other children, so only that
+child runs. Start and Output nodes are local (no LLM).'''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:1856
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:1922
 a2aOrchestratorBlock__ret = r'''# ==============================================================
 # MAIN EXECUTION -- the LangGraph state graph over A2A tasks
 # ==============================================================
@@ -21,7 +21,7 @@ NODE_DURATIONS = {}   # display name -> seconds of A2A round trip (RUN SUMMARY)
 
 def build_graph() -> WorkflowGraph:
     """The workflow's graph (WorkflowGraph above): agent nodes call their A2A servers."""
-    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS,
+    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS, plan=FLOW_PLAN,
                          run_node=_run_remote_node, start_documents=START_DOCUMENTS)
 
 
@@ -75,7 +75,7 @@ if __name__ == "__main__":
         if not a.keep_serving:
             sup.stop()'''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:1927
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:1993
 a2aRemoteBlock__ret = r'''# ==============================================================
 # AGENT SUPERVISOR
 # Starts one python process per local agent, relays its stdout with a
@@ -329,7 +329,7 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:2376
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:2443
 a2aAgentDataFlowDoc__ret = r'''This file serves ONE node of the workflow as an A2A agent. The orchestrator
 (orchestrator.py in the parent folder) builds the node input, sends it as a
 task, streams the status updates, answers gates, and reads the result
@@ -340,7 +340,7 @@ choice travels back as the artifact's "route"; a PLAYBOOK node = the playbook
 runtime (native verbs, gates, write-policed MCP actions), whose transcript is
 the text part of the result.'''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:2392
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:2459
 a2aAgentServerBlock__ret = r'''# ==============================================================
 # A2A SERVING
 # Agent Card, the AgentExecutor (one task = one node run, paused at
@@ -538,7 +538,7 @@ def main() -> None:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:3527
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:3594
 modularDataFlowDoc__ret = r'''This workflow is one Python package, run in ONE process. workflow.py owns the
 graph data; common.py's WorkflowGraph frames each node's input (original prompt
 + labelled parent outputs) and calls that node's module through workflow.py's
@@ -548,13 +548,13 @@ run_node(request_text, trace) -> {"text", "route", "notes", "status"}. The node
 logic lives in common.py's Node classes, one per kind: an AGENT node (AgentNode)
 = LangChain ReAct loop over its MCP tools plus mandatory skill steps; a
 DISPATCHER node (DispatcherNode) = Jev or one forced route_to call, whose choice
-comes back as "route" and drives a conditional edge, so only the chosen child
+comes back as "route"; Flow skips every other child, so only the chosen child
 runs; a PLAYBOOK node (PlaybookNode) = the playbook runtime, whose transcript is
 the text. common.py holds everything they share -- LLM factory, MCP client, tool
 builder, skills, dispatcher and playbook runtimes, the Node classes -- imported
 once instead of copied per node.'''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:3954
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:4027
 modularRunnerBlock__ret = r'''# ==============================================================
 # NODE RUNNER
 # Every agent/playbook node goes through here: frame nothing (workflow.py
@@ -589,9 +589,9 @@ async def _run_node_module(nid: str, request_text: str) -> dict:
 
     out = await _NODE_RUNNERS[nid](request_text, trace)
     dt = time.monotonic() - t0
-    # The node's whole time (model turns and skills), written once per node, so
-    # the RUN SUMMARY counts each node exactly once.
-    NODE_DURATIONS[ad["display"]] = dt
+    # The node's whole time (model turns and skills), summed over its passes (a loop runs
+    # it again), so the RUN SUMMARY counts each node once.
+    NODE_DURATIONS[ad["display"]] = NODE_DURATIONS.get(ad["display"], 0.0) + dt
     RUN_OUT(f"[node] [{nid}] {ad['display']!r} done -- {len(out['text'])} chars ({dt:.1f}s)")
     # A playbook node already streamed its own transcript through the sink --
     # re-posting its answer here would double it in the overlay.
@@ -606,8 +606,9 @@ async def _run_node_module(nid: str, request_text: str) -> dict:
 # ==============================================================
 def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     """The workflow's graph (common.WorkflowGraph): agent nodes call their modules; `recorder` records the run."""
-    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS,
-                         run_node=_run_node_module, start_documents=START_DOCUMENTS, recorder=recorder)
+    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS, plan=FLOW_PLAN,
+                         run_node=_run_node_module, start_documents=START_DOCUMENTS, recorder=recorder,
+                         scratch_dir=SKILLS.scratch_dir, agent_pass=agent_pass)
 
 
 async def run(user_prompt: str, session: str | None = None) -> str:
@@ -743,7 +744,7 @@ if __name__ == "__main__":
         Listener(mode, run_once, drains=drains, loop=runs, cron_expr=cron, trigger=watch, state=LoopState(),
                  lock_path=os.path.join(PACKAGE_DIR, ".run.lock"), verbosity=view.verbosity).run_blocking()'''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:4374
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:4448
 dataFlowDoc__ret = r'''The script embeds the agents (AGENTS), playbooks (PLAYBOOKS), the MCP
 servers and tool schemas (MCP_SERVERS, TOOL_CATALOG) and the graph
 (EDGES, ORDER, NODE_TYPES), then builds a LangGraph StateGraph at run time.
@@ -751,14 +752,16 @@ servers and tool schemas (MCP_SERVERS, TOOL_CATALOG) and the graph
   1. The Start node stores the user prompt (plus any attached documents,
      converted to Markdown) in the shared state.
   2. An AGENT node receives the original prompt plus the output of each of
-     its direct parents under a "### Input from" header, then runs LangChain's
-     ReAct loop (create_react_agent): the model decides when to call its MCP
-     tools. Bound skills then run as mandatory post-steps; the last skill's
-     produced file (or its text) becomes the node output.
+     its direct parents under a "### Input from" header (a parent that passed
+     data or files: an "Input from node" block; the files are staged for its
+     scripts at /scratch/input/<parent>/), then runs LangChain's ReAct loop
+     (create_react_agent): the model decides when to call its MCP tools and
+     pass_on. Bound skills then run as mandatory post-steps; the last skill's
+     produced file (or its text) becomes the node output, unless the node
+     passed on text, data or files (pass_on, a tool's declared output).
   3. A DISPATCHER agent does not answer: it must call route_to with the name
-     of ONE child; that child alone runs (state["routes"] drives a conditional
-     edge) and receives the original input plus the dispatcher's notes. Its
-     siblings are skipped.
+     of ONE child; that child alone runs and receives the original input plus
+     the dispatcher's notes. Flow, the run's scheduler, skips its siblings.
   4. A PLAYBOOK node interprets its Console-style playbook step by step with
      the playbook runtime: native verbs (messages, notes, resolve), human
      gates (approval, form, handoff, await), one tool per bound #Action
@@ -772,7 +775,7 @@ Tools are called over the MCP protocol: initialize handshake (the URL as
 registered first, then with /mcp in its path), tools/call, JSON or SSE
 response, text content back to the model.'''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:4407
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:4489
 stateBlock__ret = r'''def _merge(left: dict | None, right: dict | None) -> dict:
     """Reducer for node_outputs -- merges dicts from parallel branches.
 
@@ -790,17 +793,18 @@ class WFState(TypedDict, total=False):
 
     Attributes:
         user_prompt: The original user input, set once at the start.
-        node_outputs: Each node stores its output as {source, text}.
+        node_outputs: Each node stores its last pass's output as {source, text, data?, files?}:
+                      its name, its text, and the data and files it passed on.
                       Annotated with _merge so parallel nodes don't conflict.
         final_output: The final text result, set by the output node.
     """
     user_prompt: str
-    node_outputs: Annotated[dict[str, dict[str, str]], _merge]
+    node_outputs: Annotated[dict[str, dict], _merge]
     routes: Annotated[dict[str, str], _merge]
     final_output: str
 '''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:4439
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:4522
 datetimeInjectorBlock__ret = r'''def inject_datetime(system_prompt: str) -> str:
     """Inject current date/time into a system prompt.
 
@@ -831,14 +835,18 @@ datetimeInjectorBlock__ret = r'''def inject_datetime(system_prompt: str) -> str:
     return header + prompt
 '''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:4474
-contextBuilderBlock__ret = r'''def build_context(user_prompt: str, parent_ids: list[str], outputs: dict) -> str:
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:4557
+contextBuilderBlock__ret = r'''def build_context(user_prompt: str, parent_ids: list[str], outputs: dict, envelopes: dict | None = None,
+                  sizes: dict | None = None) -> str:
     """Build the HumanMessage content for an agent node.
 
     Args:
         user_prompt: The original user request
         parent_ids: Node IDs of direct predecessors (from EDGES)
         outputs: Current node_outputs state dict
+        envelopes: What each parent passed on (its envelope), when known. A parent that passed data or files is
+                   read as the editor's explicit block (input_block); one that passed text only, as its text.
+        sizes: Per parent, {file name: byte size} of the files it passed on (the block lists them)
 
     Returns:
         Formatted string with labeled inputs from each predecessor.
@@ -854,11 +862,16 @@ contextBuilderBlock__ret = r'''def build_context(user_prompt: str, parent_ids: l
         parts.append("(no upstream inputs -- respond to the original user request directly)")
     else:
         for pid, out in valid:
-            parts += ["", f"### Input from: {out.get('source', pid)}", "", out.get("text", ""), "", "---"]
+            env = envelopes.get(pid) if envelopes else None
+            if env is not None and carries_parts(env):
+                parts += ["", input_block(out.get("source", pid), env, (sizes or {}).get(pid) or {}), "", "---"]
+                continue
+            text = env.get("text", "") if env is not None else out.get("text", "")
+            parts += ["", f"### Input from: {out.get('source', pid)}", "", text, "", "---"]
     return "\n".join(parts)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:4510
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:4602
 singleRunBlock__ret = r'''# One Node per agent and playbook node -- provider/model come from the AGENTS
 # and PLAYBOOKS dicts, which the generator baked from each node's workflow config.
 # Each node builds its chat model on first use (Node.llm), not here.
@@ -881,7 +894,7 @@ async def _run_local_node(nid: str, request: str) -> dict:
 
     t0 = time.monotonic()
     out = await node.run(request, trace)
-    NODE_DURATIONS[node.display] = time.monotonic() - t0
+    NODE_DURATIONS[node.display] = NODE_DURATIONS.get(node.display, 0.0) + time.monotonic() - t0   # every pass of a loop
     return out
 
 
@@ -889,7 +902,8 @@ def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     """The workflow's graph over this file's nodes (AGENTS, PLAYBOOKS and CODE_NODES, run in this process);
     `recorder` records the run."""
     return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents={**AGENTS, **PLAYBOOKS, **CODE_NODES},
-                         run_node=_run_local_node, start_documents=START_DOCUMENTS, recorder=recorder)
+                         plan=FLOW_PLAN, run_node=_run_local_node, start_documents=START_DOCUMENTS, recorder=recorder,
+                         scratch_dir=SKILLS.scratch_dir, agent_pass=agent_pass)
 
 
 async def run(user_prompt: str, graph: WorkflowGraph | None = None) -> str:
@@ -905,7 +919,7 @@ async def run(user_prompt: str, graph: WorkflowGraph | None = None) -> str:
     RUN_OUT.once(f"[info] {len(catalog)} tools ready: {sorted(catalog.keys())}")
 '''
 
-# backend/src/AgentTeam/Services/LangGraphGenerator.php:4556
+# backend/src/AgentTeam/Services/LangGraphGenerator.php:4649
 singleRunBlock__ret_2 = r'''    return await (graph or build_graph()).run(user_prompt)
 
 
@@ -1007,17 +1021,17 @@ if __name__ == "__main__":
 '''
 
 SHA256 = {
-    'a2aOrchestratorDataFlowDoc__ret': '505e62653e5c1a9f59f82e9ff9780a35da0ac25812e8ffe47cb997a4d30b7184',
-    'a2aOrchestratorBlock__ret': '1683f5fbbaae3d7ad86aa71e0caa98658de21a0d0214325fdd43e383c020d4af',
+    'a2aOrchestratorDataFlowDoc__ret': '01663e41e0d486ca90d522b3dff3472a9e9502a053ef1834d8b38f5e0be3cc47',
+    'a2aOrchestratorBlock__ret': '5bdb9f1720d1ed14ed05a15207ecc3a49928cf42d5225fac94fffc80aede3ed2',
     'a2aRemoteBlock__ret': '788a84e07c23e498c3b95aa559a78c84218a59445f5b76127ed31ec4e990ca75',
     'a2aAgentDataFlowDoc__ret': '169381bf80e04e5c02e4e031bc43b4094b98782a0ca26935f6399379edef7a17',
     'a2aAgentServerBlock__ret': '7533e8e96f8e59788207fd04a714a5e452ff949e122f4f053015b54368791b2f',
-    'modularDataFlowDoc__ret': '1278652316705badf9aacfe0b2548c4e9df41aac776836f61f6506ca8153d2ab',
-    'modularRunnerBlock__ret': '3f5a3f58c87c6040a3b9cad4ff2e03f1de20554c46f5f06f0c70ef2808a7b27d',
-    'dataFlowDoc__ret': '22379a30c306b57998483e94ce24377a425b647a960a5676ac5933b4bb7f2627',
-    'stateBlock__ret': '6b819385046b5ef7113471a5ff827109b0c17675209b48fc189a8f82b4efe51a',
+    'modularDataFlowDoc__ret': '782a61014ed74e215d9c85f514099e1a614c43aac38c915673fd7d864c05f966',
+    'modularRunnerBlock__ret': 'a74540d3f67bddfb8df1257d18d34f92d2895cb03fc8ef0dd71f55348052799a',
+    'dataFlowDoc__ret': '838a84de131b6aa8fdb35499a242c4488c7c9498f3ece2f8c4742470f9fa144d',
+    'stateBlock__ret': 'e7519ce784227790c4df42c0d03eff17c22df623950dc1de636ce814ff210925',
     'datetimeInjectorBlock__ret': 'edc91b0b79add94cb912a5e0864615682ec7ca5309975658d1bd587a8c23ac92',
-    'contextBuilderBlock__ret': '602eeae983d825e35e069ac2350098cd88fe1cf8f12ae9e8220618d0a6570f5e',
-    'singleRunBlock__ret': 'bc0bce56e937fd8a6879369903e28cc6b34b0aead8c47a461583a920986241e7',
+    'contextBuilderBlock__ret': 'd96b440059e3a676800e853ea0716edb8081b8c09030ebfab94bb7ae1b3193d3',
+    'singleRunBlock__ret': 'b6422e990b00bd8c2b1d4d4cdca83b609f363cd8aadc69ac95e44c65fc7ede0a',
     'singleRunBlock__ret_2': '0ce4fede2cc2b2f9504f8449ccd62a485961d93462b8c6d822e3181612595f43',
 }

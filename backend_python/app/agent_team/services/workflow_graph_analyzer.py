@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 
-from app.support.phpcompat import php_coalesce as _coalesce, php_empty, php_intval, php_strval, php_trim
+from app.support.phpcompat import php_coalesce as _coalesce, php_empty, php_intval, php_strval, php_trim, is_numeric
 from app.support.phpjson import php_json_decode
 
 # PHP `preg_match('/^\s*(?:#+\s*|\*\*)?Title:\s*(.+?)\s*(?:\*\*)?$/mi', ...)`
@@ -76,6 +76,180 @@ class WorkflowGraphAnalyzer:
         out['edges'] = [e for e in edges if end(e, 'from', 'from_node_id', 'source') in seen]
         return out
 
+    LOOP_NEEDS = 'a loop needs a code node with an exit out of it'
+    DEFAULT_MAX_LOOP_RUNS = 200
+
+    @staticmethod
+    def maxLoopRuns(node: dict) -> int:
+        """Max loop runs of a node: config.max_loop_runs truncated when >= 1, else 200."""
+        cfg = node.get('config')
+        v = cfg.get('max_loop_runs') if isinstance(cfg, dict) else None
+        n = php_intval(v) if is_numeric(v) else 0
+        return n if n >= 1 else WorkflowGraphAnalyzer.DEFAULT_MAX_LOOP_RUNS
+
+    @staticmethod
+    def refuseLoops(analyzed: dict, target: str) -> None:
+        """Refuse a workflow with a loop, for a target that cannot run loops yet. analyzed is analyzeGraph()'s
+        result (or analyze()'s, which carries it); the loop is named by its members in order from the head."""
+        loops = analyzed.get('loops') or []
+        loop = loops[0] if loops else None
+        if loop is None:
+            return
+        byId = analyzed.get('byId') or {}
+        names = ['"' + WorkflowGraphAnalyzer._loopNameOf(byId, php_strval(m)) + '"' for m in loop['members']]
+        raise RuntimeError('This workflow has a loop (' + ' \u2192 '.join(names) + ' \u2192 back to ' + names[0] + '). '
+                           + target + ' programs cannot run loops yet: compile it for LangGraph, or run it in the editor.')
+
+    @staticmethod
+    def flowPlan(analyzed: dict, rawEdges: list) -> dict:
+        """The plan a compiled program's Flow (CompiledRuntimeEmit.flowBlock) runs on, baked as JSON: only the nodes
+        a Start reaches (the editor runs nothing else), in analyzeGraph()'s order. nodes and exit_targets are PhpObj
+        so json_encode keeps them objects whatever the ids."""
+        from app.agent_team.services.code_node_emit import CodeNodeEmit
+        from app.agent_team.services.compiler_php import PhpObj
+        byId = analyzed['byId']
+        order = [php_strval(i) for i in analyzed['order']]
+        start = [i for i in order if WorkflowGraphAnalyzer.typeOf(byId[i]) == 'start']
+        reached: dict = {}
+        todo = list(start)
+        while todo:
+            id_ = php_strval(todo.pop())
+            if id_ in reached:
+                continue
+            reached[id_] = True
+            for c in (analyzed.get('children') or {}).get(id_) or []:
+                todo.append(php_strval(c))
+
+        def only(ids):
+            return [i for i in (php_strval(x) for x in ids) if i in reached]
+
+        menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
+        nodes = PhpObj()
+        for id_ in order:
+            if id_ not in reached:
+                continue
+            n = byId[id_]
+            kind = WorkflowGraphAnalyzer.typeOf(n)
+            cfg = n['config'] if isinstance(n.get('config'), dict) else {}
+            raw = cfg.get('exits')
+            exits = ([php_strval(x) for x in (raw.values() if isinstance(raw, dict) else raw)]
+                     if isinstance(raw, (list, dict)) and len(raw) else None)
+            if kind == 'code':
+                if exits is None:
+                    exits = ['next']
+            elif kind not in ('playbook', 'start'):
+                exits = None
+            nodes[id_] = {
+                'kind': kind,
+                'name': WorkflowGraphAnalyzer._loopNameOf(byId, id_),
+                'parents': only((analyzed.get('parents') or {}).get(id_) or []),
+                'children': only((analyzed.get('children') or {}).get(id_) or []),
+                'exit_targets': None if exits is None else PhpObj(
+                    CodeNodeEmit.exitTargets(id_, exits, rawEdges, [php_strval(k) for k in reached])),
+                'dispatch': [php_strval(t['id']) for t in menus[id_]] if id_ in menus else None,
+                'max_loop_runs': WorkflowGraphAnalyzer.maxLoopRuns(n),
+            }
+        loops = []
+        for l in analyzed.get('loops') or []:
+            head = php_strval(l['to'])
+            if head not in nodes:
+                continue
+            members = [php_strval(m) for m in l['members']]
+            exitOut = ''
+            for exit_, targets in (nodes[head]['exit_targets'] or {}).items():
+                if [t for t in targets if t not in members]:
+                    exitOut = php_strval(exit_)
+                    break
+            loops.append({'head': head, 'from': php_strval(l['from']), 'members': members, 'exit_out': exitOut})
+        closing = [k for k in (php_strval(k) for k in (analyzed.get('closing') or {}))
+                   if k.split('>', 1)[0] in reached]
+        return {'start': start, 'nodes': nodes, 'loops': loops, 'closing': closing}
+
+    @staticmethod
+    def _loopNameOf(byId: dict, id_: str) -> str:
+        """Display name of a node in messages (nameOf in workflow-loops.js)."""
+        n = byId.get(id_)
+        c = n.get('config') if isinstance(n, dict) and isinstance(n.get('config'), dict) else {}
+        for v in (c.get('agent_name'), c.get('name')):
+            if v is not None and php_strval(v) != '':
+                return php_strval(v)
+        return 'node ' + id_
+
+    @staticmethod
+    def loops(graph: dict) -> list:
+        """The loops of a {nodes, edges} graph, walking from every Start (WorkflowLoops.loops): a link to a node
+        still open closes a loop. Returns [{from, to, output, members, error}]; the closing link is moved to the
+        member's link back into the loop's code node, and error is LOOP_NEEDS when no member code node has a
+        link leaving the loop. Reads the raw edges, one link per edge."""
+        byId: dict = {}
+        for n in graph.get('nodes') or []:
+            id_ = php_strval(n.get('id'))
+            if id_ != '':
+                byId[id_] = n
+        links: dict = {id_: [] for id_ in byId}
+        for e in graph.get('edges') or []:
+            from_ = php_strval(_coalesce(e.get('from'), e.get('from_node_id'), e.get('source')))
+            to_ = php_strval(_coalesce(e.get('to'), e.get('to_node_id'), e.get('target')))
+            if from_ == '' or to_ == '' or from_ not in byId or to_ not in byId:
+                continue
+            links[from_].append({'to': to_, 'output': php_strval(_coalesce(e.get('from_port'), 'output_1'))})
+
+        def reach(from_: str) -> dict:
+            seen = {from_: True}
+            todo = [from_]
+            while todo:
+                for l in links[todo.pop()]:
+                    if l['to'] not in seen:
+                        seen[l['to']] = True
+                        todo.append(l['to'])
+            return seen
+
+        state: dict = {}
+        closing: list = []
+
+        def visit(id_: str) -> None:
+            state[id_] = 'open'
+            for l in links[id_]:
+                st = state.get(l['to'])
+                if st == 'open':
+                    closing.append({'from': id_, **l})
+                elif st is None:
+                    visit(l['to'])
+            state[id_] = 'done'
+
+        for id_, n in byId.items():
+            if WorkflowGraphAnalyzer.typeOf(n) == 'start' and id_ not in state:
+                visit(id_)
+
+        out: list = []
+        for c in closing:
+            fromHead = reach(c['to'])
+            members = [id_ for id_ in fromHead if c['from'] in reach(id_)]
+            inLoop = set(members)
+            gate = None
+            for m in members:
+                if WorkflowGraphAnalyzer.typeOf(byId[m]) != 'code':
+                    continue
+                if any(l['to'] not in inLoop for l in links[m]):
+                    gate = m
+                    break
+            if gate is None:
+                out.append({'from': c['from'], 'to': c['to'], 'output': c['output'], 'members': members,
+                            'error': WorkflowGraphAnalyzer.LOOP_NEEDS})
+                continue
+            entry = {'from': c['from'], 'to': c['to'], 'output': c['output'], 'members': members, 'error': None}
+            done = False
+            for m in members:
+                for l in links[m]:
+                    if l['to'] == gate:
+                        entry = {'from': m, 'to': gate, 'output': l['output'], 'members': members, 'error': None}
+                        done = True
+                        break
+                if done:
+                    break
+            out.append(entry)
+        return out
+
     @staticmethod
     def analyzeGraph(graph: dict) -> dict:
         """PHP 51-145.
@@ -119,6 +293,18 @@ class WorkflowGraphAnalyzer:
             children[from_].append(to_)
             parents[to_].append(from_)
 
+        # Loops: their closing links are left out of the topological sort below.
+        loops: list = []
+        closing: dict = {}
+        loopHeads: dict = {}
+        for l in WorkflowGraphAnalyzer.loops(graph):
+            if l['error'] is not None:
+                raise RuntimeError(WorkflowGraphAnalyzer.LOOP_NEEDS + ': '
+                                   + ', '.join(WorkflowGraphAnalyzer._loopNameOf(byId, php_strval(m)) for m in l['members']))
+            loops.append(l)
+            closing[l['from'] + '>' + l['to']] = True
+            loopHeads[l['to']] = l
+
         # Topological layers via Kahn (longest-path level assignment).
         # Each node is assigned the maximum depth over all paths from any root.
         indeg: dict[str, int] = {}
@@ -126,6 +312,10 @@ class WorkflowGraphAnalyzer:
             indeg[id_] = len(parents[id_])
         level: dict[str, int] = {}
         queue: list[str] = []
+        for key in closing:
+            cf, ct = key.split('>', 1)
+            if ct in children.get(cf, []):
+                indeg[ct] -= 1
         for id_, d in indeg.items():
             if d == 0:
                 queue.append(id_)
@@ -136,13 +326,16 @@ class WorkflowGraphAnalyzer:
             id_ = queue.pop(0)
             order.append(id_)
             for c in children[id_]:
+                if (id_ + '>' + c) in closing:
+                    continue
                 level[c] = max(level.get(c) or 0, (level.get(id_) or 0) + 1)
                 work[c] -= 1
                 if work[c] == 0:
                     queue.append(c)
 
         if len(order) != len(byId):
-            raise RuntimeError('Workflow graph has a cycle or disconnected node')
+            raise RuntimeError('Workflow graph has a cycle that is not a loop (no code node exits it): '
+                               + ', '.join(WorkflowGraphAnalyzer._loopNameOf(byId, i) for i in byId if i not in order))
 
         layers_map: dict[int, list[str]] = {}
         for id_, lv in level.items():
@@ -164,6 +357,9 @@ class WorkflowGraphAnalyzer:
             'parents': parents,
             'layers': layers,
             'startNodeId': startNodeId,
+            'loops': loops,
+            'closing': closing,
+            'loopHeads': loopHeads,
         }
 
     @staticmethod

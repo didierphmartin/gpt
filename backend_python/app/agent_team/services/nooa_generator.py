@@ -91,7 +91,7 @@ class NOOAGenerator:
             'package_files': CompiledPackage.singleFiles(analyzed, self.TARGET, filename),
         }, analyzed, 'nooa', 'single')
 
-    def _analyzeWorkflow(self, workflowId: int, userId: str | None) -> dict:
+    def _analyzeWorkflow(self, workflowId: int, userId: str | None, loopTarget: str = 'NVIDIA OO Agents') -> dict:
         """Everything emitNooa() needs, read from the database at compile time (the program never reads it)."""
         # A swarm is a different architecture, not a packaging choice. NOOA is excluded: at 0.0.8 it has no
         # multi-agent primitives to build one from (spec §9).
@@ -103,6 +103,7 @@ class NOOAGenerator:
             )
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
+        WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
 
         # Platform default model per provider (system_llm_settings): the analyzer does NOT alias
         # 'anthropic'->'claude' or 'google'->'gemini', so a node saved with the alias provider stays empty.
@@ -134,7 +135,7 @@ class NOOAGenerator:
 
     def generateA2A(self, workflowId: int, userId: str | None = None) -> dict:
         """A2A: one A2A agent server per node plus an orchestrator -- LangGraph's A2A design (CompiledA2AEmit)."""
-        analyzed = self._analyzeWorkflow(workflowId, userId)
+        analyzed = self._analyzeWorkflow(workflowId, userId, 'A2A')
         CompiledA2AEmit.refuse(analyzed)
         docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
         analyzed['startDocuments'] = docs['docs']

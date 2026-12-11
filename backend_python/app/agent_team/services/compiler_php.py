@@ -291,10 +291,11 @@ def json_to_python(value, force_object: bool = False) -> str:
 _PY_WORDS = {'true': 'True', 'false': 'False', 'null': 'None'}
 
 
-def py_literal(value) -> str:
+def py_literal(value, pretty: bool = False) -> str:
     """PythonEmitHelpers::pyLiteral(): a one-line Python literal, compact JSON with the bare true / false / null
-    (never those words inside a string) spelled True / False / None."""
-    return re.sub(r'"(?:[^"\\]|\\.)*"|\b(?:true|false|null)\b', lambda m: _PY_WORDS.get(m.group(0), m.group(0)), j(value))
+    (never those words inside a string) spelled True / False / None. pretty: JSON_PRETTY_PRINT (several lines)."""
+    return re.sub(r'"(?:[^"\\]|\\.)*"|\b(?:true|false|null)\b', lambda m: _PY_WORDS.get(m.group(0), m.group(0)),
+                  json_encode(value, slashes=True, unicode=True, pretty=pretty))
 
 
 def py_str(s: str) -> str:

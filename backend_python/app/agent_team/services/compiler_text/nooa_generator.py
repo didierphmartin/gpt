@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:148
+# backend/src/AgentTeam/Services/NOOAGenerator.php:156
 _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on NOOA: an agent's class on the request (then its skills), a dispatcher's
     choice (its decision model, else the chooser model), a playbook's interpreter."""
@@ -20,7 +20,7 @@ _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
         text = await run_skill(skill, text, request_text, ad)
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:328
+# backend/src/AgentTeam/Services/NOOAGenerator.php:336
 nooaParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): the banner and the liveness heartbeat."""
     Progress.begin(prompt)
@@ -32,7 +32,49 @@ def _cli_end(output: str) -> None:
     Progress.summary(len(output), None)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:383
+# backend/src/AgentTeam/Services/NOOAGenerator.php:398
+mlflowTracingBlock__ret = r'''class MlflowTracing:
+    """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, LLM calls and tool calls go to
+    that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
+    name, created if missing). Unset: nothing is traced. Tracing never stops the program."""
+
+    @staticmethod
+    def experiment_id(uri: str, name: str) -> str:
+        """The id of the MLflow experiment `name` (MLflow's REST API), created when it does not exist yet."""
+        api = uri.rstrip("/") + "/api/2.0/mlflow/experiments"
+        r = httpx.get(api + "/get-by-name", params={"experiment_name": name}, timeout=10)
+        if r.status_code == 200:
+            return r.json()["experiment"]["experiment_id"]
+        r = httpx.post(api + "/create", json={"name": name}, timeout=10)
+        if r.status_code == 200:
+            return r.json()["experiment_id"]
+        # Another process created it first (A2A node servers start together): read it back.
+        r = httpx.get(api + "/get-by-name", params={"experiment_name": name}, timeout=10)
+        r.raise_for_status()
+        return r.json()["experiment"]["experiment_id"]
+
+    @staticmethod
+    def exporter(uri: str, name: str):
+        """An OTLP/HTTP span exporter to MLflow's /v1/traces, for the experiment `name`."""
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        return OTLPSpanExporter(endpoint=uri.rstrip("/") + "/v1/traces",
+                                headers={"x-mlflow-experiment-id": MlflowTracing.experiment_id(uri, name)})
+
+    @staticmethod
+    def start(workflow_name: str) -> None:
+        uri = os.environ.get("MLFLOW_TRACKING_URI")
+        if not uri:
+            return
+        try:
+            exporter = MlflowTracing.exporter(uri, os.environ.get("MLFLOW_EXPERIMENT_NAME") or workflow_name)
+            from nooa.tracing import enable_tracing
+            enable_tracing(exporters=[exporter], experiment=os.environ.get("MLFLOW_EXPERIMENT_NAME") or workflow_name)
+        except Exception as e:  # noqa: BLE001 -- a missing package or an unreachable server
+            print(f"[warn] MLflow tracing is off: {e}", file=sys.stderr)
+
+'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:445
 dataFlowDoc__ret = r'''NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents) has no graph API -- agents are
 plain Python classes and orchestration is ordinary asyncio code. Every editor
 agent node below is one `class <Node>(Agent, llm=...)`: its class docstring
@@ -60,7 +102,7 @@ round from the running transcript of tool calls, and that transcript IS
 the node output. Its gates are answered by the host, the console, or
 PLAYBOOK_GATE_MODE (see PLAYBOOK RUNTIME).'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:476
+# backend/src/AgentTeam/Services/NOOAGenerator.php:536
 llmFactoryBlock__ret = r'''# provider -> (env var for the API key, base_url or None for the default)
 # <PREFIX>_BASE_URL in .env overrides the base_url (see make_llm);
 # litellm reads ANTHROPIC_BASE_URL for Claude itself.
@@ -128,7 +170,7 @@ def make_llm(provider, model, max_tokens, temperature, thinking=None):
         return get_llm_client(str(model), api_key=os.environ.get(env_key), **kwargs)
     raise RuntimeError(f"Unknown provider {provider!r} for model {model!r}")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:557
+# backend/src/AgentTeam/Services/NOOAGenerator.php:617
 mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
     """The MCP endpoint for a registered server: the first of _mcp_candidates(live URL)
     that answers 'initialize' with JSON-RPC; the last candidate when none does."""
@@ -146,7 +188,7 @@ mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
             pass
     return candidates[-1]'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:612
+# backend/src/AgentTeam/Services/NOOAGenerator.php:672
 skillBlock__nooaSpecific = r'''
 
 class SkillStepAgent(Agent):
@@ -226,7 +268,7 @@ async def run_skill(skill, prior, request, ad):
         return prior
     return text'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:702
+# backend/src/AgentTeam/Services/NOOAGenerator.php:762
 progressBlock__ret = r'''class Progress:
     """Console liveness for the whole run (compact ProgressReporter)."""
 
@@ -315,7 +357,7 @@ progressBlock__ret = r'''class Progress:
                   "settings) — the output is printed above.", flush=True)
         print("=" * 74, flush=True)'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:945
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1005
 runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         _sd = _skill.get("dir") or "inline"
         Progress.note(f"{name}: running skill {_sd!r}…")
@@ -324,7 +366,7 @@ runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         Progress.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
                       f"in {time.monotonic() - _ts0:.1f}s")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1005
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1065
 dispatcherBlock__ret = (
     'async def run_dispatcher(node_id, parent_texts, request, menu):\n'
     '    """Pick ONE child from `menu` ([(child_id, display_name), ...]).\n'
@@ -386,7 +428,7 @@ dispatcherBlock__ret = (
     '    return chosen[0], task + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")'
 )
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1179
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1239
 driverBlock__py = r'''async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
     """(chosen child id | None, this node's text, not_classified): its decision model (Jev...) when its routing
     names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified;
@@ -534,7 +576,7 @@ async def _run_graph(prompt: str) -> str:
         _rec_done(GRAPH["output"], merged)
     return merged or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1349
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1409
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -574,6 +616,7 @@ if __name__ == "__main__":
 SHA256 = {
     '_class__A2A_RUN_NODE': '100be1b77482e9120140ea12b8a358cdc95a57fdb8da9455bb80cdac6129fbf7',
     'nooaParts__ret': 'ab8dc732e8dac10208772742fed0e158058cc2445a08fc3000c70601decdc994',
+    'mlflowTracingBlock__ret': '33d635dc381825a47a7a538a976dc13976947b1b01375485e3a7a4d7cdeefa47',
     'dataFlowDoc__ret': 'dfef1024302b4fd16b57109048b074b9b0b1a96825f715c20ea289567e362068',
     'llmFactoryBlock__ret': 'c817cc9617a27b3cc4041e73f723a39d0d6802b603b921270d708d6d0588feff',
     'mcpEndpointFn__ret': 'c8d039b416cc539d569e494338f2086fc35b5315c4fb6c5f153afac2e95d6b94',

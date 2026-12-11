@@ -172,8 +172,8 @@ def test_dispatcher_with_no_route_reaches_end_in_every_graph():
         'a2a': S.files_of(gen.generate(44, '3', {'a2a': True})).get('orchestrator.py', ''),
     }
     for mode, code in graphs.items():
-        assert 'return lambda state: state.get("routes", {}).get(nid) or END' in code, mode
-        assert 'sg.add_conditional_edges(nid, router, {t: t for t in menu} | {END: END})' in code, mode
+        assert 'chosen_ids = [] if route == END else [route]' in code, mode
+        assert 'ready = self.flow.finish(nid, ok=True, chosen=chosen, envelope=envelope)' in code, mode
         assert 'route = out["route"] if out["route"] in {t["id"] for t in ad["dispatch"]} else END' in code, mode
 
 

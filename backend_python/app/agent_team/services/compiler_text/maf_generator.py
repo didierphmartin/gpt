@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:127
+# backend/src/AgentTeam/Services/MAFGenerator.php:135
 _class__A2A_RUN_NODE = r'''async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:
     """One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it)."""
     client = ProviderClients.make(ad["provider"], ad["model"])
@@ -46,7 +46,7 @@ async def run_node(request_text: str, trace) -> dict:
                                            ad["max_tokens"], ad["temperature"], ad.get("thinking"))
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:336
+# backend/src/AgentTeam/Services/MAFGenerator.php:344
 mafParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): run_workflow prints the banner (ProgressReporter.begin)."""
 
@@ -57,7 +57,7 @@ def _cli_end(output: str) -> None:
     ProgressReporter.summary(None)
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:539
+# backend/src/AgentTeam/Services/MAFGenerator.php:547
 mcpToolBuilderBlock__out = r'''import contextvars
 
 _CURRENT_NODE = contextvars.ContextVar("current_node", default="?")
@@ -84,7 +84,50 @@ def _reported_mcp_call(server_url, tool_name, args):
 
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:587
+# backend/src/AgentTeam/Services/MAFGenerator.php:602
+mlflowTracingBlock__ret = r'''class MlflowTracing:
+    """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, chat client calls and tool calls go to
+    that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
+    name, created if missing). Unset: nothing is traced. Tracing never stops the program."""
+
+    @staticmethod
+    def experiment_id(uri: str, name: str) -> str:
+        """The id of the MLflow experiment `name` (MLflow's REST API), created when it does not exist yet."""
+        api = uri.rstrip("/") + "/api/2.0/mlflow/experiments"
+        r = httpx.get(api + "/get-by-name", params={"experiment_name": name}, timeout=10)
+        if r.status_code == 200:
+            return r.json()["experiment"]["experiment_id"]
+        r = httpx.post(api + "/create", json={"name": name}, timeout=10)
+        if r.status_code == 200:
+            return r.json()["experiment_id"]
+        # Another process created it first (A2A node servers start together): read it back.
+        r = httpx.get(api + "/get-by-name", params={"experiment_name": name}, timeout=10)
+        r.raise_for_status()
+        return r.json()["experiment"]["experiment_id"]
+
+    @staticmethod
+    def exporter(uri: str, name: str):
+        """An OTLP/HTTP span exporter to MLflow's /v1/traces, for the experiment `name`."""
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        return OTLPSpanExporter(endpoint=uri.rstrip("/") + "/v1/traces",
+                                headers={"x-mlflow-experiment-id": MlflowTracing.experiment_id(uri, name)})
+
+    @staticmethod
+    def start(workflow_name: str) -> None:
+        uri = os.environ.get("MLFLOW_TRACKING_URI")
+        if not uri:
+            return
+        try:
+            exporter = MlflowTracing.exporter(uri, os.environ.get("MLFLOW_EXPERIMENT_NAME") or workflow_name)
+            from agent_framework.observability import configure_otel_providers
+            # enable_sensitive_data: the spans carry the prompts, answers and tool arguments, as MLflow shows them.
+            configure_otel_providers(enable_sensitive_data=True, exporters=[exporter])
+        except Exception as e:  # noqa: BLE001 -- a missing package or an unreachable server
+            print(f"[warn] MLflow tracing is off: {e}", file=sys.stderr)
+
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:650
 dataFlowDoc__ret = r'''The visual graph is compiled onto Microsoft Agent Framework's GRAPH-BASED
 workflow API (WorkflowBuilder / Executor / add_edge): every editor node
 becomes an Executor instance, every drawn connection one `add_edge(...)`
@@ -128,7 +171,7 @@ FILE MAP (in emission order)
   create_workflow()  -- the canvas, reconstructed 1:1.
   __main__           -- CLI entry.'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:700
+# backend/src/AgentTeam/Services/MAFGenerator.php:762
 clientFactoryBlock__ret = r'''class ReasoningRoundTripClient(OpenAIChatCompletionClient):
     """OpenAIChatCompletionClient that round-trips DeepSeek's `reasoning_content`.
 
@@ -292,7 +335,7 @@ class ProviderClients:
             o["extra_body"] = extra
         return o'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:885
+# backend/src/AgentTeam/Services/MAFGenerator.php:947
 skillRunnerBlock__mafSpecific = r'''
 
 class SkillRuntime:
@@ -606,7 +649,7 @@ class SkillRuntime:
         print(f"  [skill] deliverable: phase A authored content (script produced no file)", flush=True)
         return doc'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:1267
+# backend/src/AgentTeam/Services/MAFGenerator.php:1329
 agentsBlock__runner = (
     'class ProgressReporter:\n'
     '    """Console progress feedback for the whole run.\n'
@@ -937,9 +980,9 @@ agentsBlock__runner = (
     'class DispatcherNodeExecutor(AgentNodeExecutor):\n'
     '    """A DISPATCHER node: its outgoing edges are a MENU, not a fan-out.\n'
     '\n'
-    '    INTENT: the twin of LangGraph\'s conditional edge and of\n'
-    '    DispatchRouting in the PHP runner -- the node names ONE child and\n'
-    '    only that child runs.\n'
+    '    INTENT: the twin of LangGraph\'s dispatcher (Flow runs only the chosen\n'
+    '    child) and of DispatchRouting in the PHP runner -- the node names ONE\n'
+    '    child and only that child runs.\n'
     '\n'
     '    MAF\'s graph is fixed at build time, so the edges to every menu child\n'
     '    stay drawn; the choice travels in the message instead. This executor\n'
@@ -1162,7 +1205,7 @@ agentsBlock__runner = (
     '        await ctx.yield_output(merged)   # nothing reached the Output (no work to do): the answer is empty'
 )
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2005
+# backend/src/AgentTeam/Services/MAFGenerator.php:2067
 runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | None = None) -> str:
     """Run the workflow once and return its terminal output.
 
@@ -1198,7 +1241,7 @@ runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | N
     _text = _text or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
     return _text'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2046
+# backend/src/AgentTeam/Services/MAFGenerator.php:2108
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -1243,10 +1286,11 @@ SHA256 = {
     '_class__A2A_RUN_NODE': '7849214ddc91cc4fa078d4e381887f871254ed79bd397282a83ff4fbc0117535',
     'mafParts__ret': '700dbd787e968bb1ed13ed366209938cdece78520171909374079716fef0f4ab',
     'mcpToolBuilderBlock__out': '7e9dbd0ec01f8e8a59e30592d8abeca6d5562c48776a833e55da1806f23511ed',
+    'mlflowTracingBlock__ret': '511ee2ad1bf93e736db21d5a1e359001800c1fa8b84a8ce5797c9ec38d822ab5',
     'dataFlowDoc__ret': '871abbdba05a35a45a43d28eb1631166e8c6ef3a5426b564237e2a1b6e181011',
     'clientFactoryBlock__ret': 'f11f943c8d47ee5187654dc7a20d0be4f59819572e57874725c5b0622095a8cf',
     'skillRunnerBlock__mafSpecific': '5e8973be89240ec0086764cd660ef0692c3abd30010f6a19d1e2e144d6e69e7a',
-    'agentsBlock__runner': 'b927b3b0db9ea29fa302ec34a071b6314eeefe6b66efd3b6b22952824363d5f9',
+    'agentsBlock__runner': '4d3f32aaed4d011b0c36983d1acefb04169c18b6dbd347403c4072e0f1971242',
     'runWorkflowBlock__ret': 'b8e6ca3f9eac3e206fc303a00ac18a158333f11dcb7aba14535bdf649bb429a6',
     'entryBlock__ret': 'dce7b7a98adf5248ff1653f74a4128d845d44b3f1cd4aad56ef8a185ddf4440b',
 }

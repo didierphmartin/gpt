@@ -78,7 +78,7 @@ class MAFGenerator:
             'package_files': CompiledPackage.singleFiles(analyzed, self.TARGET, filename),
         }, analyzed, 'maf', 'single')
 
-    def _analyzeWorkflow(self, workflowId: int, userId: str | None) -> dict:
+    def _analyzeWorkflow(self, workflowId: int, userId: str | None, loopTarget: str = 'Microsoft Agent Framework') -> dict:
         """Everything emitMaf() needs, read from the database at compile time (the program itself never reads it)."""
         # A swarm is a different architecture, not a packaging choice (see the PHP note).
         wfForArch = self.workflowRepo.findById(workflowId)
@@ -89,6 +89,7 @@ class MAFGenerator:
             )
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
+        WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
 
         # Platform default model per provider (system_llm_settings): an empty form model means the default.
         defaults: dict = {}
@@ -116,7 +117,7 @@ class MAFGenerator:
 
     def generateA2A(self, workflowId: int, userId: str | None = None) -> dict:
         """A2A: one A2A agent server per node plus an orchestrator (CompiledA2AEmit)."""
-        analyzed = self._analyzeWorkflow(workflowId, userId)
+        analyzed = self._analyzeWorkflow(workflowId, userId, 'A2A')
         CompiledA2AEmit.refuse(analyzed)
         docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
         analyzed['startDocuments'] = docs['docs']

@@ -275,7 +275,7 @@ def test_dispatcher_agent_gets_route_menu_and_conditional_edge():
     assert '## Routed request' in code, 'children carry the routed-to fragment'
     assert code.count('## Routed request') == 2, 'both menu children are routed-to'
     assert 'The dispatcher "techBuddy" reviewed this request' in code
-    assert 'add_conditional_edges' in code
+    assert 'chosen_ids = [] if route == END else [route]' in code   # only the chosen child runs
     assert '"route_to"' in code
     assert 'routes: Annotated[dict[str, str], _merge]' in code
 
