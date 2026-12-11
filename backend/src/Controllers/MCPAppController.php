@@ -6,6 +6,7 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 
 use PDO;
 use Exception;
+use Quantis\AIPortfolioAssistant\Services\McpAppTicket;
 use Quantis\AIPortfolioAssistant\Services\McpEndpoint;
 
 /**
@@ -22,6 +23,28 @@ class MCPAppController
     {
         $this->db = $db;
         $this->config = $config;
+    }
+
+    /**
+     * POST /api/v1/mcp/app-ticket {server, resource}: a ticket for the iframe that shows this app
+     * (McpAppTicket). Needs the session, like every other call.
+     */
+    public function appTicket(array $request): array
+    {
+        $userId = (int) ($request['user_id'] ?? 0);
+        $server = $request['body']['server'] ?? '';
+        $resource = $request['body']['resource'] ?? '';
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Authentication required', 'status_code' => 401];
+        }
+        if (!is_string($server) || !is_string($resource) || $server === '' || $resource === '') {
+            return ['success' => false, 'message' => 'server and resource are required', 'status_code' => 400];
+        }
+        if (!$this->isRegisteredServer($server)) {
+            return ['success' => false, 'message' => 'Unknown MCP server', 'status_code' => 404];
+        }
+        $ticket = McpAppTicket::mint($userId, $server, $resource, (string) ($this->config['auth']['jwt_secret'] ?? ''));
+        return ['success' => true, 'data' => ['ticket' => $ticket, 'expires_in' => McpAppTicket::TTL]];
     }
 
     /**
@@ -64,8 +87,17 @@ class MCPAppController
             ];
         }
 
-        // This route is public (an iframe cannot send the session header), so
-        // it only reaches MCP servers someone registered, never any URL.
+        // An iframe cannot send the session header: it brings a ticket made for this server and
+        // resource by /mcp/app-ticket instead. And it only reaches MCP servers someone registered.
+        $ticket = $request['query']['ticket'] ?? '';
+        $secret = (string) ($this->config['auth']['jwt_secret'] ?? '');
+        if (!is_string($ticket) || McpAppTicket::check($ticket, $serverUrl, $resourceUri, $secret) === null) {
+            return [
+                'error' => 'Authentication required',
+                'status_code' => 401,
+                'content_type' => 'text/plain'
+            ];
+        }
         if (!$this->isRegisteredServer($serverUrl)) {
             return [
                 'error' => 'Unknown MCP server',

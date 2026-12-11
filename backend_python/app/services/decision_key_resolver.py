@@ -17,16 +17,14 @@ from app.support.logger import error_log
 from app.support.phpcompat import php_empty, php_strval, php_trim
 
 # ApiKeyCrypto::FALLBACK_SECRET: what the controllers have always used when auth.jwt_secret is unset.
-FALLBACK_SECRET = 'default-encryption-key-change-this'
+FALLBACK_SECRET = ApiKeyCrypto.FALLBACK_SECRET
 
 NOT_ALLOWED = object()   # PHP packageEntry()'s `false`
 
 
 def secret(config: dict) -> str:
     """ApiKeyCrypto::secret: `$config['auth']['jwt_secret'] ?? FALLBACK_SECRET`."""
-    auth = config.get('auth') if isinstance(config.get('auth'), dict) else {}
-    s = auth.get('jwt_secret')
-    return s if s is not None else FALLBACK_SECRET
+    return ApiKeyCrypto.secret(config)
 
 
 class DecisionKeyResolver:
@@ -46,7 +44,7 @@ class DecisionKeyResolver:
             return {'source': 'not_allowed', **base, 'url': rowUrl}
 
         if userId is not None and userId > 0:
-            userKey, userUrl = DecisionKeyResolver.userRow(db, secret(config), userId, providerKey)
+            userKey, userUrl = DecisionKeyResolver.userRow(db, ApiKeyCrypto.keys(config), userId, providerKey)
             if userKey != '':
                 return {'source': 'user', **base, 'key': userKey, 'url': userUrl if userUrl != '' else rowUrl}
 
@@ -55,7 +53,8 @@ class DecisionKeyResolver:
         if packageKey != '':
             return {'source': 'package', **base, 'key': packageKey, 'url': rowUrl}
 
-        globalKey = php_trim(php_strval(row.get('api_key') if row.get('api_key') is not None else ''))
+        globalKey = ApiKeyCrypto.reveal(php_strval(row.get('api_key') if row.get('api_key') is not None else ''),
+                                        ApiKeyCrypto.keys(config))
         if globalKey != '':
             return {'source': 'global', **base, 'key': globalKey, 'url': rowUrl}
 
@@ -107,8 +106,9 @@ class DecisionKeyResolver:
         return entry
 
     @staticmethod
-    def userRow(db, secret: str, userId: int, providerKey: str) -> tuple[str, str]:
-        """The user's own (key, url); ('', '') when none."""
+    def userRow(db, keys: dict | str, userId: int, providerKey: str) -> tuple[str, str]:
+        """The user's own (key, url); ('', '') when none. `keys` is ApiKeyCrypto.keys(config)
+        (a plain string is read as the legacy secret alone)."""
         try:
             row = db.fetch_one('SELECT * FROM user_api_keys WHERE user_id = :u AND provider = :p AND enabled = 1 LIMIT 1',
                                {':u': userId, ':p': providerKey})
@@ -117,5 +117,5 @@ class DecisionKeyResolver:
             return '', ''
         if not isinstance(row, dict):
             return '', ''
-        return (ApiKeyCrypto.reveal(php_strval(row.get('api_key') if row.get('api_key') is not None else ''), secret),
+        return (ApiKeyCrypto.reveal(php_strval(row.get('api_key') if row.get('api_key') is not None else ''), keys),
                 php_trim(php_strval(row.get('base_url') if row.get('base_url') is not None else '')))

@@ -282,14 +282,17 @@ Docker Engine + Compose v2, and either your own LLM provider keys or an account 
    ```bash
    git clone https://github.com/didierphmartin/gpt.git && cd gpt
    docker compose up -d --build
-   docker compose logs web | tail -20     # prints the generated admin password
    ```
 
    Copy `.env.example` to `.env` first if you want a different port, database
    credentials or admin email.
 
-2. **Sign in.** Open **http://localhost:8080/gpt/** and use the email and
-   password from that log line.
+2. **Open it.** Go to **http://localhost:8080/gpt/**. There is no sign-in
+   screen: the app signs you in, and only for pages on this computer. It
+   listens on localhost only; to reach it from other machines, set
+   `GPT_BIND=0.0.0.0` in `.env`. Automatic sign-in then turns off, and you sign
+   in as `admin@localhost` with the password from
+   `docker compose exec web grep GPT_AUTO_PASSWORD /run/gpt/secrets.env`.
 
 3. **Run the [setup wizard](#the-setup-wizard).** Enter your own keys, or
    create an account to subscribe or buy credits, then choose a local folder.

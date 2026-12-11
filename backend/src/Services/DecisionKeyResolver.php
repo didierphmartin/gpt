@@ -37,7 +37,7 @@ final class DecisionKeyResolver
         }
 
         if ($userId !== null && $userId > 0) {
-            [$userKey, $userUrl] = self::userRow($db, ApiKeyCrypto::secret($config), $userId, $providerKey);
+            [$userKey, $userUrl] = self::userRow($db, ApiKeyCrypto::keys($config), $userId, $providerKey);
             if ($userKey !== '') {
                 return ['key' => $userKey, 'source' => 'user', 'url' => $userUrl !== '' ? $userUrl : $rowUrl] + $base;
             }
@@ -110,7 +110,8 @@ final class DecisionKeyResolver
     }
 
     /** @return array{0: string, 1: string} the user's own [key, url]; ['', ''] when none. */
-    public static function userRow(PDO $db, string $secret, int $userId, string $providerKey): array
+    /** @param array|string $secret ApiKeyCrypto::keys(), or a legacy secret alone */
+    public static function userRow(PDO $db, array|string $secret, int $userId, string $providerKey): array
     {
         try {
             $stmt = $db->prepare("SELECT * FROM user_api_keys WHERE user_id = :u AND provider = :p AND enabled = 1 LIMIT 1");

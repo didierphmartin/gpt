@@ -21401,7 +21401,7 @@ class WorkflowEditor {
         if (!this._modelCatalog) {
             loadPromises.push((async () => {
                 try {
-                    const res = await fetch(window.apiUrl('/models/catalog'));
+                    const res = await fetch(window.apiUrl('/models/catalog'), { headers: window.authManager?.token ? { Authorization: `Bearer ${window.authManager.token}` } : {} });
                     const body = await res.json();
                     this._modelCatalog = body?.providers || {};
                 } catch (_) { this._modelCatalog = {}; }

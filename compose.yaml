@@ -46,6 +46,9 @@ services:
       GPT_ADMIN_EMAIL: ${GPT_ADMIN_EMAIL:-admin@localhost}
       GPT_ADMIN_PASSWORD: ${GPT_ADMIN_PASSWORD:-}
       GPT_PORT: ${GPT_PORT:-8080}
+      # Where the port is published (see ports below). The entrypoint turns the
+      # individual edition's automatic sign-in on only for a loopback address.
+      GPT_BIND: ${GPT_BIND:-127.0.0.1}
       # The edition is chosen by the compose files, not by .env: this file is
       # the individual edition, and compose.corporate.yaml overrides it with
       # corporate (the only build that contains gpt_admin).
@@ -68,10 +71,10 @@ services:
       # Apache's proxy (docker/web/apache-gpt.conf). Empty turns it off.
       COLLAB_URL: ${COLLAB_URL-/gpt/collab/}
     ports:
-      # GPT_BIND defaults to 0.0.0.0 (every interface) to match prior
-      # behaviour. Set GPT_BIND=127.0.0.1 in .env to restrict this to
-      # localhost -- see the warning in .env.example and the README.
-      - "${GPT_BIND:-0.0.0.0}:${GPT_PORT:-8080}:80"
+      # Localhost only by default: the app is its owner's, signed in. To reach
+      # it from other machines, set GPT_BIND=0.0.0.0 in .env -- automatic
+      # sign-in then turns off (see .env.example).
+      - "${GPT_BIND:-127.0.0.1}:${GPT_PORT:-8080}:80"
     volumes: &web-volumes
       # Per-install JWT_SECRET / APP_KEY_SECRET. Without this they would be
       # re-rolled on every recreate, invalidating every session and app key.
@@ -120,6 +123,11 @@ services:
       # web's entrypoint is the only writer of the token file.
       web:
         condition: service_healthy
+    environment:
+      # The gateway answers only requests addressed to localhost, 127.0.0.1,
+      # mcps or host.docker.internal (DNS rebinding). Comma-separated names
+      # here add to that list, for a program that reaches it under another name.
+      MCPS_ALLOWED_HOSTS: ${MCPS_ALLOWED_HOSTS:-}
     volumes:
       - ${MCPS_STORE:-gpt-mcps}:/mcps
       # Only the token, never gpt-secrets: servers imported here run third-party
@@ -199,7 +207,7 @@ services:
     image: node:20-bookworm-slim
     working_dir: /app
     command: >
-      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET &&
+      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET API_KEYS_SECRET &&
              npm install && npm run dev'
     depends_on:
       db:
@@ -214,6 +222,7 @@ services:
     environment:
       # Same edition as web (see there): the robot rules read it.
       GPT_EDITION: ${GPT_EDITION-individual}
+      GPT_BIND: ${GPT_BIND:-127.0.0.1}   # automatic sign-in (local-session) only on a local-only port
       DB_HOST: db
       CTX_DB_HOST: db
       DB_NAME: ${MYSQL_DATABASE:-gpt_chatbot}
@@ -226,14 +235,14 @@ services:
       - ./backend_typescript:/app
       - gpt-secrets:/run/gpt
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
 
   backend-python:
     profiles: ["python"]
     image: python:3.12-slim
     working_dir: /app
     command: >
-      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET &&
+      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET API_KEYS_SECRET &&
              pip install -r requirements.txt &&
              python -m uvicorn main:app --host 0.0.0.0 --port 3002'
     # backend_python/run.sh is for a host checkout: it does
@@ -252,6 +261,7 @@ services:
     environment:
       # Same edition as web (see there): the robot rules read it.
       GPT_EDITION: ${GPT_EDITION-individual}
+      GPT_BIND: ${GPT_BIND:-127.0.0.1}   # automatic sign-in (local-session) only on a local-only port
       DB_HOST: db
       CTX_DB_HOST: db
       DB_NAME: ${MYSQL_DATABASE:-gpt_chatbot}
@@ -264,7 +274,7 @@ services:
       - ./backend_python:/app
       - gpt-secrets:/run/gpt
     ports:
-      - "3002:3002"
+      - "127.0.0.1:3002:3002"
 
 volumes:
   gpt-db:

@@ -31,6 +31,29 @@ case "${GPT_EDITION:-}" in
         ;;
 esac
 
+# --- Apache: what the individual edition turns off ----------------------------
+# The app's .htaccess files test GPT_INDIVIDUAL: no "Access-Control-Allow-Origin: *" and no framing by other
+# sites. Written every boot (the edition can change between boots), before Apache starts.
+EDITION_CONF=/etc/apache2/conf-enabled/zz-gpt-edition.conf
+if [ "${GPT_EDITION:-}" = "individual" ]; then
+    echo "Define GPT_INDIVIDUAL" > "$EDITION_CONF"
+else
+    rm -f "$EDITION_CONF"
+fi
+
+# --- automatic sign-in (individual) --------------------------------------------
+# The browser signs the one user in through /auth/local-session, which hands the session only to a page served
+# from this machine. Only a browser can be held to that: on a port published to the network, anyone who can
+# reach it could ask for the session with forged headers. So it is on only when GPT_BIND is a loopback address
+# (compose passes it in); otherwise the app shows its sign-in page.
+AUTO_SIGNIN=0
+if [ "${GPT_EDITION:-}" = "individual" ]; then
+    case "${GPT_BIND:-}" in
+        127.0.0.1|localhost|::1|'[::1]') AUTO_SIGNIN=1 ;;
+        *) log "GPT_BIND=${GPT_BIND:-<unset>} publishes the app beyond this machine: automatic sign-in is off; sign in with the admin password" ;;
+    esac
+fi
+
 # --- per-install secrets -----------------------------------------------------
 # Generated once and kept on a named volume. Regenerating them on every
 # container recreate would silently invalidate every session and every app key.
@@ -64,16 +87,22 @@ grep -q '^LOGIN_JWT_SECRET=' "$SECRETS" || \
 # and friends would let a server forge sessions): it mounts only this file.
 grep -q '^MCPS_TOKEN=' "$SECRETS" || \
     echo "MCPS_TOKEN=$(openssl rand -hex 32)" >> "$SECRETS"
+# Encrypts the provider keys in the database (ApiKeyCrypto). Its own secret: JWT_SECRET can then be rotated
+# without losing them, and a leaked session secret opens none of them. Never rotate it by hand: the keys
+# encrypted under it would no longer open.
+grep -q '^API_KEYS_SECRET=' "$SECRETS" || \
+    echo "API_KEYS_SECRET=$(openssl rand -hex 32)" >> "$SECRETS"
 
 # shellcheck disable=SC1090
 . "$SECRETS"
 
-# In the individual edition the browser signs in on the user's behalf, so the
-# entrypoint -- not bootstrap-admin.php -- owns the password: it has to embed
-# the same value in config.js. Persisted in secrets.env above, so a restart
-# cannot leave config.js holding a password the users row no longer has.
+# In the individual edition the password is rarely typed (automatic sign-in
+# needs none), so it must be findable when it is: the entrypoint -- not
+# bootstrap-admin.php -- owns it, persisted in secrets.env above, and the
+# banner says where to read it instead of printing it.
 if [ "${GPT_EDITION:-}" = "individual" ] && [ -z "${GPT_ADMIN_PASSWORD:-}" ]; then
     export GPT_ADMIN_PASSWORD="$GPT_AUTO_PASSWORD"
+    export GPT_ADMIN_PASSWORD_SOURCE=secrets   # bootstrap-admin.php then says where it is, not what it is
 fi
 
 # --- backend/.env ------------------------------------------------------------
@@ -108,8 +137,10 @@ for prefix in DB CTX_DB; do
 done
 set_env JWT_SECRET "$JWT_SECRET"
 set_env APP_KEY_SECRET "$APP_KEY_SECRET"
+set_env API_KEYS_SECRET "$API_KEYS_SECRET"
 set_env STORAGE_PROVIDER local
 set_env GPT_EDITION "${GPT_EDITION:-}"
+set_env GPT_AUTO_SIGNIN "$AUTO_SIGNIN"
 set_env MCPS_URL "${MCPS_URL:-}"
 set_env MCPS_GATEWAY "${MCPS_GATEWAY:-}"
 set_env MCPS_PUBLIC_GATEWAY "${MCPS_PUBLIC_GATEWAY:-}"
@@ -208,26 +239,17 @@ EOF
         esac
     fi
 
-    if [ "${GPT_EDITION:-}" = "individual" ]; then
-        log "individual edition: enabling auto-login"
-        # Escape backslash first, then the single quote, before interpolating
-        # into the single-quoted JS string literals below. Unescaped, a
-        # password (or email) containing "'" produces invalid JavaScript --
-        # window.APP_CONFIG never gets defined and every guard silently
-        # no-ops -- and one containing "\" corrupts the value instead.
-        js_auto_email=${GPT_ADMIN_EMAIL:-admin@localhost}
-        js_auto_email=${js_auto_email//\\/\\\\}
-        js_auto_email=${js_auto_email//\'/\\\'}
-        js_auto_pass=$GPT_ADMIN_PASSWORD
-        js_auto_pass=${js_auto_pass//\\/\\\\}
-        js_auto_pass=${js_auto_pass//\'/\\\'}
-        cat >> "$APP/frontend/assets/js/config.js" <<EOF
+    if [ "$AUTO_SIGNIN" = "1" ]; then
+        log "individual edition: automatic sign-in on (this machine only)"
+        # No credential is written here: this file is served to anyone who asks, other sites included.
+        cat >> "$APP/frontend/assets/js/config.js" <<'EOF'
 
 /* --- added by the container entrypoint: gpt-auto-login ---
  * The individual edition has one user and no sign-in screen. The backend is
  * NOT relaxed: AuthMiddleware still demands a valid JWT on every non-public
- * route. This simply performs the login the human would have performed, using
- * the account the container seeded.
+ * route. /auth/local-session gives this page the user's session, and only
+ * because it is served from this machine (the backend checks Host, Origin and
+ * Sec-Fetch-Site, and the entrypoint turns it on only on a loopback port).
  *
  * Runs only when no session exists, so it costs one request on first visit and
  * nothing afterwards. config.js loads after api-config.js (so API_BASE_URL is
@@ -249,7 +271,7 @@ EOF
         if (existingToken) {
             var vxhr = new XMLHttpRequest();
             vxhr.open('POST', base + '/auth', false); // synchronous, same as the
-            vxhr.setRequestHeader('Content-Type', 'application/json'); // login
+            vxhr.setRequestHeader('Content-Type', 'application/json'); // sign-in
             vxhr.setRequestHeader('Authorization', 'Bearer ' + existingToken); // call below
             var stillValid = false;
             try {
@@ -257,7 +279,7 @@ EOF
                 stillValid = vxhr.status === 200 && JSON.parse(vxhr.responseText).success;
             } catch (e) { stillValid = false; }
             if (stillValid) { return; }
-            // Stale -- clear it so the login below isn't shadowed by leftover keys.
+            // Stale -- clear it so the sign-in below isn't shadowed by leftover keys.
             localStorage.removeItem('token');
             localStorage.removeItem('refresh_token');
             localStorage.removeItem('user');
@@ -266,14 +288,11 @@ EOF
         }
     } catch (e) { return; }
 
-    var autoEmail = '${js_auto_email}';
-    var autoPass  = '${js_auto_pass}';
-
     var xhr = new XMLHttpRequest();
-    xhr.open('POST', base + '/auth/login', false); // synchronous on purpose:
+    xhr.open('POST', base + '/auth/local-session', false); // synchronous on purpose:
     xhr.setRequestHeader('Content-Type', 'application/json'); // the page's own
-    try {                                                     // auth check runs
-        xhr.send(JSON.stringify({ email: autoEmail, password: autoPass }));
+    try {                                                      // auth check runs
+        xhr.send('{}');                                        // right after
     } catch (e) {
         console.error('[gpt] auto-login request failed', e);
         return;
@@ -314,6 +333,11 @@ fi
 # columns, keys) and never drops anything. Skipped with GPT_SKIP_ADMIN, the
 # tests' "no database here" switch.
 [ "${GPT_SKIP_ADMIN:-0}" = "1" ] || php "$APP/docker/schema-sync.php" || log "schema check skipped"
+
+# --- provider keys at rest -----------------------------------------------------
+# Encrypt every stored provider key under API_KEYS_SECRET: admin keys kept in the clear, user keys in the
+# legacy format (under JWT_SECRET). Idempotent; a key already in the current format is left alone.
+[ "${GPT_SKIP_ADMIN:-0}" = "1" ] || php "$APP/docker/rekey-api-keys.php" || log "provider key encryption skipped"
 
 # --- admin account -----------------------------------------------------------
 if [ "${GPT_EDITION:-}" = "corporate" ]; then

@@ -1,7 +1,7 @@
 /**
  * The TS Express app, built without listening — a mirror of src/index.ts (which builds the app
  * inline and calls app.listen(config.port) on import, so it cannot be mounted in-process).
- * Keep in step with src/index.ts: CORS, the PHP-style JSON body parser, global auth, the router,
+ * Keep in step with src/index.ts: CORS, the PHP-style JSON body parser, the closed sign-in routes, global auth, the router,
  * the 405/404 envelopes and the fallback error handler. Process-level handlers and file logging are
  * left out (the test process owns those).
  */
@@ -43,6 +43,7 @@ export function buildApp(): Express {
     });
   });
 
+  app.use(middleware.closed);
   app.use(middleware.auth.handle);
   app.use(router);
 

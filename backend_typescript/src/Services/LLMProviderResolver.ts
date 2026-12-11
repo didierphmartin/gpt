@@ -1,5 +1,7 @@
 import { db } from '../db/pools';
 import { ProviderConfig } from '../Contracts/types';
+import { config } from '../config/env';
+import { ApiKeyCrypto } from './ApiKeyCrypto';
 import { isRouterRow } from './ProviderKinds';
 
 /**
@@ -69,7 +71,8 @@ export class LLMProviderResolver {
 
     return {
       provider_key: row.provider_key,
-      api_key: row.api_key ?? '',
+      // Stored v2-sealed (or in the clear on an install not yet rekeyed): the usable key.
+      api_key: ApiKeyCrypto.reveal(row.api_key ?? '', ApiKeyCrypto.keys(config)),
       model: row.model || defaults?.model || row.model,
       base_url,
       chat_endpoint,
@@ -96,6 +99,6 @@ export class LLMProviderResolver {
       .where('enabled', '=', 1)
       .executeTakeFirst();
     if (!row || !isRouterRow(row)) return null;
-    return { provider_key: row.provider_key, api_key: row.api_key ?? '', model: row.model };
+    return { provider_key: row.provider_key, api_key: ApiKeyCrypto.reveal(row.api_key ?? '', ApiKeyCrypto.keys(config)), model: row.model };
   }
 }

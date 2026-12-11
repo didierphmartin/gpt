@@ -27,6 +27,7 @@ import { DecisionKeyResolver, ResolvedDecisionKey } from '../Services/DecisionKe
 import { DecisionRouters } from '../Services/DecisionRouters';
 import { DecisionUsage } from '../Services/DecisionUsage';
 import { config as envConfig } from '../config/env';
+import { ApiKeyCrypto, ApiKeyKeys } from '../Services/ApiKeyCrypto';
 import { CodeNodeStep } from './CodeNodeStep';
 import { CodeNodeExecutor } from './CodeNodeExecutor';
 import { CodeNodeEmit } from './CodeNodeEmit';
@@ -1256,9 +1257,14 @@ export class GraphWorkflowRunner {
     };
   }
 
-  /** The user-key encryption secret (PHP ApiKeyCrypto::secret: auth.jwt_secret). */
-  private decisionSecret(): string {
-    return String(this.config?.auth?.jwt_secret ?? envConfig.auth.jwtSecret);
+  /** The stored-key secrets (PHP ApiKeyCrypto::keys: auth.api_keys_secret, auth.jwt_secret). */
+  private decisionSecret(): ApiKeyKeys {
+    return ApiKeyCrypto.keys({
+      auth: {
+        jwtSecret: String(this.config?.auth?.jwt_secret ?? envConfig.auth.jwtSecret),
+        apiKeysSecret: String(this.config?.auth?.api_keys_secret ?? envConfig.auth.apiKeysSecret ?? ''),
+      },
+    });
   }
 
   /** The decision router for one dispatcher decision. A seam so tests can replace the HTTP transport. */

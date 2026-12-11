@@ -1,3 +1,4 @@
+from app.services.api_key_crypto import ApiKeyCrypto
 from app.services.llm_provider_resolver import LLMProviderResolver
 
 
@@ -63,3 +64,25 @@ def test_apply_db_settings_files_router_rows_under_routers_never_providers():
     assert 'jev' not in cfg['providers'] and 'jev' not in cfg
     assert cfg['routers']['jev']['api_key'] == 'JK' and cfg['routers']['jev']['model'] == 'jev-latest'
     assert list(cfg['providers']) == ['kimi']
+
+
+def test_apply_db_settings_reveals_stored_keys():
+    """system_llm_settings.api_key is stored sealed (v2), legacy-encrypted or in the clear; providers get the key."""
+    config = {'auth': {'jwt_secret': 'jwt-s', 'api_keys_secret': 'keys-s'}}
+    keys = ApiKeyCrypto.keys(config)
+    rows = [{'provider_key': 'claude', 'api_key': ApiKeyCrypto.seal('sk-v2', keys)},
+            {'provider_key': 'kimi', 'api_key': ApiKeyCrypto.encrypt('sk-legacy', 'jwt-s')},
+            {'provider_key': 'grok', 'api_key': 'xai-clear'},
+            {'provider_key': 'gemini', 'api_key': ApiKeyCrypto.seal('sk-x', {'current': 'other', 'legacy': 'x'})}]
+
+    class Db:
+        def fetch_all(self, sql, p=None):
+            if 'SHOW TABLES' in sql: return [{'Tables_in_x': 'system_llm_settings'}]
+            return [dict(r) for r in rows]
+    cfg = LLMProviderResolver.applyDbSettings(Db(), config)
+    assert cfg['claude']['api_key'] == 'sk-v2'
+    assert cfg['providers']['kimi']['api_key'] == 'sk-legacy'
+    assert cfg['providers']['grok']['api_key'] == 'xai-clear'
+    assert 'api_key' not in cfg['providers']['gemini']      # will not open: left out, like an empty one
+    # Explicit keys win over the config's (GeminiVoiceKey passes an empty config).
+    assert LLMProviderResolver.applyDbSettings(Db(), {}, keys)['claude']['api_key'] == 'sk-v2'

@@ -72,8 +72,10 @@ RUN chmod +x /usr/local/bin/gpt-entrypoint \
 # what we want a healthcheck to prove: not just that Apache/PHP answer
 # requests, but that the web container can reach its database too --
 # "healthy" should mean the app actually works, not just that Apache is up.
+# The backend root: open without a session in every edition (the individual one serves nothing else
+# without it), and index.php opens the database for it like for any route.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
-  CMD curl -fsS http://localhost/gpt/backend/api/v1/models/catalog || exit 1
+  CMD curl -fsS http://localhost/gpt/backend/ || exit 1
 
 ENTRYPOINT ["gpt-entrypoint"]
 CMD ["apache2-foreground"]

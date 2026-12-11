@@ -5,6 +5,7 @@ import { DecisionKeyResolver } from '../Services/DecisionKeyResolver';
 import { DecisionRouters } from '../Services/DecisionRouters';
 import { DecisionUsage, UsageWriter } from '../Services/DecisionUsage';
 import { config } from '../config/env';
+import { ApiKeyCrypto, ApiKeyKeys } from '../Services/ApiKeyCrypto';
 
 /**
  * Decision-model routing for the browser run path. Mirrors backend/src/Controllers/DispatchController.php.
@@ -18,7 +19,8 @@ export class DispatchController {
   constructor(
     private http: DecisionHttp | null = null,
     private usage: UsageWriter | null = null,
-    private secret: string = config.auth.jwtSecret
+    /** The stored-key secrets (ApiKeyCrypto.keys); a plain string = the legacy secret alone. */
+    private secret: ApiKeyKeys | string = ApiKeyCrypto.keys(config)
   ) {}
 
   /** GET /dispatch/providers: every decision provider and whether this user can route with it. Never a key. */

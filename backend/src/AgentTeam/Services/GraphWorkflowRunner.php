@@ -2952,6 +2952,7 @@ class GraphWorkflowRunner
                 $stmt = $this->db->prepare($sql);
                 $stmt->execute([':key' => $name]);
                 $dbConfig = $stmt->fetch(\PDO::FETCH_ASSOC);
+                $dbConfig = $dbConfig ? \Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto::openRow($dbConfig, \Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto::keys($this->config)) : $dbConfig;
 
                 if ($dbConfig) {
                     // Merge: use DB for model/settings, but prefer config file for API key if DB key is empty

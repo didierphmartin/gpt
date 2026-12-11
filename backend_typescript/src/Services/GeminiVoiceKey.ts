@@ -1,4 +1,5 @@
 import { config } from '../config/env';
+import { ApiKeyCrypto } from './ApiKeyCrypto';
 import { DecisionKeyResolver } from './DecisionKeyResolver';
 import { LLMProviderResolver } from './LLMProviderResolver';
 
@@ -10,7 +11,7 @@ import { LLMProviderResolver } from './LLMProviderResolver';
  * Mirrors backend/src/Services/GeminiVoiceKey.php.
  */
 export interface GeminiVoiceKeyConfig {
-  auth: { jwtSecret: string };
+  auth: { jwtSecret: string; apiKeysSecret?: string };
   gemini_voice?: { api_key?: string };
 }
 
@@ -20,7 +21,7 @@ export const GeminiVoiceKey = {
     if (pkg === false) return '';
 
     if (userId !== null && userId > 0) {
-      const [userKey] = await DecisionKeyResolver.userRow(cfg.auth.jwtSecret, userId, 'gemini');
+      const [userKey] = await DecisionKeyResolver.userRow(ApiKeyCrypto.keys(cfg), userId, 'gemini');
       if (userKey !== '') return userKey;
     }
 

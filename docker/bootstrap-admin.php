@@ -70,10 +70,17 @@ $line = str_repeat('=', 62);
 echo "\n$line\n";
 echo "  gpt is ready:  http://localhost:" . (getenv('GPT_PORT') ?: '8080') . "/gpt/\n\n";
 echo "  email:     $email\n";
-echo "  password:  $password\n";
+// Logs are read by more than the owner (support bundles, a shared Docker host), so the password is printed only
+// when it is kept nowhere else.
 if ($generated) {
+    echo "  password:  $password\n";
     echo "\n  Generated for this install. Copy it now -- it is not stored\n";
     echo "  anywhere else. Set GPT_ADMIN_PASSWORD in .env to choose your own.\n";
+} elseif (getenv('GPT_ADMIN_PASSWORD_SOURCE') === 'secrets') {
+    echo "  password:  kept in the gpt-secrets volume; to read it:\n";
+    echo "             docker compose exec web grep GPT_AUTO_PASSWORD /run/gpt/secrets.env\n";
+} else {
+    echo "  password:  the one GPT_ADMIN_PASSWORD sets in .env\n";
 }
 echo "\n  No LLM keys are configured. Add your own under\n";
 echo "  Settings -> Admin -> LLM settings before chatting.\n";

@@ -119,6 +119,7 @@ ROUTES = [
     # AUTH ROUTES (Public)
     ('POST', '/api/v1/auth', ('AuthController', 'handleAction')),
     ('POST', '/api/v1/auth/login', ('AuthController', 'login')),
+    ('POST', '/api/v1/auth/local-session', ('AuthController', 'localSession')),
     ('POST', '/api/v1/auth/register', ('AuthController', 'register')),
     ('POST', '/api/v1/auth/firebase', ('AuthController', 'firebaseAuth')),
     ('POST', '/api/v1/auth/verify', ('AuthController', 'verify')),
@@ -275,6 +276,7 @@ ROUTES = [
     ('POST', '/api/v1/mcp/test', ('McpTestController', 'test')),
     # MCP APP (Public - serves HTML; routes.php:283-287)
     ('GET', '/api/v1/mcp/app', ('MCPAppController', 'getResource')),
+    ('POST', '/api/v1/mcp/app-ticket', ('MCPAppController', 'appTicket')),
     ('GET', '/api/mcp-app.php', ('MCPAppController', 'getResource')),  # Legacy path
     # HUME TOOLS (routes.php:290-297. Commented "(Public)" there, but NOT in
     # MiddlewareProcessor::PUBLIC_ROUTES -- these require a normal JWT/app-key

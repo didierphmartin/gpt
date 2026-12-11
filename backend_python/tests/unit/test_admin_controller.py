@@ -8,7 +8,15 @@ import pytest
 from app.controllers.admin_controller import AdminController
 from app.controllers.auth_controller import password_hash, password_verify
 
+from app.services.api_key_crypto import ApiKeyCrypto
+
 CONFIG = {'auth': {'jwt_secret': 'test-jwt-secret'}}
+
+
+def opened(stored):
+    """A written api_key is sealed (ApiKeyCrypto), never the clear key: open it with the controller's keys."""
+    assert ApiKeyCrypto.looksEncrypted(stored) or ApiKeyCrypto.isSealed(stored), stored
+    return ApiKeyCrypto.reveal(stored, ApiKeyCrypto.keys(CONFIG))
 
 
 # The caller of every request below: an admin, with an id no test uses for anything else, so the
@@ -371,8 +379,9 @@ def test_save_provider_inserts_when_absent():
         ' (user_id, category, provider, api_key, settings, is_active, created_at, updated_at)'
         ' VALUES (:user_id, :category, :provider, :api_key, :settings, 0, NOW(), NOW())',
     ]
-    assert db.calls[1][1] == {':user_id': 3, ':category': 'voice', ':provider': 'grok',
-                              ':api_key': 'sk-1', ':settings': '{"a":1}'}
+    params = dict(db.calls[1][1])
+    assert opened(params.pop(':api_key')) == 'sk-1'
+    assert params == {':user_id': 3, ':category': 'voice', ':provider': 'grok', ':settings': '{"a":1}'}
 
 
 def test_save_provider_updates_with_api_key():
@@ -381,7 +390,7 @@ def test_save_provider_updates_with_api_key():
     assert sqls(db)[1] == (
         'UPDATE user_provider_settings SET api_key = :api_key, settings = :settings, updated_at = NOW()'
         ' WHERE user_id = :user_id AND category = :category AND provider = :provider')
-    assert db.calls[1][1][':api_key'] == 'new' and db.calls[1][1][':settings'] is None
+    assert opened(db.calls[1][1][':api_key']) == 'new' and db.calls[1][1][':settings'] is None
 
 
 def test_save_provider_updates_without_api_key():
@@ -697,7 +706,9 @@ def test_save_api_keys_string_backcompat_and_unknown_provider_skipped():
         ' VALUES (:user_id, :provider, :api_key, NOW(), NOW())'
         ' ON DUPLICATE KEY UPDATE api_key = VALUES(api_key), updated_at = NOW()',
     ]
-    assert db.calls[0][1] == {':user_id': 3, ':provider': 'kimi', ':api_key': 'sk-123'}
+    params = dict(db.calls[0][1])
+    assert opened(params.pop(':api_key')) == 'sk-123'
+    assert params == {':user_id': 3, ':provider': 'kimi'}
 
 
 def test_save_api_keys_accepts_any_configured_row():
@@ -752,7 +763,7 @@ def test_save_api_keys_full_settings_cast():
         'system_prompt': 'be terse', 'enabled': True,
     }}}))
     params = db.calls[0][1]
-    assert params[':api_key'] == 'sk-x'
+    assert opened(params[':api_key']) == 'sk-x'
     assert params[':model'] is None                 # '' -> None
     assert params[':base_url'] == 'https://x'
     assert params[':max_tokens'] == 4096
