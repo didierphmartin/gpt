@@ -111,6 +111,69 @@ class WorkflowGraphAnalyzer
             . $target . ' programs cannot run loops yet: compile it for LangGraph, or run it in the editor.');
     }
 
+    /**
+     * The plan a compiled program's Flow (CompiledRuntimeEmit::flowBlock) runs on, baked as JSON: only the nodes a
+     * Start reaches (the editor runs nothing else), in analyzeGraph()'s order.
+     *   {start: [ids], nodes: {id: {kind, name, parents, children, exit_targets: {exit: [ids]}|null,
+     *    dispatch: [menu ids]|null, max_loop_runs}}, loops: [{head, from, members, exit_out}], closing: ["from>to"]}
+     * exit_targets (code nodes, and playbook nodes with exits) are read from $rawEdges, whose from_port says the exit.
+     * exit_out is the head's first exit (in port order) with a link leaving the loop (WorkflowLoops.exitOut).
+     * nodes and exit_targets are objects, so json_encode keeps them objects whatever the ids.
+     *
+     * @param array $analyzed analyzeGraph()'s result (or analyze()'s)
+     * @param array $rawEdges the graph's edges with from_port
+     */
+    public static function flowPlan(array $analyzed, array $rawEdges): array
+    {
+        $byId = $analyzed['byId'];
+        $order = array_map('strval', $analyzed['order']);
+        $start = array_values(array_filter($order, fn($id) => self::typeOf($byId[$id]) === 'start'));
+        $reached = [];
+        $todo = $start;
+        while ($todo) {
+            $id = (string) array_pop($todo);
+            if (isset($reached[$id])) continue;
+            $reached[$id] = true;
+            foreach ($analyzed['children'][$id] ?? [] as $c) $todo[] = (string) $c;
+        }
+        $only = fn(array $ids) => array_values(array_filter(array_map('strval', $ids), fn($i) => isset($reached[$i])));
+        $menus = self::dispatchMenus($analyzed)['menus'];
+        $nodes = [];
+        foreach ($order as $id) {
+            if (!isset($reached[$id])) continue;
+            $n = $byId[$id];
+            $kind = self::typeOf($n);
+            $cfg = is_array($n['config'] ?? null) ? $n['config'] : [];
+            $exits = is_array($cfg['exits'] ?? null) && $cfg['exits'] !== [] ? array_values(array_map('strval', $cfg['exits'])) : null;
+            if ($kind === 'code') $exits ??= ['next'];
+            elseif ($kind !== 'playbook') $exits = null;
+            $nodes[$id] = [
+                'kind' => $kind,
+                'name' => self::loopNameOf($byId, $id),
+                'parents' => $only($analyzed['parents'][$id] ?? []),
+                'children' => $only($analyzed['children'][$id] ?? []),
+                'exit_targets' => $exits === null ? null
+                    : (object) CodeNodeEmit::exitTargets($id, $exits, $rawEdges, array_map('strval', array_keys($reached))),
+                'dispatch' => isset($menus[$id]) ? array_map(fn($t) => (string) $t['id'], $menus[$id]) : null,
+                'max_loop_runs' => self::maxLoopRuns($n),
+            ];
+        }
+        $loops = [];
+        foreach ($analyzed['loops'] ?? [] as $l) {
+            $head = (string) $l['to'];
+            if (!isset($nodes[$head])) continue;
+            $members = array_map('strval', $l['members']);
+            $exitOut = '';
+            foreach ((array) ($nodes[$head]['exit_targets'] ?? []) as $exit => $targets) {
+                if (array_diff($targets, $members) !== []) { $exitOut = (string) $exit; break; }
+            }
+            $loops[] = ['head' => $head, 'from' => (string) $l['from'], 'members' => $members, 'exit_out' => $exitOut];
+        }
+        $closing = array_values(array_filter(array_map('strval', array_keys($analyzed['closing'] ?? [])),
+            fn($k) => isset($reached[explode('>', $k, 2)[0]])));
+        return ['start' => $start, 'nodes' => (object) $nodes, 'loops' => $loops, 'closing' => $closing];
+    }
+
     /** Display name of a node in messages (nameOf in workflow-loops.js). */
     private static function loopNameOf(array $byId, string $id): string
     {

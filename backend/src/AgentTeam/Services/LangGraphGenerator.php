@@ -551,6 +551,8 @@ class LangGraphGenerator
         $lines[] = '';
         $lines[] = CompiledRuntimeEmit::handoffBlock();   // the node output contract (text, data, files)
         $lines[] = '';
+        $lines[] = CompiledRuntimeEmit::flowBlock();      // the editor's scheduling rules (readiness, loops, skips)
+        $lines[] = '';
         $lines[] = LangGraphRuntime::runRecordBlock();
         $lines[] = LangGraphRuntime::consoleBlock();
         $lines[] = LangGraphRuntime::workflowGraphBlock();
@@ -3700,6 +3702,8 @@ TXT;
         $L[] = $sep;
         $L[] = LangGraphRuntime::documentConverterBlock();
         $L[] = CompiledRuntimeEmit::handoffBlock();   // the node output contract (text, data, files)
+        $L[] = '';
+        $L[] = CompiledRuntimeEmit::flowBlock();      // the editor's scheduling rules (readiness, loops, skips)
         $L[] = '';
         $L[] = LangGraphRuntime::runRecordBlock();
         $L[] = LangGraphRuntime::liveFeedBlock();
