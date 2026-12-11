@@ -11,7 +11,7 @@ REQUIRED = {
 
 def _env(monkeypatch, overrides=None):
     for k in list(REQUIRED) + ['PORT', 'PHP_TIMEZONE', 'LOGIN_DB_NAME', 'LOGIN_DB_HOST', 'LOGIN_DB_USER',
-                               'LOGIN_DB_PASS', 'FIREBASE_PROJECT_ID', 'LOGIN_JWT_SECRET']:
+                               'LOGIN_DB_PASS', 'FIREBASE_PROJECT_ID', 'LOGIN_JWT_SECRET', 'API_KEYS_SECRET']:
         monkeypatch.delenv(k, raising=False)
     for k, v in {**REQUIRED, **(overrides or {})}.items():
         monkeypatch.setenv(k, v)
@@ -23,7 +23,7 @@ def test_config_mirrors_ai_config_shape(monkeypatch):
     assert cfg['database'] == {'host': 'h', 'database': 'n', 'username': 'u', 'password': 'p', 'charset': 'utf8mb4'}
     assert cfg['contexts_database']['database'] == 'cn'
     assert cfg['auth'] == {
-        'jwt_secret': 'jwt-secret', 'jwt_expiry': 28800, 'refresh_expiry': 604800,
+        'jwt_secret': 'jwt-secret', 'api_keys_secret': '', 'jwt_expiry': 28800, 'refresh_expiry': 604800,
         'app_key_secret': 'ak-secret', 'login_jwt_secret': '',
     }
     assert cfg['login_db']['database'] == 'netfo587_login'   # PHP default when LOGIN_DB_NAME unset
@@ -91,3 +91,8 @@ def test_default_env_file_resolution(tmp_path, monkeypatch):
     monkeypatch.setattr(app.config, 'PHP_BACKEND', tmp_path / 'nonexistent_php2')
     result = default_env_file()
     assert result is None
+
+
+def test_config_reads_api_keys_secret_like_jwt_secret(monkeypatch):
+    _env(monkeypatch, {'API_KEYS_SECRET': 'keys-secret'})
+    assert load_config(env_file=None)['auth']['api_keys_secret'] == 'keys-secret'

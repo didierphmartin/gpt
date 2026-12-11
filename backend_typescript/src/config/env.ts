@@ -52,6 +52,9 @@ export const config = {
 
   auth: {
     jwtSecret: required('JWT_SECRET'),
+    // PHP auth.api_keys_secret: seals stored provider keys (ApiKeyCrypto v2). Empty = keys are written in
+    // the legacy format (sha256(JWT_SECRET) CBC), as before.
+    apiKeysSecret: process.env.API_KEYS_SECRET ?? '',
     jwtExpiry: 28800, // 8h access TTL (matches PHP auth.jwt_expiry / expires_in)
     refreshExpiry: 604800, // 7d refresh TTL
     appKeySecret: process.env.APP_KEY_SECRET ?? '', // unused in this slice (no app-key auth yet)

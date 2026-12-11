@@ -100,6 +100,38 @@ count=$(echo "$cfg2" | grep -cF "container-generated below this line" || true)
 count=$(echo "$cfg2" | grep -cF "gpt-auto-login" || true)
 [ "$count" -eq 1 ] || fail "after two restarts, the auto-login block appears $count times (expected 1)"
 
+# --- provider keys at rest ----------------------------------------------------
+# An install from before API_KEYS_SECRET: an admin key in the clear and a user key
+# in the legacy format (under JWT_SECRET). After a restart both are stored in the
+# v2 format, and the app still reads them (the admin screen shows the key itself).
+q() { docker compose exec -T db mysql -ugpt -pgpt gpt_chatbot -N -B -e "$1" 2>/dev/null; }
+jwt=$(docker compose exec -T web sh -c '. /run/gpt/secrets.env && printf %s "$JWT_SECRET"')
+legacy=$(docker compose exec -T web php -r '$k = hash("sha256", $argv[1], true); $iv = random_bytes(16);
+  echo base64_encode($iv . openssl_encrypt("sk-user-legacy-1", "AES-256-CBC", $k, OPENSSL_RAW_DATA, $iv));' "$jwt")
+[ -n "$legacy" ] || fail "could not make a legacy-format key"
+admin_id=$(q "SELECT id FROM users WHERE email='admin@localhost';")
+q "UPDATE system_llm_settings SET api_key='sk-admin-clear-1' WHERE provider_key='claude';"
+q "DELETE FROM user_api_keys WHERE user_id=$admin_id AND provider='openai';"
+q "INSERT INTO user_api_keys (user_id, provider, api_key, created_at, updated_at) VALUES ($admin_id, 'openai', '$legacy', NOW(), NOW());"
+docker compose restart web >/dev/null 2>&1
+for i in $(seq 1 60); do
+  sleep 2
+  [ "$(docker compose ps --format '{{.Health}}' web 2>/dev/null)" = "healthy" ] && break
+done
+[ "$(q "SELECT LEFT(api_key,3) FROM system_llm_settings WHERE provider_key='claude';")" = "v2:" ] \
+  || fail "the admin key is not stored encrypted after a restart"
+[ "$(q "SELECT LEFT(api_key,3) FROM user_api_keys WHERE user_id=$admin_id AND provider='openai';")" = "v2:" ] \
+  || fail "the legacy user key was not moved to the v2 format"
+q "SELECT api_key FROM system_llm_settings" | grep -q "sk-admin-clear-1" && fail "a provider key is still in the clear"
+tok=$(curl -s -X POST "$api/auth/local-session" -H 'Content-Type: application/json' -H 'Sec-Fetch-Site: same-origin' -d '{}' \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+curl -s "$api/admin/llm-settings/claude" -H "Authorization: Bearer $tok" | grep -q '"api_key":"sk-admin-clear-1"' \
+  || fail "the admin screen does not get the decrypted admin key back"
+docker compose logs web 2>/dev/null | grep -qE "sk-admin-clear-1|sk-user-legacy-1" && fail "a provider key reached the log"
+docker compose exec -T web sh -c '. /run/gpt/secrets.env && [ -n "$API_KEYS_SECRET" ]' \
+  || fail "no API_KEYS_SECRET in secrets.env"
+echo "PASS: provider keys are encrypted at rest and still read back"
+
 # --- upgrade path: a volume from before GPT_AUTO_PASSWORD existed -----------
 # secrets.env on a volume created by an earlier version holds only
 # JWT_SECRET and APP_KEY_SECRET. `set -u` used to turn the missing

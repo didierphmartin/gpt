@@ -207,7 +207,7 @@ services:
     image: node:20-bookworm-slim
     working_dir: /app
     command: >
-      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET &&
+      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET API_KEYS_SECRET &&
              npm install && npm run dev'
     depends_on:
       db:
@@ -241,7 +241,7 @@ services:
     image: python:3.12-slim
     working_dir: /app
     command: >
-      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET &&
+      sh -c '. /run/gpt/secrets.env && export JWT_SECRET APP_KEY_SECRET API_KEYS_SECRET &&
              pip install -r requirements.txt &&
              python -m uvicorn main:app --host 0.0.0.0 --port 3002'
     # backend_python/run.sh is for a host checkout: it does

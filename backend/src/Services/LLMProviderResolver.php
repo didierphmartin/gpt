@@ -54,7 +54,9 @@ class LLMProviderResolver
             if ($stmt === false) {
                 return $config;
             }
-            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            // api_key is stored encrypted (ApiKeyCrypto): what the providers get is the key itself
+            $keys = ApiKeyCrypto::keys($config);
+            $rows = array_map(fn(array $r) => ApiKeyCrypto::openRow($r, $keys), $stmt->fetchAll(PDO::FETCH_ASSOC));
 
             if (!isset($config['providers']) || !is_array($config['providers'])) {
                 $config['providers'] = [];

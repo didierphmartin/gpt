@@ -10,6 +10,7 @@ import pytest
 from starlette.datastructures import Headers
 
 from app.controllers.system_settings_controller import SystemSettingsController
+from app.services.api_key_crypto import ApiKeyCrypto
 from app.support.http import Ctx
 from app.support.phpjson import php_json_encode
 
@@ -90,6 +91,15 @@ def c(db=None, config=None):
 
 def sqls(db):
     return [s for s, _ in db.calls]
+
+
+V2_CONFIG = {'auth': {'jwt_secret': 'jwt-s', 'api_keys_secret': 'keys-s'}}
+
+
+def opened(stored, config=None):
+    """A written api_key is sealed (ApiKeyCrypto), never the clear key: open it with the controller's keys."""
+    assert ApiKeyCrypto.looksEncrypted(stored) or ApiKeyCrypto.isSealed(stored), stored
+    return ApiKeyCrypto.reveal(stored, ApiKeyCrypto.keys(config if config is not None else {}))
 
 
 PROVIDER_ROW = {
@@ -305,7 +315,7 @@ def test_save_inserts_new_provider():
     )       # SystemSettingsController.php:439-448 (saveLLMProvider's INSERT branch)
     assert params[':provider_key'] == 'newp'
     assert params[':display_name'] == 'Newp'          # ucfirst fallback
-    assert params[':api_key'] == 'sk-brandnewkey1'
+    assert params[':api_key'] == 'sk-brandnewkey1'   # no keys secret: in the clear (sealSystem)
     assert params[':model'] == 'm1'
     assert params[':max_tokens'] == 4096
     assert params[':temperature'] == 0.7
@@ -345,6 +355,59 @@ def test_save_uses_new_api_key_when_provided_and_not_masked():
     c(db).saveLLMProvider(ctx(body=body))
     _, params = db.calls[-1]
     assert params[':api_key'] == 'sk-brandnewvalue'
+
+
+def test_seal_system_is_clear_without_a_keys_secret_and_v2_with_one():
+    assert ApiKeyCrypto.sealSystem('  sk-admin-key \n', {'current': None, 'legacy': 'jwt-s'}) == 'sk-admin-key'
+    assert ApiKeyCrypto.sealSystem('', {'current': None, 'legacy': 'jwt-s'}) == ''
+    keys = ApiKeyCrypto.keys(V2_CONFIG)
+    sealed = ApiKeyCrypto.sealSystem(' sk-admin-key ', keys)
+    assert sealed.startswith('v2:') and ApiKeyCrypto.reveal(sealed, keys) == 'sk-admin-key'
+    assert ApiKeyCrypto.sealSystem(sealed, keys) == sealed
+    from app.services.api_key_crypto import seal_system
+    assert seal_system('k', {'current': None, 'legacy': 'x'}) == 'k'
+
+
+def test_save_with_a_keys_secret_seals_a_new_key():
+    db = _admin_db(one=[None])
+    c(db, V2_CONFIG).saveLLMProvider(ctx(body={'provider_key': 'newp', 'model': 'm1', 'api_key': 'sk-brandnewkey1'}))
+    written = db.calls[-1][1][':api_key']
+    assert written.startswith('v2:') and opened(written, V2_CONFIG) == 'sk-brandnewkey1'
+
+
+def test_save_without_a_keys_secret_rewrites_a_kept_legacy_blob_as_the_clear_key():
+    legacy = ApiKeyCrypto.encrypt('sk-legacykey12', 'jwt-s')
+    config = {'auth': {'jwt_secret': 'jwt-s', 'api_keys_secret': ''}}
+    db = _admin_db(one=[{'api_format': 'openai'}, {'id': 1, 'api_key': legacy}])
+    c(db, config).saveLLMProvider(ctx(body={'provider_key': 'kimi', 'model': 'm', 'api_key': 'sk-1***90ab'}))
+    written = db.calls[-1][1][':api_key']
+    assert written == 'sk-legacykey12'
+    assert ApiKeyCrypto.reveal(written, ApiKeyCrypto.keys(config)) == 'sk-legacykey12'
+
+
+def test_save_reseals_the_existing_key_without_wrapping_it_twice():
+    legacy = ApiKeyCrypto.encrypt('sk-legacykey12', 'jwt-s')
+    v2 = ApiKeyCrypto.seal('sk-v2keyvalue1', ApiKeyCrypto.keys(V2_CONFIG))
+    unopenable = ApiKeyCrypto.encrypt('sk-otherkey123', 'rotated-away')
+    for stored, expect in ((legacy, 'sk-legacykey12'), (v2, 'sk-v2keyvalue1')):
+        db = _admin_db(one=[{'api_format': 'openai'}, {'id': 1, 'api_key': stored}])
+        c(db, V2_CONFIG).saveLLMProvider(ctx(body={'provider_key': 'kimi', 'model': 'm', 'api_key': ''}))
+        written = db.calls[-1][1][':api_key']
+        assert written.startswith('v2:')
+        assert opened(written, V2_CONFIG) == expect
+    # One that will not open is kept exactly as stored, not replaced by ''.
+    db = _admin_db(one=[{'api_format': 'openai'}, {'id': 1, 'api_key': unopenable}])
+    c(db, V2_CONFIG).saveLLMProvider(ctx(body={'provider_key': 'kimi', 'model': 'm', 'api_key': None}))
+    assert db.calls[-1][1][':api_key'] == unopenable
+
+
+def test_get_llm_providers_reveals_a_sealed_key_for_the_admin():
+    row = dict(PROVIDER_ROW, api_key=ApiKeyCrypto.seal('sk-1234567890ab', ApiKeyCrypto.keys(V2_CONFIG)))
+    p = c(_admin_db(all_=[[row]]), V2_CONFIG).getLLMProviders(ctx())['providers'][0]
+    assert p['api_key'] == 'sk-1234567890ab' and p['api_key_masked'] == 'sk-1***90ab'
+    row = dict(PROVIDER_ROW, api_key=ApiKeyCrypto.seal('sk-1234567890ab', ApiKeyCrypto.keys(V2_CONFIG)))
+    p = c(_admin_db(one=[row]), V2_CONFIG).getLLMProvider(ctx(), 'kimi')['provider']
+    assert p['api_key'] == 'sk-1234567890ab' and p['api_key_masked'] == 'sk-1***90ab'
 
 
 def test_save_price_fields_blank_string_and_zero():
@@ -517,6 +580,16 @@ def test_seed_top_level_and_custom_providers():
     assert custom_params[':sort_order'] == 3
     assert custom_params[':enabled'] == 1
     assert 'ON DUPLICATE KEY UPDATE' in insert_sqls[0][0]
+    assert claude_params[':api_key'] == 'k1'               # no keys secret: in the clear (sealSystem)
+
+
+def test_seed_with_a_keys_secret_seals_the_key():
+    db = _admin_db()
+    config = {**V2_CONFIG, 'claude': {'model': 'claude-x', 'api_key': ' k1 '}, 'gemini': {'model': 'gem-x'}}
+    c(db, config).seedFromConfig(ctx())
+    inserts = [p for s, p in db.calls if s.startswith('INSERT')]
+    assert inserts[0][':api_key'].startswith('v2:') and opened(inserts[0][':api_key'], config) == 'k1'
+    assert inserts[1][':api_key'] is None                  # none configured: stays NULL
 
 
 def test_seed_rolls_back_on_error():

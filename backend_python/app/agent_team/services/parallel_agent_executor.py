@@ -58,6 +58,7 @@ import httpx
 from app.agent_team.services.skill_tool_choice import SkillToolChoice
 from app.providers._http import SHARED_SSL_CONTEXT, headers_list_to_dict as _headers_list_to_dict
 from app.providers.provider_request_factory import ProviderRequestFactory
+from app.services.api_key_crypto import ApiKeyCrypto
 from app.support.logger import error_log
 from app.support.phpcompat import php_bool, php_coalesce as _coalesce, php_empty, php_floatval, php_intval
 from app.support.phpjson import dumps, php_json_decode, php_json_encode
@@ -416,8 +417,8 @@ class ParallelAgentExecutor:
             config_settings = _resolve_config_settings()
 
             if row:
-                db_api_key = row.get('api_key')
-                db_api_key = db_api_key if db_api_key is not None else ''
+                # Stored sealed (ApiKeyCrypto v2), legacy-encrypted or in the clear.
+                db_api_key = ApiKeyCrypto.reveal(row.get('api_key'), ApiKeyCrypto.keys(self.config))
                 config_api_key = _idx(config_settings, 'api_key')
                 config_api_key = config_api_key if config_api_key is not None else ''
 

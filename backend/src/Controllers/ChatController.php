@@ -3018,7 +3018,7 @@ class ChatController
                 return $config;
             }
 
-            $encryptionKey = $config['auth']['jwt_secret'] ?? 'default-encryption-key-change-this';
+            $encryptionKey = ApiKeyCrypto::keys($config);
 
             // Track which providers the user has supplied their own (decryptable)
             // key for. The model lock below uses this: a user on the package key

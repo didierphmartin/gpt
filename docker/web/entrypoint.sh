@@ -87,6 +87,11 @@ grep -q '^LOGIN_JWT_SECRET=' "$SECRETS" || \
 # and friends would let a server forge sessions): it mounts only this file.
 grep -q '^MCPS_TOKEN=' "$SECRETS" || \
     echo "MCPS_TOKEN=$(openssl rand -hex 32)" >> "$SECRETS"
+# Encrypts the provider keys in the database (ApiKeyCrypto). Its own secret: JWT_SECRET can then be rotated
+# without losing them, and a leaked session secret opens none of them. Never rotate it by hand: the keys
+# encrypted under it would no longer open.
+grep -q '^API_KEYS_SECRET=' "$SECRETS" || \
+    echo "API_KEYS_SECRET=$(openssl rand -hex 32)" >> "$SECRETS"
 
 # shellcheck disable=SC1090
 . "$SECRETS"
@@ -132,6 +137,7 @@ for prefix in DB CTX_DB; do
 done
 set_env JWT_SECRET "$JWT_SECRET"
 set_env APP_KEY_SECRET "$APP_KEY_SECRET"
+set_env API_KEYS_SECRET "$API_KEYS_SECRET"
 set_env STORAGE_PROVIDER local
 set_env GPT_EDITION "${GPT_EDITION:-}"
 set_env GPT_AUTO_SIGNIN "$AUTO_SIGNIN"
@@ -327,6 +333,11 @@ fi
 # columns, keys) and never drops anything. Skipped with GPT_SKIP_ADMIN, the
 # tests' "no database here" switch.
 [ "${GPT_SKIP_ADMIN:-0}" = "1" ] || php "$APP/docker/schema-sync.php" || log "schema check skipped"
+
+# --- provider keys at rest -----------------------------------------------------
+# Encrypt every stored provider key under API_KEYS_SECRET: admin keys kept in the clear, user keys in the
+# legacy format (under JWT_SECRET). Idempotent; a key already in the current format is left alone.
+[ "${GPT_SKIP_ADMIN:-0}" = "1" ] || php "$APP/docker/rekey-api-keys.php" || log "provider key encryption skipped"
 
 # --- admin account -----------------------------------------------------------
 if [ "${GPT_EDITION:-}" = "corporate" ]; then

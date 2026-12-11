@@ -136,6 +136,8 @@ return [
     // Authentication Configuration
     'auth' => [
         'jwt_secret' => $_ENV['JWT_SECRET'] ?? '',
+        // Encrypts the stored provider keys (Services\ApiKeyCrypto). Empty: the legacy format under jwt_secret.
+        'api_keys_secret' => $_ENV['API_KEYS_SECRET'] ?? '',
         'jwt_expiry' => 28800,     // 8 hours
         'refresh_expiry' => 604800, // 7 days
         // HMAC pepper for app_keys.key_hash. A DB leak alone cannot forge
