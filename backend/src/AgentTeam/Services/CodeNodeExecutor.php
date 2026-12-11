@@ -33,7 +33,7 @@ final class CodeNodeExecutor
         foreach ($servers as $slug => $s) {
             $slugToUrl[$slug] = $s['url'];
         }
-        $data = CodeNodeEmit::nodeData($node, $edges, $slugToUrl, $nodeIds);
+        $data = CodeNodeEmit::nodeData($node, $edges, $slugToUrl, $nodeIds, CodeNodeEmit::RUN_SERVER);
         $request = [
             'source' => $data['source'], 'exits' => $data['exits'], 'timeout_s' => $data['timeout_s'],
             'parents' => $parents, 'user_prompt' => $userPrompt, 'name' => $data['display'],
