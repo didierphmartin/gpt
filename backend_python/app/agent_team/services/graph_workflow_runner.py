@@ -97,6 +97,7 @@ from app.agent_team.services.workflow_schema_repository import WorkflowSchemaRep
 from app.config import PHP_BACKEND
 from app.exceptions import PricingUnavailableException
 from app.providers._http import SHARED_SSL_CONTEXT, headers_list_to_dict as _headers_list_to_dict
+from app.services.api_key_crypto import ApiKeyCrypto
 from app.services.decision_key_resolver import DecisionKeyResolver
 from app.services.decision_routers import DecisionRouters
 from app.services.decision_usage import DecisionUsage
@@ -2480,7 +2481,8 @@ class GraphWorkflowRunner:
                     {'key': name},
                 )
                 if row:
-                    dbApiKey = _coalesce(row.get('api_key'), '')
+                    # Stored sealed (ApiKeyCrypto v2), legacy-encrypted or in the clear.
+                    dbApiKey = ApiKeyCrypto.reveal(row.get('api_key'), ApiKeyCrypto.keys(self.config))
                     configApiKey = _coalesce(_pc(configSettings, 'api_key'), '')
                     return {
                         'api_key': dbApiKey if not php_empty(dbApiKey) else configApiKey,

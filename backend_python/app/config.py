@@ -86,6 +86,8 @@ def load_config(env_file: str | None = '__default__') -> dict:
         'login_database': _db('LOGIN_DB'),
         'auth': {
             'jwt_secret': _e('JWT_SECRET'),
+            # Encrypts stored provider keys (ApiKeyCrypto v2); unset keeps the legacy JWT_SECRET format.
+            'api_keys_secret': _e('API_KEYS_SECRET'),
             'jwt_expiry': 28800,
             'refresh_expiry': 604800,
             'app_key_secret': _e('APP_KEY_SECRET'),

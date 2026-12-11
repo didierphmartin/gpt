@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import { db } from '../db/pools';
 import { config } from '../config/env';
-import { ApiKeyCrypto } from './ApiKeyCrypto';
+import { ApiKeyCrypto, ApiKeyKeys } from './ApiKeyCrypto';
 import { PackageResolver } from './PackageResolver';
 import { DecisionProtocol, DecisionProviders, DecisionRow } from './DecisionProviders';
 
@@ -27,8 +27,8 @@ const userIdOf = (userId: unknown): number | null =>
   userId !== null && userId !== undefined && /^-?\d+$/.test(String(userId)) ? Number(userId) : null;
 
 export const DecisionKeyResolver = {
-  /** `secret`: the user-key encryption secret (auth.jwt_secret). */
-  async resolve(userId: number | null, providerKey: string, secret: string = config.auth.jwtSecret): Promise<ResolvedDecisionKey> {
+  /** `secret`: the stored-key secrets (ApiKeyCrypto.keys; a plain string = the legacy secret alone). */
+  async resolve(userId: number | null, providerKey: string, secret: ApiKeyKeys | string = ApiKeyCrypto.keys(config)): Promise<ResolvedDecisionKey> {
     const row = await DecisionProviders.row(providerKey);
     const protocol = row !== null ? DecisionProviders.protocolOf(row) : null;
     const base = { key: '', url: '', row, protocol };
@@ -54,7 +54,8 @@ export const DecisionKeyResolver = {
       return { ...base, key: packageKey, source: 'package', url: rowUrl };
     }
 
-    const globalKey = String(row.api_key ?? '').trim();
+    // system_llm_settings.api_key: v2-sealed, or in the clear on an install not yet rekeyed.
+    const globalKey = ApiKeyCrypto.reveal(String(row.api_key ?? ''), secret);
     if (globalKey !== '') {
       return { ...base, key: globalKey, source: 'global', url: rowUrl };
     }
@@ -118,7 +119,7 @@ async function packageEntry(userId: number | null, providerKey: string): Promise
 }
 
 /** The user's own [key, url]; ['', ''] when none. */
-async function userRow(secret: string, userId: number, providerKey: string): Promise<[string, string]> {
+async function userRow(secret: ApiKeyKeys | string, userId: number, providerKey: string): Promise<[string, string]> {
   let row: any;
   try {
     row = (

@@ -31,9 +31,10 @@ export class SettingsController {
   private static readonly VALID_PROVIDERS = ['claude', 'openai', 'gemini', 'grok', 'deepseek', 'kimi'];
   private static readonly VALID_STORAGE = ['local', 's3', 'gdrive', 'onedrive'];
 
-  // Encryption secret = auth.jwt_secret; the cipher itself lives in ApiKeyCrypto (shared with PHP's).
+  // Sealed under API_KEYS_SECRET (v2), else the legacy auth.jwt_secret format; the cipher itself
+  // lives in ApiKeyCrypto (shared with PHP's).
   private encryptApiKey(plain: string): string {
-    return ApiKeyCrypto.encrypt(plain, config.auth.jwtSecret);
+    return ApiKeyCrypto.seal(plain, ApiKeyCrypto.keys(config));
   }
 
   /**
@@ -41,7 +42,7 @@ export class SettingsController {
    * '' = none (same rule as the chat path).
    */
   private decryptApiKey(stored: string | null): string {
-    return ApiKeyCrypto.reveal(stored ?? '', config.auth.jwtSecret);
+    return ApiKeyCrypto.reveal(stored ?? '', ApiKeyCrypto.keys(config));
   }
 
   /** GET /api/v1/settings/phone */

@@ -808,9 +808,7 @@ class ChatController:
             if php_empty(keys) and php_empty(model_rows):
                 return config
 
-            encryption_key = config.get('auth', {}).get('jwt_secret') if isinstance(config.get('auth'), dict) else None
-            if encryption_key is None:
-                encryption_key = 'default-encryption-key-change-this'
+            api_keys = ApiKeyCrypto.keys(config)
 
             # Track which providers the user has supplied their own (decryptable)
             # key for. The model lock below uses this: a user on the package key
@@ -830,8 +828,8 @@ class ChatController:
                 key_provider = key_row['provider']
                 user_system_prompt = key_row.get('system_prompt')
 
-                # Encrypted (user Settings) or in the clear (gpt_admin).
-                decrypted_key = ApiKeyCrypto.reveal(str(key_row.get('api_key') or ''), encryption_key)
+                # v2, legacy-encrypted, or in the clear (older gpt_admin writes).
+                decrypted_key = ApiKeyCrypto.reveal(str(key_row.get('api_key') or ''), api_keys)
 
                 if not php_empty(decrypted_key):
                     user_owned_key_providers[key_provider] = True

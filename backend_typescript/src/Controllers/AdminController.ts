@@ -7,6 +7,7 @@ import { Ctx, ControllerResult } from '../Support/Http';
 import { phpArrayShape, phpAssoc } from '../Support/PhpJson';
 import { PackageResolver } from '../Services/PackageResolver';
 import { DecisionProviders } from '../Services/DecisionProviders';
+import { ApiKeyCrypto } from '../Services/ApiKeyCrypto';
 import { RoleStore } from '../Services/RoleStore';
 import { RobotAccount } from '../Services/RobotAccount';
 import { requireAdmin } from './RequiresAdmin';
@@ -617,7 +618,7 @@ export class AdminController {
       categoryEnabled[row.category] = phpBoolVal(row.enabled);
     }
 
-    // Provider-level settings. api_key here is plaintext TEXT; `settings` is a `json` column
+    // Provider-level settings. api_key is sealed (ApiKeyCrypto; older rows: legacy or clear); `settings` is a `json` column
     // (mysql2 auto-parses) — PHP json_decode's it, so we pass the parsed value through.
     const rows = (
       await sql<any>`SELECT category, provider, api_key, settings, is_active, enabled
@@ -640,7 +641,8 @@ export class AdminController {
       if (bucket) {
         bucket.providers[provider] = {
           has_key: !phpEmpty(row.api_key),
-          api_key: row.api_key, // Return actual key for admin
+          // Return actual key for admin (NULL stays NULL).
+          api_key: row.api_key === null || row.api_key === undefined ? row.api_key : ApiKeyCrypto.reveal(String(row.api_key), ApiKeyCrypto.keys(config)),
           settings,
           enabled,
         };
@@ -706,7 +708,7 @@ export class AdminController {
       // Update - only update api_key if provided.
       if (apiKey !== null) {
         await sql`UPDATE user_provider_settings
-                        SET api_key = ${apiKey}, settings = ${settingsJson}, updated_at = NOW()
+                        SET api_key = ${ApiKeyCrypto.seal(String(apiKey), ApiKeyCrypto.keys(config))}, settings = ${settingsJson}, updated_at = NOW()
                         WHERE user_id = ${userId} AND category = ${category} AND provider = ${provider}`.execute(db);
       } else {
         await sql`UPDATE user_provider_settings
@@ -717,7 +719,7 @@ export class AdminController {
       // Insert.
       await sql`INSERT INTO user_provider_settings
                     (user_id, category, provider, api_key, settings, is_active, created_at, updated_at)
-                    VALUES (${userId}, ${category}, ${provider}, ${apiKey}, ${settingsJson}, 0, NOW(), NOW())`.execute(db);
+                    VALUES (${userId}, ${category}, ${provider}, ${apiKey === null ? null : ApiKeyCrypto.seal(String(apiKey), ApiKeyCrypto.keys(config))}, ${settingsJson}, 0, NOW(), NOW())`.execute(db);
     }
 
     // Handle set_active flag.
@@ -871,7 +873,7 @@ export class AdminController {
   }
 
   // ============================================
-  // API KEYS (user_api_keys — PLAINTEXT here, unlike SettingsController)
+  // API KEYS (user_api_keys — sealed with ApiKeyCrypto, like SettingsController)
   // ============================================
 
   /**
@@ -924,7 +926,9 @@ export class AdminController {
 
     const keys: Record<string, any> = {};
     for (const row of rows) {
-      const apiKey = row.api_key ?? '';
+      // The usable key: v2-sealed, legacy-encrypted (SettingsController before) or in the clear (this
+      // controller before). One that will not open is '' — unusable, as on the chat path.
+      const apiKey = ApiKeyCrypto.reveal(String(row.api_key ?? ''), ApiKeyCrypto.keys(config));
       keys[row.provider] = {
         api_key: apiKey, // Return actual key for admin
         masked_key: apiKey !== '' ? '****' + String(apiKey).slice(-4) : null,
@@ -1009,7 +1013,7 @@ export class AdminController {
 
   /**
    * POST /api/v1/admin/keys — save LLM API keys for a user. Mirrors saveApiKeys(). Stores api_key
-   * RAW (no encryption). Preserve-on-blank: api_key is written only for a non-empty trimmed value;
+   * sealed (ApiKeyCrypto.seal). Preserve-on-blank: api_key is written only for a non-empty trimmed value;
    * a brand-new row can't be inserted without an api_key (NOT NULL column) so we SELECT 1 and skip.
    */
   async saveApiKeys(ctx: Ctx): Promise<ControllerResult> {
@@ -1083,7 +1087,7 @@ export class AdminController {
 
       if (hasApiKey) {
         cols.push('api_key');
-        values.push(apiKey);
+        values.push(ApiKeyCrypto.seal(apiKey as string, ApiKeyCrypto.keys(config)));
         updates.push('api_key = VALUES(api_key)');
       }
 
@@ -3434,8 +3438,7 @@ Return ONLY the JSON array, no explanation or markdown.`;
    * Mirrors getAdminApiKey($provider). PHP first checks $this->config[strtoupper($provider).'_API_KEY']
    * — but the PHP config (ai_config.php) has NO such top-level key (keys are nested, e.g.
    * providers.claude.api_key), so that branch never fires; we go straight to the admin user's key.
-   * Returns the RAW api_key column value (PHP does NOT decrypt here). If user_api_keys stores an
-   * AES-encrypted key, PHP would send that ciphertext too — mirroring raw preserves identical behavior.
+   * Returns the usable (revealed) key, null when there is none.
    */
   private async getAdminApiKey(provider: string): Promise<string | null> {
     try {
@@ -3443,7 +3446,9 @@ Return ONLY the JSON array, no explanation or markdown.`;
       const row = (
         await sql<any>`SELECT api_key FROM user_api_keys WHERE provider = ${provider} AND user_id = 1`.execute(db)
       ).rows[0];
-      return row?.api_key ?? null;
+      // Revealed (unlike PHP's raw read): this key calls the provider, and stored keys are sealed now.
+      const key = ApiKeyCrypto.reveal(String(row?.api_key ?? ''), ApiKeyCrypto.keys(config));
+      return key !== '' ? key : null;
     } catch {
       return null;
     }

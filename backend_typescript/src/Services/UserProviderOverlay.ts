@@ -2,7 +2,7 @@ import { sql } from 'kysely';
 import { db } from '../db/pools';
 import { config } from '../config/env';
 import { ProviderConfig } from '../Contracts/types';
-import { ApiKeyCrypto } from './ApiKeyCrypto';
+import { ApiKeyCrypto, ApiKeyKeys } from './ApiKeyCrypto';
 import { LLMProviderResolver } from './LLMProviderResolver';
 import { PackageResolver } from './PackageResolver';
 import { phpEmpty } from '../Playbook/php';
@@ -23,7 +23,7 @@ import { phpEmpty } from '../Playbook/php';
  */
 export class UserProviderOverlay {
   /** getProviderConfig + package defaults + the user's overrides; null when the provider is not available. */
-  static async resolve(provider: string, userId: number | null, secret: string = config.auth.jwtSecret): Promise<ProviderConfig | null> {
+  static async resolve(provider: string, userId: number | null, secret: ApiKeyKeys | string = ApiKeyCrypto.keys(config)): Promise<ProviderConfig | null> {
     const cfg = await LLMProviderResolver.getProviderConfig(provider);
     if (!cfg) return null;
     await UserProviderOverlay.applyPackageDefaults(cfg, userId);
@@ -65,7 +65,7 @@ export class UserProviderOverlay {
    *  - the user's model selection applies only when they supplied their own key (on the package
    *    key the package's model stands: the admin pays, the admin picks the model).
    */
-  static async applyUserApiKeys(cfg: ProviderConfig, userId: number | null, secret: string = config.auth.jwtSecret): Promise<ProviderConfig> {
+  static async applyUserApiKeys(cfg: ProviderConfig, userId: number | null, secret: ApiKeyKeys | string = ApiKeyCrypto.keys(config)): Promise<ProviderConfig> {
     if (userId === null || !userId) return cfg;
 
     try {

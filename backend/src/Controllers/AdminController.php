@@ -9,6 +9,7 @@ use Quantis\AIPortfolioAssistant\Services\RoleStore;
 use Quantis\AIPortfolioAssistant\Services\RobotAccount;
 use Quantis\AIPortfolioAssistant\Services\Edition;
 use Quantis\AIPortfolioAssistant\Services\LoginAccounts;
+use Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto;
 use Quantis\AIPortfolioAssistant\Services\DecisionProviders;
 use Quantis\AIPortfolioAssistant\Services\McpEndpoint;
 use PDO;
@@ -550,7 +551,7 @@ class AdminController
 
             $result[$category]['providers'][$provider] = [
                 'has_key' => !empty($row['api_key']),
-                'api_key' => $row['api_key'], // Return actual key for admin
+                'api_key' => ApiKeyCrypto::reveal((string) ($row['api_key'] ?? ''), ApiKeyCrypto::keys($this->config)), // Return actual key for admin
                 'settings' => $settings,
                 'enabled' => $enabled
             ];
@@ -617,6 +618,10 @@ class AdminController
             $settings = json_decode($settings, true);
         }
         $settingsJson = $settings ? json_encode($settings) : null;
+        // Stored encrypted, like every provider key (ApiKeyCrypto)
+        if ($apiKey !== null) {
+            $apiKey = ApiKeyCrypto::seal((string) $apiKey, ApiKeyCrypto::keys($this->config));
+        }
 
         // Check if exists
         $checkSql = "SELECT id, api_key FROM user_provider_settings
@@ -933,7 +938,8 @@ class AdminController
 
         $keys = [];
         foreach ($rows as $row) {
-            $apiKey = $row['api_key'] ?? '';
+            // the key itself (stored encrypted; keys an admin saved before were in the clear: both reveal)
+            $apiKey = ApiKeyCrypto::reveal((string) ($row['api_key'] ?? ''), ApiKeyCrypto::keys($this->config));
             $keys[$row['provider']] = [
                 'api_key' => $apiKey, // Return actual key for admin
                 'masked_key' => $apiKey !== '' ? '****' . substr($apiKey, -4) : null,
@@ -1080,7 +1086,7 @@ class AdminController
             }
 
             $hasApiKey = array_key_exists('api_key', $entry) && trim((string)$entry['api_key']) !== '';
-            $apiKey = $hasApiKey ? trim((string)$entry['api_key']) : null;
+            $apiKey = $hasApiKey ? ApiKeyCrypto::seal(trim((string)$entry['api_key']), ApiKeyCrypto::keys($this->config)) : null;
 
             // Build dynamic column list
             $cols = ['user_id', 'provider'];

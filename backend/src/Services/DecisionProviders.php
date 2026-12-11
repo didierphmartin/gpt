@@ -20,7 +20,8 @@ final class DecisionProviders
         try {
             $stmt = $db->prepare("SELECT * FROM system_llm_settings WHERE api_format = :f ORDER BY sort_order ASC, provider_key ASC");
             $stmt->execute([':f' => ProviderKinds::ROUTER_FORMAT]);
-            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            $keys = ApiKeyCrypto::keys();   // no config here: API_KEYS_SECRET from the environment
+            $rows = array_map(fn(array $r) => ApiKeyCrypto::openRow($r, $keys), $stmt->fetchAll(PDO::FETCH_ASSOC) ?: []);
         } catch (Throwable $e) {
             error_log('[DecisionProviders] rows lookup failed: ' . $e->getMessage());
             return [];

@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import json
 
+from app.services.api_key_crypto import ApiKeyCrypto
 from app.support.logger import error_log
 from app.services.provider_kinds import is_router_row
 from app.support.phpcompat import php_empty
@@ -38,7 +39,7 @@ def _php_bool(v) -> bool:
 
 class LLMProviderResolver:
     @staticmethod
-    def applyDbSettings(db, config: dict) -> dict:
+    def applyDbSettings(db, config: dict, keys: dict | None = None) -> dict:
         """Return config with provider blocks built from `system_llm_settings`.
         Failures (table missing, permission denied) log and return the input
         unchanged so the caller doesn't crash on an environment that hasn't
@@ -50,7 +51,12 @@ class LLMProviderResolver:
         deepcopy explicitly; without this, writes below land directly on the
         caller's dict (in production, `ChatController`'s shared, process-wide
         `self.config`, reused by every request across every worker thread).
+
+        `keys` (ApiKeyCrypto.keys) opens the stored api_key; defaults to the
+        keys from `config` itself.
         """
+        if keys is None:
+            keys = ApiKeyCrypto.keys(config)
         config = copy.deepcopy(config)
         try:
             rows = db.fetch_all("SHOW TABLES LIKE 'system_llm_settings'")
@@ -64,7 +70,7 @@ class LLMProviderResolver:
 
             for row in rows:
                 key = row['provider_key']
-                built = LLMProviderResolver.buildProviderFromDb(row)
+                built = LLMProviderResolver.buildProviderFromDb(row, keys)
 
                 if is_router_row(row):
                     routers = config.setdefault('routers', {})
@@ -81,10 +87,12 @@ class LLMProviderResolver:
         return config
 
     @staticmethod
-    def buildProviderFromDb(row: dict) -> dict:
+    def buildProviderFromDb(row: dict, keys: dict | str | None = None) -> dict:
         """Build a provider config block from one `system_llm_settings` row.
         Skips empty/null fields so a sparsely populated row doesn't clobber
-        sensible defaults that downstream code may rely on.
+        sensible defaults that downstream code may rely on. The stored api_key
+        is opened with `keys` (ApiKeyCrypto.reveal); one that will not open is
+        left out, like an empty one.
         """
         cfg: dict = {}
         if not php_empty(row.get('display_name')):
@@ -92,7 +100,9 @@ class LLMProviderResolver:
         if not php_empty(row.get('model')):
             cfg['model'] = row['model']
         if not php_empty(row.get('api_key')):
-            cfg['api_key'] = row['api_key']
+            apiKey = ApiKeyCrypto.reveal(row['api_key'], keys if keys is not None else ApiKeyCrypto.keys())
+            if apiKey != '':
+                cfg['api_key'] = apiKey
         if not php_empty(row.get('base_url')):
             cfg['base_url'] = row['base_url']
         if not php_empty(row.get('chat_endpoint')):

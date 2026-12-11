@@ -107,7 +107,7 @@ test('POST /settings/keys stores a decision key and endpoint, never a model or p
   assert.deepEqual([out.saved_count, out.model_count, out.prompt_count, out.endpoint_count], [1, 0, 0, 1]);
   const writes = queries.filter((q) => q.sql.includes('INSERT INTO user_api_keys'));
   assert.equal(writes.length, 2);
-  assert.equal(ApiKeyCrypto.decrypt(String(writes[0].parameters[2]), config.auth.jwtSecret), 'acme-mine');
+  assert.equal(ApiKeyCrypto.reveal(String(writes[0].parameters[2]), ApiKeyCrypto.keys(config)), 'acme-mine');
   assert.equal(writes[1].parameters[2], 'https://mine.example/acme');
 });
 

@@ -26,6 +26,7 @@ from app.controllers.auth_controller import password_hash
 from app.controllers.requires_admin import require_admin
 from app.providers._http import SHARED_SSL_CONTEXT
 from app.services import edition
+from app.services.api_key_crypto import ApiKeyCrypto
 from app.services.login_accounts import LoginAccounts
 from app.services.decision_providers import DecisionProviders
 from app.services.package_resolver import PackageResolver
@@ -430,7 +431,9 @@ class AdminController:
                 result[category] = {'providers': {}}
             result[category]['providers'][provider] = {
                 'has_key': not php_empty(row.get('api_key')),
-                'api_key': row.get('api_key'),   # actual key for admin
+                # actual key for admin (stored sealed; older rows legacy or clear)
+                'api_key': (ApiKeyCrypto.reveal(row['api_key'], ApiKeyCrypto.keys(self.config))
+                            if row.get('api_key') is not None else None),
                 'settings': settings,
                 'enabled': enabled,
             }
@@ -477,6 +480,10 @@ class AdminController:
         checkSql = ('SELECT id, api_key FROM user_provider_settings'
                    ' WHERE user_id = :user_id AND category = :category AND provider = :provider')
         existing = self.db.fetch_one(checkSql, {':user_id': userId, ':category': category, ':provider': provider})
+
+        # Stored sealed like every other provider key ('' stays '' -- clears it).
+        if apiKey is not None:
+            apiKey = ApiKeyCrypto.seal(apiKey, ApiKeyCrypto.keys(self.config))
 
         if existing:
             if apiKey is not None:
@@ -804,9 +811,11 @@ class AdminController:
             'enabled': True, 'updated_at': None,
         }
 
+        apiKeys = ApiKeyCrypto.keys(self.config)
         keys: dict = {}
         for row in rows:
-            apiKey = row.get('api_key') if row.get('api_key') is not None else ''
+            # Sealed by Settings/this controller; older admin writes are in the clear.
+            apiKey = ApiKeyCrypto.reveal(row.get('api_key'), apiKeys)
             keys[row['provider']] = {
                 'api_key': apiKey,   # actual key for admin
                 'masked_key': ('****' + apiKey[-4:]) if apiKey != '' else None,
@@ -897,6 +906,7 @@ class AdminController:
         # below for what a decision row may carry.
         validProviders = self.configuredProviderKeys()
         decisionKeys = DecisionProviders.keys(self.db)
+        apiKeys = ApiKeyCrypto.keys(self.config)
         savedCount = 0
 
         # Columns that can be updated individually (without requiring an
@@ -936,7 +946,7 @@ class AdminController:
                 cols.append('api_key')
                 placeholders.append(':api_key')
                 updates.append('api_key = VALUES(api_key)')
-                params[':api_key'] = apiKey
+                params[':api_key'] = ApiKeyCrypto.seal(apiKey, apiKeys)
 
             isRouter = provider in decisionKeys
             for inputKey, (col, cast) in settingFields.items():
@@ -2565,7 +2575,9 @@ class AdminController:
                 return val
             row = self.db.fetch_one(
                 "SELECT api_key FROM user_api_keys WHERE provider = ? AND user_id = 1", [provider])
-            return row.get('api_key') if row else None
+            if not row:
+                return None
+            return ApiKeyCrypto.reveal(row.get('api_key'), ApiKeyCrypto.keys(self.config)) or None
         except Exception:  # noqa: BLE001
             return None
 

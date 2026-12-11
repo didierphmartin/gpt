@@ -6,6 +6,7 @@ import { DB } from '../db/types';
 import { Ctx, ControllerResult } from '../Support/Http';
 import { requireAdmin } from './RequiresAdmin';
 import { ROUTER_FORMAT, routerRowError } from '../Services/ProviderKinds';
+import { ApiKeyCrypto } from '../Services/ApiKeyCrypto';
 import { DECISION_PROTOCOLS, decisionProtocolCatalog } from '../Services/DecisionProtocols';
 
 /**
@@ -123,7 +124,9 @@ export class SystemSettingsController {
       }
 
       for (const provider of providers) {
-        provider.api_key_masked = this.maskApiKey(provider.api_key ?? '');
+        // Stored sealed (v2), or in the clear on an install not yet rekeyed: the admin sees the key.
+        provider.api_key = ApiKeyCrypto.reveal(provider.api_key ?? '', ApiKeyCrypto.keys(config));
+        provider.api_key_masked = this.maskApiKey(provider.api_key);
         // Keep actual api_key for admin editing (admin-only endpoint)
         provider.supported_models = this.decodeSupportedModels(provider.supported_models);
         provider.streaming = phpBoolVal(provider.streaming);
@@ -328,7 +331,9 @@ export class SystemSettingsController {
         return { success: false, error: 'Provider not found', status_code: 404 };
       }
 
-      provider.api_key_masked = this.maskApiKey(provider.api_key ?? '');
+      // Stored sealed (v2), or in the clear on an install not yet rekeyed: the admin sees the key.
+      provider.api_key = ApiKeyCrypto.reveal(provider.api_key ?? '', ApiKeyCrypto.keys(config));
+      provider.api_key_masked = this.maskApiKey(provider.api_key);
       // Keep actual api_key for admin editing (admin-only endpoint)
       provider.supported_models = this.decodeSupportedModels(provider.supported_models);
       provider.streaming = phpBoolVal(provider.streaming);
@@ -423,10 +428,16 @@ export class SystemSettingsController {
       ).rows[0];
 
       // Handle API key - only update if a new one is provided
+      const keys = ApiKeyCrypto.keys(config);
       let apiKey: string | null = body.api_key ?? null;
       if (existing && (!apiKey || apiKey === '' || apiKey.includes('***'))) {
-        // Keep existing API key
-        apiKey = existing.api_key;
+        // Keep existing API key: revealed, then re-sealed (sealSystem) from its plaintext — never the
+        // stored blob itself, which would wrap a legacy one. A value that will not open is kept as stored.
+        const kept = String(existing.api_key ?? '');
+        const current = ApiKeyCrypto.reveal(kept, keys);
+        apiKey = current !== '' ? ApiKeyCrypto.sealSystem(current, keys) : kept;
+      } else if (apiKey !== null) {
+        apiKey = ApiKeyCrypto.sealSystem(String(apiKey), keys);
       }
 
       let supportedModels: any = body.supported_models ?? [];
@@ -601,7 +612,7 @@ export class SystemSettingsController {
            chat_endpoint, streaming, supports_tools, supported_models, api_format,
            system_prompt, enabled, sort_order, created_at, updated_at)
       VALUES
-          (${key}, ${cfg.display_name ?? ucfirst(key)}, ${cfg.api_key ?? null}, ${cfg.model ?? ''}, ${cfg.base_url ?? null}, ${phpIntVal(cfg.max_tokens ?? 4096)}, ${phpFloatVal(cfg.temperature ?? 0.7)},
+          (${key}, ${cfg.display_name ?? ucfirst(key)}, ${cfg.api_key == null ? null : ApiKeyCrypto.sealSystem(String(cfg.api_key), ApiKeyCrypto.keys(config))}, ${cfg.model ?? ''}, ${cfg.base_url ?? null}, ${phpIntVal(cfg.max_tokens ?? 4096)}, ${phpFloatVal(cfg.temperature ?? 0.7)},
            ${priceInput}, ${priceOutput},
            ${cfg.chat_endpoint ?? null}, ${phpIntVal(cfg.streaming ?? 1)}, ${phpIntVal(cfg.supports_tools ?? 1)}, ${supportedModels}, ${apiFormat},
            ${cfg.system_prompt ?? null}, ${1}, ${sortOrder}, NOW(), NOW())
