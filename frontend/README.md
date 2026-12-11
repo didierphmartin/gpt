@@ -709,7 +709,7 @@ The harness result then holds `tool_files`: the entries of `TOOL_FILES` that the
 | Run | `TOOL_FILES` |
 |---|---|
 | In the editor (browser) | Works as described above. |
-| On the server (`GraphWorkflowRunner`, e.g. a robot run) | The code can read `TOOL_FILES`, but the server runner passes on only the node's text, not its files. |
+| On the server (`GraphWorkflowRunner`: scheduled, robot and API runs) | Refused when the node runs: `CodeNodeExecutor` asks `CodeNodeEmit::nodeData` with `RUN_SERVER`, which rejects a code node whose code mentions `TOOL_FILES` and says the server cannot read those files. The run fails at that node. |
 | Compiled (LangGraph, ADK, MAF, NOOA) | Refused at compile time: `CodeNodeEmit` rejects a code node whose code mentions `TOOL_FILES`, with "Run the workflow in the editor." |
 
 ### Compile to LangGraph
