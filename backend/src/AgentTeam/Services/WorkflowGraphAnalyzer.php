@@ -84,6 +84,110 @@ class WorkflowGraphAnalyzer
      *   layers      string[][]            topological layers (layer 0 = roots)
      *   startNodeId string                id of the first 'start' node found
      */
+    public const LOOP_NEEDS = 'a loop needs a code node with an exit out of it';
+    public const DEFAULT_MAX_LOOP_RUNS = 200;
+
+    /** Max loop runs of a node: config.max_loop_runs truncated when >= 1, else 200. */
+    public static function maxLoopRuns(array $node): int
+    {
+        $v = $node['config']['max_loop_runs'] ?? null;
+        $n = is_numeric($v) ? (int) $v : 0;
+        return $n >= 1 ? $n : self::DEFAULT_MAX_LOOP_RUNS;
+    }
+
+    /** Display name of a node in messages (nameOf in workflow-loops.js). */
+    private static function loopNameOf(array $byId, string $id): string
+    {
+        $c = is_array($byId[$id]['config'] ?? null) ? $byId[$id]['config'] : [];
+        foreach ([$c['agent_name'] ?? null, $c['name'] ?? null] as $v) {
+            if ($v !== null && (string) $v !== '') return (string) $v;
+        }
+        return "node $id";
+    }
+
+    /**
+     * The loops of a {nodes, edges} graph, walking from every Start (WorkflowLoops.loops): a link to a node
+     * still open closes a loop. Returns [{from, to, output, members, error}]; the closing link is moved to the
+     * member's link back into the loop's code node, and error is LOOP_NEEDS when no member code node has a
+     * link leaving the loop. Reads the raw edges, one link per edge.
+     *
+     * @return list<array{from:string,to:string,output:string,members:list<string>,error:?string}>
+     */
+    public static function loops(array $graph): array
+    {
+        $byId = [];
+        foreach ($graph['nodes'] ?? [] as $n) {
+            $id = (string) ($n['id'] ?? '');
+            if ($id !== '') $byId[$id] = $n;
+        }
+        $links = [];
+        foreach ($byId as $id => $_) $links[(string) $id] = [];
+        foreach ($graph['edges'] ?? [] as $e) {
+            $from = (string) ($e['from'] ?? $e['from_node_id'] ?? $e['source'] ?? '');
+            $to   = (string) ($e['to']   ?? $e['to_node_id']   ?? $e['target'] ?? '');
+            if ($from === '' || $to === '' || !isset($byId[$from]) || !isset($byId[$to])) continue;
+            $links[$from][] = ['to' => $to, 'output' => (string) ($e['from_port'] ?? 'output_1')];
+        }
+        $reach = function (string $from) use ($links): array {
+            $seen = [$from => true];
+            $todo = [$from];
+            while ($todo) {
+                foreach ($links[array_pop($todo)] as $l) {
+                    if (!isset($seen[$l['to']])) { $seen[$l['to']] = true; $todo[] = $l['to']; }
+                }
+            }
+            return $seen;
+        };
+
+        $state = [];
+        $closing = [];
+        $visit = function (string $id) use (&$visit, &$state, &$closing, $links): void {
+            $state[$id] = 'open';
+            foreach ($links[$id] as $l) {
+                $st = $state[$l['to']] ?? null;
+                if ($st === 'open') $closing[] = ['from' => $id] + $l;
+                elseif ($st === null) $visit($l['to']);
+            }
+            $state[$id] = 'done';
+        };
+        foreach ($byId as $id => $n) {
+            $id = (string) $id;
+            if (self::typeOf($n) === 'start' && !isset($state[$id])) $visit($id);
+        }
+
+        $out = [];
+        foreach ($closing as $c) {
+            $fromHead = $reach($c['to']);
+            $members = [];
+            foreach (array_keys($fromHead) as $id) {
+                if (isset($reach((string) $id)[$c['from']])) $members[] = (string) $id;
+            }
+            $inLoop = array_flip($members);
+            $gate = null;
+            foreach ($members as $m) {
+                if (self::typeOf($byId[$m]) !== 'code') continue;
+                foreach ($links[$m] as $l) {
+                    if (!isset($inLoop[$l['to']])) { $gate = $m; break 2; }
+                }
+            }
+            if ($gate === null) {
+                $out[] = ['from' => $c['from'], 'to' => $c['to'], 'output' => $c['output'], 'members' => $members, 'error' => self::LOOP_NEEDS];
+                continue;
+            }
+            $entry = ['from' => $c['from'], 'to' => $c['to'], 'output' => $c['output'], 'members' => $members, 'error' => null];
+            foreach ($members as $m) {
+                foreach ($links[$m] as $l) {
+                    if ($l['to'] === $gate) {
+                        $entry = ['from' => $m, 'to' => $gate, 'output' => $l['output'], 'members' => $members, 'error' => null];
+                        break 2;
+                    }
+                }
+            }
+            $out[] = $entry;
+        }
+        return $out;
+    }
+
     public static function analyzeGraph(array $graph): array
     {
         $nodes = $graph['nodes'] ?? [];
@@ -120,6 +224,21 @@ class WorkflowGraphAnalyzer
             $parents[$to][]   = $from;
         }
 
+        // Loops: their closing links are left out of the topological sort below.
+        $allLoops = self::loops($graph);
+        $loops = [];
+        $closing = [];
+        $loopHeads = [];
+        foreach ($allLoops as $l) {
+            if ($l['error'] !== null) {
+                throw new \RuntimeException(self::LOOP_NEEDS . ': '
+                    . implode(', ', array_map(fn($m) => self::loopNameOf($byId, (string) $m), $l['members'])));
+            }
+            $loops[] = $l;
+            $closing[$l['from'] . '>' . $l['to']] = true;
+            $loopHeads[$l['to']] = $l;
+        }
+
         // Topological layers via Kahn (longest-path level assignment).
         // Each node is assigned the maximum depth over all paths from any root.
         $indeg = [];
@@ -128,6 +247,10 @@ class WorkflowGraphAnalyzer
         }
         $level = [];
         $queue = [];
+        foreach ($closing as $key => $_) {
+            [$cf, $ct] = explode('>', (string) $key, 2);
+            if (in_array($ct, $children[$cf] ?? [], true)) $indeg[$ct]--;
+        }
         foreach ($indeg as $id => $d) {
             $id = (string) $id;
             if ($d === 0) {
@@ -141,6 +264,7 @@ class WorkflowGraphAnalyzer
             $id      = (string) array_shift($queue);
             $order[] = $id;
             foreach ($children[$id] as $c) {
+                if (isset($closing["$id>$c"])) continue;
                 $level[$c] = max($level[$c] ?? 0, ($level[$id] ?? 0) + 1);
                 if (--$work[$c] === 0) {
                     $queue[] = $c;
@@ -148,7 +272,8 @@ class WorkflowGraphAnalyzer
             }
         }
         if (count($order) !== count($byId)) {
-            throw new \RuntimeException('Workflow graph has a cycle or disconnected node');
+            throw new \RuntimeException('Workflow graph has a cycle that is not a loop (no code node exits it): '
+                . implode(', ', array_map(fn($i) => self::loopNameOf($byId, (string) $i), array_values(array_diff(array_map('strval', array_keys($byId)), $order)))));
         }
 
         $layers = [];
@@ -179,6 +304,9 @@ class WorkflowGraphAnalyzer
             'parents'     => $parents,
             'layers'      => $layers,
             'startNodeId' => $startNodeId,
+            'loops'       => $loops,
+            'closing'     => $closing,
+            'loopHeads'   => $loopHeads,
         ];
     }
 
