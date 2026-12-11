@@ -107,8 +107,7 @@ class WorkflowGraphAnalyzer
         }
         $byId = $analyzed['byId'] ?? [];
         $names = array_map(fn($m) => '"' . self::loopNameOf($byId, (string) $m) . '"', $loop['members']);
-        $head = $names[0] ?? '"' . self::loopNameOf($byId, (string) $loop['to']) . '"';
-        throw new \RuntimeException('This workflow has a loop (' . implode(' → ', $names ?: [$head]) . ' → back to ' . $head . '). '
+        throw new \RuntimeException('This workflow has a loop (' . implode(' → ', $names) . ' → back to ' . $names[0] . '). '
             . $target . ' programs cannot run loops yet: compile it for LangGraph, or run it in the editor.');
     }
 
