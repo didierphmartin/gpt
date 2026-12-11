@@ -158,10 +158,10 @@ PY);
         $r = $this->py(<<<'PY'
 e = lambda n, c: {"data": {"a": 1}, "files": [{"name": "m.json", "ref": "node-output:/" + n, "type": "application/json"}]}
 s = stage_for_agent("/x", [("N", e("1", 0), {"node-output:/1": b"{}"}), ("N", {"files": [{"name": "m.json", "ref": "node-output:/2", "type": "t"}]}, {"node-output:/2": b"\xff\x00"}), ("O", {"text": "t"}, {})])
-print(_j.dumps({k: (v if isinstance(v, str) else list(v)) for k, v in s.items()}))
+print(_j.dumps({k: (list(v) if k.endswith("m.json") else v.decode()) for k, v in s.items()}))
 PY);
         self::assertSame(['/scratch/input/N/m.json', '/scratch/input/N/data.json'], array_keys($r));
-        self::assertSame([255, 0], $r['/scratch/input/N/m.json']);      // the last sender with that name wins; bytes that are not text stay bytes
+        self::assertSame([255, 0], $r['/scratch/input/N/m.json']);      // the last sender with that name wins; every value is bytes
         self::assertSame('{"a":1}', $r['/scratch/input/N/data.json']);
     }
 
@@ -197,6 +197,31 @@ PY);
         self::assertSame([$r['d'] . '/input/Reader/a.json', $r['d'] . '/input/Reader_9/a.json'], $r['p']);
         self::assertSame(['A', 'B'], $r['c']);
         self::assertSame(['Reader', 'Reader_9'], $r['taken']);
+    }
+
+    public function testStagedDataJsonSurvivesSkillRuntimeStageInputs(): void
+    {
+        $head = "from __future__ import annotations\nimport os, sys, subprocess, threading, json, re, time, asyncio, shutil\n"
+            . "from functools import cached_property\ndef node_print(line):\n    pass\nPACKAGE_DIR = '.'\n";
+        $dir = sys_get_temp_dir() . '/handoff-si-' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        $py = $head . CompiledRuntimeEmit::handoffBlock() . "\n" . \AgentTeam\Services\LangGraphRuntime::skillRuntimeBlock(true) . <<<'PY'
+
+rt = SkillRuntime("skills", "out", sys.argv[1])
+data = {"a": "l1\nl2\nl3\nl4\nl5\nl6\nl7", "q": 'say "hi"'}
+staged = stage_for_agent(sys.argv[1], [("N", {"data": data, "files": [{"name": "m.json", "ref": "node-output:/m", "type": "application/json"}]},
+                                       {"node-output:/m": json.dumps({"k": "1\n2\n3\n4\n5\n6\n7"}, separators=(",", ":")).encode()})])
+rt._stage_inputs(staged, sys.argv[1] + "/out")
+back = json.load(open(sys.argv[1] + "/input/N/data.json"))
+m = json.load(open(sys.argv[1] + "/input/N/m.json"))
+print("RESULT " + json.dumps([back == data, m == {"k": "1\n2\n3\n4\n5\n6\n7"}]))
+PY;
+        file_put_contents("$dir/p.py", $py);
+        $out = [];
+        exec('python3 ' . escapeshellarg("$dir/p.py") . ' ' . escapeshellarg($dir) . ' 2>&1', $out, $rc);
+        self::assertSame(0, $rc, implode("\n", $out));
+        self::assertContains('RESULT [true, true]', $out, implode("\n", $out));
+        exec('rm -rf ' . escapeshellarg($dir));
     }
 
     public function testBothLangGraphFormsEmbedTheBlockOnce(): void
