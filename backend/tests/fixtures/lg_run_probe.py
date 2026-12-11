@@ -11,6 +11,9 @@
 The stub answers "answer to: <last 40 chars of the request>". Bound to route_to it routes to
 $STUB_ROUTE_TO; bound to run_skill_script with $STUB_SKILL_CALL (JSON args) set, it calls that
 tool once and then answers. $STUB_BLOCK_IMPORT=<module> makes that import fail (missing package).
+$STUB_SCRIPT={"<marker>": [{"name", "args"}, ...]}: a model whose system message contains <marker> makes those
+tool calls in order, one per turn (pass_on, an MCP tool, run_skill_script ...), then answers. $STUB_LOG=<file>
+appends one JSON line per model turn: {system, tools, messages}.
 Prints the code's own console lines, then one line: RESULT <json>.
 """
 import asyncio, importlib, importlib.util, json, os, sys
@@ -36,7 +39,21 @@ class StubChatModel(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         route, skill = os.environ.get("STUB_ROUTE_TO"), os.environ.get("STUB_SKILL_CALL")
-        if "route_to" in self.tool_names and route:
+        system = str(messages[0].content) if messages and getattr(messages[0], "type", "") == "system" else ""
+        if os.environ.get("STUB_LOG"):
+            with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
+                f.write(json.dumps({"system": system, "tools": list(self.tool_names),
+                                    "messages": [str(m.content) for m in messages]}) + "\n")
+        script = json.loads(os.environ.get("STUB_SCRIPT") or "{}") or {}   # PHP json_encode([]) is "[]"
+        calls = next((v for k, v in script.items() if k in system), None)
+        made = sum(1 for m in messages if isinstance(m, AIMessage) and m.tool_calls)
+        if calls is not None and made < len(calls):
+            c = calls[made]
+            msg = AIMessage(content="", tool_calls=[{"name": c["name"], "args": c.get("args") or {}, "id": f"t{made}"}])
+        elif calls is not None:
+            last = messages[-1].content if messages else ""
+            msg = AIMessage(content=f"answer to: {str(last)[-40:]}")
+        elif "route_to" in self.tool_names and route:
             msg = AIMessage(content="", tool_calls=[{"name": "route_to", "args": {"target": route, "notes": ""}, "id": "r1"}])
         elif "run_skill_script" in self.tool_names and skill and not any(isinstance(m, ToolMessage) for m in messages):
             msg = AIMessage(content="", tool_calls=[{"name": "run_skill_script", "args": json.loads(skill), "id": "s1"}])

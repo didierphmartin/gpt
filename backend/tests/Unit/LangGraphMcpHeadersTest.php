@@ -118,7 +118,7 @@ PY, ['MCP_URL_OUTLOOK' => 'http://dead/mcp', 'MCP_HEADERS_OUTLOOK' => '{"X-Outlo
         $src = LangGraphRuntime::mcpClientBlock();
         self::assertSame(0, substr_count($src, 'headers=self.HEADERS'), 'all requests go through _headers()');
         self::assertSame(2, substr_count($src, 'headers=h,'));
-        self::assertSame(2, substr_count($src, 'headers=self._headers(server_url)'));
+        self::assertSame(3, substr_count($src, 'headers=self._headers(server_url)'));   // tools/call twice, resources/read
     }
 
     /** @param list<array{string,string}> $extraServers  seeded for the user; $useExtra says whether the agent calls them */

@@ -167,4 +167,42 @@ class LangGraphLoopRunTest extends TestCase
         self::assertSame(1, self::starts($events)['D'] ?? 0, $text);
         self::assertMatchesRegularExpression('~FINAL OUTPUT\n=+\nD saw from A \| from B after from A\n~', $text);
     }
+    /**
+     * A loop head with two loops: LOOP is the envelope of the loop Flow keeps for the head (the last, as the editor's
+     * heads.set), and its files are staged under that same sender's folder, with that sender's contents. The
+     * analyzer gives both loops of a head the same closing node, so the plan is edited here: Start's link to Enum
+     * stands for a first loop of Enum.
+     */
+    public function testALoopHeadWithTwoLoopsTakesLoopFromOneSender(): void
+    {
+        $dir = sys_get_temp_dir() . '/lgloop2_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        file_put_contents("$dir/workflow.py", $this->generate(self::loopGraph(), [])['code']);
+        file_put_contents("$dir/probe.py", <<<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("lg_single", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+sys.modules["lg_single"] = mod
+spec.loader.exec_module(mod)
+g = mod.build_graph()
+g.plan["loops"] = [{**g.plan["loops"][0], "from": "1"}] + g.plan["loops"]   # Enum (2): loops from Start, then from Work (3)
+g.flow = mod.Flow(g.plan)
+first = next(lp["from"] for lp in g.plan["loops"] if lp["head"] == "2")
+kept = g.flow.heads["2"]["from"]
+g.flow._envelopes[kept] = {"text": "back", "files": [{"name": "f.txt", "ref": "node-output:/f.txt", "type": "text/plain"}]}
+g.contents = {kept: {"node-output:/f.txt": b"kept's file"}}
+loop = json.loads(g._code_request("2", {"user_prompt": "go", "node_outputs": {}}))["loop"]
+f = loop["files"][0]
+print(json.dumps({"first": first, "kept": kept, "text": loop["text"], "path": f["path"], "content": open(f["path"]).read()}))
+PY);
+        exec('cd ' . escapeshellarg($dir) . ' && SYNERGYAI_SCRATCH_DIR=' . escapeshellarg("$dir/scratch") . ' '
+            . escapeshellarg(self::python()) . ' probe.py workflow.py 2>&1', $out, $rc);
+        exec('rm -rf ' . escapeshellarg($dir));
+        self::assertSame(0, $rc, implode("\n", $out));
+        $r = json_decode((string) end($out), true);
+        self::assertSame(['1', '3'], [$r['first'], $r['kept']], 'the head keeps the last loop (heads.set)');
+        self::assertSame('back', $r['text']);
+        self::assertStringEndsWith('/input/Work/f.txt', $r['path'], 'staged under the sender LOOP came from');
+        self::assertSame("kept's file", $r['content']);
+    }
 }

@@ -786,8 +786,8 @@ class LangGraphGenerator
             '        # create it (A2A agent servers start together), and that process would trace nothing.',
             '        mlflow.set_experiment(experiment_id=_experiment.experiment_id)',
             '        mlflow.langchain.autolog()',
-            '        try:   # MLflow 3.18 reads a name from every run, but a LangGraph conditional edge (a dispatcher\'s route)',
-            '               # starts one with none: without this, the spans before it are lost.',
+            '        try:   # MLflow 3.18 reads a name from every run, but LangGraph may start one with none (its conditional',
+            '               # edges did, before the graph routed with Command): without this, the spans before it are lost.',
             '            from mlflow.langchain.langchain_tracer import MlflowLangchainTracer as _Tracer',
             '            _span_name = _Tracer._assign_span_name',
             '            _Tracer._assign_span_name = lambda self, serialized, default_name="unknown": _span_name(self, serialized or {}, default_name)',
@@ -1737,7 +1737,7 @@ class LangGraphGenerator
             . "  2. Each agent node = one A2A task: the framed input goes in as text, status updates are\n"
             . "     relayed as [<agent>] lines, an input-required status is a GATE (answered on the console,\n"
             . "     or by PLAYBOOK_GATE_MODE when no terminal), the 'result' artifact is the node output\n"
-            . "     (+ data {route, notes, status}; a dispatcher's route drives the conditional edge).\n"
+            . "     (+ data {route, notes, status}; Flow runs only the child a dispatcher's route names).\n"
             . "  3. Start and Output run locally; the Output merges parent outputs verbatim.\n"
             . "  4. Agents are stopped at the end unless --keep-serving; --no-spawn expects them reachable.";
 
@@ -1832,8 +1832,8 @@ tools and playbooks. Every agent node is one A2A task on that node's
 server: the orchestrator sends the framed input (original prompt + labelled
 parent outputs), relays status updates, answers gates, and takes the
 'result' artifact as the node output. A dispatcher's chosen child comes back
-in the artifact's data part and drives a LangGraph conditional edge, so only
-that child runs. Start and Output nodes are local (no LLM).
+in the artifact's data part; Flow skips its other children, so only that
+child runs. Start and Output nodes are local (no LLM).
 TXT;
     }
 
@@ -2344,6 +2344,7 @@ PY;
         $L[] = LangGraphRuntime::mcpClientBlock();
         $L[] = $sep; $L[] = '# TOOL BUILDER + SKILL RUNTIME'; $L[] = $sep;
         $L[] = LangGraphRuntime::toolCatalogBlock() . LangGraphRuntime::skillRuntimeBlock();
+        $L[] = CompiledRuntimeEmit::handoffBlock();   // the node output contract the Node classes and NodePass use
         $L[] = LangGraphRuntime::runEventsBlock();
         $L[] = LangGraphRuntime::dispatcherBlock(self::decisionProtocolsUsed($facts['agentData'] ?? []));
         $L[] = self::datetimeInjectorBlock();
@@ -3600,7 +3601,7 @@ run_node(request_text, trace) -> {"text", "route", "notes", "status"}. The node
 logic lives in common.py's Node classes, one per kind: an AGENT node (AgentNode)
 = LangChain ReAct loop over its MCP tools plus mandatory skill steps; a
 DISPATCHER node (DispatcherNode) = Jev or one forced route_to call, whose choice
-comes back as "route" and drives a conditional edge, so only the chosen child
+comes back as "route"; Flow skips every other child, so only the chosen child
 runs; a PLAYBOOK node (PlaybookNode) = the playbook runtime, whose transcript is
 the text. common.py holds everything they share -- LLM factory, MCP client, tool
 builder, skills, dispatcher and playbook runtimes, the Node classes -- imported
@@ -3900,7 +3901,7 @@ TXT;
             // runs each as a mandatory post-agent step; the last produces the node output.
             $L[] = $indent . '    "skills": ' . $j($def['skills'] ?? []) . ',';
             // Dispatcher menu: the node calls route_to over these names and only
-            // the chosen child runs (conditional edge in WorkflowGraph).
+            // the chosen child runs (WorkflowGraph hands the choice to Flow, which skips the others).
             $L[] = $indent . '    "dispatch": ' . self::dispatchMenuLiteral($def['dispatch'] ?? []) . ',';
             $L[] = $indent . '    "decision_question": ' . PythonEmitHelpers::pyStr((string) ($def['decision_question'] ?? '')) . ',';
             $L[] = $indent . '    "routing_mode": ' . PythonEmitHelpers::pyStr((string) ($def['routing_mode'] ?? '')) . ',';
@@ -3954,7 +3955,7 @@ TXT;
         $L[] = '# Running this file puts its own folder on sys.path, so `common` and the';
         $L[] = '# `agents` package below resolve wherever the workflow folder is copied.';
         $L[] = 'from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, SKILLS, ConsoleView, ErrorExitTaken, RunRecorder, '
-            . 'WorkflowGraph, is_quiet, print_run_summary, save_output';
+            . 'WorkflowGraph, agent_pass, is_quiet, print_run_summary, save_output';
         foreach ($layout['agents'] as $nid => $e) {
             $L[] = 'from ' . $e['module'] . ' import run_node as ' . $e['name'] . '_run';
         }
@@ -4077,7 +4078,7 @@ def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     """The workflow's graph (common.WorkflowGraph): agent nodes call their modules; `recorder` records the run."""
     return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS, plan=FLOW_PLAN,
                          run_node=_run_node_module, start_documents=START_DOCUMENTS, recorder=recorder,
-                         scratch_dir=SKILLS.scratch_dir)
+                         scratch_dir=SKILLS.scratch_dir, agent_pass=agent_pass)
 
 
 async def run(user_prompt: str, session: str | None = None) -> str:
@@ -4452,14 +4453,16 @@ servers and tool schemas (MCP_SERVERS, TOOL_CATALOG) and the graph
   1. The Start node stores the user prompt (plus any attached documents,
      converted to Markdown) in the shared state.
   2. An AGENT node receives the original prompt plus the output of each of
-     its direct parents under a "### Input from" header, then runs LangChain's
-     ReAct loop (create_react_agent): the model decides when to call its MCP
-     tools. Bound skills then run as mandatory post-steps; the last skill's
-     produced file (or its text) becomes the node output.
+     its direct parents under a "### Input from" header (a parent that passed
+     data or files: an "Input from node" block; the files are staged for its
+     scripts at /scratch/input/<parent>/), then runs LangChain's ReAct loop
+     (create_react_agent): the model decides when to call its MCP tools and
+     pass_on. Bound skills then run as mandatory post-steps; the last skill's
+     produced file (or its text) becomes the node output, unless the node
+     passed on text, data or files (pass_on, a tool's declared output).
   3. A DISPATCHER agent does not answer: it must call route_to with the name
-     of ONE child; that child alone runs (state["routes"] drives a conditional
-     edge) and receives the original input plus the dispatcher's notes. Its
-     siblings are skipped.
+     of ONE child; that child alone runs and receives the original input plus
+     the dispatcher's notes. Flow, the run's scheduler, skips its siblings.
   4. A PLAYBOOK node interprets its Console-style playbook step by step with
      the playbook runtime: native verbs (messages, notes, resolve), human
      gates (approval, form, handoff, await), one tool per bound #Action
@@ -4552,13 +4555,17 @@ PY;
     public static function contextBuilderBlock(): string
     {
         return <<<'PY'
-def build_context(user_prompt: str, parent_ids: list[str], outputs: dict) -> str:
+def build_context(user_prompt: str, parent_ids: list[str], outputs: dict, envelopes: dict | None = None,
+                  sizes: dict | None = None) -> str:
     """Build the HumanMessage content for an agent node.
 
     Args:
         user_prompt: The original user request
         parent_ids: Node IDs of direct predecessors (from EDGES)
         outputs: Current node_outputs state dict
+        envelopes: What each parent passed on (its envelope), when known. A parent that passed data or files is
+                   read as the editor's explicit block (input_block); one that passed text only, as its text.
+        sizes: Per parent, {file name: byte size} of the files it passed on (the block lists them)
 
     Returns:
         Formatted string with labeled inputs from each predecessor.
@@ -4574,7 +4581,12 @@ def build_context(user_prompt: str, parent_ids: list[str], outputs: dict) -> str
         parts.append("(no upstream inputs -- respond to the original user request directly)")
     else:
         for pid, out in valid:
-            parts += ["", f"### Input from: {out.get('source', pid)}", "", out.get("text", ""), "", "---"]
+            env = envelopes.get(pid) if envelopes else None
+            if env is not None and carries_parts(env):
+                parts += ["", input_block(out.get("source", pid), env, (sizes or {}).get(pid) or {}), "", "---"]
+                continue
+            text = env.get("text", "") if env is not None else out.get("text", "")
+            parts += ["", f"### Input from: {out.get('source', pid)}", "", text, "", "---"]
     return "\n".join(parts)
 
 PY;
@@ -4619,7 +4631,7 @@ def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     `recorder` records the run."""
     return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents={**AGENTS, **PLAYBOOKS, **CODE_NODES},
                          plan=FLOW_PLAN, run_node=_run_local_node, start_documents=START_DOCUMENTS, recorder=recorder,
-                         scratch_dir=SKILLS.scratch_dir)
+                         scratch_dir=SKILLS.scratch_dir, agent_pass=agent_pass)
 
 
 async def run(user_prompt: str, graph: WorkflowGraph | None = None) -> str:
