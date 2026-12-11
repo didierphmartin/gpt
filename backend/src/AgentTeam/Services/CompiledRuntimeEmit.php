@@ -1010,19 +1010,15 @@ def _bytes_of(v) -> bytes:
 def stage_for_agent(scratch, senders) -> dict:
     """Files and data.json of each sender at the virtual paths an agent's skill scripts read (/scratch/input/<sender>/...),
     as SkillRuntime._stage_inputs takes them (it remaps /scratch to its own scratch dir, so `scratch` is not used here).
-    A value is text (str) when the content is UTF-8, else bytes. The last sender with a name wins."""
+    Every value is bytes, written as is. The last sender with a name wins."""
     out = {}
     for name, env, contents in senders:
         e = env or {}
         base = f"{INPUT_ROOT}/{safe_name(name)}"
         for f in e.get("files") or []:
-            raw = _bytes_of((contents or {}).get(f.get("ref")))
-            try:
-                out[f"{base}/{f['name']}"] = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                out[f"{base}/{f['name']}"] = raw
+            out[f"{base}/{f['name']}"] = _bytes_of((contents or {}).get(f.get("ref")))
         if e.get("data") is not None:
-            out[f"{base}/data.json"] = _json(e["data"])
+            out[f"{base}/data.json"] = _json(e["data"]).encode("utf-8")
     return out
 
 
