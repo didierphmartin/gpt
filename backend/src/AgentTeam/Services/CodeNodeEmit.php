@@ -9,6 +9,9 @@ use RuntimeException;
 final class CodeNodeEmit
 {
     public const EXIT_RE = '/^[a-z][a-z0-9_]{0,31}$/';
+    /** Where nodeData's node will run, for the refusals that depend on it: a compiled program, or a run on the server. */
+    public const RUN_COMPILED = 'compiled';
+    public const RUN_SERVER = 'server';
 
     /** The playbook node's server slug rule (LoaderMcpExecutor::slug). */
     public static function slug(string $serverName): string
@@ -38,8 +41,10 @@ final class CodeNodeEmit
      * @param array $rawEdges  the graph's edges with from/from_node_id/source and from_port
      * @param array $slugToUrl server slug -> MCP server URL (the user's registry)
      * @param array|null $nodeIds the graph's node ids: an edge to any other id (dangling) is ignored
+     * @param string $runsOn  RUN_COMPILED (the compilers) or RUN_SERVER (CodeNodeExecutor): names it in a refusal
      */
-    public static function nodeData(array $node, array $rawEdges, array $slugToUrl, ?array $nodeIds = null): array
+    public static function nodeData(array $node, array $rawEdges, array $slugToUrl, ?array $nodeIds = null,
+                                    string $runsOn = self::RUN_COMPILED): array
     {
         $cfg = $node['config'] ?? $node['data'] ?? [];
         $cfg = is_array($cfg) ? $cfg : [];
@@ -80,7 +85,9 @@ final class CodeNodeEmit
             $fail('timeout_s must be 1 to 300 seconds');
         }
         if (preg_match('/\bTOOL_FILES\b/', (string) ($cfg['code'] ?? ''))) {
-            $fail('it passes on files from an MCP server (TOOL_FILES), which compiled programs do not support yet. Run the workflow in the editor.');
+            $fail('it passes on files from an MCP server (TOOL_FILES), which ' . ($runsOn === self::RUN_SERVER
+                ? 'runs on the server (scheduled, robot and API runs) do not support yet: only the editor reads those files.'
+                : 'compiled programs do not support yet.') . ' Run the workflow in the editor.');
         }
         $targets = self::exitTargets($nid, array_values($exits), $rawEdges, $nodeIds);
         // args: a component's settings, or a Start option's Start args (StartOptionGraph); the code reads them as ARGS.
