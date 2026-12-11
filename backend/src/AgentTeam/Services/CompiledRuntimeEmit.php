@@ -1042,4 +1042,205 @@ def stage_for_code(scratch, sender, sender_id, env, contents, taken) -> list:
     return out
 PY;
     }
+
+    /**
+     * The browser runner's scheduling rules as plain Python (stdlib only): which nodes run, when, and how often -- a
+     * port of the run loop of workflow-editor.js (executeWorkflowInBrowser) and of workflow-loops.js. Every compiled
+     * runtime embeds it next to handoffBlock(); its plan is WorkflowGraphAnalyzer::flowPlan(). Deliberate differences
+     * from the editor: a loop is rearmed only when its closing node's pass took the link back into the loop (so a code
+     * node linked to itself ends when it takes its exit out); a node is skipped when all its parents are skipped,
+     * whichever route skipped them; a loop head that never ran (skipped) does not hold back a child another parent feeds.
+     */
+    public static function flowBlock(): string
+    {
+        return <<<'PY'
+import threading
+
+
+class Flow:
+    """The editor runner's scheduling rules (workflow-editor.js executeWorkflowInBrowser, workflow-loops.js).
+
+    A node is ready when every parent is done (the link closing a loop is not waited for) and a loop head parent
+    routed to it. finish() returns the ids that become ready, each once per arming; a loop's nodes are armed again
+    after its closing node passes. One lock guards all state: nodes may finish on several threads at once.
+    """
+
+    _DONE = ("passed", "failed", "skipped")
+
+    def __init__(self, plan):
+        """plan: {start, nodes, loops, closing}, as WorkflowGraphAnalyzer::flowPlan() bakes it."""
+        self.nodes = plan.get("nodes") or {}
+        self.start_ids = [s for s in plan.get("start") or [] if s in self.nodes]
+        self.closing = set(plan.get("closing") or [])
+        self.loops = list(plan.get("loops") or [])
+        self.heads = {lp["head"]: lp for lp in self.loops}
+        self._lock = threading.Lock()
+        self._state = {nid: "waiting" for nid in self.nodes}   # waiting | running | passed | failed | skipped
+        self._routed = {}      # node id -> the children its last pass routed to
+        self._envelopes = {}   # node id -> what its last pass passed on (None when it failed)
+        self._runs = {}        # loop head id -> its passes begun this run
+        self._progress = {}    # loop head id -> its last pass's progress, when that pass went into the loop
+        self._failed = []      # (node id, error), in finish order
+
+    @staticmethod
+    def limit_error(head_name, n, exit):
+        """The editor's text when a loop head reaches its Max loop runs (workflow-loops.js limitError)."""
+        return (f'Loop stopped: "{head_name}" ran {n} times, its Max loop runs. '
+                + f'A loop ends when its code node takes the exit out of it (here {exit}), or, for a node that loops on itself, '
+                + "on the first pass with no output. Check why it did not end (the last pass's input and output are in the node's window), "
+                + "or raise Max loop runs in the node's Settings if the work really needs more passes.")
+
+    def start(self):
+        """The Start node ids: the first nodes to run."""
+        with self._lock:
+            out = [s for s in self.start_ids if self._state[s] == "waiting"]
+            for s in out:
+                self._state[s] = "running"
+            return out
+
+    def begin(self, nid):
+        """Count a loop head's pass; past its Max loop runs return the limit error instead: the node must not run,
+        and the caller finishes it with ok=False and that error. None for any other node."""
+        with self._lock:
+            head = self.heads.get(nid)
+            if head is None:
+                return None
+            n, runs = self._max(nid), self._runs.get(nid, 0)
+            if runs >= n:
+                return self.limit_error(self.nodes[nid]["name"], n, head["exit_out"])
+            self._runs[nid] = runs + 1
+            return None
+
+    def finish(self, nid, *, ok, chosen=None, envelope=None, error=""):
+        """Record a pass of nid and return the ids that become ready. chosen: the children on the exit taken or the
+        dispatcher's choice (unchosen ones, and what only they feed, are skipped), None for all children. A failed
+        node skips everything after it and the run fails."""
+        with self._lock:
+            node = self.nodes[nid]
+            kids = node["children"]
+            self._state[nid] = "passed" if ok else "failed"
+            self._envelopes[nid] = envelope if ok else None
+            self._progress[nid] = None
+            if not ok:
+                self._routed[nid] = set()
+                self._failed.append((nid, error))
+                self._stop_after(nid)
+                return self._release()
+            routed = set(kids) if chosen is None else {str(c) for c in chosen}
+            if chosen is not None and node.get("dispatch"):
+                routed |= {c for c in kids if c not in node["dispatch"]}   # a dispatcher's other links always run
+            self._routed[nid] = routed
+            head = self.heads.get(nid)
+            if head is not None and routed and routed <= set(head["members"]):
+                # Into the loop: nothing is skipped, the exit out still waits (WorkflowLoops.skipsNothing).
+                self._progress[nid] = self._pass_progress((envelope or {}).get("data"), self._runs.get(nid, 0))
+            else:
+                self._skip({c for c in kids if c not in routed}, nid)
+            loop = next((lp for lp in self.loops if lp["from"] == nid), None)
+            if loop is not None and loop["head"] in routed:
+                for m in loop["members"]:   # the loop runs again (WorkflowLoops.rearm)
+                    if self._state.get(m) != "running":
+                        self._state[m] = "waiting"
+            return self._release()
+
+    def envelope_of(self, nid):
+        """What nid's last pass passed on, or None."""
+        with self._lock:
+            return self._envelopes.get(nid)
+
+    def loop_value(self, nid):
+        """LOOP for loop head nid: what its loop's closing node last passed on; None on the first pass and for any
+        other node."""
+        with self._lock:
+            head = self.heads.get(nid)
+            return None if head is None else self._envelopes.get(head["from"])
+
+    def reached_parents(self, nid):
+        """nid's parents that passed, the loop link's sender left out (it arrives as LOOP)."""
+        with self._lock:
+            return [p for p in self.nodes[nid]["parents"]
+                    if f"{p}>{nid}" not in self.closing and self._state.get(p) == "passed"]
+
+    def skipped(self):
+        """The ids skipped so far (an exit or a choice not taken, or a failure before them)."""
+        with self._lock:
+            return [nid for nid, st in self._state.items() if st == "skipped"]
+
+    def failed(self):
+        """[(node id, error)] of the failed passes: the run failed when it is not empty."""
+        with self._lock:
+            return list(self._failed)
+
+    def progress(self, nid):
+        """{pass, position, count, label} when nid's last pass went into its loop, else None."""
+        with self._lock:
+            return self._progress.get(nid)
+
+    def guard_limit(self):
+        """Safety cap on node runs: 100 + each head's Max loop runs x its loop's size (WorkflowLoops.guardLimit)."""
+        return 100 + sum(self._max(h) * len(lp["members"]) for h, lp in self.heads.items())
+
+    def _max(self, nid):
+        return int(self.nodes[nid].get("max_loop_runs") or 200)
+
+    @staticmethod
+    def _pass_progress(data, n):
+        # WorkflowLoops.progress: position (from 0) and count from the pass's data, else the pass number alone.
+        d = data if isinstance(data, dict) else {}
+        pos, cnt, label = d.get("position"), d.get("count"), d.get("label")
+
+        def whole(v):
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer()
+        known = whole(pos) and whole(cnt) and 0 <= pos < cnt
+        return {"pass": n, "position": int(pos) + 1 if known else None, "count": int(cnt) if known else None,
+                "label": " ".join(label.split())[:80] if isinstance(label, str) else ""}
+
+    def _ready(self, nid):
+        for p in self.nodes[nid]["parents"]:
+            if f"{p}>{nid}" in self.closing:
+                continue
+            st = self._state.get(p)
+            if st not in self._DONE:
+                return False
+            if st == "passed" and p in self.heads and nid not in self._routed.get(p, ()):
+                return False   # a loop head's child waits for the head to choose it
+        return True
+
+    def _release(self):
+        out = [nid for nid, st in self._state.items() if st == "waiting" and self._ready(nid)]
+        for nid in out:
+            self._state[nid] = "running"
+        return out
+
+    def _skip(self, unchosen, frm):
+        # The editor's _wfSkipSet: the unchosen children, then every node all of whose parents are skipped (loop
+        # links left out); a node another live parent feeds still runs.
+        dead, grew = set(), True
+        while grew:
+            grew = False
+            for nid, node in self.nodes.items():
+                if nid in dead:
+                    continue
+                ups = [p for p in node["parents"] if f"{p}>{nid}" not in self.closing]
+                if ups and all(p in dead or self._state.get(p) == "skipped" or (p == frm and nid in unchosen)
+                               for p in ups):
+                    dead.add(nid)
+                    grew = True
+        for nid in dead:
+            if self._state[nid] == "waiting":
+                self._state[nid] = "skipped"
+
+    def _stop_after(self, nid):
+        # The editor's _wfStopAfter: everything reachable from a failed node, not yet run, is skipped.
+        seen, todo = {nid}, list(self.nodes[nid]["children"])
+        while todo:
+            s = todo.pop()
+            if s in seen:
+                continue
+            seen.add(s)
+            todo += self.nodes[s]["children"]
+            if self._state[s] == "waiting":
+                self._state[s] = "skipped"
+PY;
+    }
 }
