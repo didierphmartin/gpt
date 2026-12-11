@@ -780,4 +780,270 @@ def _rec_done(nid: str, output: str, **extra) -> None:
         _rec_node_complete(meta[0], meta[2], meta[1], output=output, **extra)
 PY;
     }
+
+    /**
+     * The node output contract as plain Python (stdlib only): a node passes on text, data (a JSON object) and
+     * files (by reference); the file contents travel beside the envelope, {ref: bytes}, never inside it. A 1:1
+     * port of frontend/assets/js/node-envelope.js and node-output.js (and the staging of code-node.js), shared
+     * by every compiled runtime: the LangGraph single file and package embed it, the other targets port it.
+     */
+    public static function handoffBlock(): string
+    {
+        return <<<'PY'
+import json
+import os
+import re
+import urllib.parse
+
+PROTOCOLS = ("mcp-resource", "node-output")
+DATA_LIMIT = 262144
+INPUT_ROOT = "/scratch/input"
+
+# Sent once to a node whose instructions say to call pass_on and whose reply ended without it.
+PASS_ON_REMINDER = ("You ended your turn without calling pass_on, so nothing reaches the next node. If your task "
+                    "succeeded, call pass_on now with the text and data your instructions ask for, then reply with the same lines. "
+                    "If it failed, reply with your STOP line instead.")
+INSTRUCTION_LINE = "Only what you pass with pass_on(text, data, files) reaches the next node; your reply alone is passed as text. pass_on(forward: true) passes on everything this node received (text, data, files) unchanged."
+
+PASS_ON_TOOL = {
+    "name": "pass_on",
+    "description": ("Pass this node's result to the next node. Three optional parts: text (Markdown string), "
+                    "data (JSON object, at most 256 KB), files (array of {name, ref, type}: name is a relative path, "
+                    "ref points to the content, type is the media type). A ref uses one of two protocols: "
+                    "\"mcp-resource://<server name, URI-encoded>/<resource uri>\" or \"node-output:/<path>\" (a file this node declared)."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "forward": {"type": "boolean", "description": "true: pass on everything this node received (text, data and files) unchanged, as a passthrough; text or data given with it replace the received ones."},
+            "text": {"type": "string", "description": "Markdown text for the next node."},
+            "data": {"type": "object", "description": "JSON object (at most 256 KB serialized)."},
+            "files": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Relative file name, e.g. \"model.json\"."},
+                        "ref": {"type": "string", "description": "mcp-resource://<server>/<uri> or node-output:/<path>"},
+                        "type": {"type": "string", "description": "Media type, e.g. application/json."},
+                    },
+                    "required": ["name", "ref", "type"],
+                },
+            },
+        },
+    },
+}
+
+
+def _json(v) -> str:
+    """JSON.stringify: compact, non-ASCII kept."""
+    return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+
+
+def safe_name(name) -> str:
+    """A sender's name as a folder name (NodeOutput.safeName). A character outside the BMP is two UTF-16 units there."""
+    s = str(name or "node")
+    s = "".join("__" if ord(c) > 0xFFFF else c for c in s)
+    return re.sub(r"[^A-Za-z0-9._-]", "_", s)
+
+
+def parse_ref(ref) -> dict:
+    """A file ref as {protocol, path} (node-output) or {protocol, server, uri} (mcp-resource); {error} when it is neither."""
+    s = "" if ref is None else str(ref)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", s)
+    proto = m.group(1) if m else ""
+    if proto not in PROTOCOLS:
+        return {"error": f'unsupported protocol "{proto}" (allowed: {", ".join(PROTOCOLS)})'}
+    if proto == "node-output":
+        if not s.startswith("node-output:/") or len(s) <= len("node-output:/"):
+            return {"error": f'invalid node-output ref "{s}"'}
+        return {"protocol": "node-output", "path": s[len("node-output:/"):]}
+    rest = s[len("mcp-resource://"):]
+    i = rest.find("/")
+    if not s.startswith("mcp-resource://") or i <= 0 or i == len(rest) - 1:
+        return {"error": f'invalid mcp-resource ref "{s}"'}
+    raw = rest[:i]
+    if re.search(r"%(?![0-9A-Fa-f]{2})", raw):
+        return {"error": f'invalid mcp-resource ref "{s}"'}
+    try:
+        server = urllib.parse.unquote(raw, errors="strict")
+    except UnicodeDecodeError:
+        return {"error": f'invalid mcp-resource ref "{s}"'}
+    return {"protocol": "mcp-resource", "server": server, "uri": rest[i + 1:]}
+
+
+def _valid_name(n) -> bool:
+    if not isinstance(n, str) or not n or n.startswith("/") or "\\" in n:
+        return False
+    return all(seg != "" and seg != ".." for seg in n.split("/"))
+
+
+def validate(args) -> dict:
+    """pass_on arguments -> {"ok": True, "envelope": ...} | {"ok": False, "error": ...}."""
+    a = args if isinstance(args, dict) else {}
+    env = {}
+    if "forward" in a:
+        if not isinstance(a["forward"], bool):
+            return {"ok": False, "error": "forward must be true or false"}
+        if a["forward"]:
+            env["forward"] = True
+    if "text" in a:
+        if not isinstance(a["text"], str):
+            return {"ok": False, "error": "text must be a string"}
+        env["text"] = a["text"]
+    if "data" in a:
+        if not isinstance(a["data"], dict):
+            return {"ok": False, "error": "data must be a JSON object"}
+        if len(_json(a["data"])) > DATA_LIMIT:
+            return {"ok": False, "error": "data is larger than 256 KB"}
+        env["data"] = a["data"]
+    if "files" in a:
+        if not isinstance(a["files"], list):
+            return {"ok": False, "error": "files must be an array of {name, ref, type}"}
+        env["files"] = []
+        for f in a["files"]:
+            if not isinstance(f, dict):
+                return {"ok": False, "error": "each file must be {name, ref, type}"}
+            if not _valid_name(f.get("name")):
+                return {"ok": False, "error": f'invalid name "{f.get("name")}" (relative path, no "..", no empty segment, no leading "/", no "\\")'}
+            # staging writes `data` to <sender>/data.json: a file of that name would overwrite it or be overwritten.
+            if f["name"] == "data.json":
+                return {"ok": False, "error": 'the file name "data.json" is reserved for data (pass it as data, or rename the file)'}
+            r = parse_ref(f.get("ref"))
+            if "error" in r:
+                return {"ok": False, "error": r["error"]}
+            env["files"].append({"name": f["name"], "ref": str(f["ref"]), "type": str(f.get("type") or "")})
+    return {"ok": True, "envelope": env}
+
+
+def _file_type(path: str) -> str:
+    if re.search(r"\.json$", path, re.I):
+        return "application/json"
+    if re.search(r"\.(md|txt)$", path, re.I):
+        return "text/plain"
+    return "application/octet-stream"
+
+
+def _from_declared(declared) -> dict:
+    """A declared result {summary, files: {path: content}, refs?: {path: ref}} as envelope parts (no contents)."""
+    d = declared or {}
+    refs = d.get("refs") or {}
+    files = [{"name": p, "ref": refs.get(p) or f"node-output:/{p}", "type": _file_type(p)} for p in (d.get("files") or {})]
+    return {"text": d.get("summary") or "", "files": files}
+
+
+def _entry(f: dict) -> dict:
+    """A file entry without its content: that travels beside the envelope."""
+    return {k: v for k, v in f.items() if k != "content"}
+
+
+def merge(declared, passed, reply) -> dict:
+    """What a node passes on: its declared result merged with its last pass_on; without either, the reply as text.
+    With either, the reply is never passed on (only what pass_on passes reaches the next node)."""
+    if declared is None and passed is None:
+        return {"text": "" if reply is None else str(reply)}
+    d = _from_declared(declared)
+    p = passed or {}
+    env = {"text": p["text"] if p.get("text") not in (None, "") else d["text"]}
+    files = p["files"] if p.get("files") else d["files"]
+    env["files"] = [_entry(f) for f in files]
+    if p.get("data") is not None:
+        env["data"] = p["data"]
+    if not env["text"]:
+        del env["text"]
+    if not env["files"]:
+        del env["files"]
+    return env
+
+
+def forward(envelopes) -> dict:
+    """A passthrough: everything the node received. A name received twice keeps the last sender's file; texts are
+    joined, data objects merged (the later wins)."""
+    got = [e for e in envelopes if e]
+    env = {}
+    files = {}
+    for e in got:
+        for f in e.get("files") or []:
+            files[f["name"]] = _entry(f)
+    texts = [e["text"] for e in got if isinstance(e.get("text"), str) and e["text"] != ""]
+    if texts:
+        env["text"] = "\n\n".join(texts)
+    datas = [e["data"] for e in got if isinstance(e.get("data"), dict)]
+    if datas:
+        env["data"] = {}
+        for d in datas:
+            env["data"].update(d)
+    if files:
+        env["files"] = list(files.values())
+    return env
+
+
+def carries_parts(env) -> bool:
+    """True when the envelope has data or files: the receiver then reads it as an explicit block."""
+    return bool(env) and (env.get("data") is not None or bool(env.get("files")))
+
+
+def _kb(n: int) -> str:
+    return f"{n} B" if n < 1024 else f"{int(n / 1024 + 0.5)} KB"
+
+
+def input_block(sender, env, sizes) -> str:
+    """The receiving node's input text for one sender; sizes maps a file name to its byte size."""
+    e = env or {}
+    folder = f"{INPUT_ROOT}/{safe_name(sender)}"
+    lines = [f'Input from node "{sender}":']
+    if e.get("text"):
+        lines.append(e["text"])
+    if e.get("data") is not None:
+        lines.append(f"data: {_json(e['data'])} (also in {folder}/data.json)")
+    if e.get("files"):
+        lst = ", ".join(f"{f['name']} ({f.get('type') or 'unknown'}, {_kb((sizes or {}).get(f['name'], 0))})" for f in e["files"])
+        lines.append(f"files (in {folder}/): {lst}")
+    return "\n".join(lines)
+
+
+def _bytes_of(v) -> bytes:
+    if v is None:
+        return b""
+    return v.encode("utf-8") if isinstance(v, str) else bytes(v)
+
+
+def stage_for_agent(scratch, senders) -> dict:
+    """Files and data.json of each sender at the virtual paths an agent's skill scripts read (/scratch/input/<sender>/...),
+    as SkillRuntime._stage_inputs takes them (it remaps /scratch to its own scratch dir, so `scratch` is not used here).
+    A value is text (str) when the content is UTF-8, else bytes. The last sender with a name wins."""
+    out = {}
+    for name, env, contents in senders:
+        e = env or {}
+        base = f"{INPUT_ROOT}/{safe_name(name)}"
+        for f in e.get("files") or []:
+            raw = _bytes_of((contents or {}).get(f.get("ref")))
+            try:
+                out[f"{base}/{f['name']}"] = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                out[f"{base}/{f['name']}"] = raw
+        if e.get("data") is not None:
+            out[f"{base}/data.json"] = _json(e["data"])
+    return out
+
+
+def stage_for_code(scratch, sender, sender_id, env, contents, taken) -> list:
+    """One sender's files written under <scratch>/input/<folder>/ (no data.json); the entries a code node reads:
+    {name, ref, type, path}. A sender whose name is already in `taken` (two senders with the same name) goes to
+    <name>_<sender id>/, so neither overwrites the other."""
+    files = (env or {}).get("files") or []
+    folder = safe_name(sender)
+    if files and sender_id is not None and folder in taken:
+        folder = f"{folder}_{safe_name(str(sender_id))}"
+    out = []
+    for f in files:
+        path = os.path.join(scratch, "input", folder, f["name"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(_bytes_of((contents or {}).get(f.get("ref"))))
+        out.append({"name": f["name"], "ref": f["ref"], "type": f.get("type", ""), "path": path})
+    if files:
+        taken.add(folder)
+    return out
+PY;
+    }
 }

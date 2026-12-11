@@ -3362,6 +3362,10 @@ class SkillRuntime:
                 try:
                     target = self.remap_path(raw_path, out_dir)
                     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+                    if isinstance(content, (bytes, bytearray)):   # a binary node-output file (handoff stage_for_agent)
+                        with open(target, "wb") as fh:
+                            fh.write(content)
+                        continue
                     with open(target, "w", encoding="utf-8") as fh:
                         fh.write(self.fix_overescaped(content))
                 except Exception as e:

@@ -549,6 +549,8 @@ class LangGraphGenerator
 
         // ---------- the graph, output storage and run summary (shared with every mode) ----------
         $lines[] = '';
+        $lines[] = CompiledRuntimeEmit::handoffBlock();   // the node output contract (text, data, files)
+        $lines[] = '';
         $lines[] = LangGraphRuntime::runRecordBlock();
         $lines[] = LangGraphRuntime::consoleBlock();
         $lines[] = LangGraphRuntime::workflowGraphBlock();
@@ -3697,6 +3699,8 @@ TXT;
         $L[] = '# ATTACHMENT CONVERTER (Start-node documents)';
         $L[] = $sep;
         $L[] = LangGraphRuntime::documentConverterBlock();
+        $L[] = CompiledRuntimeEmit::handoffBlock();   // the node output contract (text, data, files)
+        $L[] = '';
         $L[] = LangGraphRuntime::runRecordBlock();
         $L[] = LangGraphRuntime::liveFeedBlock();
         $L[] = LangGraphRuntime::consoleBlock();
