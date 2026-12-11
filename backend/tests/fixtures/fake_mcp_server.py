@@ -1,9 +1,13 @@
-"""A minimal MCP server for the ADK E2E test: logs every request, answers two tools."""
+"""A minimal MCP server for the ADK E2E test: logs every request, answers two tools.
+
+make_report declares a file as the node's output (_meta["synergyai/node_output"]) and serves it through
+resources/read (mem://report.md); any other resource uri is an error."""
 import json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
 RESULTS = {"next_mail": {"subject": "test 50", "id": "m1"}, "move_mail": {"ok": True}, "wait_for_new": None}
+REPORT = "# Report\nhello from the tool\n"   # make_report's declared file, mem://report.md
 NEXT = [0]    # next_mail calls so far
 WAITS = [0]   # wait_for_new: "ready" on the first call, then a 1 s wait and "timeout"
 if len(sys.argv) > 3 and sys.argv[3] == "empty":
@@ -86,7 +90,18 @@ class H(BaseHTTPRequestHandler):
         with open(LOG, "a") as f:
             f.write(json.dumps({"method": req.get("method"), "tool": params.get("name"), "args": params.get("arguments"),
                                 "headers": {k.lower(): v for k, v in self.headers.items()}}) + "\n")
-        if req.get("method") == "initialize":
+        if req.get("method") == "tools/call" and params.get("name") == "make_report":
+            body = {"jsonrpc": "2.0", "id": req.get("id"), "result": {
+                "content": [{"type": "text", "text": "report made"}],
+                "_meta": {"synergyai/node_output": {"summary": "the report", "files": [
+                    {"path": "report.md", "uri": "mem://report.md", "mimeType": "text/markdown"}]}}}}
+        elif req.get("method") == "resources/read":
+            if params.get("uri") == "mem://report.md":
+                body = {"jsonrpc": "2.0", "id": req.get("id"), "result": {"contents": [
+                    {"uri": "mem://report.md", "mimeType": "text/markdown", "text": REPORT}]}}
+            else:
+                body = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32002, "message": "resource not found"}}
+        elif req.get("method") == "initialize":
             body = {"jsonrpc": "2.0", "id": req.get("id"), "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}
         elif req.get("method") == "tools/call":
             res = RESULTS.get(params.get("name"))
