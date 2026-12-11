@@ -61,8 +61,21 @@ final class CodeNodeEmitTest extends TestCase
 
     public function testPassingOnToolFilesIsRefused(): void
     {
-        $this->expectExceptionMessageMatches("/'Poll'.*TOOL_FILES/");
+        $this->expectExceptionMessageMatches("/'Poll'.*TOOL_FILES.*compiled programs.*Run the workflow in the editor/");
         CodeNodeEmit::nodeData($this->node(['code' => "def run(i, c):\n    return {'route': 'next', 'files': TOOL_FILES}"]), [], ['servicenow' => 'u']);
+    }
+
+    /** A server run (robot, trigger) refuses TOOL_FILES too, and says so in its own words, not "compiled programs". */
+    public function testToolFilesOnAServerRunNamesTheServerRun(): void
+    {
+        try {
+            CodeNodeEmit::nodeData($this->node(['code' => "def run(i, c):\n    return {'route': 'next', 'files': TOOL_FILES}"]),
+                [], ['servicenow' => 'u'], null, CodeNodeEmit::RUN_SERVER);
+            self::fail('accepted TOOL_FILES on a server run');
+        } catch (\RuntimeException $e) {
+            self::assertMatchesRegularExpression("/'Poll'.*TOOL_FILES.*runs on the server.*Run the workflow in the editor/", $e->getMessage());
+            self::assertStringNotContainsString('compiled', $e->getMessage());
+        }
     }
 
     public function testSlugAndRefusal(): void
