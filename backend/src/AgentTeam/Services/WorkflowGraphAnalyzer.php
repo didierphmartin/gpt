@@ -95,6 +95,23 @@ class WorkflowGraphAnalyzer
         return $n >= 1 ? $n : self::DEFAULT_MAX_LOOP_RUNS;
     }
 
+    /**
+     * Refuse a workflow with a loop, for a target that cannot run loops yet. $analyzed is analyzeGraph()'s
+     * result (or analyze()'s, which carries it); the loop is named by its members in order from the head.
+     */
+    public static function refuseLoops(array $analyzed, string $target): void
+    {
+        $loop = ($analyzed['loops'] ?? [])[0] ?? null;
+        if ($loop === null) {
+            return;
+        }
+        $byId = $analyzed['byId'] ?? [];
+        $names = array_map(fn($m) => '"' . self::loopNameOf($byId, (string) $m) . '"', $loop['members']);
+        $head = $names[0] ?? '"' . self::loopNameOf($byId, (string) $loop['to']) . '"';
+        throw new \RuntimeException('This workflow has a loop (' . implode(' → ', $names ?: [$head]) . ' → back to ' . $head . '). '
+            . $target . ' programs cannot run loops yet: compile it for LangGraph, or run it in the editor.');
+    }
+
     /** Display name of a node in messages (nameOf in workflow-loops.js). */
     private static function loopNameOf(array $byId, string $id): string
     {

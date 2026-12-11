@@ -23,6 +23,7 @@ final class CompiledA2AEmit
     /** LangGraph's refusals, word for word: A2A has no code nodes and no Start option (event trigger). */
     public static function refuse(array $analyzed): void
     {
+        WorkflowGraphAnalyzer::refuseLoops($analyzed, 'A2A');
         if (($analyzed['triggerNodeId'] ?? null) !== null) {
             throw new RuntimeException('A Start option (an event or schedule trigger) needs the single-file or modular format: '
                 . 'compile this workflow as a single file or with agents in separate files.');
