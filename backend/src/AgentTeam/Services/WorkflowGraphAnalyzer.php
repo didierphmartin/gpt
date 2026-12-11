@@ -116,7 +116,7 @@ class WorkflowGraphAnalyzer
      * Start reaches (the editor runs nothing else), in analyzeGraph()'s order.
      *   {start: [ids], nodes: {id: {kind, name, parents, children, exit_targets: {exit: [ids]}|null,
      *    dispatch: [menu ids]|null, max_loop_runs}}, loops: [{head, from, members, exit_out}], closing: ["from>to"]}
-     * exit_targets (code nodes, and playbook nodes with exits) are read from $rawEdges, whose from_port says the exit.
+     * exit_targets (code nodes; playbook and Start nodes with exits) are read from $rawEdges, whose from_port says the exit.
      * exit_out is the head's first exit (in port order) with a link leaving the loop (WorkflowLoops.exitOut).
      * nodes and exit_targets are objects, so json_encode keeps them objects whatever the ids.
      *
@@ -146,7 +146,7 @@ class WorkflowGraphAnalyzer
             $cfg = is_array($n['config'] ?? null) ? $n['config'] : [];
             $exits = is_array($cfg['exits'] ?? null) && $cfg['exits'] !== [] ? array_values(array_map('strval', $cfg['exits'])) : null;
             if ($kind === 'code') $exits ??= ['next'];
-            elseif ($kind !== 'playbook') $exits = null;
+            elseif ($kind !== 'playbook' && $kind !== 'start') $exits = null;   // a Start on a Start option routes by its exits
             $nodes[$id] = [
                 'kind' => $kind,
                 'name' => self::loopNameOf($byId, $id),
