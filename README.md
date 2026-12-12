@@ -101,18 +101,21 @@ A workflow is drawn on a canvas with nodes and the connections between them.
 
 **Nodes**
 
-- **Start** nodes are the entry points: a user prompt, an HTTP call, or a procedure.
+- **Start** nodes are the entry points: a user prompt, a schedule (cron) or an event such as a new
+  Outlook mail. Once compiled, a workflow can also be started by an HTTP call.
 - **Agent** nodes call a model on any provider, with their own tools, MCP servers and skills.
 - **Code** nodes run deterministic Python.
-- **RAG** nodes retrieve passages from your documents to ground the answer.
+- **Ingestion** nodes (loader, splitter, vector store) index your documents; agent and code nodes
+  then retrieve passages from the vector store to ground their answers (RAG).
 - **Playbook** nodes follow a step-by-step procedure written in prose.
 
 **Connections**
 
 - **Fan-out:** one node connected to several runs them **in parallel**.
 - **Fan-in:** several nodes connected to one **merge** their results before it runs.
-- **Loop:** a connection back to an earlier node works like a **while** statement. The steps repeat
-  until the condition is met.
+- **Loop:** a connection from a code node's exit back to an earlier node works like a **while**
+  statement. The steps repeat until the code node takes its other exit, up to 200 passes by default.
+  Loops compile to one file or one file per agent, not to A2A services or swarms.
 
 **Share and compile**
 
@@ -122,8 +125,8 @@ A workflow is drawn on a canvas with nodes and the connections between them.
   (NOOA)**.
 
 The example below turns a COBOL application into a web application. It maps the code, designs the
-new app, then builds the client and the backend in parallel, while an **Enumerator** loops over a
-list and converts each item. From the same toolbar you run it, compile it for one of four
+new app, then builds the client and the backend in parallel, while the code node named
+*Enumerator* loops over a list and converts each item. From the same toolbar you run it, compile it for one of four
 frameworks, promote it to a skill or share it.
 
 ![A workflow on the canvas: parallel branches, a loop over each item, and the outputs](images/workflows.png)
@@ -229,7 +232,7 @@ From the toolbar, *Compile workflow* offers **LangGraph**, **ADK (Google)**, **M
   a form; Changes to be saved lists every edit before it is written. The editors load from a CDN:
   Milkdown from esm.sh on first use, CodeMirror 5 from jsDelivr. Another user's public skill opens
   read-only.
-- **MCP.** Connect servers for everyone or per user, test their tools from the sidebar, sign in to
+- **MCP.** Connect servers for everyone or per user, test their tools from *Libraries → MCP Servers*, sign in to
   accounts (device code or browser), and display MCP Apps in a sandboxed frame.
 - **Artifacts.** HTML, Mermaid and SVG render in a side pane next to the chat.
 - **Realtime voice.** Hume EVI, Grok realtime and Gemini Live, plus dictation.
@@ -310,10 +313,29 @@ gpt/
 ├── backend_python/     FastAPI port of the same API (port 3002)
 ├── langchain_runner/   source of the local Python runner; installed into your chosen
 │                       folder by the setup wizard, or by `python3 setup.py`
-└── frontend/           static HTML/CSS/JS (no build step), served by any web server
-    ├── assets/js/          config.js (gitignored), chat, voice, workflow editor
-    └── voice/              voice PWA + config.json (gitignored)
+├── frontend/           static HTML/CSS/JS (no build step), served by any web server
+│   ├── assets/js/          config.js (gitignored), chat, voice, workflow editor
+│   └── voice/              voice PWA + config.json (gitignored)
+├── docker/             images and entrypoints for the containers below, and their tests
+├── compose.yaml        the Docker stack (individual edition)
+├── compose.corporate.yaml  overlay for the corporate edition (admin app, login service)
+├── scripts/            maintenance scripts (vendoring Pyodide, cache-buster check)
+├── utils/              browser audio helper for voice
+├── images/             README illustrations
+└── docs/               design specs and plans
 ```
+
+The Docker stack (`compose.yaml`) runs these containers:
+
+| Container | Role |
+|---|---|
+| `web` | Apache + PHP: the app, the API and, in corporate, the admin app and login service |
+| `db` | MySQL |
+| `worker` | the event worker: active workflows and schedules |
+| `mcps` | hosts the MCP servers imported in the app (localhost:8790) |
+| `collab` | workflow collaboration: who has a workflow open, their cursors and selections (localhost:8791) |
+| `tunnel` | optional (`--profile share`): a Cloudflare quick tunnel to `collab`, to design with someone outside |
+| `backend-node`, `backend-python` | optional (`--profile node`, `--profile python`): the other two API implementations |
 
 - **LLM provider keys live only in the database** (`system_llm_settings` global, `user_api_keys`
   per‑user), resolved by `LLMProviderResolver` — never in committed files.
@@ -338,28 +360,21 @@ comes only with the corporate package.
 
 ### The setup wizard
 
-On an individual install, the wizard starts the first time you sign in. On a
-corporate install, it starts the first time anyone opens the app's address,
-before any account exists.
+The wizard opens over the app on first use. Its steps:
 
-1. **The admin account** (corporate install only). Enter the admin's email and
-   choose a password. That one account signs in to both the app and the admin
-   app (`gpt_admin`), and it is the account that creates everyone else's.
-2. **How to access the LLMs.** Choose one:
-   - **Use your own keys.** Enter an API key for each provider you want
-     (Claude, OpenAI, Gemini, …). You pay each provider directly.
-   - **Create an account with us.** Then either **subscribe** (a monthly plan
-     that covers every LLM we support, up to a token limit) or **buy credits**
-     (pay as you go). No provider keys needed.
-
-   You can switch later under *Settings → Admin → LLM settings*. The containers
-   ship without any keys, and chat does nothing until this step is done.
+1. **Language.** English, French or Spanish; the rest of the wizard follows it.
+2. **Welcome.** A short overview of what comes next.
 3. **A local folder.** Everything the app reads or writes lives there
    (`skills/`, `outputs/`, `python/`).
+4. **API keys** (individual install only). Enter a key for each provider you want: Claude, OpenAI,
+   Gemini, Grok, DeepSeek, Kimi, GLM or a self-hosted model. You pay each provider directly. The
+   containers ship without any keys, and chat does nothing until at least one is entered. You can
+   change them later in *Settings*.
+5. **Install.** Install the app on your computer (PWA), so it opens in its own window.
 
-With an account, the server needs outbound HTTPS to our service, which relays
-LLM calls and counts tokens against your subscription or credits. No inbound
-access from outside is needed.
+On a corporate install the admin account is created by the setup wizard of the admin app
+(`gpt_admin`) on its first visit, and the admin enters the company's keys there or in *Settings*.
+The app's wizard then skips the API-keys step.
 
 ### Individual install (Docker)
 
@@ -385,8 +400,8 @@ Docker Engine + Compose v2, and either your own LLM provider keys or an account 
    in as `admin@localhost` with the password from
    `docker compose exec web grep GPT_AUTO_PASSWORD /run/gpt/secrets.env`.
 
-3. **Run the [setup wizard](#the-setup-wizard).** Enter your own keys, or
-   create an account to subscribe or buy credits, then choose a local folder.
+3. **Run the [setup wizard](#the-setup-wizard).** Choose a local folder and enter
+   your own keys.
 
 4. **Optional: install the local runner** if you want to run compiled
    workflows. See *First run* below.
@@ -522,7 +537,7 @@ We send you the admin app and the login service with your corporate package.
 **You need:**
 - An intranet server (Linux recommended) with Docker Engine + Compose v2.
 - Either your company's own LLM provider keys, or a company account with us
-  (created in the wizard) with a subscription or credits.
+  with a subscription or credits.
 - With an account: outbound HTTPS from the server to our service.
 
 1. **Get the files and choose your settings.**
@@ -553,17 +568,18 @@ We send you the admin app and the login service with your corporate package.
 
    The containers restart on their own when the server reboots.
 
-3. **Open the app** at `http://<server-name>:8080/gpt/`, from any machine on
-   the intranet. The [setup wizard](#the-setup-wizard) starts, since no
-   account exists yet.
+3. **Open the admin app** (`gpt_admin`) from any machine on the intranet. On
+   its first visit, its setup wizard creates the admin account, once. Enter
+   the admin's email and a password; this account signs in to both the app
+   and `gpt_admin`.
 
-4. **Run the wizard.**
-   - **Create the admin account.** Enter the admin's email and a password.
-     This account signs in to both the app and `gpt_admin`.
-   - **Choose LLM access.** Enter the company's own keys, or create a company
-     account to subscribe or buy credits. Whichever you choose applies to
-     every user on the server: the subscription's token limit or the credits
-     are shared by the whole company, and you can see usage in `gpt_admin`.
+4. **Choose LLM access.** In `gpt_admin`, enter the company's own keys, or
+   use a company account with us that has a subscription or credits.
+   Whichever you choose applies to every user on the server: the
+   subscription's token limit or the credits are shared by the whole company,
+   and you can see usage in `gpt_admin`. Users then open the app at
+   `http://<server-name>:8080/gpt/`; its [setup wizard](#the-setup-wizard)
+   skips the API-keys step.
 
 5. **Create your staff's accounts.** Sign in to `gpt_admin` with the admin
    account and add one account per person. Only the admin can create
@@ -677,7 +693,7 @@ gpt uses **two** MySQL connections. The schema dump creates the first:
 
 ```bash
 mysql -u <user> -p -e 'CREATE DATABASE netfo587_chatbot'
-mysql -u <user> -p netfo587_chatbot < backend/schema/chatbot.sql   # 52 tables
+mysql -u <user> -p netfo587_chatbot < backend/schema/chatbot.sql   # 55 tables
 ```
 
 - **Contexts DB** (`netfo587_chatbot`) — everything gpt owns: users, agents, workflows, playbooks,
@@ -779,7 +795,8 @@ rules for who can sign in and where it listens.
   opens one server and one resource for 120 seconds, signed with HMAC under the session secret.
   `GET /mcp/app` refuses a request without a ticket.
 - **Provider keys are encrypted in the database.** The LLM and voice keys entered in the app are
-  never sent to the page; the backend uses them for you.
+  never sent to the page; the backend uses them for you. Voice keys written in
+  `frontend/assets/js/config.js` are the exception: the browser reads that file.
   - When `API_KEYS_SECRET` is set, keys are sealed with AES-256-GCM under that secret, which is used
     only for that. This covers the admin's keys (`system_llm_settings`) and each user's own keys.
   - Before this change, admin keys were stored in the clear, and user keys were encrypted (AES-CBC)

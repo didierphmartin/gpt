@@ -3,7 +3,7 @@
 `chatbot.sql` — schema-only dump (no data) of the **contexts database**, which
 holds everything gpt owns: `users`, `agents`, `agent_workflows`, `app_keys`,
 `system_llm_settings`, `conversation_contexts`, the `playbook_run*` tables and
-more (50 tables).
+more (55 tables).
 
 Import into a fresh database to recreate the structure, then configure secrets
 via `backend/.env` (copy `backend/.env.example`). The Docker stack mounts this
