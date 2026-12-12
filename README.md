@@ -23,7 +23,7 @@ It brings together:
 - 📦 **Packaged know‑how.** Skills (Python that runs in your browser), MCP connectors, reusable
   code components, playbooks and automations that tie a workflow to ServiceNow, Outlook or SharePoint.
 
-> **Status:** standalone, self‑hostable. Secrets live outside the repo — see [Configuration](#configuration--secrets).
+> **Status:** standalone, self‑hostable. Secrets live outside the repo; the setup wizard and the application settings fine-tune the configuration.
 
 ---
 
@@ -59,7 +59,6 @@ It brings together:
   - [Corporate package (Docker on your intranet)](#corporate-package-docker-on-your-intranet)
   - [Web-based package (Apache + PHP)](#web-based-package-apache--php)
   - [How skill scripts run: the browser sandbox](#how-skill-scripts-run-the-browser-sandbox)
-- [Configuration & secrets](#configuration--secrets)
 - [Documentation](#documentation)
 - [Tech stack](#tech-stack)
 - [License](#license)
@@ -924,23 +923,6 @@ does not protect the **app** from the script:
 So a skill is code you choose to run. Only install skills from sources you trust, the same way you
 would install a browser extension. Read a skill's scripts before running it; the skill editor shows
 them. Skills imported from GitHub or a zip are not reviewed by the app.
-
----
-
-## Configuration & secrets
-
-All secrets are kept **out of the repository** and gitignored; committed `*.example` templates
-document every key:
-
-| Real file (gitignored) | Template (committed) | Holds |
-|---|---|---|
-| `backend/.env` | `backend/.env.example` | DB connectors, `jwt_secret`, `app_key_secret`, `api_keys_secret` (optional, see [Security](#web-based-package-apache--php)), search/financial keys |
-| `frontend/assets/js/config.js` | `config.example.js` | Firebase web config + voice provider keys |
-| `frontend/voice/config.json` | `voice/config.example.json` | voice PWA config |
-
-LLM **chat** provider keys are stored in the **database**, not in any of these files. See
-`docs/HARDENING.md` (not published) for known security follow‑ups (e.g. moving the browser‑side
-voice keys to backend brokering).
 
 ---
 
