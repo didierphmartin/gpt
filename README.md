@@ -10,11 +10,6 @@ runs inside their engine. GPT works differently. You design and debug in its own
 **compiler** turns the same canvas into ordinary, self-contained Python for one of **four
 production frameworks**. You can read that code, keep it and run it without this app.
 
-<p align="center">
-  <img src="images/conversations.png" alt="Conversation: chat with any provider, verify or compare responses" width="49%">
-  <img src="images/workflows.png" alt="Workflows: design an agent workflow on the canvas, then compile it" width="49%">
-</p>
-
 It brings together:
 
 - 🧠 **A multi-provider harness.** **Claude, OpenAI, Gemini, Grok, DeepSeek, Kimi, GLM** and
@@ -46,7 +41,27 @@ It brings together:
 
 ---
 
+## Conversations: one place to talk to every model
+
+**Conversation** in the sidebar opens three modes. **Chatbot** is the everyday chat: pick a
+provider at the top (Claude, DeepSeek, Gemini, Grok, Kimi, OpenAI…) and switch at any time in the
+same conversation. Attach documents (PDF, Word, Excel, PowerPoint), speak instead of typing, reuse a
+prompt from your library, and let the model call the tools of your MCP servers. The count above the
+chat shows how many are available. **Verify Response** has a second provider fact-check each answer,
+and **Compare Response** sends the same prompt to two providers and shows their answers side by side.
+Every conversation is saved and listed in the sidebar.
+
+![The Chatbot: choose a provider at the top, your saved conversations on the left](images/conversations.png)
+
 ## Workflows: interpret to design, compile to ship
+
+A workflow is drawn on a canvas: a **Start** node (a prompt, a schedule or an event such as a new
+Outlook mail), agent and code nodes, and outputs. The example below turns a COBOL application into a
+web application. It maps the code, designs the new app, then builds the client and the backend in
+parallel, while an **Enumerator** loops over a list and converts each item. From the same toolbar you run
+it, compile it for one of four frameworks, promote it to a skill or share it.
+
+![A workflow on the canvas: parallel branches, a loop over each item, and the outputs](images/workflows.png)
 
 ### Single harness vs. compiled harness
 
