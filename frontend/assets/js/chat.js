@@ -26,6 +26,7 @@ class ChatApp {
     static LIBRARY_LABELS = {
         prompts: 'sidebar.libPrompts', skills: 'sidebar.libSkills', agents: 'sidebar.libAgents',
         playbooks: 'sidebar.libPlaybooks', 'code-library': 'sidebar.libCode', 'mcp-servers': 'sidebar.libMcpServers',
+        'file-storage': 'sidebar.fileStorage',
     };
 
     /** The views under the Conversation entry, which opens them as a list the way Libraries does. */

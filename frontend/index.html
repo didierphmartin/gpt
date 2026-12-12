@@ -2317,7 +2317,6 @@
                 <button data-rail-target="agent-teams"    class="rail-btn" title="Workflows"         aria-label="Workflows">🔀</button>
                 <button data-rail-target="libraries"      class="rail-btn" title="Libraries"         aria-label="Libraries" data-i18n-title="sidebar.libraries">📚</button>
                 <button data-rail-target="automations"    class="rail-btn" title="Automations"               aria-label="Automations">🔁</button>
-                <button data-rail-target="file-storage"   class="rail-btn" title="File Storage"      aria-label="File Storage">📁</button>
             </aside>
 
             <!-- Sidebar -->
@@ -2376,12 +2375,12 @@
                             <button id="nav-mcp-servers" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                                 🔌 <span data-i18n="sidebar.libMcpServers">MCP Servers</span>
                             </button>
+                            <button id="nav-file-storage" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
+                                📁 <span data-i18n="sidebar.fileStorage">File Storage</span>
+                            </button>
                         </div>
                         <button id="nav-automations" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                             🔁 <span>Automations</span>
-                        </button>
-                        <button id="nav-file-storage" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
-                            📁 <span data-i18n="sidebar.fileStorage">File Storage</span>
                         </button>
                     </div>
                 </div>
@@ -4494,7 +4493,7 @@
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261211-conversation-menu"></script>
+    <script src="assets/js/chat.js?v=20261211-file-storage-lib"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');
@@ -4524,7 +4523,7 @@
     </script>
     <!-- driver.js library + onboarding tour. Library first so the tour can use it. -->
     <script src="https://cdn.jsdelivr.net/npm/driver.js@1.4.0/dist/driver.js.iife.js"></script>
-    <script src="assets/js/onboarding-tour.js?v=20261211-conversation-menu" defer></script>
+    <script src="assets/js/onboarding-tour.js?v=20261211-file-storage-lib" defer></script>
     <!-- Documentation panel (depends on marked, loaded earlier). -->
     <script src="assets/js/documentation-panel.js?v=20261127-guide" defer></script>
 

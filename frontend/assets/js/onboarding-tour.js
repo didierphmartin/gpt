@@ -51,7 +51,6 @@
             step('#nav-conversation',     'conversation',  'right', 'start'),
             step('#nav-agent-teams',      'workflows',     'right', 'start'),
             step('#nav-libraries',        'libraries',     'right', 'start'),
-            step('#nav-file-storage',     'fileStorage',   'right', 'start'),
 
             // Top bar
             step('#tools-toggle-btn',     'tools',         'bottom', 'end'),

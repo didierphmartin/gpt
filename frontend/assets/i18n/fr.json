@@ -138,7 +138,7 @@
     },
     "libraries": {
       "title": "📚 Bibliothèques",
-      "description": "Tout ce que vous réutilisez est ici : <strong>prompts, skills, agents, playbooks, composants de code et serveurs MCP</strong>. Cliquez pour ouvrir la liste, choisissez une bibliothèque et son contenu s'affiche en dessous."
+      "description": "Tout ce que vous réutilisez est ici : <strong>prompts, skills, agents, playbooks, composants de code, serveurs MCP et votre stockage de fichiers</strong>. Cliquez pour ouvrir la liste, choisissez une bibliothèque et son contenu s'affiche en dessous."
     },
     "workflows": {
       "title": "🔀 Workflows",
