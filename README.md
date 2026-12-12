@@ -672,6 +672,70 @@ or a session issued by one is rejected by the other.
 
 ## Security
 
+### Who can reach the app
+
+Every call to a backend (PHP, Node.js or Python) needs a session. The three backends apply the same
+rules, so you can switch between them.
+
+**Individual edition (Docker), the default.** The app listens on `127.0.0.1` only. Other machines on
+your network cannot reach it.
+
+- **No sign-in screen.** The page gets its session from `POST /auth/local-session`. The backend
+  gives one only to a page on this computer: the `Host` must be a loopback address, and the browser
+  must report a same-origin request (`Sec-Fetch-Site`) with a matching `Origin`. A program that is
+  not a browser can forge those headers. That is why automatic sign-in works only while the port is
+  bound to loopback.
+- **No credential in the page.** `config.js` holds no password and no token. The session token is
+  kept in the browser and sent with every call.
+- **No other way in.** The sign-in routes (login, register, Firebase, WebAuthn, setup) answer `404`
+  in this edition. Without a session, the backend answers only:
+  - `local-session` itself;
+  - the scheduler and the voice (EVI) webhooks, which carry their own tokens;
+  - the MCP app frame, which needs a ticket (see below);
+  - the health check.
+- **No cross-site access.** There is no wildcard CORS header, and the app cannot be framed by another
+  site (`frame-ancestors 'self'`).
+
+**Published on the network.** Set `GPT_BIND=0.0.0.0` in `.env` to let other machines reach the app.
+Automatic sign-in then turns off, and you sign in as `admin@localhost` with the password from
+`docker compose exec web grep GPT_AUTO_PASSWORD /run/gpt/secrets.env`.
+
+**Corporate and hosted editions** keep their sign-in screen and routes. The corporate compose file
+publishes the app on `0.0.0.0` on purpose.
+
+**MCP gateway and MCP apps.**
+- The MCP gateway container refuses a `Host` or `Origin` that is not local. This blocks DNS
+  rebinding and requests that other sites could send without a preflight. Set `MCPS_ALLOWED_HOSTS`
+  to allow more host names.
+- An MCP app runs in an iframe, which cannot send the session header. The page first asks
+  `POST /mcp/app-ticket`, which needs the session. That gives a ticket that opens one server and one
+  resource for 120 seconds, signed with HMAC under the session secret. `GET /mcp/app` refuses a
+  request without a ticket, in every edition.
+
+### Provider keys at rest
+
+The LLM and voice provider keys you enter in the app are stored in the database, encrypted, and are
+never sent to the page. The backend uses them for you.
+
+- **Format.** Keys are sealed with AES-256-GCM under `API_KEYS_SECRET`, a secret used only for that.
+  This covers the admin's keys (`system_llm_settings`) and each user's own keys. Voice keys come from
+  the same tables.
+- **What changed.** Before, admin keys were stored in the clear, and user keys were encrypted
+  (AES-CBC) under `JWT_SECRET`. Rotating the session secret therefore made every stored user key
+  unreadable. The two secrets are now independent: you can rotate `JWT_SECRET` and keep your keys.
+- **Docker.** The container generates `API_KEYS_SECRET` on its first start and keeps it, with the
+  other generated secrets, in the `gpt-secrets` volume.
+  - At each start, `docker/rekey-api-keys.php` re-seals any key still in an old format, either clear
+    or legacy. It can run any number of times, and it leaves alone any key it cannot read.
+  - **Back up the `gpt-secrets` volume.** Without `API_KEYS_SECRET`, the stored keys cannot be
+    decrypted, and you would have to enter them again.
+- **Manual install and hosted.** `API_KEYS_SECRET` is optional in `backend/.env`. If you leave it
+  empty, keys are stored as before: admin keys in the clear, user keys under `JWT_SECRET`. Generate
+  one with `openssl rand -hex 32`. Keys already stored keep working, because old formats are still
+  read.
+- **Same format in all three backends.** The PHP, Node.js and Python backends read and write the same
+  format. A shared test vector checks it.
+
 ### How skill scripts run: the browser sandbox
 
 ![Skill scripts run on your computer, inside the browser sandbox: the backend only passes the tool call on](images/browser-sandbox.svg)
@@ -740,7 +804,7 @@ document every key:
 
 | Real file (gitignored) | Template (committed) | Holds |
 |---|---|---|
-| `backend/.env` | `backend/.env.example` | DB connectors, `jwt_secret`, `app_key_secret`, voice/search/financial keys |
+| `backend/.env` | `backend/.env.example` | DB connectors, `jwt_secret`, `app_key_secret`, `api_keys_secret` (optional, see [Provider keys at rest](#provider-keys-at-rest)), search/financial keys |
 | `frontend/assets/js/config.js` | `config.example.js` | Firebase web config + voice provider keys |
 | `frontend/voice/config.json` | `voice/config.example.json` | voice PWA config |
 
