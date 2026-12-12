@@ -18,7 +18,7 @@ class CorsMiddleware
 
     public function __construct(array $config = [])
     {
-        $this->allowedOrigins = $config['allowed_origins'] ?? ['*'];
+        $this->allowedOrigins = $config['allowed_origins'] ?? [];
         $this->allowedMethods = $config['allowed_methods'] ?? ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'];
         $this->allowedHeaders = $config['allowed_headers'] ?? ['Content-Type', 'Authorization'];
     }
@@ -70,11 +70,9 @@ class CorsMiddleware
         if (in_array('*', $this->allowedOrigins, true)) {
             return '*';
         }
-        if (in_array($requestOrigin ?? '', $this->allowedOrigins, true)) {
+        if ($requestOrigin !== null && in_array($requestOrigin, $this->allowedOrigins, true)) {
             return $requestOrigin;
         }
-
-        // Return first allowed origin as fallback
-        return $this->allowedOrigins[0];
+        return null;   // any other origin: no header, so the browser refuses the other site's request
     }
 }

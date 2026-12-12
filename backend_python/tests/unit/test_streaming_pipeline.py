@@ -7,6 +7,9 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
+# A page on this computer calling this backend on its own port: the one cross-origin caller allowed by default.
+LOCAL_PAGE = {'origin': 'http://127.0.0.1:8080', 'host': 'localhost:3002'}
+
 ABORT_ERRORS = []
 AFTER_RESPONSE = []
 
@@ -72,12 +75,12 @@ def _auth(config):
 
 
 def test_streaming_response_frames_and_headers(app_client, config):
-    with app_client.stream('POST', '/t/stream', json={}, headers=_auth(config)) as r:
+    with app_client.stream('POST', '/t/stream', json={}, headers={**_auth(config), **LOCAL_PAGE}) as r:
         assert r.status_code == 200
         assert r.headers['content-type'].startswith('text/event-stream')
         assert r.headers['cache-control'] == 'no-cache' and r.headers['x-accel-buffering'] == 'no'
         assert r.headers['connection'] == 'keep-alive'
-        assert r.headers['access-control-allow-origin'] == '*'
+        assert r.headers['access-control-allow-origin'] == 'http://127.0.0.1:8080'
         body = b''.join(r.iter_bytes())
     assert body == (b'event: progress\ndata: Claude: Thinking...\n\n'
                     b'event: chunk\ndata: hel\ndata: lo\n\n'
@@ -128,10 +131,10 @@ def test_non_stream_route_unaffected(client):
 
 
 def test_streaming_handled_without_any_send_falls_back_to_empty_200(app_client, config):
-    r = app_client.post('/t/no-send', json={}, headers=_auth(config))
+    r = app_client.post('/t/no-send', json={}, headers={**_auth(config), **LOCAL_PAGE})
     assert r.status_code == 200
     assert r.content == b''
-    assert r.headers['access-control-allow-origin'] == '*'
+    assert r.headers['access-control-allow-origin'] == 'http://127.0.0.1:8080'
 
 
 def test_client_disconnect_marks_aborted_and_stops_controller_thread(app_client, config):

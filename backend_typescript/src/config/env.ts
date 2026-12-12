@@ -114,7 +114,9 @@ export const config = {
     token: process.env.SCHEDULER_TOKEN ?? '',
   },
 
-  corsAllowOrigin: process.env.CORS_ALLOW_ORIGIN ?? '*',
+  // Other origins allowed to call this backend from a browser (comma-separated, exact origins), on top of a page
+  // on this computer (see CorsMiddleware). Empty: none.
+  corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean),
 
   firebase: {
     // Public project id used as the ID-token `aud`/`iss` audience. Default matches the

@@ -1,19 +1,25 @@
 import time
 import jwt
 
+# A page on this computer calling this backend on its own port: the one cross-origin caller allowed by default.
+LOCAL_PAGE = {'origin': 'http://127.0.0.1:8080', 'host': 'localhost:3002'}
+
 
 def test_health_is_public_and_returns_root_payload(client):
-    r = client.get('/')
+    r = client.get('/', headers=LOCAL_PAGE)
     assert r.status_code == 200
     body = r.json()
     assert body['success'] is True and body['message'] == 'GPT Chat Backend API' and body['version'] == '2.0.0'
     assert body['endpoints']['drive'] == '/api/v1/drive/*'
     assert 'status_code' not in body
-    assert r.headers['access-control-allow-origin'] == '*'
+    assert r.headers['access-control-allow-origin'] == 'http://127.0.0.1:8080'
+    # Another site, or no Origin at all: no CORS header.
+    assert 'access-control-allow-origin' not in client.get('/', headers={'origin': 'https://evil.example'}).headers
+    assert 'access-control-allow-origin' not in client.get('/').headers
 
 
 def test_options_preflight_204_with_cors_headers(client):
-    r = client.options('/api/v1/prompts')
+    r = client.options('/api/v1/prompts', headers=LOCAL_PAGE)
     assert r.status_code == 204 and r.headers['access-control-allow-methods'] == 'GET, POST, PUT, DELETE, OPTIONS'
 
 
@@ -56,10 +62,10 @@ def test_middleware_exception_becomes_500_envelope_with_cors(monkeypatch):
 
     monkeypatch.setattr(MiddlewareProcessor, 'process', boom)
     test_client = TestClient(create_app(load_config()))
-    r = test_client.get('/api/v1/prompts')
+    r = test_client.get('/api/v1/prompts', headers=LOCAL_PAGE)
     assert r.status_code == 500
     assert r.json() == {'success': False, 'error': 'middleware kaboom'}
-    assert r.headers['access-control-allow-origin'] == '*'
+    assert r.headers['access-control-allow-origin'] == 'http://127.0.0.1:8080'
 
 
 def _auth(client):

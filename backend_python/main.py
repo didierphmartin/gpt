@@ -52,7 +52,7 @@ def create_app(config: dict | None = None, *, controllers: dict | None = None, r
         ctx['files'] = files
         if form_fields:
             ctx['body'] = dict(form_fields)
-        cors_headers = processor.cors.headers(request.headers.get('origin', ''))
+        cors_headers = processor.cors.headers(request.headers.get('origin', ''), request.headers.get('host', ''))
 
         def with_cors(resp):
             if resp is not None:
@@ -165,7 +165,7 @@ def create_app(config: dict | None = None, *, controllers: dict | None = None, r
         if work in done and not sse.started:
             return work.result()
 
-        cors_headers = processor.cors.headers(request.headers.get('origin', ''))
+        cors_headers = processor.cors.headers(request.headers.get('origin', ''), request.headers.get('host', ''))
 
         async def gen():
             try:

@@ -129,9 +129,9 @@ def load_config(env_file: str | None = '__default__') -> dict:
             'python': _e('CODE_NODE_PYTHON', 'python3'),   # needs Python 3.10+
         },
         'storage': {'default_provider': 's3'},
-        # Python-only: CORS origin allowlist (comma-separated). Unset → every Origin is
-        # echoed (LAN-only deployment). PHP is same-origin and hardcodes '*'.
-        'cors': {'allowed_origins': [o.strip() for o in _e('CORS_ALLOWED_ORIGINS').split(',') if o.strip()] or ['*']},
+        # Other origins allowed to call this backend from a browser (comma-separated, exact origins), on top of a
+        # page on this computer (see CorsMiddleware). Unset: none. PHP reads the same variable.
+        'cors': {'allowed_origins': [o.strip() for o in _e('CORS_ALLOWED_ORIGINS').split(',') if o.strip()]},
         # Python-only additions (not in ai_config.php):
         # ChatAttachmentController.php resolves this from __DIR__; the default
         # below is the same physical directory the PHP backend writes to.

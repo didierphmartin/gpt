@@ -92,10 +92,12 @@ return [
     // password instead.
     'auto_signin' => ($_ENV['GPT_AUTO_SIGNIN'] ?? '') === '1',
 
-    // Which other sites may call this API from a browser. The individual edition is its own only client, and
-    // its session is the owner's: no other site. The hosted and corporate installs keep '*'.
+    // Which other sites may call this API from a browser. The app's own pages are served from the same origin and
+    // need no CORS header, in every edition: no other site may, unless CORS_ALLOWED_ORIGINS (comma-separated,
+    // exact origins such as https://partner.example) lists it.
     'cors' => [
-        'allowed_origins' => ($_ENV['GPT_EDITION'] ?? '') === 'individual' ? [] : ['*'],
+        'allowed_origins' => array_values(array_filter(array_map('trim',
+            explode(',', (string) ($_ENV['CORS_ALLOWED_ORIGINS'] ?? ''))))),
     ],
 
     // Read-only access to the shared login-service DB (email lookup for SSO).
