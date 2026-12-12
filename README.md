@@ -69,7 +69,7 @@ It brings together:
 |---|---|---|---|
 | **Who it's for** | One person, noncommercial use | A company and its staff | Us, or anyone running a classic web host |
 | **How it's delivered** | Docker container on your own machine | Docker container on the company intranet | Apache + PHP + MySQL, no container |
-| **LLM access** | Your own provider keys, **or** an account with us: a subscription or prepaid credits | Your own provider keys, **or** an account with us: a subscription or prepaid credits, shared by all staff | Keys configured by whoever runs the server |
+| **LLM access** | Your own provider keys | The company's own provider keys, shared by all staff | Keys configured by whoever runs the server; on our hosted service, a subscription |
 | **Admin app** | Not included | Included: manage users, roles, LLM settings, MCP servers and usage | — |
 | **Sign-in** | Your own account on your own machine | One account per person, with a single sign-in shared by the app and the admin app | — |
 | **What you set up** | Docker, then the [setup wizard](#the-setup-wizard) | Docker on an intranet server, then the same [setup wizard](#the-setup-wizard) | The manual install |
@@ -381,7 +381,7 @@ The app's wizard then skips the API-keys step.
 For one person on their own computer.
 
 **You need:** Docker Desktop, [Rancher Desktop](#using-rancher-desktop) or
-Docker Engine + Compose v2, and either your own LLM provider keys or an account with us (you can create one in the wizard).
+Docker Engine + Compose v2, and your own LLM provider keys.
 
 1. **Get the files and start the app.**
 
@@ -536,9 +536,7 @@ We send you the admin app and the login service with your corporate package.
 
 **You need:**
 - An intranet server (Linux recommended) with Docker Engine + Compose v2.
-- Either your company's own LLM provider keys, or a company account with us
-  with a subscription or credits.
-- With an account: outbound HTTPS from the server to our service.
+- Your company's own LLM provider keys.
 
 1. **Get the files and choose your settings.**
 
@@ -573,11 +571,9 @@ We send you the admin app and the login service with your corporate package.
    the admin's email and a password; this account signs in to both the app
    and `gpt_admin`.
 
-4. **Choose LLM access.** In `gpt_admin`, enter the company's own keys, or
-   use a company account with us that has a subscription or credits.
-   Whichever you choose applies to every user on the server: the
-   subscription's token limit or the credits are shared by the whole company,
-   and you can see usage in `gpt_admin`. Users then open the app at
+4. **Enter the LLM keys.** In `gpt_admin`, enter the company's own provider
+   keys. They apply to every user on the server, and you can see usage in
+   `gpt_admin`. Users then open the app at
    `http://<server-name>:8080/gpt/`; its [setup wizard](#the-setup-wizard)
    skips the API-keys step.
 
@@ -604,8 +600,8 @@ These apply to both Docker installs:
   below in *First run*.
 - **Browser Skills.** They execute as Python in your browser against a folder
   you grant. Nothing server-side to package.
-- **LLM keys.** Your provider keys, or your account with us, are set up in
-  the wizard and stored in the database. They never go in an image or an
+- **LLM keys.** Your provider keys are set up in the wizard (or in
+  `gpt_admin` on a corporate install) and stored in the database. They never go in an image or an
   environment variable.
 
 **Handy commands**
@@ -734,9 +730,8 @@ anything placed here is **served to the browser** — it is not a secret store.
 
 ### 5. First run
 
-Open `http://localhost/gpt/frontend/index.html` and sign in. The [setup wizard](#the-setup-wizard) asks how
-you want to access the LLMs (your own keys, or an account to subscribe or buy credits) and for a
-**local folder**. Everything the app reads or
+Open `http://localhost/gpt/frontend/index.html` and sign in. The [setup wizard](#the-setup-wizard) asks for a
+**local folder**; enter your provider keys in *Settings*. Everything the app reads or
 writes lives in that folder (`skills/`, `outputs/`, `python/`).
 
 The wizard also installs the Python runner into `<your folder>/python/`. To finish it — a browser cannot
