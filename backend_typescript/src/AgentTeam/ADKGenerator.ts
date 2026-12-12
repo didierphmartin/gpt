@@ -107,7 +107,7 @@ export class ADKGenerator {
   }
 
   /** Everything emitAdk() needs, read from the database at compile time (the program itself never reads it). */
-  private async analyzeWorkflow(workflowId: number, userId: string | null): Promise<any> {
+  private async analyzeWorkflow(workflowId: number, userId: string | null, loopTarget: string = 'Google ADK'): Promise<any> {
     // A swarm is a different architecture, not a packaging choice: one active
     // agent at a time with control moving by hand-off, against this target's
     // topological walk. Compiling it here would silently emit Start's fan-out
@@ -122,6 +122,7 @@ export class ADKGenerator {
     }
     const analyzer = new GraphAnalyzer(this.workflowRepo, this.graphRepo, this.agentRepo);
     const analyzed: any = oarr(entries(await analyzer.analyze(workflowId, userId)));
+    GraphAnalyzer.refuseLoops(analyzed, loopTarget);
 
     // Platform default model per provider (system_llm_settings) — an empty
     // node/agent model means "use the platform default" and must be resolved
@@ -334,7 +335,7 @@ export class ADKGenerator {
    * imports to run its node. Same scope as LangGraph's A2A: code nodes and Start options are refused.
    */
   async generateA2A(workflowId: number, userId: string | null = null): Promise<any> {
-    const analyzed = await this.analyzeWorkflow(workflowId, userId);
+    const analyzed = await this.analyzeWorkflow(workflowId, userId, 'A2A');
     CompiledA2AEmit.refuse(analyzed);
     const docs = LangGraphPackage.startDocuments(analyzed['startDocuments'] ?? [], this.startDocuments);
     analyzed['startDocuments'] = docs['docs'];

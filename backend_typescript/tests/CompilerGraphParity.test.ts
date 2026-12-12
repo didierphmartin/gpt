@@ -137,8 +137,8 @@ for (const fixture of GA_FIXTURES) {
 
 test('GraphAnalyzer: a cycle throws as PHP does', { skip: SKIP || undefined }, () => {
   const g = { nodes: [{ id: '1', type: 'agent' }, { id: '2', type: 'agent' }], edges: [{ from: '1', to: '2' }, { from: '2', to: '1' }] };
-  assert.throws(() => GraphAnalyzer.analyzeGraph(g), /Workflow graph has a cycle or disconnected node/);
-  assert.throws(() => phpCallX('WorkflowGraphAnalyzer', 'analyzeGraph', [g]), /Workflow graph has a cycle or disconnected node/);
+  assert.throws(() => GraphAnalyzer.analyzeGraph(g), /Workflow graph has a cycle that is not a loop \(no code node exits it\): node 1, node 2/);
+  assert.throws(() => phpCallX('WorkflowGraphAnalyzer', 'analyzeGraph', [g]), /Workflow graph has a cycle that is not a loop \(no code node exits it\): node 1, node 2/);
 });
 
 // ---------------------------------------------------------------- SwarmRewriter

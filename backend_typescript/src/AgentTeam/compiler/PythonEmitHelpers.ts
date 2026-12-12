@@ -48,10 +48,11 @@ export class PythonEmitHelpers
 
     /**
      * A value as a one-line Python literal: compact JSON with the bare true / false / null
-     * (never those words inside a string) spelled True / False / None.
+     * (never those words inside a string) spelled True / False / None. `pretty`: JSON_PRETTY_PRINT
+     * (several lines, four-space indents), the same spelling otherwise.
      */
-    static pyLiteral(value: any): string {
-        const raw = json_encode(value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    static pyLiteral(value: any, pretty: boolean = false): string {
+        const raw = json_encode(value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | (pretty ? JSON_PRETTY_PRINT : 0));
         const words: Record<string, string> = { true: 'True', false: 'False', null: 'None' };
         return raw.replace(/"(?:[^"\\]|\\.)*"|\b(?:true|false|null)\b/g, (m: string) => words[m] ?? m);
     }

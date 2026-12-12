@@ -90,6 +90,7 @@ class Node(ABC):
 
         trace(line) is an async callback that reports progress: a print in a package, a task status update in an A2A agent server.
         Returns {"text": str, "route": str ("" when none), "notes": str, "status": str}.
+        A code node's result also has "envelope" (the text, data and files it passes on) and "contents" ({ref: bytes}).
         Exceptions propagate to the caller (workflow.py's node runner, or the A2A executor, which fails the task).
         """
 
@@ -98,17 +99,30 @@ class AgentNode(Node):
     """An agent node: a ReAct loop over its tools, then its mandatory skill steps in order."""
 
     async def run(self, request: str, trace) -> dict:
-        """Run the agent's ReAct loop on \`request\`, then each attached skill on its answer."""
+        """Run the agent's ReAct loop on \`request\`, then each attached skill on its answer.
+
+        In a workflow's agent pass (NODE_PASS, set by WorkflowGraph) the agent is offered pass_on, as the editor
+        offers it: what it passes, merged with what a tool or script declared, is the node's envelope ("envelope",
+        and the file contents in "contents"); without either the reply is passed on as text."""
         c = self.cfg
+        npass = NODE_PASS.get()
+        tools = list(self.tools) + ([npass.tool] if npass is not None else [])
+        # The handoff rule, last: only what pass_on passes reaches the next node.
+        system = (c.get("system_prompt") or "") + "\\n\\n" + INSTRUCTION_LINE if npass is not None else c.get("system_prompt")
         await trace(f"{self.display!r} -- {len(self.tools)} tools (provider={c.get('provider', '?')}, model={c.get('model', '?')})")
         await trace(f"inputs: system={len(c.get('system_prompt') or '')} chars, context={len(request)} chars")
         # Per-agent LLM. Each agent uses the provider/model
         # it was configured with in the workflow editor.
-        agent = create_react_agent(self.llm, self.tools)
+        agent = npass.react(self.llm, tools) if npass is not None else create_react_agent(self.llm, tools)
         t0 = time.monotonic()
-        result = await agent.ainvoke({"messages": self._messages(c.get("system_prompt"), request)})
-        dt = time.monotonic() - t0
+        result = await agent.ainvoke({"messages": self._messages(system, request)})
         text = self._final_text(result)
+        if npass is not None and self._must_remind(npass, text):
+            # Instructions that say to call pass_on, a reply without it and without a STOP line: reminded once.
+            await trace("the reply ended without calling pass_on: reminded once")
+            result = await agent.ainvoke({"messages": result["messages"] + [HumanMessage(content=PASS_ON_REMINDER)]})
+            text = self._final_text(result)
+        dt = time.monotonic() - t0
 
         msgs_out = result.get("messages", [])
         llm_rounds = sum(1 for m in msgs_out if isinstance(m, AIMessage))
@@ -135,7 +149,37 @@ class AgentNode(Node):
         for skill in c.get("skills", []):
             text = await SKILLS.run_step(skill, text, self.llm)
             await trace(f"after skill {skill.get('dir') or 'inline'!r}: {len(text)} chars")
-        return {"text": text, "route": "", "notes": "", "status": "ok"}
+        if npass is None:
+            return {"text": text, "route": "", "notes": "", "status": "ok"}
+        return self._handed_on(npass, text)
+
+    def _must_remind(self, npass, text: str) -> bool:
+        """The editor's reminder rule: instructions naming pass_on, no pass_on yet, a reply that is not a STOP line."""
+        import re
+        return (bool(re.search(r"\\bpass_on\\b", self.cfg.get("system_prompt") or "")) and npass.passed is None
+                and npass.fatal is None and bool(text.strip()) and not re.search(r"^\\s*STOP:", text, re.M))
+
+    @staticmethod
+    def _handed_on(npass, reply: str) -> dict:
+        """The node's result from its pass (the editor's _wfEnvelopeOf): its declared result merged with its last
+        pass_on, else the reply as text. A pass_on file that could not be read, or a declared output that could not
+        be, fails the node. "text" is what the node shows: the passed text, else the reply."""
+        if npass.fatal is not None:
+            raise npass.fatal
+        declared = npass.declared
+        if declared is not None and declared.get("error"):
+            raise RuntimeError(declared["error"])
+        if declared is not None and npass.failed_after:
+            # A script failed after the declaration: the result is partial, the failure wins (NodeOutput.decide).
+            raise RuntimeError(reply.strip() or "Error")
+        env = merge(declared, npass.passed, reply)
+        held = {}
+        for p, content in ((declared or {}).get("files") or {}).items():
+            held[((declared or {}).get("refs") or {}).get(p) or f"node-output:/{p}"] = content
+        for f in (npass.passed or {}).get("files") or []:
+            held[f["ref"]] = f.get("content")
+        contents = {f["ref"]: _bytes_of(held.get(f["ref"])) for f in env.get("files") or []}
+        return {"text": env.get("text") or reply, "route": "", "notes": "", "status": "ok", "envelope": env, "contents": contents}
 
     def _dump_history(self, messages: list) -> None:
         """Write the agent's message history to outputs/_debug/ in the program folder so an answer can be traced to its turns."""
@@ -328,7 +372,9 @@ class PlaybookNode(Node):
         return self.cfg["source"]
 
     async def run(self, request: str, trace) -> dict:
-        """request is JSON {"user_prompt", "parents"}; the chosen exit travels back as "route"."""
+        """request is JSON {"user_prompt", "parents", "loop"?}: each parent's text, data and staged files, and
+        LOOP (what the loop link's sender passed back) for a loop head after its first pass. The chosen exit
+        travels back as "route"; what the node passes on as "envelope" and the bytes of its files as "contents"."""
         c = self.cfg
         req = json.loads(request)
         await trace(f"{self.display!r} code -- exits={c['exits']}, mcp_servers={c['mcp_servers']}")
@@ -336,15 +382,40 @@ class PlaybookNode(Node):
         res = await asyncio.to_thread(CODE_HARNESS.execute, self.source(), value, c["exits"], c["mcp_servers"],
                                       _code_transport, c["timeout_s"], node_name=self.display,
                                       args=c.get("args"), arg_decls=c.get("arg_decls"),
-                                      meta=CODE_HARNESS.received_meta(req["parents"]))
+                                      meta=CODE_HARNESS.received_meta(req["parents"]), loop=req.get("loop"))
         for call in res["tool_calls"]:
             await trace(f"tool {call['server']}.{call['tool']} ok={call['ok']} ({call['ms']} ms)")
         if res["stdout"]:
             await trace("stdout: " + res["stdout"][:2000])
         if not res["ok"]:
             raise RuntimeError(f"code node {self.display!r} failed: {res['error']}")
+        envelope, contents = self._passed_on(res, req)
         await trace(f"exit {res['route']!r}")
-        return {"text": res["output_text"], "route": res["route"], "notes": "", "status": "ok"}
+        return {"text": res["output_text"], "route": res["route"], "notes": "", "status": "ok",
+                "envelope": envelope, "contents": contents}
+
+    def _passed_on(self, res: dict, req: dict) -> tuple[dict, dict]:
+        """What the run passes on (CodeNode.envelopeFromRun in the editor): the text/data/files run() returned, each
+        file's bytes read from the received file with the same ref; else the result text, a JSON object as data
+        (one larger than DATA_LIMIT stays text)."""
+        env = res.get("envelope")
+        if env is None:
+            text = res["output_text"]
+            try:
+                v = json.loads(text)
+            except ValueError:
+                v = None
+            return ({"data": v} if isinstance(v, dict) and len(text) <= DATA_LIMIT else {"text": text}), {}
+        received = {f["ref"]: f for p in req["parents"] for f in p.get("files") or []}
+        received |= {f["ref"]: f for f in (req.get("loop") or {}).get("files") or []}
+        contents = {}
+        for f in env.get("files") or []:
+            src = received.get(f["ref"])
+            if src is None:
+                raise RuntimeError(f"code node {self.display!r} failed: files: {f['name']} was not received by this node")
+            with open(src["path"], "rb") as fh:
+                contents[f["ref"]] = fh.read()
+        return dict(env), contents
 
 
 `;
@@ -1287,11 +1358,12 @@ PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB
     static workflowGraphBlock(): string {
         return LangGraphRuntime.replaceAll('{RUN_CONTEXT}', LangGraphRuntime.runContextBlock() + '\n', `# ==============================================================
 # WORKFLOW GRAPH
-# WorkflowGraph builds the LangGraph, wires edges, and executes it.
+# WorkflowGraph builds the LangGraph and executes it on Flow.
 # Each node type has a method (_start_node, _module_node, _output_node)
-# that returns a callable for LangGraph to invoke. Agent and playbook
-# nodes go through the run_node the mode supplies; Start and Output
-# run here, with no LLM.
+# that runs one pass of it; _scheduled() wraps it so that Flow, not
+# static edges, says which nodes run next (Command goto). Agent,
+# playbook and code nodes go through the run_node the mode supplies;
+# Start and Output run here, with no LLM.
 # ==============================================================
 
 {RUN_CONTEXT}
@@ -1315,26 +1387,38 @@ class ErrorExitTaken(Exception):
 
 
 class WorkflowGraph:
-    """The workflow as a LangGraph StateGraph built from its frozen EDGES / ORDER / NODE_TYPES.
+    """The workflow as a LangGraph StateGraph, scheduled by Flow as the editor's runner schedules it.
 
-    Start and Output run here with no LLM; every agent/playbook node goes through \`run_node\`
-    (in this process, in an agent module, or over A2A -- the graph does not care). A dispatcher's
-    menu children hang off one conditional edge, so only the chosen child runs.
+    One graph node per workflow node. Each node runs, then tells the run's Flow how its pass went
+    (FLOW_PLAN: readiness without loop links, loop passes, Max loop runs, skips) and returns
+    Command(goto=...) with the nodes that became ready: a join runs once, after all its parents, and
+    a loop runs pass by pass. Start and Output run here with no LLM; every agent/playbook/code node
+    goes through \`run_node\` (in this process, in an agent module, or over A2A -- the graph does not care).
     """
 
     def __init__(self, *, edges: list, order: list[str], node_types: dict[str, str], agents: dict[str, dict],
-                 run_node: Callable[[str, str], Awaitable[dict]], start_documents: list[dict],
-                 recorder: "RunRecorder | None" = None):
-        """agents maps an agent/playbook node id to its entry (display, kind, dispatch menu);
-        run_node(nid, request) runs that node and returns {"text", "route", "notes", "status"}."""
+                 plan: dict, run_node: Callable[[str, str], Awaitable[dict]], start_documents: list[dict],
+                 recorder: "RunRecorder | None" = None, scratch_dir: str | None = None, agent_pass=None):
+        """agents maps an agent/playbook/code node id to its entry (display, kind, dispatch menu); plan is
+        FLOW_PLAN (WorkflowGraphAnalyzer::flowPlan); run_node(nid, request) runs that node and returns
+        {"text", "route", "notes", "status"} (a code node, and an agent in a handoff pass, also "envelope" and
+        "contents"). scratch_dir: where the files a code node receives are staged (<scratch_dir>/input/<sender>/),
+        the skill runtime's scratch dir. agent_pass(name, received, senders): the context an agent pass runs in when
+        agent nodes run in this process (pass_on, received files; the skill runtime's agent_pass); None when they
+        run elsewhere (A2A: text only)."""
         self.edges, self.order, self.node_types = edges, order, node_types
-        self.agents, self.run_node, self.start_documents = agents, run_node, start_documents
+        self.agents, self.plan, self.run_node, self.start_documents = agents, plan, run_node, start_documents
         self.started: float | None = None   # time.monotonic() when the run began (RUN SUMMARY)
-        self.routes: dict[str, str] = {}     # the last run's exit per code node / child per dispatcher
+        self.routes: dict[str, str] = {}     # the last run's exit per code node / child per dispatcher (last pass)
         self.outputs: dict[str, dict] = {}   # the last run's node_outputs (an error exit's output says why)
         self.recorder = recorder or NULL_RECORDER
-        self.ran: list[str] = []             # ids of the nodes that ran this run (the quiet rule)
+        self.ran: list[str] = []             # ids of the nodes that ran this run, once per pass (the quiet rule)
         self.unattended = False              # a listener's run (--watch, --listen): playbook gates hand the job back
+        self.scratch_dir = scratch_dir
+        self.agent_pass = agent_pass
+        self.flow: Flow | None = None        # the run's scheduler: run() makes a fresh one per run
+        self.contents: dict[str, dict] = {}  # node id -> {ref: bytes} of the files its last pass passed on
+        self.errors: list[BaseException] = []   # why nodes failed this run, in finish order (run() raises the first)
 
     def parents(self, nid: str) -> list[str]:
         """Get direct predecessor node IDs (nodes with edges INTO this node)."""
@@ -1344,9 +1428,14 @@ class WorkflowGraph:
         """Get direct successor node IDs (nodes this node has edges TO)."""
         return [t for f, t in self.edges if f == nid]
 
+    def _live_parents(self, nid: str, outs: dict) -> list[str]:
+        """nid's parents in EDGES order that passed this run, the loop link's sender left out (it arrives as LOOP)."""
+        passed = set(self.flow.reached_parents(nid)) if nid in self.plan["nodes"] else set()
+        return [p for p in self.parents(nid) if p in passed and p in outs]
+
     def _start_node(self, nid: str):
         """The Start node: the prompt, with attached documents converted to Markdown placed before it."""
-        def _run(state):
+        async def _run(state):
             text = state.get("user_prompt", "")
             if self.start_documents:
                 doc_parts = []
@@ -1374,34 +1463,66 @@ class WorkflowGraph:
             self.ran.append(nid)
             self.recorder.node_start(nid, "Start", "start", input=state.get("user_prompt", ""))
             self.recorder.node_complete(nid, "Start", "start", output=text)
-            return {"node_outputs": {nid: {"source": "start", "text": text}}}
+            return {"node_outputs": {nid: {"source": "start", "text": text}}}, None, {"text": text}, {}
         return _run
 
-    def _code_parents(self, nid: str, seen: frozenset = frozenset()) -> list[str]:
-        """A code node's parents, a dispatcher standing for its own parents: a branch receives what
+    def _code_parents(self, nid: str, outs: dict, seen: frozenset = frozenset()) -> list[str]:
+        """A code node's parents that passed, a dispatcher standing for its own parents: a branch receives what
         the dispatcher received (the email), not the agent-framed context it was handed."""
         out = []
-        for p in self.parents(nid):
+        for p in self._live_parents(nid, outs):
             if (self.agents.get(p) or {}).get("dispatch"):
                 if p not in seen:
-                    out += self._code_parents(p, seen | {p})
+                    out += self._code_parents(p, outs, seen | {p})
             else:
                 out.append(p)
         return out
+
+    def _code_request(self, nid: str, state: dict) -> str:
+        """A code node's request: its parents one by one (the harness decodes them) with the data and files they
+        passed on (files staged under the scratch dir's input/<sender>/), and LOOP for a loop head after its
+        first pass. A parent whose branch was not taken has no output and is left out."""
+        outs, taken, parents = state.get("node_outputs", {}), set(), []
+        for p in self._code_parents(nid, outs):
+            env = self.flow.envelope_of(p)
+            env = {"text": outs[p]["text"]} if env is None else env   # {} too: an agent's pass_on that passed nothing
+            entry = {"name": outs[p]["source"], "text": env.get("text", ""), "start": self.node_types.get(p) == "start"}
+            if "data" in env:
+                entry["data"] = env["data"]
+            if env.get("files"):
+                entry["files"] = stage_for_code(self.scratch_dir, outs[p]["source"], p, env, self.contents.get(p), taken)
+            parents.append(entry)
+        request = {"user_prompt": state.get("user_prompt", ""), "parents": parents}
+        loop = self.flow.loop_value(nid)
+        if loop is not None:
+            sender = self.flow.heads[nid]["from"]   # the loop loop_value read (a head keeps its last loop)
+            name = "start" if self.node_types.get(sender) == "start" else self.plan["nodes"][sender]["name"]
+            request["loop"] = {"text": loop.get("text", ""), "data": loop.get("data"),
+                               "files": stage_for_code(self.scratch_dir, name, sender, loop, self.contents.get(sender), taken)}
+        return json.dumps(request, ensure_ascii=False)
 
     def _request_for(self, nid: str, state: dict) -> str:
         """What a node receives: a playbook gets its parents' texts joined, an agent the labelled context."""
         outs = state.get("node_outputs", {})
         if self.agents[nid]["kind"] == "code":
-            # A code node gets its parents one by one (the harness decodes them); a parent
-            # whose branch was not taken has no output and is left out.
-            return json.dumps({"user_prompt": state.get("user_prompt", ""),
-                               "parents": [{"name": outs[p]["source"], "text": outs[p]["text"],
-                                            "start": self.node_types.get(p) == "start"}
-                                           for p in self._code_parents(nid) if p in outs]}, ensure_ascii=False)
+            return self._code_request(nid, state)
         if self.agents[nid]["kind"] == "playbook":
-            return "\\n\\n".join(outs[p]["text"] for p in self.parents(nid) if p in outs) or state.get("user_prompt", "")
-        return build_context(state.get("user_prompt", ""), self.parents(nid), outs)
+            return "\\n\\n".join(outs[p]["text"] for p in self._live_parents(nid, outs)) or state.get("user_prompt", "")
+        parents = self._live_parents(nid, outs)
+        envelopes = {p: self.flow.envelope_of(p) for p in parents}
+        sizes = {p: {f["name"]: len((self.contents.get(p) or {}).get(f["ref"]) or b"") for f in (envelopes[p] or {}).get("files") or []}
+                 for p in parents}
+        return build_context(state.get("user_prompt", ""), parents, outs, envelopes, sizes)
+
+    def _pass_for(self, nid: str, state: dict):
+        """The context of an agent pass (agent_pass): the envelopes its parents passed on, their files and data
+        staged where its scripts read them (/scratch/input/<sender>/). None for any other node, and when agents
+        run elsewhere."""
+        if self.agent_pass is None or self.agents[nid].get("kind") != "agent":
+            return None
+        outs = state.get("node_outputs", {})
+        senders = [(outs[p]["source"], self.flow.envelope_of(p), self.contents.get(p)) for p in self._live_parents(nid, outs)]
+        return self.agent_pass(self.agents[nid]["display"], stage_for_agent(self.scratch_dir, senders), senders)
 
     @staticmethod
     def _routes_by_exit(entry: dict) -> bool:
@@ -1409,21 +1530,26 @@ class WorkflowGraph:
         return entry.get("kind") == "code" or (entry.get("kind") == "playbook" and bool(entry.get("exits")))
 
     def _module_node(self, nid: str):
-        """An agent/playbook node: run it, then turn a dispatcher's choice into the conditional edge's input."""
+        """An agent/playbook/code node: run it; the exit it took or the dispatcher's choice picks its children."""
         async def _run(state):
             ad = self.agents[nid]
             outs = state.get("node_outputs", {})
             request = self._request_for(nid, state)
             # the Input a node form shows: a code node's parents' texts (its request is the harness's JSON envelope)
-            shown = ("\\n\\n".join(outs[p]["text"] for p in self._code_parents(nid) if p in outs)
+            shown = ("\\n\\n".join(outs[p]["text"] for p in self._code_parents(nid, outs))
                      or state.get("user_prompt", "")) if ad.get("kind") == "code" else request
             self.recorder.node_start(nid, ad["display"], self.node_types.get(nid, ""), input=shown)
             # The job text is the FIRST parent's (PHP CodeNodeStep::parents[0]): a dispatcher stands
             # for its own parents, and a parent with an empty text is skipped.
-            first = next((outs[p]["text"] for p in self._code_parents(nid) if p in outs and outs[p].get("text")), None)
+            first = next((outs[p]["text"] for p in self._code_parents(nid, outs) if outs[p].get("text")), None)
             token = PLAYBOOK_JOB_TEXT.set(first if ad.get("kind") == "playbook" else None)
+            npass = self._pass_for(nid, state)
             try:
-                out = await self.run_node(nid, request)
+                if npass is None:
+                    out = await self.run_node(nid, request)
+                else:
+                    with npass:
+                        out = await self.run_node(nid, request)
             except Exception as e:
                 self.recorder.node_complete(nid, ad["display"], self.node_types.get(nid, ""), success=False, error=f"{type(e).__name__}: {e}")
                 raise
@@ -1436,19 +1562,26 @@ class WorkflowGraph:
                 route_info = {"id": chosen["id"], "name": chosen["name"]} if chosen else None
             self.recorder.node_complete(nid, ad["display"], self.node_types.get(nid, ""), output=out["text"],
                                         exit=out["route"] if self._routes_by_exit(ad) else None, route=route_info)
-            result = {"node_outputs": {nid: {"source": ad["display"], "text": out["text"]}}}
+            # What it passes on: a code node's envelope, an agent's (what it passed with pass_on, or its reply);
+            # a playbook, and an agent that runs elsewhere (A2A), pass their text.
+            envelope = out["envelope"] if out.get("envelope") is not None else {"text": out["text"]}
+            entry = {"source": ad["display"], "text": out["text"]}
+            entry |= {k: envelope[k] for k in ("data", "files") if k in envelope}
+            result = {"node_outputs": {nid: entry}}
+            chosen_ids = None   # every child
             if self._routes_by_exit(ad):
-                # Code node, playbook node with exits: the exit it took selects its children (conditional edge).
+                # Code node, playbook node with exits: the exit it took selects its children (failed is an exit too).
                 result["routes"] = {nid: out["route"]}
+                chosen_ids = ((self.plan["nodes"][nid].get("exit_targets") or {}).get(out["route"]) or [])
             if ad.get("dispatch"):
-                # Dispatcher: the node chose a child (or none) -> conditional edge input;
-                # a request it did not route ends the run with its message.
+                # Dispatcher: only the child it chose runs; a request it did not route ends the run with its message.
                 route = out["route"] if out["route"] in {t["id"] for t in ad["dispatch"]} else END
                 if route == END:
                     RUN_OUT(f"[node] [{nid}] ⚠ dispatcher did not route; ending the run")
                     result["final_output"] = out["text"]
                 result["routes"] = {nid: route}
-            return result
+                chosen_ids = [] if route == END else [route]
+            return result, chosen_ids, envelope, out.get("contents") or {}
         return _run
 
     def _took_link(self, pid: str, nid: str, routes: dict) -> bool:
@@ -1462,10 +1595,10 @@ class WorkflowGraph:
         """The Output node: the lone parent's text verbatim, else every parent's text under its name.
         A parent counts once, only through the exit it took (two exits to one Output are one parent),
         and only when it produced text on this run (a branch that was not taken is not a parent)."""
-        def _run(state):
+        async def _run(state):
             routes = state.get("routes", {})
             outs = state.get("node_outputs", {})
-            pids = [p for p in dict.fromkeys(self.parents(nid))
+            pids = [p for p in dict.fromkeys(self._live_parents(nid, outs))
                     if self._took_link(p, nid, routes) and outs.get(p, {}).get("text")]
             if len(pids) == 1:
                 final = outs[pids[0]]["text"]
@@ -1476,72 +1609,92 @@ class WorkflowGraph:
             self.ran.append(nid)
             self.recorder.node_start(nid, "Output", "output", input="\\n\\n".join(outs[p]["text"] for p in pids))
             self.recorder.node_complete(nid, "Output", "output", output=final)
-            return {"final_output": final}
+            return {"final_output": final}, None, {"text": final}, {}
         return _run
 
-    def _router(self, nid: str):
-        """The conditional-edge function of dispatcher \`nid\`: the child it chose, or END."""
-        return lambda state: state.get("routes", {}).get(nid) or END
+    def _scheduled(self, nid: str, body):
+        """The graph node of \`nid\`: one pass of \`body\`, then Flow says which nodes run next (Command goto).
 
-    def _code_router(self, nid: str):
-        """The conditional-edge function of code node (or playbook node with exits) \`nid\`: the children on the exit it took, or END."""
-        targets = self.agents[nid].get("exit_targets", {})
-        return lambda state: targets.get(state.get("routes", {}).get(nid), []) or END
+        body(state) returns (state update, the children it chose or None for all, envelope, contents). A loop
+        head past its Max loop runs does not run: it fails with the editor's text. A node that raises fails;
+        the nodes after it are skipped and the run raises its error once nothing is left to run."""
+        name = self.plan["nodes"][nid]["name"]
 
-    def _wire_edges(self, sg) -> None:
-        """Plain edges forward in ORDER; a dispatcher's menu children only through its conditional edge."""
-        # Wire edges. A dispatcher's menu children hang off a conditional edge:
-        # only the child named in state["routes"] runs (siblings are skipped).
-        pos = {n: i for i, n in enumerate(self.order)}
-        sg.add_edge(START, self.order[0])
-        for nid in self.order:
-            entry = self.agents.get(nid, {})
-            is_code = self._routes_by_exit(entry)
-            menu = set(self.children(nid)) if is_code else {t["id"] for t in entry.get("dispatch", [])}
-            for child in self.children(nid):
-                if child in pos and pos[child] > pos[nid] and child not in menu:
-                    sg.add_edge(nid, child)
-            if menu:
-                router = self._code_router(nid) if is_code else self._router(nid)
-                sg.add_conditional_edges(nid, router, {t: t for t in menu} | {END: END})
-        for nid in self.order:
-            if not self.children(nid):
-                sg.add_edge(nid, END)
+        async def _run(state):
+            limit = self.flow.begin(nid)
+            if limit is not None:
+                ntype = self.node_types.get(nid, "")
+                display = (self.agents.get(nid) or {}).get("display", name)
+                self.recorder.node_start(nid, display, ntype)
+                self.recorder.node_complete(nid, display, ntype, success=False, error=limit)
+                return self._failed(nid, RuntimeError(limit), limit)
+            try:
+                update, chosen, envelope, contents = await body(state)
+            except Exception as e:  # noqa: BLE001 -- the node failed; the run goes on without what follows it
+                return self._failed(nid, e, f"{type(e).__name__}: {e}")
+            self.contents[nid] = contents
+            ready = self.flow.finish(nid, ok=True, chosen=chosen, envelope=envelope)
+            at = self.flow.progress(nid)
+            if at:
+                where = f"{at['position']} of {at['count']}" if at["count"] else f"pass {at['pass']}"
+                RUN_OUT(f"[loop] ↻ {name}: {where}" + (f" · {at['label']}" if at["label"] else ""))
+            return Command(update=update, goto=ready or END)
+        return _run
+
+    def _failed(self, nid: str, error: BaseException, text: str):
+        """nid failed: say so, record why, and go on with the nodes Flow still releases (none after it)."""
+        RUN_OUT(f"[node] [{nid}] ✗ {text}")
+        self.errors.append(error)
+        return Command(goto=self.flow.finish(nid, ok=False, error=text) or END)
 
     def compile(self):
-        """The compiled LangGraph: one graph node per workflow node, chosen by its type."""
+        """The compiled LangGraph: one graph node per node a Start reaches, chosen by its type; START leads to
+        each Start, and every other step is a Command(goto=...) from the node before it (Flow decides)."""
         sg = StateGraph(WFState)
-        for nid in self.order:
+        for nid in self.plan["nodes"]:
             ntype = self.node_types.get(nid, "")
             match ntype:
                 case "start":
-                    sg.add_node(nid, self._start_node(nid))
+                    body = self._start_node(nid)
                 case "agent" | "playbook" | "code":
-                    sg.add_node(nid, self._module_node(nid))
+                    body = self._module_node(nid)
                 case "output":
-                    sg.add_node(nid, self._output_node(nid))
+                    body = self._output_node(nid)
                 case _:
-                    sg.add_node(nid, lambda s: {})
-        self._wire_edges(sg)
+                    async def body(state):
+                        return {}, None, None, {}
+            sg.add_node(nid, self._scheduled(nid, body))
+        for nid in self.plan["start"]:
+            sg.add_edge(START, nid)
         return sg.compile()
 
     async def run(self, prompt: str) -> str:
         """Run the workflow once on \`prompt\`; returns the final output ('' if the run stopped with none).
 
-        Steps: compile the graph (nodes from ORDER, edges from EDGES in topological
-        order), invoke it on the prompt, and return the final output text.
+        A fresh Flow schedules the run: the Start nodes first, then each node once all its parents are done
+        (a loop pass by pass). Raises the first node's error when a node failed (a loop past its Max loop
+        runs included), and RuntimeError when the run ended with nodes that never became ready.
         """
-        self.ran = []
+        self.ran, self.contents, self.errors = [], {}, []
+        self.flow = Flow(self.plan)
+        self.flow.start()
         graph = self.compile()
         RUN_OUT("[info] Running...")
         self.started = time.monotonic()
         token = RUN_GATE_MODE.set("unattended" if self.unattended else "")
         try:
-            result = await graph.ainvoke({"user_prompt": prompt, "node_outputs": {}})
+            result = await graph.ainvoke({"user_prompt": prompt, "node_outputs": {}},
+                                         {"recursion_limit": self.flow.guard_limit()})
         finally:
             RUN_GATE_MODE.reset(token)
         self.routes = result.get("routes", {})
         self.outputs = result.get("node_outputs", {})
+        if self.errors:
+            raise self.errors[0]
+        stuck = self.flow.waiting()
+        if stuck:
+            raise RuntimeError("the run ended before these nodes could run: "
+                               + ", ".join(self.plan["nodes"][n]["name"] for n in stuck))
         return result.get("final_output", "")
 
     def check_error_exits(self) -> None:
@@ -2899,10 +3052,79 @@ DOCUMENTS = DocumentConverter()
         if "error" in data:
             return json.dumps({"error": data["error"].get("message", "unknown")})
 
-        content = (data.get("result") or {}).get("content", [])
+        result = data.get("result") or {}
+        # A tool may declare files it produced as the workflow node's output (_meta["synergyai/node_output"]):
+        # read here for the running agent pass (MCPToolsLoader); the model only sees the tool's text.
+        meta = result.get("_meta") if isinstance(result, dict) else None
+        declared = meta.pop("synergyai/node_output", None) if isinstance(meta, dict) else None
+        if isinstance(meta, dict) and not meta:
+            del result["_meta"]
+        npass = NODE_PASS.get()
+        if isinstance(declared, dict) and npass is not None and not result.get("isError"):
+            npass.declare(self.read_declared(server_url, declared))
+        content = result.get("content", []) if isinstance(result, dict) else []
         texts = [c.get("text", "") for c in content
                  if isinstance(c, dict) and c.get("type") == "text"]
         return "\\n".join(t for t in texts if t) or json.dumps(data.get("result"))[:8000]
+
+    def read_declared(self, server_url: str, declared: dict) -> dict:
+        """A tool's declared output read from its server (MCPToolsLoader::readDeclaredOutput, then NodeOutput.fromBackend):
+        {summary, files: {path: bytes}, refs: {path: mcp-resource://<server>/<uri>}}, or {error} when a file's path is
+        invalid or it cannot be read. The declared view is for people: it is not passed on, so it is not read."""
+        import urllib.parse
+        server = str((MCP_SERVERS.get(server_url) or {}).get("name") or "")
+        files, refs = {}, {}
+        for f in declared.get("files") or []:
+            f = f if isinstance(f, dict) else {}
+            path = str(f.get("path") or "")
+            if path == "" or path[0] == "/" or "\\\\" in path or any(s in ("", ".", "..") for s in path.split("/")):
+                return {"error": f"declared output {path} has an invalid path"}
+            try:
+                files[path] = self.read_resource(server_url, str(f.get("uri") or ""))
+            except Exception as e:  # noqa: BLE001 -- the server's reason
+                return {"error": f"declared output {path} could not be read: {e}"}
+            if server and f.get("uri"):
+                refs[path] = "mcp-resource://" + urllib.parse.quote(server, safe="!~*'()") + "/" + str(f["uri"])
+        return {"summary": str(declared.get("summary") or ""), "files": files, "refs": refs}
+
+    def read_resource(self, server_url: str, uri: str) -> bytes:
+        """MCP resources/read of \`uri\` on the server registered at server_url (same endpoint and headers as a tool
+        call): its first content as bytes, a text UTF-8 encoded, a blob decoded. Raises RuntimeError with the reason."""
+        mcp_url = self._handshake(server_url)
+        if mcp_url is None:
+            raise RuntimeError(self.unreachable(server_url))
+        request = {"jsonrpc": "2.0", "id": int(time.time()), "method": "resources/read", "params": {"uri": uri}}
+        try:
+            r = self._http.post(mcp_url, json=request, headers=self._headers(server_url), timeout=180)
+            r.raise_for_status()
+            data = self._parse(r.text)
+        except Exception as e:
+            raise RuntimeError(str(e)) from e
+        if data is None:
+            raise RuntimeError("invalid response")
+        if "error" in data:
+            err = data["error"]
+            raise RuntimeError((err.get("message") if isinstance(err, dict) else str(err)) or "resources/read failed")
+        contents = (data.get("result") or {}).get("contents") or []
+        c = contents[0] if contents and isinstance(contents[0], dict) else None
+        if c is None:
+            raise RuntimeError("no contents")
+        if isinstance(c.get("text"), str):
+            return c["text"].encode("utf-8")
+        return base64.b64decode(str(c.get("blob") or ""))
+
+    @staticmethod
+    def server_named(name: str) -> str:
+        """The URL of this workflow's MCP server named \`name\` (case ignored) or with that slug, as an
+        mcp-resource ref names it. Raises RuntimeError for an unknown server."""
+        want = str(name).lower()
+        for url, info in MCP_SERVERS.items():
+            if str((info or {}).get("name") or "").lower() == want:
+                return url
+        for url, slug in MCP_SERVER_SLUGS.items():
+            if str(slug).lower() == want:
+                return url
+        raise RuntimeError(f'unknown MCP server "{name}"')
 
     def call_tool_raw(self, server_url: str, tool_name: str, arguments: dict) -> dict:
         """Call a tool and return the raw MCP result {content, structuredContent?, isError?} (code nodes)."""
@@ -3083,6 +3305,214 @@ SKILLS_DIR = os.environ.get(
 )
 
 
+import base64, contextlib, contextvars, shutil, tempfile
+
+
+class NodePass:
+    """One pass of an agent node in a workflow run: what it received and what it passes on (the editor's handoff).
+
+    agent_pass() makes one per agent pass (WorkflowGraph calls it) and sets it in NODE_PASS for the pass's task
+    and tool threads:
+      received       the files and data.json its senders passed on, at the virtual /scratch/input/<sender>/ paths;
+                     staged into every run_skill_script call of the pass
+      envelopes      [(sender name, envelope, {ref: bytes})] it received (pass_on forward)
+      out_dir        the real dir of /node-output/ for this pass: emptied before each script, read after it
+      script_files   what its scripts wrote under /node-output/ (a \`node-output:/<path>\` ref reads it)
+      declared       the last declared result of a tool or script in the current step (a skill step starts with
+                     none): {summary, files: {path: content}, refs?} | {error}
+      failed_after   a script of the step failed after something was declared: the node fails
+      passed         its last valid pass_on (file entries carry their "content")
+      fatal          the error of a pass_on whose file could not be read: it fails the node
+
+    Its turns run their tool calls through react(): one call at a time, a round's pass_on calls answered after
+    its other calls, as the editor awaits each call and answers pass_on last.
+    """
+
+    def __init__(self, name: str, received: dict | None = None, envelopes: list | None = None):
+        self.name = name
+        self.received = received or {}
+        self.envelopes = envelopes or []
+        self.out_dir = tempfile.mkdtemp(prefix="node-output-")
+        self.script_files: dict = {}
+        self.declared: dict | None = None
+        self.passed: dict | None = None
+        self.fatal: BaseException | None = None
+        self.failed_after = False
+        self._answered: set = set()            # ids of the tool calls of this pass already answered
+        self._turn = asyncio.Condition()        # signalled whenever a call is answered
+        self._one = asyncio.Lock()              # one tool call at a time
+
+    def new_step(self) -> None:
+        """A skill step starts: its declaration is its own (the editor's per-step \`declared\`); what pass_on passed
+        and what scripts wrote under /node-output/ stay."""
+        self.declared = None
+        self.failed_after = False
+
+    def declare(self, declared: dict) -> None:
+        """A tool or script declared the node's output: it replaces any earlier one and clears a failure after it."""
+        self.declared = declared
+        self.failed_after = False
+
+    def react(self, llm, tools: list):
+        """A turn's ReAct agent (create_react_agent: langchain's create_agent, else langgraph's) whose tool calls run
+        one at a time, a round's pass_on calls after the round's other calls (and its earlier pass_on calls), so a
+        pass_on finds what a script of the same round wrote under /node-output/ (the editor's _wfRunStep order)."""
+        if str(getattr(create_react_agent, "__module__", "")).startswith("langchain."):
+            from langchain.agents.middleware import AgentMiddleware
+
+            class InOrder(AgentMiddleware):
+                """A pass's tool-call order (NodePass._in_order), as create_agent middleware."""
+
+                def __init__(self, npass):
+                    super().__init__()
+                    self.npass = npass
+
+                async def awrap_tool_call(self, request, handler):
+                    return await self.npass._in_order(request, handler)
+            return create_react_agent(llm, tools, middleware=[InOrder(self)])
+        from langgraph.prebuilt import ToolNode
+        return create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))
+
+    async def _in_order(self, request, execute):
+        """The tool-call wrapper of react(): the order and the one-at-a-time rule."""
+        call = request.tool_call
+        cid = call.get("id")
+        if call.get("name") == "pass_on" and cid is not None:
+            state = request.state
+            msgs = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", state) or []
+            calls = next((list(m.tool_calls) for m in reversed(msgs)
+                          if any(c.get("id") == cid for c in (getattr(m, "tool_calls", None) or []))), [])
+            at = next((i for i, c in enumerate(calls) if c.get("id") == cid), 0)
+            before = [c.get("id") for i, c in enumerate(calls)
+                      if c.get("id") is not None and (c.get("name") != "pass_on" or i < at)]
+            async with self._turn:
+                await self._turn.wait_for(lambda: all(i in self._answered for i in before))
+        try:
+            if call.get("name") == "pass_on":
+                return await execute(request)
+            async with self._one:
+                return await execute(request)
+        finally:
+            async with self._turn:
+                self._answered.add(cid)
+                self._turn.notify_all()
+
+    def close(self) -> None:
+        """Remove the pass's /node-output/ dir (what pass_on read from it is kept in memory)."""
+        shutil.rmtree(self.out_dir, ignore_errors=True)
+
+    def script_started(self) -> None:
+        """A script of this pass starts: /node-output/ is emptied first, as the browser empties it before each run
+        (the pass's tool calls run one at a time: react)."""
+        shutil.rmtree(self.out_dir, ignore_errors=True)
+        os.makedirs(self.out_dir, exist_ok=True)
+
+    def script_done(self, exit_code: int) -> None:
+        """A script ended: one that exited 0 and wrote files under /node-output/ declares them (NodeOutput.fromScript);
+        one that failed after something was declared fails the node (the editor's stepFailedAfter)."""
+        if exit_code != 0:
+            if self.declared is not None:
+                self.failed_after = True
+            return
+        written = {}
+        for root, _dirs, names in os.walk(self.out_dir):
+            for n in names:
+                full = os.path.join(root, n)
+                with open(full, "rb") as fh:
+                    written[os.path.relpath(full, self.out_dir).replace(os.sep, "/")] = fh.read()
+        summary = written.pop("_summary.txt", b"").decode("utf-8", "replace").strip()
+        if written:
+            self.declare({"summary": summary, "files": written})
+            self.script_files.update(written)
+
+    def pass_on(self, args) -> dict:
+        """A pass_on call (the editor's _wfPassOn): a valid call becomes what the node passes on, its file refs read
+        to their content (the last call wins); an invalid one goes back to the model. A file that cannot be read
+        raises: it fails the node."""
+        v = validate(args)
+        if not v["ok"]:
+            node_print(f"  [handoff] pass_on refused: {v['error']}")
+            return {"success": False, "error": v["error"]}
+        env = v["envelope"]
+        if env.pop("forward", False):
+            # A passthrough: what it received; its own text or data, when given, replace the received ones. A name
+            # received twice keeps the last sender's file.
+            got = forward([e for _n, e, _c in self.envelopes])
+            for k in ("text", "data"):
+                if k not in env and k in got:
+                    env[k] = got[k]
+            files = {}
+            for _n, e, contents in self.envelopes:
+                for f in (e or {}).get("files") or []:
+                    files[f["name"]] = {**f, "content": (contents or {}).get(f["ref"])}
+            if files:
+                env["files"] = list(files.values())
+            self.passed = env
+            node_print(f"  [handoff] pass_on (forward): {', '.join(self.summary(env)) or 'nothing'}"
+                       + (f" ({len(files)} files)" if files else ""))
+            return {"success": True, "passed": self.summary(env)}
+        held = {}   # ref -> content of the files this pass declared: no read
+        d = self.declared
+        if d and not d.get("error"):
+            for p, c in (d.get("files") or {}).items():
+                held[(d.get("refs") or {}).get(p) or f"node-output:/{p}"] = c
+        for f in env.get("files") or []:
+            ref = parse_ref(f["ref"])
+            try:
+                if f["ref"] in held:
+                    f["content"] = held[f["ref"]]
+                elif ref["protocol"] == "node-output":
+                    if ref["path"] not in self.script_files:
+                        raise RuntimeError(f"this node's scripts wrote no /node-output/{ref['path']} in this run")
+                    f["content"] = self.script_files[ref["path"]]
+                else:
+                    f["content"] = MCP.read_resource(MCP.server_named(ref["server"]), ref["uri"])
+            except Exception as e:  # noqa: BLE001 -- any reason: the node fails with it
+                self.fatal = RuntimeError(f'pass_on: file "{f["name"]}" ({f["ref"]}) could not be read: {e}')
+                raise self.fatal from e
+        self.passed = env
+        node_print(f"  [handoff] pass_on: {', '.join(self.summary(env)) or 'nothing'}")
+        return {"success": True, "passed": self.summary(env)}
+
+    @cached_property
+    def tool(self) -> StructuredTool:
+        """The pass_on tool (PASS_ON_TOOL) of this pass: the model's arguments go to pass_on() unvalidated, so an
+        invalid call comes back to the model with the editor's reason."""
+        def pass_on(**args) -> str:
+            return json.dumps(self.pass_on(args), ensure_ascii=False)
+        return StructuredTool.from_function(func=pass_on, name=PASS_ON_TOOL["name"], description=PASS_ON_TOOL["description"],
+                                            args_schema=PASS_ON_TOOL["input_schema"])
+
+    @staticmethod
+    def summary(env: dict) -> dict:
+        """What a pass_on passed, for the model (NodeEnvelope.passedSummary): text, data keys, file names."""
+        out = {}
+        if "text" in env:
+            out["text"] = True
+        if "data" in env:
+            out["data"] = list(env["data"].keys())
+        if "files" in env:
+            out["files"] = [f["name"] for f in env["files"]]
+        return out
+
+
+# The agent pass running in this task (and its tool threads), or None outside a workflow's agent pass.
+NODE_PASS: contextvars.ContextVar = contextvars.ContextVar("NODE_PASS", default=None)
+
+
+@contextlib.contextmanager
+def agent_pass(name: str, received: dict, senders: list):
+    """One agent pass of a workflow run (WorkflowGraph's agent_pass): its NodePass is NODE_PASS while the node runs,
+    and its /node-output/ dir is removed after."""
+    npass = NodePass(name, received, senders)
+    token = NODE_PASS.set(npass)
+    try:
+        yield npass
+    finally:
+        NODE_PASS.reset(token)
+        npass.close()
+
+
 # Skill filesystem (mirrors the browser interpreter + ADK): real bucketed /outputs and
 # /scratch dirs, virtual-path remap, env exposure, and a deliverable stash so a skill's
 # produced file (not the model's chatter) can become the node output.
@@ -3219,10 +3649,15 @@ class SkillRuntime:
             return os.path.join(self.outputs_root, group)
         return self.outputs_root
 
+    def node_output_dir(self) -> str:
+        """The real dir of /node-output/: the running agent pass's own (NODE_PASS), else <scratch>/node-output."""
+        npass = NODE_PASS.get()
+        return npass.out_dir if npass is not None else os.path.join(self.scratch_dir, "node-output")
+
     def remap_path(self, p, out_dir: str) -> str:
-        """A virtual /outputs/... or /scratch/... path as the real path; any other path unchanged."""
+        """A virtual /outputs/..., /scratch/... or /node-output/... path as the real path; any other path unchanged."""
         p = str(p)
-        for virt, real in (("/outputs", out_dir), ("/scratch", self.scratch_dir)):
+        for virt, real in (("/outputs", out_dir), ("/scratch", self.scratch_dir), ("/node-output", self.node_output_dir())):
             if p == virt:
                 return real
             if p.startswith(virt + "/"):
@@ -3253,7 +3688,9 @@ class SkillRuntime:
 
         Stages input_files, executes the script with the virtual paths in argv remapped,
         then reads back read_outputs and stashes them for run_step. Errors come back as
-        text for the model, never as exceptions.
+        text for the model, never as exceptions. In a workflow's agent pass (NODE_PASS) the
+        files the node received are staged too (they win over the model's), and what the
+        script writes under /node-output/ may become the node's output.
         """
         if isinstance(argv, str):
             try:
@@ -3271,13 +3708,22 @@ class SkillRuntime:
         os.makedirs(self.scratch_dir, exist_ok=True)
         # Remap the interpreter's virtual /outputs & /scratch in argv to real dirs.
         argv = [self.remap_path(a, out_dir) for a in argv]
+        npass = NODE_PASS.get()
+        if npass is not None and npass.received:
+            input_files = {**(input_files if isinstance(input_files, dict) else {}), **npass.received}
         # Stage input_files (e.g. HTML the skill will render) at their remapped paths.
         self._stage_inputs(input_files, out_dir)
+        if npass is not None:
+            npass.script_started()
+        code = 1
         try:
-            out = self._exec(dir_name, script, skill_dir, script_path, argv, out_dir)
+            out, code = self._exec(dir_name, script, skill_dir, script_path, argv, out_dir)
         except subprocess.TimeoutExpired:
             node_print(f"  [run_skill_script] ← {dir_name}/{script}: TIMEOUT after 300s")
             return f"ERROR: skill {dir_name}/{script} timed out after 300s"
+        finally:
+            if npass is not None:
+                npass.script_done(code)
         # Read back requested outputs AND stash them so the skill step can use the produced
         # document as the node output.
         out += self._read_outputs(dir_name, read_outputs, out_dir)
@@ -3290,22 +3736,31 @@ class SkillRuntime:
                 try:
                     target = self.remap_path(raw_path, out_dir)
                     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+                    if isinstance(content, (bytes, bytearray)):   # a binary node-output file (handoff stage_for_agent)
+                        with open(target, "wb") as fh:
+                            fh.write(content)
+                        continue
                     with open(target, "w", encoding="utf-8") as fh:
                         fh.write(self.fix_overescaped(content))
                 except Exception as e:
                     node_print(f"  [run_skill_script] could not stage {raw_path}: {e}")
 
-    def _exec(self, dir_name: str, script: str, skill_dir: str, script_path: str, argv: list, out_dir: str) -> str:
-        """Run the script in its skill dir with the SYNERGYAI_* env; stdout, plus the exit code and
-        stderr tail when it failed. Raises subprocess.TimeoutExpired after 300s."""
+    def _exec(self, dir_name: str, script: str, skill_dir: str, script_path: str, argv: list, out_dir: str) -> tuple[str, int]:
+        """Run the script in its skill dir with the SYNERGYAI_* env: (stdout, plus the exit code and
+        stderr tail when it failed; the exit code). Raises subprocess.TimeoutExpired after 300s."""
         env = dict(
             os.environ,
             SYNERGYAI_OUTPUT_DIR=out_dir,
             SYNERGYAI_SKILLS_DIR=os.path.abspath(self.skills_dir),   # absolute (it may be ./skills): a skill that loads another skill's scripts finds it here
             SYNERGYAI_SCRATCH_DIR=self.scratch_dir,
+            SYNERGYAI_NODE_OUTPUT_DIR=self.node_output_dir(),
             SYNERGYAI_SKILL_DIR_NAME=dir_name,
             SYNERGYAI_SKILL_GROUP=(dir_name.split("/")[0] if "/" in dir_name else ""),
         )
+        if NODE_PASS.get() is not None:
+            # In an agent pass its /node-output/ exists: a skill that declares through $CONVERT_NODE_OUTPUT (else
+            # the literal /node-output, the browser's) declares as it does in the browser.
+            env["CONVERT_NODE_OUTPUT"] = self.node_output_dir()
         cmd = [sys.executable, script_path] + [str(a) for a in argv]
         node_print(f"  [run_skill_script] → {dir_name}/{script} argv={argv}")
         _t0 = time.monotonic()
@@ -3322,7 +3777,7 @@ class SkillRuntime:
         if proc.returncode != 0:
             out = (out + f"\\n[run_skill_script exit {proc.returncode}]\\n"
                    + _stderr[-2000:]).strip()
-        return out
+        return out, proc.returncode
 
     def _read_outputs(self, dir_name: str, read_outputs, out_dir: str) -> str:
         """The read_outputs files as text to append to stdout; their contents are stashed for run_step.
@@ -3415,9 +3870,16 @@ class SkillRuntime:
             "transformed result as your response.\\n\\n=== SKILL INSTRUCTIONS ===\\n" + body
         )
         tools = [self.scoped_tool(dir_name)] if dir_name else []
+        npass = NODE_PASS.get()
+        if npass is not None:
+            # A step of a workflow's agent pass is offered pass_on, as every step is in the editor, and declares
+            # its own output (the node's last step's declaration is the one passed on).
+            npass.new_step()
+            tools.append(npass.tool)
+            system += "\\n\\n" + INSTRUCTION_LINE
         if dir_name:
             self._last_outputs.pop(dir_name, None)
-        agent = create_react_agent(llm, tools)
+        agent = npass.react(llm, tools) if npass is not None else create_react_agent(llm, tools)
         msgs = [SystemMessage(content=system),
                 HumanMessage(content="## INPUT (apply the skill to this)\\n" + str(prior))]
         result = await agent.ainvoke({"messages": msgs})

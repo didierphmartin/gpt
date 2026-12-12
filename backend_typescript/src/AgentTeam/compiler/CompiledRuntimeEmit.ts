@@ -828,5 +828,466 @@ def _rec_done(nid: str, output: str, **extra) -> None:
     if meta:
         _rec_node_complete(meta[0], meta[2], meta[1], output=output, **extra)`;
     }
+
+    /**
+     * The node output contract as plain Python (stdlib only): a node passes on text, data (a JSON object) and
+     * files (by reference); the file contents travel beside the envelope, {ref: bytes}, never inside it. A 1:1
+     * port of frontend/assets/js/node-envelope.js and node-output.js (and the staging of code-node.js), shared
+     * by every compiled runtime: the LangGraph single file and package embed it, the other targets port it.
+     */
+    static handoffBlock(): string {
+        return `import json
+import os
+import re
+import urllib.parse
+
+PROTOCOLS = ("mcp-resource", "node-output")
+DATA_LIMIT = 262144
+INPUT_ROOT = "/scratch/input"
+
+# Sent once to a node whose instructions say to call pass_on and whose reply ended without it.
+PASS_ON_REMINDER = ("You ended your turn without calling pass_on, so nothing reaches the next node. If your task "
+                    "succeeded, call pass_on now with the text and data your instructions ask for, then reply with the same lines. "
+                    "If it failed, reply with your STOP line instead.")
+INSTRUCTION_LINE = "Only what you pass with pass_on(text, data, files) reaches the next node; your reply alone is passed as text. pass_on(forward: true) passes on everything this node received (text, data, files) unchanged."
+
+PASS_ON_TOOL = {
+    "name": "pass_on",
+    "description": ("Pass this node's result to the next node. Three optional parts: text (Markdown string), "
+                    "data (JSON object, at most 256 KB), files (array of {name, ref, type}: name is a relative path, "
+                    "ref points to the content, type is the media type). A ref uses one of two protocols: "
+                    "\\"mcp-resource://<server name, URI-encoded>/<resource uri>\\" or \\"node-output:/<path>\\" (a file this node declared)."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "forward": {"type": "boolean", "description": "true: pass on everything this node received (text, data and files) unchanged, as a passthrough; text or data given with it replace the received ones."},
+            "text": {"type": "string", "description": "Markdown text for the next node."},
+            "data": {"type": "object", "description": "JSON object (at most 256 KB serialized)."},
+            "files": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Relative file name, e.g. \\"model.json\\"."},
+                        "ref": {"type": "string", "description": "mcp-resource://<server>/<uri> or node-output:/<path>"},
+                        "type": {"type": "string", "description": "Media type, e.g. application/json."},
+                    },
+                    "required": ["name", "ref", "type"],
+                },
+            },
+        },
+    },
 }
 
+
+def _json(v) -> str:
+    """JSON.stringify: compact, non-ASCII kept."""
+    return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+
+
+def safe_name(name) -> str:
+    """A sender's name as a folder name (NodeOutput.safeName). A character outside the BMP is two UTF-16 units there."""
+    s = str(name or "node")
+    s = "".join("__" if ord(c) > 0xFFFF else c for c in s)
+    return re.sub(r"[^A-Za-z0-9._-]", "_", s)
+
+
+def parse_ref(ref) -> dict:
+    """A file ref as {protocol, path} (node-output) or {protocol, server, uri} (mcp-resource); {error} when it is neither."""
+    s = "" if ref is None else str(ref)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", s)
+    proto = m.group(1) if m else ""
+    if proto not in PROTOCOLS:
+        return {"error": f'unsupported protocol "{proto}" (allowed: {", ".join(PROTOCOLS)})'}
+    if proto == "node-output":
+        if not s.startswith("node-output:/") or len(s) <= len("node-output:/"):
+            return {"error": f'invalid node-output ref "{s}"'}
+        return {"protocol": "node-output", "path": s[len("node-output:/"):]}
+    rest = s[len("mcp-resource://"):]
+    i = rest.find("/")
+    if not s.startswith("mcp-resource://") or i <= 0 or i == len(rest) - 1:
+        return {"error": f'invalid mcp-resource ref "{s}"'}
+    raw = rest[:i]
+    if re.search(r"%(?![0-9A-Fa-f]{2})", raw):
+        return {"error": f'invalid mcp-resource ref "{s}"'}
+    try:
+        server = urllib.parse.unquote(raw, errors="strict")
+    except UnicodeDecodeError:
+        return {"error": f'invalid mcp-resource ref "{s}"'}
+    return {"protocol": "mcp-resource", "server": server, "uri": rest[i + 1:]}
+
+
+def _valid_name(n) -> bool:
+    if not isinstance(n, str) or not n or n.startswith("/") or "\\\\" in n:
+        return False
+    return all(seg != "" and seg != ".." for seg in n.split("/"))
+
+
+def validate(args) -> dict:
+    """pass_on arguments -> {"ok": True, "envelope": ...} | {"ok": False, "error": ...}."""
+    a = args if isinstance(args, dict) else {}
+    env = {}
+    if "forward" in a:
+        if not isinstance(a["forward"], bool):
+            return {"ok": False, "error": "forward must be true or false"}
+        if a["forward"]:
+            env["forward"] = True
+    if "text" in a:
+        if not isinstance(a["text"], str):
+            return {"ok": False, "error": "text must be a string"}
+        env["text"] = a["text"]
+    if "data" in a:
+        if not isinstance(a["data"], dict):
+            return {"ok": False, "error": "data must be a JSON object"}
+        if len(_json(a["data"])) > DATA_LIMIT:
+            return {"ok": False, "error": "data is larger than 256 KB"}
+        env["data"] = a["data"]
+    if "files" in a:
+        if not isinstance(a["files"], list):
+            return {"ok": False, "error": "files must be an array of {name, ref, type}"}
+        env["files"] = []
+        for f in a["files"]:
+            if not isinstance(f, dict):
+                return {"ok": False, "error": "each file must be {name, ref, type}"}
+            if not _valid_name(f.get("name")):
+                return {"ok": False, "error": f'invalid name "{f.get("name")}" (relative path, no "..", no empty segment, no leading "/", no "\\\\")'}
+            # staging writes \`data\` to <sender>/data.json: a file of that name would overwrite it or be overwritten.
+            if f["name"] == "data.json":
+                return {"ok": False, "error": 'the file name "data.json" is reserved for data (pass it as data, or rename the file)'}
+            r = parse_ref(f.get("ref"))
+            if "error" in r:
+                return {"ok": False, "error": r["error"]}
+            env["files"].append({"name": f["name"], "ref": str(f["ref"]), "type": str(f.get("type") or "")})
+    return {"ok": True, "envelope": env}
+
+
+def _file_type(path: str) -> str:
+    if re.search(r"\\.json$", path, re.I):
+        return "application/json"
+    if re.search(r"\\.(md|txt)$", path, re.I):
+        return "text/plain"
+    return "application/octet-stream"
+
+
+def _from_declared(declared) -> dict:
+    """A declared result {summary, files: {path: content}, refs?: {path: ref}} as envelope parts (no contents)."""
+    d = declared or {}
+    refs = d.get("refs") or {}
+    files = [{"name": p, "ref": refs.get(p) or f"node-output:/{p}", "type": _file_type(p)} for p in (d.get("files") or {})]
+    return {"text": d.get("summary") or "", "files": files}
+
+
+def _entry(f: dict) -> dict:
+    """A file entry without its content: that travels beside the envelope."""
+    return {k: v for k, v in f.items() if k != "content"}
+
+
+def merge(declared, passed, reply) -> dict:
+    """What a node passes on: its declared result merged with its last pass_on; without either, the reply as text.
+    With either, the reply is never passed on (only what pass_on passes reaches the next node)."""
+    if declared is None and passed is None:
+        return {"text": "" if reply is None else str(reply)}
+    d = _from_declared(declared)
+    p = passed or {}
+    env = {"text": p["text"] if p.get("text") not in (None, "") else d["text"]}
+    files = p["files"] if p.get("files") else d["files"]
+    env["files"] = [_entry(f) for f in files]
+    if p.get("data") is not None:
+        env["data"] = p["data"]
+    if not env["text"]:
+        del env["text"]
+    if not env["files"]:
+        del env["files"]
+    return env
+
+
+def forward(envelopes) -> dict:
+    """A passthrough: everything the node received. A name received twice keeps the last sender's file; texts are
+    joined, data objects merged (the later wins)."""
+    got = [e for e in envelopes if e]
+    env = {}
+    files = {}
+    for e in got:
+        for f in e.get("files") or []:
+            files[f["name"]] = _entry(f)
+    texts = [e["text"] for e in got if isinstance(e.get("text"), str) and e["text"] != ""]
+    if texts:
+        env["text"] = "\\n\\n".join(texts)
+    datas = [e["data"] for e in got if isinstance(e.get("data"), dict)]
+    if datas:
+        env["data"] = {}
+        for d in datas:
+            env["data"].update(d)
+    if files:
+        env["files"] = list(files.values())
+    return env
+
+
+def carries_parts(env) -> bool:
+    """True when the envelope has data or files: the receiver then reads it as an explicit block."""
+    return bool(env) and (env.get("data") is not None or bool(env.get("files")))
+
+
+def _kb(n: int) -> str:
+    return f"{n} B" if n < 1024 else f"{int(n / 1024 + 0.5)} KB"
+
+
+def input_block(sender, env, sizes) -> str:
+    """The receiving node's input text for one sender; sizes maps a file name to its byte size."""
+    e = env or {}
+    folder = f"{INPUT_ROOT}/{safe_name(sender)}"
+    lines = [f'Input from node "{sender}":']
+    if e.get("text"):
+        lines.append(e["text"])
+    if e.get("data") is not None:
+        lines.append(f"data: {_json(e['data'])} (also in {folder}/data.json)")
+    if e.get("files"):
+        lst = ", ".join(f"{f['name']} ({f.get('type') or 'unknown'}, {_kb((sizes or {}).get(f['name'], 0))})" for f in e["files"])
+        lines.append(f"files (in {folder}/): {lst}")
+    return "\\n".join(lines)
+
+
+def _bytes_of(v) -> bytes:
+    if v is None:
+        return b""
+    return v.encode("utf-8") if isinstance(v, str) else bytes(v)
+
+
+def stage_for_agent(scratch, senders) -> dict:
+    """Files and data.json of each sender at the virtual paths an agent's skill scripts read (/scratch/input/<sender>/...),
+    as SkillRuntime._stage_inputs takes them (it remaps /scratch to its own scratch dir, so \`scratch\` is not used here).
+    Every value is bytes, written as is. The last sender with a name wins."""
+    out = {}
+    for name, env, contents in senders:
+        e = env or {}
+        base = f"{INPUT_ROOT}/{safe_name(name)}"
+        for f in e.get("files") or []:
+            out[f"{base}/{f['name']}"] = _bytes_of((contents or {}).get(f.get("ref")))
+        if e.get("data") is not None:
+            out[f"{base}/data.json"] = _json(e["data"]).encode("utf-8")
+    return out
+
+
+def stage_for_code(scratch, sender, sender_id, env, contents, taken) -> list:
+    """One sender's files written under <scratch>/input/<folder>/ (no data.json); the entries a code node reads:
+    {name, ref, type, path}. A sender whose name is already in \`taken\` (two senders with the same name) goes to
+    <name>_<sender id>/, so neither overwrites the other."""
+    files = (env or {}).get("files") or []
+    folder = safe_name(sender)
+    if files and sender_id is not None and folder in taken:
+        folder = f"{folder}_{safe_name(str(sender_id))}"
+    out = []
+    for f in files:
+        path = os.path.join(scratch, "input", folder, f["name"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(_bytes_of((contents or {}).get(f.get("ref"))))
+        out.append({"name": f["name"], "ref": f["ref"], "type": f.get("type", ""), "path": path})
+    if files:
+        taken.add(folder)
+    return out`;
+    }
+
+    /**
+     * The browser runner's scheduling rules as plain Python (stdlib only): which nodes run, when, and how often -- a
+     * port of the run loop of workflow-editor.js (executeWorkflowInBrowser) and of workflow-loops.js. Every compiled
+     * runtime embeds it next to handoffBlock(); its plan is WorkflowGraphAnalyzer::flowPlan(). Deliberate differences
+     * from the editor: a code node linked to itself (closing node = head) is not rearmed when it takes its exit out,
+     * so it ends there; a loop head that never ran (skipped) does not hold back a child another parent feeds.
+     */
+    static flowBlock(): string {
+        return `import threading
+
+
+class Flow:
+    """The editor runner's scheduling rules (workflow-editor.js executeWorkflowInBrowser, workflow-loops.js).
+
+    A node is ready when every parent is done (the link closing a loop is not waited for) and a loop head parent
+    routed to it. finish() returns the ids that become ready, each once per arming; a loop's nodes are armed again
+    after its closing node passes. One lock guards all state: nodes may finish on several threads at once.
+    """
+
+    _DONE = ("passed", "failed", "skipped")
+
+    def __init__(self, plan):
+        """plan: {start, nodes, loops, closing}, as WorkflowGraphAnalyzer::flowPlan() bakes it."""
+        self.nodes = plan.get("nodes") or {}
+        self.start_ids = [s for s in plan.get("start") or [] if s in self.nodes]
+        self.closing = set(plan.get("closing") or [])
+        self.loops = list(plan.get("loops") or [])
+        self.heads = {lp["head"]: lp for lp in self.loops}
+        self._lock = threading.Lock()
+        self._state = {nid: "waiting" for nid in self.nodes}   # waiting | running | passed | failed | skipped
+        self._routed = {}      # node id -> the children its last pass routed to
+        self._envelopes = {}   # node id -> what its last pass passed on (None when it failed)
+        self._runs = {}        # loop head id -> its passes begun this run
+        self._progress = {}    # loop head id -> its last pass's progress, when that pass went into the loop
+        self._failed = []      # (node id, error), in finish order
+
+    @staticmethod
+    def limit_error(head_name, n, exit):
+        """The editor's text when a loop head reaches its Max loop runs (workflow-loops.js limitError)."""
+        return (f'Loop stopped: "{head_name}" ran {n} times, its Max loop runs. '
+                + f'A loop ends when its code node takes the exit out of it (here {exit}), or, for a node that loops on itself, '
+                + "on the first pass with no output. Check why it did not end (the last pass's input and output are in the node's window), "
+                + "or raise Max loop runs in the node's Settings if the work really needs more passes.")
+
+    def start(self):
+        """The Start node ids: the first nodes to run."""
+        with self._lock:
+            out = [s for s in self.start_ids if self._state[s] == "waiting"]
+            for s in out:
+                self._state[s] = "running"
+            return out
+
+    def begin(self, nid):
+        """Count a loop head's pass; past its Max loop runs return the limit error instead: the node must not run,
+        and the caller finishes it with ok=False and that error. None for any other node."""
+        with self._lock:
+            head = self.heads.get(nid)
+            if head is None:
+                return None
+            n, runs = self._max(nid), self._runs.get(nid, 0)
+            if runs >= n:
+                return self.limit_error(self.nodes[nid]["name"], n, head["exit_out"])
+            self._runs[nid] = runs + 1
+            return None
+
+    def finish(self, nid, *, ok, chosen=None, envelope=None, error=""):
+        """Record a pass of nid and return the ids that become ready. chosen: the children on the exit taken or the
+        dispatcher's choice (unchosen ones, and what only they feed, are skipped), None for all children. A failed
+        node skips everything after it and the run fails."""
+        with self._lock:
+            if self._state.get(nid) != "running":
+                return []   # not released (or already finished): a caller bug, nothing becomes ready
+            node = self.nodes[nid]
+            kids = node["children"]
+            self._state[nid] = "passed" if ok else "failed"
+            self._envelopes[nid] = envelope if ok else None
+            self._progress[nid] = None
+            if not ok:
+                self._routed[nid] = set()
+                self._failed.append((nid, error))
+                self._stop_after(nid)
+                return self._release()
+            routed = set(kids) if chosen is None else {str(c) for c in chosen}
+            self._routed[nid] = routed
+            head = self.heads.get(nid)
+            if head is not None and routed and routed <= set(head["members"]):
+                # Into the loop: nothing is skipped, the exit out still waits (WorkflowLoops.skipsNothing).
+                self._progress[nid] = self._pass_progress((envelope or {}).get("data"), self._runs.get(nid, 0))
+            else:
+                self._skip({c for c in kids if c not in routed}, nid)
+            loop = next((lp for lp in self.loops if lp["from"] == nid), None)
+            # The loop runs again (WorkflowLoops.rearm), except a node linked to itself that took its exit out.
+            if loop is not None and (loop["from"] != loop["head"] or loop["head"] in routed):
+                for m in loop["members"]:
+                    if self._state.get(m) != "running":
+                        self._state[m] = "waiting"
+            return self._release()
+
+    def envelope_of(self, nid):
+        """What nid's last pass passed on, or None."""
+        with self._lock:
+            return self._envelopes.get(nid)
+
+    def loop_value(self, nid):
+        """LOOP for loop head nid: what its loop's closing node last passed on; None on the first pass and for any
+        other node."""
+        with self._lock:
+            head = self.heads.get(nid)
+            return None if head is None else self._envelopes.get(head["from"])
+
+    def reached_parents(self, nid):
+        """nid's parents that passed, the loop link's sender left out (it arrives as LOOP)."""
+        with self._lock:
+            return [p for p in self.nodes[nid]["parents"]
+                    if f"{p}>{nid}" not in self.closing and self._state.get(p) == "passed"]
+
+    def skipped(self):
+        """The ids skipped so far (an exit or a choice not taken, or a failure before them)."""
+        with self._lock:
+            return [nid for nid, st in self._state.items() if st == "skipped"]
+
+    def failed(self):
+        """[(node id, error)] of the failed passes: the run failed when it is not empty."""
+        with self._lock:
+            return list(self._failed)
+
+    def progress(self, nid):
+        """{pass, position, count, label} when nid's last pass went into its loop, else None."""
+        with self._lock:
+            return self._progress.get(nid)
+
+    def waiting(self):
+        """The ids still armed and never released: when the run ends with some, it did not finish (runSucceeded)."""
+        with self._lock:
+            return [nid for nid, st in self._state.items() if st == "waiting"]
+
+    def guard_limit(self):
+        """Safety cap on scheduling rounds, as the editor's maxRounds: 100 + each head's Max loop runs x its loop's
+        size (WorkflowLoops.guardLimit). A compiled program uses it as LangGraph's recursion_limit (supersteps)."""
+        return 100 + sum(self._max(h) * len(lp["members"]) for h, lp in self.heads.items())
+
+    def _max(self, nid):
+        return int(self.nodes[nid].get("max_loop_runs") or 200)
+
+    @staticmethod
+    def _pass_progress(data, n):
+        # WorkflowLoops.progress: position (from 0) and count from the pass's data, else the pass number alone.
+        d = data if isinstance(data, dict) else {}
+        pos, cnt, label = d.get("position"), d.get("count"), d.get("label")
+
+        def whole(v):
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer()
+        known = whole(pos) and whole(cnt) and 0 <= pos < cnt
+        return {"pass": n, "position": int(pos) + 1 if known else None, "count": int(cnt) if known else None,
+                "label": " ".join(label.split())[:80] if isinstance(label, str) else ""}
+
+    def _ready(self, nid):
+        for p in self.nodes[nid]["parents"]:
+            if f"{p}>{nid}" in self.closing:
+                continue
+            st = self._state.get(p)
+            if st not in self._DONE:
+                return False
+            if st == "passed" and p in self.heads and nid not in self._routed.get(p, ()):
+                return False   # a loop head's child waits for the head to choose it
+        return True
+
+    def _release(self):
+        out = [nid for nid, st in self._state.items() if st == "waiting" and self._ready(nid)]
+        for nid in out:
+            self._state[nid] = "running"
+        return out
+
+    def _skip(self, unchosen, frm):
+        # The editor's _wfSkipSet: the unchosen children, then every node all of whose parents this call skipped
+        # (loop links left out; nodes skipped by an earlier call do not count); a node another live parent feeds runs.
+        dead, grew = set(), True
+        while grew:
+            grew = False
+            for nid, node in self.nodes.items():
+                if nid in dead:
+                    continue
+                ups = [p for p in node["parents"] if f"{p}>{nid}" not in self.closing]
+                if ups and all(p in dead or (p == frm and nid in unchosen) for p in ups):
+                    dead.add(nid)
+                    grew = True
+        for nid in dead:
+            if self._state[nid] == "waiting":
+                self._state[nid] = "skipped"
+
+    def _stop_after(self, nid):
+        # The editor's _wfStopAfter: everything reachable from a failed node, not yet run, is skipped.
+        seen, todo = {nid}, list(self.nodes[nid]["children"])
+        while todo:
+            s = todo.pop()
+            if s in seen:
+                continue
+            seen.add(s)
+            todo += self.nodes[s]["children"]
+            if self._state[s] == "waiting":
+                self._state[s] = "skipped"`;
+    }
+}

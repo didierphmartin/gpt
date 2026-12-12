@@ -5,10 +5,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import './support/fakeDb';   // the env CompiledRuntimeEmit's database import reads; nothing here connects
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { LangGraphRuntime } from '../src/AgentTeam/compiler/LangGraphRuntime';
+import { CompiledRuntimeEmit } from '../src/AgentTeam/compiler/CompiledRuntimeEmit';
 import { execLines, python310 } from './support/lgFixturesB';
 
 const HARNESS = `class _Msg:
@@ -115,6 +117,21 @@ function runFile(source: string): [number, string[]] {
   }
 }
 
+const GRAPH_HELPERS = `def plan_of(edges, order, types, agents):
+    nodes = {n: {"kind": types.get(n, ""), "name": n, "parents": [f for f, t in edges if t == n],
+                 "children": [t for f, t in edges if f == n], "exit_targets": (agents.get(n) or {}).get("exit_targets"),
+                 "dispatch": None, "max_loop_runs": 200} for n in order}
+    return {"start": [], "nodes": nodes, "loops": [], "closing": []}
+
+
+def passed(g, ids):
+    g.flow = Flow(g.plan)
+    for n in ids:
+        g.flow._state[n] = "passed"
+
+
+`;
+
 /** The playbook runtime + node classes + HARNESS + tail; the last output line decoded as JSON. */
 function py(tail: string, env: Record<string, string> = {}): any {
   const [rc, out] = runFile("from __future__ import annotations\nimport asyncio, json, os, re, sys, threading, time, uuid\n"
@@ -124,7 +141,8 @@ function py(tail: string, env: Record<string, string> = {}): any {
     + Object.entries(env).map(([k, v]) => 'os.environ[' + JSON.stringify(k) + '] = ' + JSON.stringify(v) + '\n').join('')
     + HARNESS + '\n'
     + LangGraphRuntime.playbookBlock() + '\n' + LangGraphRuntime.nodeClassesBlock(true) + '\n'
-    + LangGraphRuntime.runRecordBlock() + '\n' + LangGraphRuntime.workflowGraphBlock() + '\n' + tail);
+    + LangGraphRuntime.runRecordBlock() + '\n' + CompiledRuntimeEmit.flowBlock() + '\n'
+    + LangGraphRuntime.workflowGraphBlock() + '\n' + GRAPH_HELPERS + tail);
   assert.equal(rc, 0, out.join('\n'));
   return JSON.parse(out[out.length - 1] ?? 'null');
 }
@@ -259,12 +277,13 @@ test('testGateModeIsPerRun', { skip: NO_PY }, () => {
 test('testFromInputReadsTheFirstParentOnly', { skip: NO_PY }, () => {
   const r = py("async def run_node(nid, request):\n    return await node(**FROM_INPUT).run(request, _trace)\n"
     + "SCRIPT[:] = [RESOLVE]\n"
-    + "g = WorkflowGraph(edges=[['1','2'],['5','2'],['2','3']], order=['1','5','2','3'],\n"
-    + "    node_types={'1':'code','5':'code','2':'playbook','3':'output'},\n"
-    + "    agents={'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}},\n"
+    + "edges, order, types = [['1','2'],['5','2'],['2','3']], ['1','5','2','3'], {'1':'code','5':'code','2':'playbook','3':'output'}\n"
+    + "agents = {'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}}\n"
+    + "g = WorkflowGraph(edges=edges, order=order, node_types=types, agents=agents, plan=plan_of(edges, order, types, agents),\n"
     + "    run_node=run_node, start_documents=[])\n"
     + "outs = {'1': {'source': 'Claim', 'text': '## Claim\\n{\"playbook\": \"test\"}'}, '5': {'source': 'Other', 'text': 'more context'}}\n"
-    + "res = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
+    + "passed(g, outs)\n"
+    + "res, _chosen, _env, _contents = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
     + "print(json.dumps({'routes': res['routes'], 'text': res['node_outputs']['2']['text'], 'request': SEEN['request'],\n"
     + "    'after': PLAYBOOK_JOB_TEXT.get()}))\n");
   assert.deepEqual(r.routes, { 2: 'done' });
@@ -277,12 +296,13 @@ test('testFromInputReadsTheFirstParentOnly', { skip: NO_PY }, () => {
 function firstParentRun(edges: string, order: string, types: string, agentsExtra: string, outs: string): any {
   return py("async def run_node(nid, request):\n    return await node(**FROM_INPUT).run(request, _trace)\n"
     + "SCRIPT[:] = [RESOLVE]\n"
+    + "agents = {'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}" + agentsExtra + '}\n'
     + `g = WorkflowGraph(edges=${edges}, order=${order},\n`
-    + `    node_types=${types},\n`
-    + "    agents={'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':[]}}" + agentsExtra + '},\n'
+    + `    node_types=${types}, agents=agents, plan=plan_of(${edges}, ${order}, ${types}, agents),\n`
     + '    run_node=run_node, start_documents=[])\n'
     + `outs = ${outs}\n`
-    + "res = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
+    + "passed(g, outs)\n"
+    + "res, _chosen, _env, _contents = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': outs}))\n"
     + "print(json.dumps({'routes': res['routes'], 'text': res['node_outputs']['2']['text']}))\n");
 }
 
@@ -305,14 +325,16 @@ test('testFromInputSkipsAnEmptyFirstParent', { skip: NO_PY }, () => {
 
 test('testWorkflowGraphRoutesPlaybookExits', { skip: NO_PY }, () => {
   const [rc, out] = runFile("from __future__ import annotations\nimport asyncio, json, os, time, uuid\nfrom datetime import datetime\nfrom typing import Awaitable, Callable\n"
-    + LangGraphRuntime.runRecordBlock() + '\n' + LangGraphRuntime.workflowGraphBlock() + '\n'
+    + LangGraphRuntime.runRecordBlock() + '\n' + CompiledRuntimeEmit.flowBlock() + '\n'
+    + LangGraphRuntime.workflowGraphBlock() + '\n' + GRAPH_HELPERS
     + "async def run_node(nid, request):\n    return {'text': 'Playbook failed: bad_input', 'route': 'failed', 'notes': '', 'status': 'failed'}\n"
-    + "g = WorkflowGraph(edges=[['1','2'],['2','3'],['2','4']], order=['1','2','3','4'],\n"
-    + "    node_types={'1':'start','2':'playbook','3':'output','4':'output'},\n"
-    + "    agents={'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':['4']}}},\n"
+    + "edges, order, types = [['1','2'],['2','3'],['2','4']], ['1','2','3','4'], {'1':'start','2':'playbook','3':'output','4':'output'}\n"
+    + "agents = {'2': {'kind':'playbook','display':'PB','exits':['done','failed'],'exit_targets':{'done':['3'],'failed':['4']}}}\n"
+    + "g = WorkflowGraph(edges=edges, order=order, node_types=types, agents=agents, plan=plan_of(edges, order, types, agents),\n"
     + '    run_node=run_node, start_documents=[])\n'
-    + "res = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': {'1': {'source': 'start', 'text': 'x'}}}))\n"
-    + "print(json.dumps([res.get('routes'), g._code_router('2')({'routes': res['routes']})]))\n");
+    + "passed(g, ['1'])\n"
+    + "res, chosen, _env, _contents = asyncio.run(g._module_node('2')({'user_prompt': 'x', 'node_outputs': {'1': {'source': 'start', 'text': 'x'}}}))\n"
+    + "print(json.dumps([res.get('routes'), chosen]))\n");
   assert.equal(rc, 0, out.join('\n'));
   assert.deepEqual(JSON.parse(out[out.length - 1]), [{ 2: 'failed' }, ['4']]);
   assert.ok(LangGraphRuntime.workflowGraphBlock().includes('def _routes_by_exit(entry: dict) -> bool:'));

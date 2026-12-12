@@ -63,7 +63,7 @@ test('analyzeGraph: a cycle throws', () => {
   assert.throws(() => GraphAnalyzer.analyzeGraph({
     nodes: [{ id: '1', type: 'agent' }, { id: '2', type: 'agent' }],
     edges: [{ from: '1', to: '2' }, { from: '2', to: '1' }],
-  }), /cycle or disconnected node/);
+  }), /cycle that is not a loop \(no code node exits it\): node 1, node 2/);
 });
 
 test('analyzeGraph: numeric ids keep insertion order in byId; order is topological', () => {
