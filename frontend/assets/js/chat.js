@@ -28,6 +28,11 @@ class ChatApp {
         playbooks: 'sidebar.libPlaybooks', 'code-library': 'sidebar.libCode', 'mcp-servers': 'sidebar.libMcpServers',
     };
 
+    /** The views under the Conversation entry, which opens them as a list the way Libraries does. */
+    static CONVERSATION_LABELS = {
+        conversations: 'sidebar.chatbot', verifier: 'sidebar.verifier', compare: 'sidebar.compare',
+    };
+
     constructor() {
         // DOM Elements (cached for performance)
         this.messagesContainer = document.getElementById('messages');
@@ -118,6 +123,9 @@ class ChatApp {
         // Libraries: one sidebar entry whose menu lists the libraries above
         this.navLibraries = document.getElementById('nav-libraries');
         this.navLibrariesMenu = document.getElementById('nav-libraries-menu');
+        // Conversation: one sidebar entry whose menu lists Chatbot, Verify Response and Compare Response
+        this.navConversation = document.getElementById('nav-conversation');
+        this.navConversationMenu = document.getElementById('nav-conversation-menu');
 
         // File Storage elements
         this.navFileStorage = document.getElementById('nav-file-storage');
@@ -721,6 +729,11 @@ class ChatApp {
             this.navLibraries.addEventListener('click', () => this.toggleLibrariesMenu());
             window.i18n?.onLanguageChange?.(() => this.syncLibrariesNav(this.currentView));
         }
+        if (this.navConversation) {
+            this.navConversation.addEventListener('click', () => this.toggleConversationMenu());
+            window.i18n?.onLanguageChange?.(() => this.syncConversationNav(this.currentView));
+            this.syncConversationNav(this.currentView || 'conversations');
+        }
 
         // Activity rail (visible when sidebar is collapsed). Each icon expands
         // the sidebar and switches to the matching view; the chevron just
@@ -737,6 +750,7 @@ class ChatApp {
                 if (this.sidebarCollapsed) this.toggleSidebar();
                 // The rail's 📚 opens the sidebar on the list of libraries; picking one switches the view.
                 if (view === 'libraries') this.toggleLibrariesMenu(true);
+                else if (view === 'conversation') this.toggleConversationMenu(true);
                 else this.switchView(view);
             });
         });
@@ -855,6 +869,12 @@ class ChatApp {
                 } else {
                     el.classList.remove('hidden');
                 }
+            }
+            // The Conversation entry hides when the package hides all three of its views.
+            if (this.navConversation) {
+                const none = ['nav-conversations', 'nav-verifier', 'nav-compare']
+                    .every(id => document.getElementById(id)?.classList.contains('hidden'));
+                this.navConversation.classList.toggle('hidden', none);
             }
         } catch (err) {
             console.warn('[Chat] applyUserPackage failed:', err);
@@ -9856,32 +9876,51 @@ class ChatApp {
      */
     syncRailActive() {
         const view = this.currentView || 'conversations';
-        const target = ChatApp.LIBRARY_LABELS[view] ? 'libraries' : view;
+        const target = ChatApp.LIBRARY_LABELS[view] ? 'libraries'
+            : ChatApp.CONVERSATION_LABELS[view] ? 'conversation' : view;
         document.querySelectorAll('#sidebar-rail [data-rail-target]').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.railTarget === target);
         });
     }
 
-    /** Opens or closes the Libraries menu (`open` forces a state). */
-    toggleLibrariesMenu(open) {
-        if (!this.navLibrariesMenu) return;
-        const show = open ?? this.navLibrariesMenu.classList.contains('hidden');
-        this.navLibrariesMenu.classList.toggle('hidden', !show);
-        this.navLibraries.setAttribute('aria-expanded', String(show));
-        const caret = document.getElementById('nav-libraries-caret');
-        // The chevron points right when closed, down when open.
-        const chevron = caret && caret.querySelector('svg');
+    /** Opens or closes a sidebar entry's menu (`open` forces a state); its chevron points right closed, down open. */
+    toggleNavGroup(button, menu, caretId, open) {
+        if (!button || !menu) return;
+        const show = open ?? menu.classList.contains('hidden');
+        menu.classList.toggle('hidden', !show);
+        button.setAttribute('aria-expanded', String(show));
+        const chevron = document.getElementById(caretId)?.querySelector('svg');
         if (chevron) chevron.style.transform = `rotate(${show ? 90 : 0}deg)`;
     }
 
-    /** Libraries stays highlighted and names the open library while one is shown; the menu closes on any switch. */
-    syncLibrariesNav(view) {
-        if (!this.navLibraries) return;
-        const key = ChatApp.LIBRARY_LABELS[view];
-        this.navLibraries.classList.toggle('active', !!key);
-        const current = document.getElementById('nav-libraries-current');
+    /** A group entry stays highlighted and names its open view while one is shown; its menu closes on any switch. */
+    syncNavGroup(button, labels, currentId, view, closeMenu) {
+        if (!button) return;
+        const key = labels[view];
+        button.classList.toggle('active', !!key);
+        const current = document.getElementById(currentId);
         if (current) current.textContent = key ? ` · ${window.i18n?.t ? window.i18n.t(key) : ''}` : '';
-        this.toggleLibrariesMenu(false);
+        closeMenu();
+    }
+
+    /** Opens or closes the Libraries menu (`open` forces a state). */
+    toggleLibrariesMenu(open) {
+        this.toggleNavGroup(this.navLibraries, this.navLibrariesMenu, 'nav-libraries-caret', open);
+    }
+
+    syncLibrariesNav(view) {
+        this.syncNavGroup(this.navLibraries, ChatApp.LIBRARY_LABELS, 'nav-libraries-current', view,
+            () => this.toggleLibrariesMenu(false));
+    }
+
+    /** Opens or closes the Conversation menu (Chatbot, Verify Response, Compare Response). */
+    toggleConversationMenu(open) {
+        this.toggleNavGroup(this.navConversation, this.navConversationMenu, 'nav-conversation-caret', open);
+    }
+
+    syncConversationNav(view) {
+        this.syncNavGroup(this.navConversation, ChatApp.CONVERSATION_LABELS, 'nav-conversation-current', view,
+            () => this.toggleConversationMenu(false));
     }
 
     /**
@@ -10681,6 +10720,7 @@ class ChatApp {
         this.currentView = view;
         this.syncRailActive();
         this.syncLibrariesNav(view);
+        this.syncConversationNav(view);
 
         // Close settings panel if open
         if (window.settingsPanel?.isActive) {
