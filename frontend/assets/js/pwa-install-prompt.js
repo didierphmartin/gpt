@@ -30,8 +30,8 @@
     const HANDLE_STORE = 'handles';
     const HANDLE_KEY   = 'ufs-root-handle';
 
-    // Show on every session during the test period.
-    const TEST_MODE = true;
+    // true shows the wizard on every visit, to iterate on its wording and flow.
+    const TEST_MODE = false;
 
     // Hosted users rent LLM time; they have no keys to enter. The individual
     // edition ships with no keys by design, so this is where its one user
