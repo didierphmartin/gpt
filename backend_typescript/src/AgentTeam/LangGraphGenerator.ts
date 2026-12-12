@@ -271,7 +271,7 @@ export class LangGraphGenerator {
         for (let dn of values(docNodes)) {
             docById[dn['id']] = dn;
         }
-        docBody = PythonEmitHelpers.workflowDocBlock({ target: 'LangGraph (Python) -- langgraph StateGraph + LangChain ReAct agents', dispatch_supported: true, workflow: { id: workflowId, name: wfName }, nodes: docNodes, edges: edgeList, layers: gdata['layers'] ?? [], data_flow: LangGraphGenerator.dataFlowDoc(), run: { deps: [LangGraphPackage.pipInstall(facts, 'single'), ...LangGraphPackage.OPTIONAL_FORMATS_NOTE], usage: `python ${safeName}_langgraph.py "your prompt here"`, extra: array_merge(!empty(missing)
+        docBody = PythonEmitHelpers.workflowDocBlock({ target: 'LangGraph (Python) -- langgraph StateGraph + LangChain ReAct agents', dispatch_supported: true, workflow: { id: workflowId, name: wfName }, nodes: docNodes, edges: edgeList, layers: gdata['layers'] ?? [], loops: PythonEmitHelpers.docLoops(gdata), data_flow: LangGraphGenerator.dataFlowDoc(), run: { deps: [LangGraphPackage.pipInstall(facts, 'single'), ...LangGraphPackage.OPTIONAL_FORMATS_NOTE], usage: `python ${safeName}_langgraph.py "your prompt here"`, extra: array_merge(!empty(missing)
                     ? ['# WARNING: these tools are NOT available as MCP servers and will be missing at runtime: ' + LangGraphGenerator.pythonListRepr(missing)]
                     : [], LangGraphGenerator.decisionDocLines(agentData), LangGraphGenerator.mcpHeaderDocLines(facts), LangGraphGenerator.modeDocLines(`${safeName}_langgraph.py`), LangGraphGenerator.cronDocLines(facts, `${safeName}_langgraph.py`),
                     LangGraphGenerator.watchDocLines(facts, `${safeName}_langgraph.py`),
@@ -3347,7 +3347,7 @@ def main() -> None:
                 }
             }
         }
-        return PythonEmitHelpers.workflowDocBlock({ target: target, dispatch_supported: true, workflow: { id: facts['workflowId'], name: facts['wfName'] }, nodes: nodes, edges: facts['edgeList'], layers: facts['gdata']['layers'] ?? [], data_flow: dataFlow ?? LangGraphGenerator.modularDataFlowDoc(), run: union({ extra: array_merge(toArr(run['extra'] ?? []), LangGraphGenerator.decisionDocLines(facts['agentData'] ?? []), LangGraphGenerator.mcpHeaderDocLines(facts)) }, run), storage: storage
+        return PythonEmitHelpers.workflowDocBlock({ target: target, dispatch_supported: true, workflow: { id: facts['workflowId'], name: facts['wfName'] }, nodes: nodes, edges: facts['edgeList'], layers: facts['gdata']['layers'] ?? [], loops: PythonEmitHelpers.docLoops(facts['gdata'] ?? []), data_flow: dataFlow ?? LangGraphGenerator.modularDataFlowDoc(), run: union({ extra: array_merge(toArr(run['extra'] ?? []), LangGraphGenerator.decisionDocLines(facts['agentData'] ?? []), LangGraphGenerator.mcpHeaderDocLines(facts)) }, run), storage: storage
                 ? { enabled: facts['workflow'].isOutputStorageEnabled(), folder: facts['workflow'].getOutputFolder(), default: 'outputs/workflow/ in this folder (SYNERGYAI_OUTPUT_ROOT overrides)' }
                 : { enabled: false, folder: null } });
     }

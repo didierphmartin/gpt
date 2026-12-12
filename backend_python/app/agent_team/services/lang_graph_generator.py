@@ -226,6 +226,7 @@ class LangGraphGenerator(LangGraphLayouts):
             'nodes': docNodes,
             'edges': f['edgeList'],
             'layers': f['gdata'].get('layers') or [],
+            'loops': PythonEmitHelpers.docLoops(f['gdata']),
             'data_flow': self._dataFlowDoc(),
             'run': {
                 'deps': [LangGraphPackage.pipInstall(facts, 'single'), *LangGraphPackage.OPTIONAL_FORMATS_NOTE],

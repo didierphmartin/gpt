@@ -56,7 +56,15 @@ files (in /scratch/input/A/): model.json (application/json, 2 KB), logo.png (ima
 
 Les fichiers sont disponibles pour les scripts du nœud dans `/scratch/input/<sender>/`, et les données dans `data.json` à côté. Cliquez sur le nœud après une exécution : son onglet **Input** montre ce qu'il a reçu.
 
+**Les programmes compilés suivent les mêmes règles.** Un programme LangGraph compilé transmet `text`, `data` et `files` entre les nœuds exactement comme l'éditeur, avec le même outil `pass_on`, les mêmes limites et les mêmes messages d'échec. Les programmes ADK, MAF et NOOA ne transmettent pas encore les données et les fichiers de cette façon.
+
 **Quand un nœud échoue.** Un nœud échoue sur une erreur, un résultat en échec, une référence de fichier illisible, ou une réponse dont la dernière ligne non vide commence par `STOP:`. Tous les nœuds qui le suivent sont ignorés (affichés en gris) et le résultat de l'exécution nomme le nœud en échec : `<node name> failed: <error line>`.
+
+### Boucles
+
+Un lien qui revient vers un nœud déjà présent sur son chemin ferme une **boucle**. Une boucle a besoin, à l'intérieur, d'un **nœud de code** dont une sortie mène hors de la boucle : le résultat du nœud de code choisit entre refaire un tour et sortir. Le premier nœud de la boucle (celui vers lequel revient le lien) a un réglage **Nombre max. de tours de boucle** (200 s'il est vide) ; une exécution qui le dépasse s'arrête avec une erreur qui indique quel nœud a atteint sa limite et quelle sortie quitte la boucle.
+
+**Programmes compilés.** Un programme **LangGraph** compilé (fichier unique ou agents dans des fichiers séparés) exécute les boucles avec les mêmes règles et la même limite que l'éditeur. Son README liste chaque boucle après l'ordre d'exécution : `LOOP: <premier nœud> → … → back (max <n> passes)`. Les programmes **ADK**, **MAF**, **NOOA** et **A2A** ne peuvent pas encore exécuter de boucles : compiler un workflow avec une boucle pour l'une de ces cibles s'arrête avec un message qui nomme la boucle et suggère de la compiler pour LangGraph ou de l'exécuter dans l'éditeur.
 
 ### Mode débogage
 
@@ -143,7 +151,7 @@ Choisissez une disposition dans les options de génération :
 
 Le code généré n'a pas besoin de cette application pour tourner : il contient son propre client MCP, le harnais des nœuds de code, l'interpréteur de playbooks et le routage. Les adresses des serveurs et les en-têtes de connexion vont dans son fichier `.env`. L'éditeur l'écrit dans `python/scripts/` de votre dossier local, et le runner local l'exécute sur votre ordinateur : un workflow peut ainsi lire vos fichiers et vous poser des questions en cours d'exécution.
 
-Si une cible ne sait pas faire quelque chose qu'utilise le workflow (un swarm hors LangGraph, par exemple), la compilation indique quel nœud et pourquoi, plutôt que de produire du code qui ne marche qu'à moitié. **Recompilez après avoir modifié le workflow.**
+Si une cible ne sait pas faire quelque chose qu'utilise le workflow (un swarm ou une boucle hors LangGraph, par exemple), la compilation indique quel nœud et pourquoi, plutôt que de produire du code qui ne marche qu'à moitié. **Recompilez après avoir modifié le workflow.**
 
 ## Types de nœuds
 

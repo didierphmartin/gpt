@@ -757,6 +757,22 @@ def take_gate_answer(tool_call_id: str):
     }
 
     /**
+     * The loops the README names (workflowDocBlock's doc['loops']): each loop's member ids from its head, and the
+     * head's loop limit (GraphAnalyzer.maxLoopRuns). `analyzed` is analyzeGraph()'s result.
+     */
+    static docLoops(analyzed: any): any[] {
+        // required here: GraphAnalyzer opens the database module, which this pure helper file must not load on import
+        const { GraphAnalyzer } = require('./GraphAnalyzer');
+        const out: any[] = [];
+        for (const l of values(analyzed['loops'] ?? [])) {
+            const members = values(l['members']).map((m: any) => strval(m));
+            const head = (analyzed['byId'] ?? {})[members[0] ?? ''];
+            out.push({ members, max: GraphAnalyzer.maxLoopRuns(head !== null && typeof head === 'object' ? head : {}) });
+        }
+        return out;
+    }
+
+    /**
      * The uniform documentation body every generated script carries in its
      * module docstring: provenance, graph nodes, graph edges, execution
      * order, target data flow, how to run. Same sections for every target
@@ -765,7 +781,8 @@ def take_gate_answer(tool_call_id: str):
      * $doc keys: target, workflow{id,name}, nodes (docNodes; an optional
      * 'marker' key on one node is appended after its GRAPH NODES summary
      * only -- GRAPH EDGES/EXECUTION ORDER use 'name' unmodified), edges
-     * [[from,to]], layers [[ids]], data_flow (target text),
+     * [[from,to]], layers [[ids]], loops (docLoops(): [{members[ids from the head], max}], one LOOP line each),
+     * data_flow (target text),
      * run{deps[],usage,extra[],env_path (default '.env')},
      * storage{enabled,folder}.
      */
@@ -828,6 +845,11 @@ def take_gate_answer(tool_call_id: str):
             }
             L.push(line);
         });
+        // One line per loop: its members in order from the head, then back to it, and how many passes it may run.
+        for (const loop of values(doc['loops'] ?? [])) {
+            const names = values(loop['members']).map((id: any) => (has(byId, strval(id)) ? strval(byId[strval(id)]['name']) : `node_${strval(id)}`));
+            L.push('  LOOP: ' + names.join(' → ') + ' → back (max ' + intval(loop['max']) + ' passes)');
+        }
         L.push('');
         L.push('DATA FLOW');
         L.push('=========');
