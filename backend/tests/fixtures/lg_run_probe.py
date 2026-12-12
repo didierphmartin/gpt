@@ -13,7 +13,8 @@ $STUB_ROUTE_TO; bound to run_skill_script with $STUB_SKILL_CALL (JSON args) set,
 tool once and then answers. $STUB_BLOCK_IMPORT=<module> makes that import fail (missing package).
 $STUB_SCRIPT={"<marker>": [{"name", "args"}, ...]}: a model whose system message contains <marker> makes those
 tool calls in order, one per turn (pass_on, an MCP tool, run_skill_script ...; a list is one turn of several
-calls), then answers. $STUB_LOG=<file>
+calls), then answers. $STUB_REPLY={"<marker>": "<text>"}: that model's answer is <text>. $STUB_NO_TOOL_HOOKS=1
+runs the program as on a LangChain/LangGraph with no tool-call hook (NodePass.ordering() is None). $STUB_LOG=<file>
 appends one JSON line per model turn: {system, tools, messages}.
 Prints the code's own console lines, then one line: RESULT <json>.
 """
@@ -52,6 +53,8 @@ class StubChatModel(BaseChatModel):
             turn = calls[made] if isinstance(calls[made], list) else [calls[made]]   # a list: several calls in one turn
             msg = AIMessage(content="", tool_calls=[{"name": c["name"], "args": c.get("args") or {}, "id": f"t{made}_{i}"}
                                                     for i, c in enumerate(turn)])
+        elif (reply := next((v for k, v in (json.loads(os.environ.get("STUB_REPLY") or "{}") or {}).items() if k in system), None)) is not None:
+            msg = AIMessage(content=reply)
         elif calls is not None:
             last = messages[-1].content if messages else ""
             msg = AIMessage(content=f"answer to: {str(last)[-40:]}")
@@ -73,6 +76,12 @@ def load_file(path, name):
     return mod
 
 
+def no_hooks(mod):
+    """$STUB_NO_TOOL_HOOKS: the program's agents are built as on a LangChain/LangGraph without tool-call hooks."""
+    if os.environ.get("STUB_NO_TOOL_HOOKS") and hasattr(mod, "NodePass"):
+        mod.NodePass.ordering = staticmethod(lambda: None)
+
+
 async def trace(line):
     print(f"[node] [probe] {line}", flush=True)
 
@@ -86,10 +95,12 @@ def main():
             if kind == "single":
                 mod = load_file(target, "lg_single")
                 mod._make_llm = stub
+                no_hooks(mod)
                 out = asyncio.run(mod.run(prompt))
             else:
                 sys.path.insert(0, target)
                 importlib.import_module("common")._make_llm = stub
+                no_hooks(importlib.import_module("common"))
                 out = asyncio.run(importlib.import_module("workflow").run(prompt))
             print("RESULT " + json.dumps({"output": out}))
         case "node":

@@ -793,6 +793,7 @@ PY;
 import json
 import os
 import re
+import tempfile
 import urllib.parse
 
 PROTOCOLS = ("mcp-resource", "node-output")
@@ -1007,6 +1008,37 @@ def _bytes_of(v) -> bytes:
     return v.encode("utf-8") if isinstance(v, str) else bytes(v)
 
 
+def is_stop(text):
+    """The reply's last non-empty line when it starts with `STOP:`, else None (NodeEnvelope.isStop): the node failed."""
+    lines = [ln.strip() for ln in str(text or "").split("\n") if ln.strip()]
+    return lines[-1] if lines and lines[-1].startswith("STOP:") else None
+
+
+def write_staged(path, content: bytes) -> None:
+    """Write a staged input file so that a script reading it never sees it half written: nothing when it already
+    holds `content`, else a temp file in its folder renamed over it (two passes may stage the same sender's files
+    while each other's scripts read them)."""
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    try:
+        with open(path, "rb") as fh:
+            if fh.read() == content:
+                return
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".staging-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def stage_for_agent(scratch, senders) -> dict:
     """Files and data.json of each sender at the virtual paths an agent's skill scripts read (/scratch/input/<sender>/...),
     as SkillRuntime._stage_inputs takes them (it remaps /scratch to its own scratch dir, so `scratch` is not used here).
@@ -1033,9 +1065,7 @@ def stage_for_code(scratch, sender, sender_id, env, contents, taken) -> list:
     out = []
     for f in files:
         path = os.path.join(scratch, "input", folder, f["name"])
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            fh.write(_bytes_of((contents or {}).get(f.get("ref"))))
+        write_staged(path, _bytes_of((contents or {}).get(f.get("ref"))))
         out.append({"name": f["name"], "ref": f["ref"], "type": f.get("type", ""), "path": path})
     if files:
         taken.add(folder)

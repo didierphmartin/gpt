@@ -124,6 +124,11 @@ class AgentNode(Node):
         for skill in c.get("skills", []):
             text = await SKILLS.run_step(skill, text, self.llm)
             await trace(f"after skill {skill.get('dir') or 'inline'!r}: {len(text)} chars")
+        stop = is_stop(text)
+        if stop is not None:
+            # A reply ending with a STOP line fails the node (the editor's isStop): nothing is passed on, even what
+            # a tool or script declared, and the nodes after it are skipped.
+            raise RuntimeError(f"{self.display} failed: {stop}")
         if npass is None:
             return {"text": text, "route": "", "notes": "", "status": "ok"}
         return self._handed_on(npass, text)
@@ -214,7 +219,7 @@ class DispatcherNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:246
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:251
 nodeClassesBlock__playbook = r'''# A playbook key: PlaybookStore::isValidKey()'s rule (lowercase words joined by single hyphens, at most 64).
 PLAYBOOK_KEY_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PHP_TRIM = " \t\n\r\0\x0b"   # the characters PHP's trim() strips, so the parent text decodes as on the server
@@ -325,7 +330,7 @@ class PlaybookNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:357
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:362
 nodeClassesBlock__code = r'''class CodeNode(Node):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -399,7 +404,7 @@ nodeClassesBlock__code = r'''class CodeNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:431
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:436
 nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     """The kinds of node make_node() builds; a node entry's "kind" holds one of these values.
 
@@ -410,7 +415,7 @@ nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     DISPATCHER = "dispatcher"
     PLAYBOOK = "playbook"'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:442
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:447
 nodeClassesBlock__makeHead = r'''
 
 def make_node(cfg: dict) -> Node:
@@ -423,22 +428,22 @@ def make_node(cfg: dict) -> Node:
             return DispatcherNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:455
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:460
 nodeClassesBlock__playbookArm = r'''        case NodeKind.PLAYBOOK:
             return PlaybookNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:460
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:465
 nodeClassesBlock__codeArm = r'''        case NodeKind.CODE:
             return CodeNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:465
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:470
 nodeClassesBlock__factoryTail = r'''        case _:
             raise ValueError(f"unknown node kind: {cfg['kind']!r}")
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:510
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:515
 decisionHead__ret = r'''@dataclass(frozen=True)
 class DecisionResult:
     """What a decision adapter's route() found for one request: an outcome and the evidence behind it.
@@ -458,7 +463,7 @@ class DecisionResult:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:539
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:544
 adapterBlock__typesafe = r'''# TypeSafe Jev (twin of JevRouter.php). A System One model: it answers a closed
 # question with one of the options supplied -- never a value outside them.
 
@@ -584,7 +589,7 @@ class JevRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:665
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:670
 adapterBlock__openai = r'''# OpenAI Decisions API, GPT-6 Luna (twin of OpenAIDecisionRouter.php). Answers a
 # closed question with one of the values supplied -- never a value outside them.
 
@@ -704,7 +709,7 @@ class OpenAIDecisionRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:800
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:805
 dispatcherClasses__ret = r'''@dataclass(frozen=True)
 class RouteDecision:
     """A dispatcher's answer: the text its child receives, the chosen child's id and the notes.
@@ -875,7 +880,7 @@ class Dispatcher:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1013
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1018
 runRecordBlock__ret = r'''# ==============================================================
 # RUN RECORDS
 # Every run's events, in the format the SynergyAI server writes
@@ -1028,7 +1033,7 @@ NODE_OUT = RUN_OUT      # node_print() (the node runtime's [tool] / [run_skill_s
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1176
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1181
 liveFeedBlock__ret = r'''# ==============================================================
 # LIVE FEED (api.py's GET /live)
 # What a live view has not been sent yet of this program's runs, with the
@@ -1129,7 +1134,7 @@ def _live_finished(events: list[dict]) -> bool:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1287
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1292
 consoleBlock__ret = r'''# ==============================================================
 # CONSOLE VIEW
 # One run's progress as lines (the live overlay's texts), printed when
@@ -1213,7 +1218,7 @@ class ConsoleView:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1379
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1384
 runContextBlock__ret = r'''import contextvars
 
 # Per run, not per process: WorkflowGraph.run() sets them for the run's own task (and the
@@ -1225,7 +1230,7 @@ runContextBlock__ret = r'''import contextvars
 RUN_GATE_MODE: contextvars.ContextVar = contextvars.ContextVar("RUN_GATE_MODE", default="")
 PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB_TEXT", default=None)'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1404
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1409
 workflowGraphBlock__ret = r'''# ==============================================================
 # WORKFLOW GRAPH
 # WorkflowGraph builds the LangGraph and executes it on Flow.
@@ -1563,6 +1568,7 @@ class WorkflowGraph:
             raise self.errors[0]
         stuck = self.flow.waiting()
         if stuck:
+            # This text is the compiled programs' own: the editor has none (runSucceeded just marks the run unfinished).
             raise RuntimeError("the run ended before these nodes could run: "
                                + ", ".join(self.plan["nodes"][n]["name"] for n in stuck))
         return result.get("final_output", "")
@@ -1578,7 +1584,7 @@ class WorkflowGraph:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1775
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1781
 cronBlock__ret = r'''# ==============================================================
 # CRON LOOP (--cron)
 # CronExpression has the server scheduler's rules (CronExpression.php): 5
@@ -1987,7 +1993,7 @@ def run_cron(expr: str, run_once: Callable[[], str], *, drains: bool, max_runs: 
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2200
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2206
 watchBlock__ret = r'''# ==============================================================
 # WATCH LOOP (--watch)
 # Instead of a timer, an MCP tool decides when to run: the loop calls the
@@ -2190,7 +2196,7 @@ def run_watch(trigger: WatchTrigger, run_once: Callable[[], str], *, drains: boo
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2415
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2421
 listenerBlock__ret = r'''# ==============================================================
 # MODE AND LISTENER
 # choose_mode(): one run, --cron or --watch, from the flags and the
@@ -2302,7 +2308,7 @@ class Listener:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2536
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2542
 outputBlock__block = r'''# ==============================================================
 # OUTPUT STORAGE + RUN SUMMARY
 # ==============================================================
@@ -2355,7 +2361,7 @@ def print_run_summary(output: str, saved: str | None, started: float | None, dur
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2619
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2625
 llmFactoryBlock__ret = r'''def _make_llm(provider: str, model: str, temperature: float = 0.7, max_tokens: int = 4096, thinking=None):
     """Build a LangChain chat model for the given provider/model.
 
@@ -2506,7 +2512,7 @@ def _glm(model, temperature, max_tokens):
         model_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2782
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2788
 documentConverterBlock__ret = r'''class DocumentConverter:
     """Read a file and return its contents as Markdown.
 
@@ -2648,7 +2654,7 @@ documentConverterBlock__ret = r'''class DocumentConverter:
 DOCUMENTS = DocumentConverter()
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2941
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2947
 mcpClientBlock__ret = r'''class McpClient:
     """The MCP client: calls a tool on an MCP server and returns its text.
 
@@ -2929,7 +2935,7 @@ mcpClientBlock__ret = r'''class McpClient:
 
 MCP = McpClient()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3235
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3241
 toolCatalogBlock__ret = r'''class ToolCatalog:
     """The workflow's tools, built once and shared: each node takes its own by name.
 
@@ -3047,7 +3053,7 @@ TOOLS = ToolCatalog(TOOL_CATALOG)
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3368
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3374
 skillRuntimeBlock__block = (
     '# ---------------------------------------------------------------------------\n'
     '# Local run_skill_script — execute a folder-backed skill\'s Python script as a\n'
@@ -3097,6 +3103,7 @@ skillRuntimeBlock__block = (
     '        self._answered: set = set()            # ids of the tool calls of this pass already answered\n'
     '        self._turn = asyncio.Condition()        # signalled whenever a call is answered\n'
     '        self._one = asyncio.Lock()              # one tool call at a time\n'
+    '        self._running = 0                       # tool calls running (react()\'s fallback without a tool-call hook)\n'
     '\n'
     '    def new_step(self) -> None:\n'
     '        """A skill step starts: its declaration is its own (the editor\'s per-step `declared`); what pass_on passed\n'
@@ -3109,11 +3116,33 @@ skillRuntimeBlock__block = (
     '        self.declared = declared\n'
     '        self.failed_after = False\n'
     '\n'
+    '    @staticmethod\n'
+    '    def ordering():\n'
+    '        """The tool-call hook react() orders a turn\'s calls with: "middleware" (langchain create_agent\'s\n'
+    '        AgentMiddleware.awrap_tool_call), "toolnode" (langgraph ToolNode(awrap_tool_call=)), or None when the\n'
+    '        installed LangChain/LangGraph has neither."""\n'
+    '        import inspect\n'
+    '        if str(getattr(create_react_agent, "__module__", "")).startswith("langchain."):\n'
+    '            try:\n'
+    '                from langchain.agents.middleware import AgentMiddleware\n'
+    '            except ImportError:\n'
+    '                return None\n'
+    '            return "middleware" if hasattr(AgentMiddleware, "awrap_tool_call") else None\n'
+    '        try:\n'
+    '            from langgraph.prebuilt import ToolNode\n'
+    '            return "toolnode" if "awrap_tool_call" in inspect.signature(ToolNode).parameters else None\n'
+    '        except (ImportError, TypeError, ValueError):\n'
+    '            return None\n'
+    '\n'
     '    def react(self, llm, tools: list):\n'
     '        """A turn\'s ReAct agent (create_react_agent: langchain\'s create_agent, else langgraph\'s) whose tool calls run\n'
     '        one at a time, a round\'s pass_on calls after the round\'s other calls (and its earlier pass_on calls), so a\n'
-    '        pass_on finds what a script of the same round wrote under /node-output/ (the editor\'s _wfRunStep order)."""\n'
-    '        if str(getattr(create_react_agent, "__module__", "")).startswith("langchain."):\n'
+    '        pass_on finds what a script of the same round wrote under /node-output/ (the editor\'s _wfRunStep order).\n'
+    '        Without a tool-call hook (an older LangChain/LangGraph) the agent is built as before handoff, its tools\n'
+    '        wrapped: calls still run one at a time and a pass_on waits for the calls in flight, but a pass_on that\n'
+    '        starts before a call of its round is not held back for it."""\n'
+    '        hook = NodePass.ordering()\n'
+    '        if hook == "middleware":\n'
     '            from langchain.agents.middleware import AgentMiddleware\n'
     '\n'
     '            class InOrder(AgentMiddleware):\n'
@@ -3126,8 +3155,37 @@ skillRuntimeBlock__block = (
     '                async def awrap_tool_call(self, request, handler):\n'
     '                    return await self.npass._in_order(request, handler)\n'
     '            return create_react_agent(llm, tools, middleware=[InOrder(self)])\n'
-    '        from langgraph.prebuilt import ToolNode\n'
-    '        return create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))\n'
+    '        if hook == "toolnode":\n'
+    '            from langgraph.prebuilt import ToolNode\n'
+    '            return create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))\n'
+    '        node_print("  [handoff] this LangChain/LangGraph has no tool-call hook: a turn\'s tool calls are not strictly "\n'
+    '                   "ordered (a pass_on waits only for the calls already running)")\n'
+    '        return create_react_agent(llm, [self._serialised(t) for t in tools])\n'
+    '\n'
+    '    def _serialised(self, tool):\n'
+    '        """react()\'s fallback: `tool` with its calls run one at a time, counted while they run; pass_on waits until\n'
+    '        no call is running. A tool that is not a StructuredTool is left as it is."""\n'
+    '        if not isinstance(tool, StructuredTool):\n'
+    '            return tool\n'
+    '        if tool.name == "pass_on":\n'
+    '            async def waits(**kwargs):\n'
+    '                async with self._turn:\n'
+    '                    await self._turn.wait_for(lambda: self._running == 0)\n'
+    '                return await asyncio.to_thread(tool.func, **kwargs)\n'
+    '            return tool.model_copy(update={"coroutine": waits})\n'
+    '\n'
+    '        async def one_at_a_time(*args, **kwargs):\n'
+    '            self._running += 1   # before the first await: a pass_on started after this call waits for it\n'
+    '            try:\n'
+    '                async with self._one:\n'
+    '                    if tool.coroutine is not None:\n'
+    '                        return await tool.coroutine(*args, **kwargs)\n'
+    '                    return await asyncio.to_thread(tool.func, *args, **kwargs)\n'
+    '            finally:\n'
+    '                async with self._turn:\n'
+    '                    self._running -= 1\n'
+    '                    self._turn.notify_all()\n'
+    '        return tool.model_copy(update={"coroutine": one_at_a_time})\n'
     '\n'
     '    async def _in_order(self, request, execute):\n'
     '        """The tool-call wrapper of react(): the order and the one-at-a-time rule."""\n'
@@ -3486,18 +3544,16 @@ skillRuntimeBlock__block = (
     '        return out or "(skill produced no stdout)"\n'
     '\n'
     '    def _stage_inputs(self, input_files, out_dir: str) -> None:\n'
-    '        """Write each input_files entry (path -> content) at its remapped path; a failure is logged, not raised."""\n'
+    '        """Write each input_files entry (path -> content) at its remapped path; a failure is logged, not raised.\n'
+    '        A file is written whole or not at all (write_staged): parallel passes stage the same received files."""\n'
     '        if isinstance(input_files, dict):\n'
     '            for raw_path, content in input_files.items():\n'
     '                try:\n'
     '                    target = self.remap_path(raw_path, out_dir)\n'
-    '                    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)\n'
     '                    if isinstance(content, (bytes, bytearray)):   # a binary node-output file (handoff stage_for_agent)\n'
-    '                        with open(target, "wb") as fh:\n'
-    '                            fh.write(content)\n'
+    '                        write_staged(target, bytes(content))\n'
     '                        continue\n'
-    '                    with open(target, "w", encoding="utf-8") as fh:\n'
-    '                        fh.write(self.fix_overescaped(content))\n'
+    '                    write_staged(target, self.fix_overescaped(content).encode("utf-8"))\n'
     '                except Exception as e:\n'
     '                    node_print(f"  [run_skill_script] could not stage {raw_path}: {e}")\n'
     '\n'
@@ -3654,7 +3710,7 @@ skillRuntimeBlock__block = (
     ')\n'
 )
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4011
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4067
 runEventsBlock__ret = r'''# ==============================================================
 # EVENT SINK + GATE RENDEZVOUS
 # Inert until a host installs a sink (see api.py). With no sink the
@@ -3740,7 +3796,7 @@ emit_event = EVENTS.emit
 resolve_gate = EVENTS.resolve_gate
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4116
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4172
 playbookBlock__ret = r'''# ---------------------------------------------------------------------------
 # PLAYBOOK RUNTIME
 #
@@ -4117,7 +4173,7 @@ class PlaybookToolset:
 '''
 
 SHA256 = {
-    'nodeClassesBlock__base': 'd477ba3a95ac957edc2302ac3c83e4de6326866a75d8c512798335c06195c943',
+    'nodeClassesBlock__base': 'fd98525ca2b3eada73efd5445a7dfbd8eb051a683605a0232e6502b2b6b8b507',
     'nodeClassesBlock__playbook': '4dd24607041d142b7c933fabb1337efd1f004c1a81c91fcc6fedcd49d38f432d',
     'nodeClassesBlock__code': 'a7ebf76528f3b80fa764fab83e6b8ce9fe9c6e4235d5cb3a0349ce4ee67c63d2',
     'nodeClassesBlock__kindHead': '034a871993030807a49db48d6ab68d257edbb5f2b9f323e33948221d067e3d93',
@@ -4133,7 +4189,7 @@ SHA256 = {
     'liveFeedBlock__ret': '81bf61f892170e9be559157db1d3ed86cf2a0c3ae30798d9231af35d28fa3d8d',
     'consoleBlock__ret': '0e12aa6fd8948369ae87d7cbfc2a3e2a280d71965ad5d28c7d6edb5f64ab317a',
     'runContextBlock__ret': '58506519d6f91cf8c1c643f14f06d7e05c81dfc52bd2376199c0f386978e286b',
-    'workflowGraphBlock__ret': 'f263df7dbb9526b3d22b545d4fa1a3a860561acfb0f038cb0d0b039513859f78',
+    'workflowGraphBlock__ret': 'f07265c52245a37a68e886db2f7ab6fea0963dd08d9470a2cbfe3d6b8ada8956',
     'cronBlock__ret': '3b4c34bbf9865b13632b93b63369e4a52c1ab18e72eed54b0f0f128edae59404',
     'watchBlock__ret': 'fe47665d2279f1a6986609e4a1ccdaeeab2c4f7d0dcc8257be22db6f081317e5',
     'listenerBlock__ret': 'e04b8b86d60663fbdab396fcfdff78c3ec8910d7dbf4121c6fbf0c35cc57a1c8',
@@ -4142,7 +4198,7 @@ SHA256 = {
     'documentConverterBlock__ret': 'db1d5dbeac20fc237d264a26865a34d74a3f80ddf8b49d7f1d363427a6318af9',
     'mcpClientBlock__ret': 'a25a48a30a800c4aa75e45ea4224c393f63d86dbe2eb996ab505fed22748e063',
     'toolCatalogBlock__ret': '8111fa0bfa69791243302031580a894a1f6c823562f13919d77ba2fa3d8a9a5a',
-    'skillRuntimeBlock__block': '41d6861dda9c2ddd4f3c6bb11c8e3882156bd067183d2b28960e55a482cb2a0e',
+    'skillRuntimeBlock__block': '89f7f4cac04ff1a34c0c413eb5a354e20ffbac686c7e3aefa2bc3d9b7b709b07',
     'runEventsBlock__ret': '8e3325f9c3930ae61a331d9ea9cea92462d1c0de889857f4230b42b9f5d909c0',
     'playbookBlock__ret': 'b4433d4a5cc7820cedb2793ad5674ddff497d88e31909d2fa3d8e5266961c9e9',
 }
