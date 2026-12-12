@@ -1044,6 +1044,7 @@ class LangGraphLayouts:
             'dispatch_supported': True,
             'workflow': {'id': facts['workflowId'], 'name': facts['wfName']},
             'nodes': nodes, 'edges': facts['edgeList'], 'layers': facts['gdata'].get('layers') or [],
+            'loops': PythonEmitHelpers.docLoops(facts['gdata']),
             'data_flow': dataFlow if dataFlow is not None else self._modularDataFlowDoc(),
             'run': runDoc,
             'storage': ({'enabled': workflow.isOutputStorageEnabled(), 'folder': workflow.getOutputFolder(),

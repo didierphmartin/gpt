@@ -56,7 +56,15 @@ files (in /scratch/input/A/): model.json (application/json, 2 KB), logo.png (ima
 
 The files are available to the node's scripts in `/scratch/input/<sender>/`, and the data in `data.json` next to them. Click the node after a run: its **Input** tab shows what it received.
 
+**Compiled programs follow the same rules.** A compiled LangGraph program passes `text`, `data` and `files` between nodes exactly as the editor does, with the same `pass_on` tool, the same limits and the same failure messages. ADK, MAF and NOOA programs do not pass data and files this way yet.
+
 **When a node fails.** A node fails on an error, a failed result, a file reference that cannot be read, or a reply whose last non-empty line starts with `STOP:`. Every node after it is skipped (shown grey), and the run's result names the failed node: `<node name> failed: <error line>`.
+
+### Loops
+
+A link that goes back to a node already on its path closes a **loop**. A loop needs a **code node** inside it with an exit that leads out of the loop: the code node's result chooses between going round again and leaving. The first node of the loop (the one the link goes back to) has a **Max loop runs** setting (200 when empty); a run that goes past it stops with an error that says which node reached its limit and which exit leaves the loop.
+
+**Compiled programs.** A compiled **LangGraph** program (single file or agents in separate files) runs loops with the same rules and the same limit as the editor. Its README lists each loop after the execution order: `LOOP: <first node> → … → back (max <n> passes)`. **ADK**, **MAF**, **NOOA** and **A2A** programs cannot run loops yet: compiling a workflow with a loop for one of them stops with a message that names the loop and suggests compiling it for LangGraph or running it in the editor.
 
 ### Debug mode
 
@@ -143,7 +151,7 @@ Choose a layout in the code generation options:
 
 The generated code does not need this app to run: it carries its own MCP client, code node harness, playbook interpreter and routing. Server addresses and connection headers go in its `.env` file. The editor writes it to `python/scripts/` in your local folder, and the local runner runs it on your computer, so a workflow can read your files and ask you questions while it runs.
 
-If a target can't do something the workflow uses (a swarm outside LangGraph, for example), compiling says which node and why instead of producing code that half works. **Recompile after changing the workflow.**
+If a target can't do something the workflow uses (a swarm or a loop outside LangGraph, for example), compiling says which node and why instead of producing code that half works. **Recompile after changing the workflow.**
 
 ## Node types
 

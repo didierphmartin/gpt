@@ -26,6 +26,7 @@ import math
 import re
 import unicodedata
 
+from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
 from app.support.phpcompat import php_coalesce as _coalesce, php_date, php_empty, php_intval, php_strval, php_trim
 
 # PHP `preg_match('/\((\S+)\)$/', $p, $m)` (no `/u` modifier -> ASCII \S, not
@@ -321,6 +322,17 @@ class PythonEmitHelpers:
         return s
 
     @staticmethod
+    def docLoops(analyzed: dict) -> list:
+        """The loops the README names (workflowDocBlock's doc['loops']): each loop's member ids from its head, and the
+        head's loop limit (WorkflowGraphAnalyzer.maxLoopRuns). analyzed is analyzeGraph()'s result."""
+        out = []
+        for l in analyzed.get('loops') or []:
+            members = [php_strval(m) for m in l['members']]
+            head = (analyzed.get('byId') or {}).get(members[0] if members else '')
+            out.append({'members': members, 'max': WorkflowGraphAnalyzer.maxLoopRuns(head if isinstance(head, dict) else {})})
+        return out
+
+    @staticmethod
     def workflowDocBlock(doc: dict) -> str:
         """PHP 633-722.
 
@@ -400,6 +412,10 @@ class PythonEmitHelpers:
                 else:
                     line += '   (run in PARALLEL)'
             L.append(line)
+        # One line per loop: its members in order from the head, then back to it, and how many passes it may run.
+        for loop in _coalesce(doc.get('loops'), []):
+            names = [byId[php_strval(i)]['name'] if php_strval(i) in byId else 'node_' + php_strval(i) for i in loop['members']]
+            L.append('  LOOP: ' + ' → '.join(names) + ' → back (max ' + str(php_intval(loop['max'])) + ' passes)')
         L.append('')
         L.append('DATA FLOW')
         L.append('=========')

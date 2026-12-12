@@ -56,7 +56,15 @@ files (in /scratch/input/A/): model.json (application/json, 2 KB), logo.png (ima
 
 Los archivos están disponibles para los scripts del nodo en `/scratch/input/<sender>/`, y los datos en `data.json` junto a ellos. Haz clic en el nodo tras una ejecución: su pestaña **Input** muestra lo que recibió.
 
+**Los programas compilados siguen las mismas reglas.** Un programa LangGraph compilado pasa `text`, `data` y `files` entre los nodos exactamente como lo hace el editor, con la misma herramienta `pass_on`, los mismos límites y los mismos mensajes de fallo. Los programas ADK, MAF y NOOA todavía no pasan datos y archivos de esta manera.
+
 **Cuando un nodo falla.** Un nodo falla ante un error, un resultado fallido, una referencia de archivo que no se puede leer, o una respuesta cuya última línea no vacía empieza por `STOP:`. Todos los nodos posteriores se omiten (se muestran en gris) y el resultado de la ejecución nombra el nodo fallido: `<node name> failed: <error line>`.
+
+### Bucles
+
+Un enlace que vuelve a un nodo que ya está en su camino cierra un **bucle**. Un bucle necesita dentro un **nodo de código** con una salida que lleve fuera del bucle: el resultado del nodo de código elige entre dar otra vuelta y salir. El primer nodo del bucle (aquel al que vuelve el enlace) tiene un ajuste **Máximo de vueltas del bucle** (200 si está vacío); una ejecución que lo supera se detiene con un error que indica qué nodo ha llegado a su límite y qué salida abandona el bucle.
+
+**Programas compilados.** Un programa **LangGraph** compilado (un solo archivo o agentes en archivos separados) ejecuta bucles con las mismas reglas y el mismo límite que el editor. Su README enumera cada bucle después del orden de ejecución: `LOOP: <primer nodo> → … → back (max <n> passes)`. Los programas **ADK**, **MAF**, **NOOA** y **A2A** todavía no pueden ejecutar bucles: compilar un workflow con un bucle para uno de ellos se detiene con un mensaje que nombra el bucle y sugiere compilarlo para LangGraph o ejecutarlo en el editor.
 
 ### Modo de depuración
 
@@ -143,7 +151,7 @@ Elige una estructura en las opciones de generación:
 
 El código generado no necesita esta aplicación para ejecutarse: lleva su propio cliente MCP, el arnés de los nodos de código, el intérprete de playbooks y el enrutamiento. Las direcciones de los servidores y las cabeceras de conexión van en su archivo `.env`. El editor lo escribe en `python/scripts/` de tu carpeta local, y el runner local lo ejecuta en tu ordenador: así un workflow puede leer tus archivos y hacerte preguntas mientras se ejecuta.
 
-Si un destino no admite algo que usa el workflow (un swarm fuera de LangGraph, por ejemplo), la compilación indica qué nodo y por qué, en lugar de producir código que funciona a medias. **Vuelve a compilar después de cambiar el workflow.**
+Si un destino no admite algo que usa el workflow (un swarm o un bucle fuera de LangGraph, por ejemplo), la compilación indica qué nodo y por qué, en lugar de producir código que funciona a medias. **Vuelve a compilar después de cambiar el workflow.**
 
 ## Tipos de nodo
 

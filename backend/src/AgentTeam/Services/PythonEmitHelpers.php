@@ -782,6 +782,24 @@ PY;
     }
 
     /**
+     * The loops the README names (workflowDocBlock's $doc['loops']): each loop's member ids from its head, and the
+     * head's loop limit (WorkflowGraphAnalyzer::maxLoopRuns). $analyzed is analyzeGraph()'s result.
+     *
+     * @return list<array{members:list<string>,max:int}>
+     */
+    public static function docLoops(array $analyzed): array
+    {
+        $out = [];
+        foreach ($analyzed['loops'] ?? [] as $l) {
+            $members = array_map('strval', $l['members']);
+            $head = $analyzed['byId'][$members[0] ?? ''] ?? [];
+            $out[] = ['members' => $members, 'max' => WorkflowGraphAnalyzer::maxLoopRuns(is_array($head) ? $head : [])];
+        }
+        return $out;
+    }
+
+
+    /**
      * The uniform documentation body every generated script carries in its
      * module docstring: provenance, graph nodes, graph edges, execution
      * order, target data flow, how to run. Same sections for every target
@@ -790,7 +808,8 @@ PY;
      * $doc keys: target, workflow{id,name}, nodes (docNodes; an optional
      * 'marker' key on one node is appended after its GRAPH NODES summary
      * only -- GRAPH EDGES/EXECUTION ORDER use 'name' unmodified), edges
-     * [[from,to]], layers [[ids]], data_flow (target text),
+     * [[from,to]], layers [[ids]], loops (docLoops(): [{members[ids from the head], max}], one LOOP line each),
+     * data_flow (target text),
      * run{deps[],usage,extra[],env_path (default '.env')},
      * storage{enabled,folder}.
      */
@@ -848,6 +867,11 @@ PY;
                     : ($viaDispatcher ? '   (run in PARALLEL -- dispatcher menu not honoured by this target)' : '   (run in PARALLEL)');
             }
             $L[] = $line;
+        }
+        // One line per loop: its members in order from the head, then back to it, and how many passes it may run.
+        foreach ((array) ($doc['loops'] ?? []) as $loop) {
+            $names = array_map(fn($id) => isset($byId[(string) $id]) ? $byId[(string) $id]['name'] : "node_{$id}", (array) $loop['members']);
+            $L[] = '  LOOP: ' . implode(' → ', $names) . ' → back (max ' . (int) $loop['max'] . ' passes)';
         }
         $L[] = '';
         $L[] = 'DATA FLOW';

@@ -77,3 +77,4 @@ def test_langgraph_single_file_and_modular_compile_the_loop(options):
     assert 'workflow.py' in files
     assert re.search(r'^FLOW_PLAN = \{', files['workflow.py'], re.M)
     assert re.search(r'"closing": \[\s*"4>3"\s*\]', files['workflow.py'])
+    assert '\n  LOOP: Gate → Worker → back (max 5 passes)\n\nDATA FLOW' in files['workflow.py']

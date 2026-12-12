@@ -143,6 +143,8 @@ final class CompiledLoopRefusalTest extends TestCase
         $this->assertArrayHasKey('workflow.py', $files);
         $this->assertMatchesRegularExpression('~^FLOW_PLAN = \{~m', $files['workflow.py']);
         $this->assertMatchesRegularExpression('~"closing": \[\s*"4>3"\s*\]~', $files['workflow.py']);
+        // the README names the loop after the execution order, with its pass limit
+        $this->assertStringContainsString("\n  LOOP: Gate → Worker → back (max 200 passes)\n\nDATA FLOW", $files['workflow.py']);
     }
 
     /** @return array<string,array> */

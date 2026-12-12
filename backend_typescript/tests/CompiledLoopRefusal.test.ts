@@ -80,6 +80,7 @@ for (const [label, options] of [['single file', {}], ['modular', { modular: true
       assert.ok('workflow.py' in files);
       assert.match(files['workflow.py'], /^FLOW_PLAN = \{/m);
       assert.match(files['workflow.py'], /"closing": \[\s*"4>3"\s*\]/);
+      assert.ok(files['workflow.py'].includes('\n  LOOP: Gate → Worker → back (max 5 passes)\n\nDATA FLOW'));
     } finally {
       cleanup();
     }

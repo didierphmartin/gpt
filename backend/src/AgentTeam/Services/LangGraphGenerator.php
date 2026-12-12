@@ -356,6 +356,7 @@ class LangGraphGenerator
             'nodes' => $docNodes,
             'edges' => $edgeList,
             'layers' => $gdata['layers'] ?? [],
+            'loops' => PythonEmitHelpers::docLoops($gdata),
             'data_flow' => self::dataFlowDoc(),
             'run' => [
                 'deps' => [LangGraphPackage::pipInstall($facts, 'single'), ...LangGraphPackage::OPTIONAL_FORMATS_NOTE],
@@ -3575,6 +3576,7 @@ PY;
             'dispatch_supported' => true,
             'workflow' => ['id' => $facts['workflowId'], 'name' => $facts['wfName']],
             'nodes' => $nodes, 'edges' => $facts['edgeList'], 'layers' => $facts['gdata']['layers'] ?? [],
+            'loops' => PythonEmitHelpers::docLoops($facts['gdata'] ?? []),
             // $dataFlow is null for every existing (modular/workflow) caller, so
             // this is additive: swarm's emitters are the only ones that pass a
             // DATA FLOW paragraph of their own (run_node()/dispatcher/playbook
