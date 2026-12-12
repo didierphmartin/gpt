@@ -57,11 +57,27 @@ Every conversation is saved and listed in the sidebar.
 
 ## Workflows: interpret to design, compile to ship
 
-A workflow is drawn on a canvas: a **Start** node (a prompt, a schedule or an event such as a new
-Outlook mail), agent and code nodes, and outputs. The example below turns a COBOL application into a
-web application. It maps the code, designs the new app, then builds the client and the backend in
-parallel, while an **Enumerator** loops over a list and converts each item. From the same toolbar you run
-it, compile it for one of four frameworks, promote it to a skill or share it.
+A workflow is drawn on a canvas with nodes and the connections between them.
+
+**Nodes**
+
+- **Start** nodes are the entry points: a user prompt, an HTTP call, or a procedure.
+- **Agent** nodes call a model on any provider, with their own tools, MCP servers and skills.
+- **Code** nodes run deterministic Python.
+- **RAG** nodes retrieve passages from your documents to ground the answer.
+- **Playbook** nodes follow a step-by-step procedure written in prose.
+
+**Connections**
+
+- **Fan-out:** one node connected to several runs them **in parallel**.
+- **Fan-in:** several nodes connected to one **merge** their results before it runs.
+- **Loop:** a connection back to an earlier node works like a **while** statement. The steps repeat
+  until the condition is met.
+
+The example below turns a COBOL application into a web application. It maps the code, designs the
+new app, then builds the client and the backend in parallel, while an **Enumerator** loops over a
+list and converts each item. From the same toolbar you run it, compile it for one of four
+frameworks, promote it to a skill or share it.
 
 ![A workflow on the canvas: parallel branches, a loop over each item, and the outputs](images/workflows.png)
 
