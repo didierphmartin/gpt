@@ -2313,9 +2313,7 @@
                     <span style="font-size: 16px;">▶</span>
                 </button>
                 <div class="rail-divider"></div>
-                <button data-rail-target="conversations"  class="rail-btn" title="Conversations"     aria-label="Conversations">💬</button>
-                <button data-rail-target="verifier"       class="rail-btn" title="Verify Response"   aria-label="Verify Response">✓</button>
-                <button data-rail-target="compare"        class="rail-btn" title="Compare Response"  aria-label="Compare Response">⚖️</button>
+                <button data-rail-target="conversation"   class="rail-btn" title="Conversation"      aria-label="Conversation" data-i18n-title="sidebar.conversation">💬</button>
                 <button data-rail-target="agent-teams"    class="rail-btn" title="Workflows"         aria-label="Workflows">🔀</button>
                 <button data-rail-target="libraries"      class="rail-btn" title="Libraries"         aria-label="Libraries" data-i18n-title="sidebar.libraries">📚</button>
                 <button data-rail-target="automations"    class="rail-btn" title="Automations"               aria-label="Automations">🔁</button>
@@ -2335,15 +2333,22 @@
                 <!-- Sidebar Header with Navigation -->
                 <div class="px-2 py-2 bg-gray-200 border-b border-gray-300">
                     <div class="flex flex-col gap-2">
-                        <button id="nav-conversations" class="sidebar-nav-btn active text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
-                            💬 <span data-i18n="sidebar.conversations">Conversations</span>
+                        <!-- Conversation: one entry that opens its three views, like Libraries (chat.js toggleNavGroup). -->
+                        <button id="nav-conversation" class="sidebar-nav-btn active text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all" aria-expanded="false" aria-controls="nav-conversation-menu">
+                            💬 <span data-i18n="sidebar.conversation">Conversation</span><span id="nav-conversation-current"></span>
+                            <span id="nav-conversation-caret" style="float:right;" class="inline-flex items-center h-4"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transition: transform .15s;" aria-hidden="true"><path d="M7 4l6 6-6 6"/></svg></span>
                         </button>
-                        <button id="nav-verifier" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
-                            ✓ <span data-i18n="sidebar.verifier">Verify Response</span>
-                        </button>
-                        <button id="nav-compare" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
-                            ⚖️ <span data-i18n="sidebar.compare">Compare Response</span>
-                        </button>
+                        <div id="nav-conversation-menu" class="hidden flex flex-col gap-2 pl-4">
+                            <button id="nav-conversations" class="sidebar-nav-btn active text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
+                                🤖 <span data-i18n="sidebar.chatbot">Chatbot</span>
+                            </button>
+                            <button id="nav-verifier" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
+                                ✓ <span data-i18n="sidebar.verifier">Verify Response</span>
+                            </button>
+                            <button id="nav-compare" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
+                                ⚖️ <span data-i18n="sidebar.compare">Compare Response</span>
+                            </button>
+                        </div>
                         <button id="nav-agent-teams" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                             🔀 <span data-i18n="sidebar.workflows">Workflows</span>
                         </button>
@@ -4489,7 +4494,7 @@
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261211-app-ticket"></script>
+    <script src="assets/js/chat.js?v=20261211-conversation-menu"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');
@@ -4519,7 +4524,7 @@
     </script>
     <!-- driver.js library + onboarding tour. Library first so the tour can use it. -->
     <script src="https://cdn.jsdelivr.net/npm/driver.js@1.4.0/dist/driver.js.iife.js"></script>
-    <script src="assets/js/onboarding-tour.js?v=20261022-libraries" defer></script>
+    <script src="assets/js/onboarding-tour.js?v=20261211-conversation-menu" defer></script>
     <!-- Documentation panel (depends on marked, loaded earlier). -->
     <script src="assets/js/documentation-panel.js?v=20261127-guide" defer></script>
 

@@ -101,6 +101,10 @@
     "shotMissing": "Screenshot of {topic}"
   },
   "onboarding": {
+    "conversation": {
+      "title": "💬 Conversation",
+      "description": "Click to open its three modes: <strong>Chatbot</strong> to chat with any of 6 AI providers, <strong>Verify Response</strong> to have a second provider fact-check an answer, and <strong>Compare Response</strong> to see two providers answer the same prompt side by side."
+    },
     "next": "Next →",
     "prev": "← Back",
     "done": "Got it!",
@@ -238,6 +242,8 @@
     "workflows": "Workflows",
     "fileStorage": "File Storage",
     "mcpServers": "MCP Servers Library",
+    "conversation": "Conversation",
+    "chatbot": "Chatbot",
     "libraries": "Libraries",
     "libPrompts": "Prompts",
     "libSkills": "Skills",

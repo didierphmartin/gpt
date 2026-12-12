@@ -101,6 +101,10 @@
     "shotMissing": "Captura de pantalla de {topic}"
   },
   "onboarding": {
+    "conversation": {
+      "title": "💬 Conversación",
+      "description": "Haz clic para abrir sus tres modos: <strong>Chatbot</strong> para conversar con cualquiera de los 6 proveedores de IA, <strong>Verificar Respuesta</strong> para que un segundo proveedor compruebe una respuesta, y <strong>Comparar Respuestas</strong> para ver a dos proveedores responder lado a lado a la misma consulta."
+    },
     "next": "Siguiente →",
     "prev": "← Atrás",
     "done": "¡Entendido!",
@@ -238,6 +242,8 @@
     "workflows": "Workflows",
     "fileStorage": "Almacenamiento de Archivos",
     "mcpServers": "Biblioteca de Servidores MCP",
+    "conversation": "Conversación",
+    "chatbot": "Chatbot",
     "libraries": "Bibliotecas",
     "libPrompts": "Prompts",
     "libSkills": "Skills",
