@@ -45,6 +45,7 @@ export class CompiledA2AEmit
 
     /** LangGraph's refusals, word for word: A2A has no code nodes and no Start option (event trigger). */
     static refuse(analyzed: any): void {
+        GraphAnalyzer.refuseLoops(analyzed, 'A2A');
         if ((analyzed['triggerNodeId'] ?? null) !== null) {
             throw new Error('A Start option (an event or schedule trigger) needs the single-file or modular format: '
                 + 'compile this workflow as a single file or with agents in separate files.');

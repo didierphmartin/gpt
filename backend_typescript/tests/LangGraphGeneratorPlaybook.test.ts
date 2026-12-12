@@ -333,7 +333,7 @@ test('testDispatcherAgentGetsRouteMenuAndConditionalEdge', async () => {
   assert.ok(code.includes('## Routed request'), 'children carry the routed-to fragment');
   assert.equal(substrCount(code, '## Routed request'), 2, 'both menu children are routed-to');
   assert.ok(code.includes('The dispatcher "techBuddy" reviewed this request'));
-  assert.ok(code.includes('add_conditional_edges'));
+  assert.ok(code.includes('chosen_ids = [] if route == END else [route]'));   // only the chosen child runs
   assert.ok(code.includes('"route_to"'));
   assert.ok(code.includes('routes: Annotated[dict[str, str], _merge]'));
 });

@@ -11,6 +11,7 @@ import { WorkflowView } from './compiler/WorkflowView';
 import { GraphAnalyzer } from './compiler/GraphAnalyzer';
 import { PythonEmitHelpers } from './compiler/PythonEmitHelpers';
 import { LangGraphRuntime } from './compiler/LangGraphRuntime';
+import { CompiledRuntimeEmit } from './compiler/CompiledRuntimeEmit';
 import { LangGraphPackage, SkillsRoot } from './compiler/LangGraphPackage';
 import { LangGraphArchitectureDoc } from './compiler/LangGraphArchitectureDoc';
 import { PlaybookEmit } from './compiler/PlaybookEmit';
@@ -191,6 +192,12 @@ export class LangGraphGenerator {
     async generate(workflowId: number, userId: string | null = null, options: { a2a?: any; modular?: any } = {}): Promise<LangGraphResult> {
         let codeData: any, codeSlugs: any, lines: any, sep: any, docAgents: any, docExtra: any, mcpCount: any, docNodes: any, docById: any, docBody: any, ofolder: any, kind: any, typeMap: any, t: any, code: any, filename: any;
         const facts: any = await this.analyzeForEmit(workflowId, userId);
+        // Loops compile in the single-file and modular forms only; swarm and A2A packaging refuse them.
+        if ((facts['orchestration'] ?? 'workflow') === 'swarm') {
+            GraphAnalyzer.refuseLoops(facts['gdata'], 'LangGraph swarm');
+        } else if (!empty(options?.['a2a'])) {
+            GraphAnalyzer.refuseLoops(facts['gdata'], 'A2A');
+        }
         if (facts['triggerNodeId'] !== null && (!empty(options?.['a2a']) || (facts['orchestration'] ?? 'workflow') === 'swarm')) {
             throw new Error('A Start option (' + facts['startOptionLabel'] + ') needs the single-file or modular format.');
         }
@@ -232,7 +239,7 @@ export class LangGraphGenerator {
         // The emitter below was written against local variables; expose the
         // facts under their original names (EXTR_SKIP: never clobber $this).
         const { workflow, wfName, safeName, gdata, byId, order, edges, startPrompt, startDocuments, agentData, playbookData,
-            dispatchTargets, usedServers, usedCatalog, missing, edgeList } = facts;
+            dispatchTargets, usedServers, usedCatalog, missing, edgeList, flowPlan } = facts;
         codeData = facts['codeData'];
         codeSlugs = facts['codeSlugs'];
         // ---- emit code ----
@@ -302,6 +309,7 @@ export class LangGraphGenerator {
         lines.push('from langchain_core.messages import AIMessage, HumanMessage, SystemMessage');
         lines.push('from langchain_core.tools import StructuredTool');
         lines.push('from langgraph.graph import END, START, StateGraph');
+        lines.push('from langgraph.types import Command');
         lines.push('try:');
         lines.push('    from langchain.agents import create_agent as create_react_agent');
         lines.push('except ImportError:');
@@ -385,7 +393,7 @@ export class LangGraphGenerator {
         lines.push('#');
         lines.push('# WFState is the shared state that flows through the graph.');
         lines.push('# - user_prompt: the original user input (immutable after start)');
-        lines.push('# - node_outputs: dict of node_id -> {source, text} -- each node');
+        lines.push('# - node_outputs: dict of node_id -> {source, text, data?, files?} -- each node');
         lines.push('#   writes its output here. Uses a merge reducer so parallel');
         lines.push('#   branches can both contribute without conflicts.');
         lines.push('# - final_output: set by the output node as the workflow result');
@@ -447,6 +455,10 @@ export class LangGraphGenerator {
         lines.push(LangGraphRuntime.documentConverterBlock());
 
         // ---------- the graph, output storage and run summary (shared with every mode) ----------
+        lines.push('');
+        lines.push(CompiledRuntimeEmit.handoffBlock());   // the node output contract (text, data, files)
+        lines.push('');
+        lines.push(CompiledRuntimeEmit.flowBlock());      // the editor's scheduling rules (readiness, loops, skips)
         lines.push('');
         lines.push(LangGraphRuntime.runRecordBlock());
         lines.push(LangGraphRuntime.consoleBlock());
@@ -578,12 +590,16 @@ export class LangGraphGenerator {
         lines.push('# EDGES: directed connections as (from_node_id, to_node_id) tuples.');
         lines.push('# ORDER: topological execution order (Kahn\'s algorithm).');
         lines.push('#        Guarantees every node runs after all its predecessors.');
+        lines.push('# FLOW_PLAN: what Flow schedules the run on, as the editor does: the nodes');
+        lines.push('#        a Start reaches, their parents and children, exits, loops and');
+        lines.push('#        each loop\'s closing link (not waited for), Max loop runs.');
         lines.push('# NODE_TYPES: maps node_id -> type (\'start\', \'agent\', \'playbook\', \'output\').');
         lines.push('#              A code node\'s type is \'code\'.');
         lines.push(sep);
         lines.push('');
         lines.push('EDGES = ' + PythonEmitHelpers.jsonToPython(edgeList));
         lines.push('ORDER = ' + PythonEmitHelpers.jsonToPython(order));
+        lines.push(LangGraphGenerator.flowPlanLine(flowPlan));
         typeMap = oarr();
         for (let nid of values(order)) {
             t = LangGraphGenerator.nodeType(byId[nid]);
@@ -1180,12 +1196,15 @@ export class LangGraphGenerator {
             defaultWatch['args'] = StartTriggerFacts.watchArgs(defaultWatch['args'], startArgs, is_array(pass) ? values(pass) : []);
         }
         const workExit = startTrigger !== null ? strval(startTrigger['work_exit'] ?? '') : null;
+        // The plan the program's Flow runs on (readiness, loops, skips): only the nodes a Start reaches.
+        const flowPlan = GraphAnalyzer.flowPlan(gdata, graph['edges'] ?? []);
         const startOptionLabel = startTrigger !== null ? strval(startTrigger['label'] ?? 'Start option') : null;
         return {
             workflow, workflowId, userId, wfName, safeName, gdata, byId, order, edges,
             startPrompt, startDocuments, providerDefaults, serverRegistry, toolCatalog, availableById,
             dispatchTargets, routedBy, agentData, playbookData, publishedPlaybooks, publishedSkipped, codeData, codeSlugs, serverSlugs, usedCatalog, usedServers, missing, edgeList,
             orchestration, defaultCron, defaultWatch, startMode, triggerNodeId, workExit, startOptionLabel,
+            flowPlan,
         };
     }
 
@@ -1534,7 +1553,7 @@ export class LangGraphGenerator {
             + '  2. Each agent node = one A2A task: the framed input goes in as text, status updates are\n'
             + '     relayed as [<agent>] lines, an input-required status is a GATE (answered on the console,\n'
             + '     or by PLAYBOOK_GATE_MODE when no terminal), the \'result\' artifact is the node output\n'
-            + '     (+ data {route, notes, status}; a dispatcher\'s route drives the conditional edge).\n'
+            + '     (+ data {route, notes, status}; Flow runs only the child a dispatcher\'s route names).\n'
             + '  3. Start and Output run locally; the Output merges parent outputs verbatim.\n'
             + '  4. Agents are stopped at the end unless --keep-serving; --no-spawn expects them reachable.';
 
@@ -1558,6 +1577,7 @@ export class LangGraphGenerator {
         L.push('');
         L.push('import httpx');
         L.push('from langgraph.graph import END, START, StateGraph');
+        L.push('from langgraph.types import Command');
         L.push('from a2a import types as T');
         L.push('from a2a.client import create_client, ClientConfig');
         L.push('from a2a.helpers.proto_helpers import new_data_part, get_data_parts, get_text_parts');
@@ -1589,6 +1609,7 @@ export class LangGraphGenerator {
         L.push(sep); L.push('# GRAPH STRUCTURE (same shape as the single-file script)'); L.push(sep);
         L.push('EDGES = ' + PythonEmitHelpers.jsonToPython(facts['edgeList']));
         L.push('ORDER = ' + PythonEmitHelpers.jsonToPython(facts['order']));
+        L.push(LangGraphGenerator.flowPlanLine(facts['flowPlan']));
         typeMap = oarr();
         for (let nid of values(facts['order'])) typeMap[nid] = ((layout?.['agents']?.[nid]) != null) ? (layout['agents'][nid]['kind'] === 'playbook' ? 'playbook' : 'agent') : LangGraphGenerator.nodeType(facts['byId'][nid]);
         L.push('NODE_TYPES = ' + PythonEmitHelpers.jsonToPython(typeMap, true));
@@ -1607,6 +1628,10 @@ export class LangGraphGenerator {
         L.push(LangGraphRuntime.runEventsBlock());
         L.push(LangGraphRuntime.runRecordBlock());
         L.push(LangGraphRuntime.consoleBlock());
+        L.push(CompiledRuntimeEmit.handoffBlock());   // the node output contract WorkflowGraph frames requests with
+        L.push('');
+        L.push(CompiledRuntimeEmit.flowBlock());   // WorkflowGraph schedules on Flow (A2A refuses loops: a DAG here)
+        L.push('');
         L.push(LangGraphRuntime.workflowGraphBlock());
         L.push(LangGraphRuntime.outputBlock());
         L.push(LangGraphRuntime.cronBlock());
@@ -1621,8 +1646,8 @@ tools and playbooks. Every agent node is one A2A task on that node's
 server: the orchestrator sends the framed input (original prompt + labelled
 parent outputs), relays status updates, answers gates, and takes the
 'result' artifact as the node output. A dispatcher's chosen child comes back
-in the artifact's data part and drives a LangGraph conditional edge, so only
-that child runs. Start and Output nodes are local (no LLM).`;
+in the artifact's data part; Flow skips its other children, so only that
+child runs. Start and Output nodes are local (no LLM).`;
     }
 
     /** api.py for the A2A folder: the same run contract as the modular package (see emitModularApi,
@@ -1714,7 +1739,7 @@ NODE_DURATIONS = {}   # display name -> seconds of A2A round trip (RUN SUMMARY)
 
 def build_graph() -> WorkflowGraph:
     """The workflow's graph (WorkflowGraph above): agent nodes call their A2A servers."""
-    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS,
+    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS, plan=FLOW_PLAN,
                          run_node=_run_remote_node, start_documents=START_DOCUMENTS)
 
 
@@ -2125,6 +2150,7 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         L.push(LangGraphRuntime.mcpClientBlock());
         L.push(sep); L.push('# TOOL BUILDER + SKILL RUNTIME'); L.push(sep);
         L.push(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock());
+        L.push(CompiledRuntimeEmit.handoffBlock());   // the node output contract the Node classes and NodePass use
         L.push(LangGraphRuntime.runEventsBlock());
         L.push(LangGraphRuntime.dispatcherBlock(LangGraphGenerator.decisionProtocolsUsed(facts['agentData'] ?? [])));
         L.push(LangGraphGenerator.datetimeInjectorBlock());
@@ -3337,7 +3363,7 @@ run_node(request_text, trace) -> {"text", "route", "notes", "status"}. The node
 logic lives in common.py's Node classes, one per kind: an AGENT node (AgentNode)
 = LangChain ReAct loop over its MCP tools plus mandatory skill steps; a
 DISPATCHER node (DispatcherNode) = Jev or one forced route_to call, whose choice
-comes back as "route" and drives a conditional edge, so only the chosen child
+comes back as "route"; Flow skips every other child, so only the chosen child
 runs; a PLAYBOOK node (PlaybookNode) = the playbook runtime, whose transcript is
 the text. common.py holds everything they share -- LLM factory, MCP client, tool
 builder, skills, dispatcher and playbook runtimes, the Node classes -- imported
@@ -3389,6 +3415,7 @@ once instead of copied per node.`;
         L.push('from langchain_core.messages import AIMessage, HumanMessage, SystemMessage');
         L.push('from langchain_core.tools import StructuredTool');
         L.push('from langgraph.graph import END, START, StateGraph');
+        L.push('from langgraph.types import Command');
         L.push('try:');
         L.push('    from langchain.agents import create_agent as create_react_agent');
         L.push('except ImportError:');
@@ -3450,6 +3477,10 @@ once instead of copied per node.`;
         L.push('# ATTACHMENT CONVERTER (Start-node documents)');
         L.push(sep);
         L.push(LangGraphRuntime.documentConverterBlock());
+        L.push(CompiledRuntimeEmit.handoffBlock());   // the node output contract (text, data, files)
+        L.push('');
+        L.push(CompiledRuntimeEmit.flowBlock());      // the editor's scheduling rules (readiness, loops, skips)
+        L.push('');
         L.push(LangGraphRuntime.runRecordBlock());
         L.push(LangGraphRuntime.liveFeedBlock());
         L.push(LangGraphRuntime.consoleBlock());
@@ -3624,7 +3655,7 @@ once instead of copied per node.`;
             // runs each as a mandatory post-agent step; the last produces the node output.
             L.push(indent + '    "skills": ' + j(def['skills'] ?? []) + ',');
             // Dispatcher menu: the node calls route_to over these names and only
-            // the chosen child runs (conditional edge in WorkflowGraph).
+            // the chosen child runs (WorkflowGraph hands the choice to Flow, which skips the others).
             L.push(indent + '    "dispatch": ' + LangGraphGenerator.dispatchMenuLiteral(def['dispatch'] ?? []) + ',');
             L.push(indent + '    "decision_question": ' + PythonEmitHelpers.pyStr(strval((def['decision_question'] ?? ''))) + ',');
             L.push(indent + '    "routing_mode": ' + PythonEmitHelpers.pyStr(strval((def['routing_mode'] ?? ''))) + ',');
@@ -3674,8 +3705,8 @@ once instead of copied per node.`;
         L.push('');
         L.push('# Running this file puts its own folder on sys.path, so `common` and the');
         L.push('# `agents` package below resolve wherever the workflow folder is copied.');
-        L.push('from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, ConsoleView, ErrorExitTaken, RunRecorder, '
-            + 'WorkflowGraph, is_quiet, print_run_summary, save_output');
+        L.push('from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, SKILLS, ConsoleView, ErrorExitTaken, RunRecorder, '
+            + 'WorkflowGraph, agent_pass, is_quiet, print_run_summary, save_output');
         for (let [nid, e] of entries(layout['agents'])) {
             L.push('from ' + e['module'] + ' import run_node as ' + e['name'] + '_run');
         }
@@ -3726,6 +3757,7 @@ once instead of copied per node.`;
         L.push(sep);
         L.push('EDGES = ' + PythonEmitHelpers.jsonToPython(facts['edgeList']));
         L.push('ORDER = ' + PythonEmitHelpers.jsonToPython(facts['order']));
+        L.push(LangGraphGenerator.flowPlanLine(facts['flowPlan']));
         typeMap = oarr();
         for (let nid of values(facts['order'])) {
             t = LangGraphGenerator.nodeType(facts['byId'][nid]);
@@ -3776,9 +3808,9 @@ async def _run_node_module(nid: str, request_text: str) -> dict:
 
     out = await _NODE_RUNNERS[nid](request_text, trace)
     dt = time.monotonic() - t0
-    # The node's whole time (model turns and skills), written once per node, so
-    # the RUN SUMMARY counts each node exactly once.
-    NODE_DURATIONS[ad["display"]] = dt
+    # The node's whole time (model turns and skills), summed over its passes (a loop runs
+    # it again), so the RUN SUMMARY counts each node once.
+    NODE_DURATIONS[ad["display"]] = NODE_DURATIONS.get(ad["display"], 0.0) + dt
     RUN_OUT(f"[node] [{nid}] {ad['display']!r} done -- {len(out['text'])} chars ({dt:.1f}s)")
     # A playbook node already streamed its own transcript through the sink --
     # re-posting its answer here would double it in the overlay.
@@ -3793,8 +3825,9 @@ async def _run_node_module(nid: str, request_text: str) -> dict:
 # ==============================================================
 def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     """The workflow's graph (common.WorkflowGraph): agent nodes call their modules; \`recorder\` records the run."""
-    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS,
-                         run_node=_run_node_module, start_documents=START_DOCUMENTS, recorder=recorder)
+    return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents=AGENTS, plan=FLOW_PLAN,
+                         run_node=_run_node_module, start_documents=START_DOCUMENTS, recorder=recorder,
+                         scratch_dir=SKILLS.scratch_dir, agent_pass=agent_pass)
 
 
 async def run(user_prompt: str, session: str | None = None) -> str:
@@ -4162,14 +4195,16 @@ servers and tool schemas (MCP_SERVERS, TOOL_CATALOG) and the graph
   1. The Start node stores the user prompt (plus any attached documents,
      converted to Markdown) in the shared state.
   2. An AGENT node receives the original prompt plus the output of each of
-     its direct parents under a "### Input from" header, then runs LangChain's
-     ReAct loop (create_react_agent): the model decides when to call its MCP
-     tools. Bound skills then run as mandatory post-steps; the last skill's
-     produced file (or its text) becomes the node output.
+     its direct parents under a "### Input from" header (a parent that passed
+     data or files: an "Input from node" block; the files are staged for its
+     scripts at /scratch/input/<parent>/), then runs LangChain's ReAct loop
+     (create_react_agent): the model decides when to call its MCP tools and
+     pass_on. Bound skills then run as mandatory post-steps; the last skill's
+     produced file (or its text) becomes the node output, unless the node
+     passed on text, data or files (pass_on, a tool's declared output).
   3. A DISPATCHER agent does not answer: it must call route_to with the name
-     of ONE child; that child alone runs (state["routes"] drives a conditional
-     edge) and receives the original input plus the dispatcher's notes. Its
-     siblings are skipped.
+     of ONE child; that child alone runs and receives the original input plus
+     the dispatcher's notes. Flow, the run's scheduler, skips its siblings.
   4. A PLAYBOOK node interprets its Console-style playbook step by step with
      the playbook runtime: native verbs (messages, notes, resolve), human
      gates (approval, form, handoff, await), one tool per bound #Action
@@ -4182,6 +4217,11 @@ servers and tool schemas (MCP_SERVERS, TOOL_CATALOG) and the graph
 Tools are called over the MCP protocol: initialize handshake (the URL as
 registered first, then with /mcp in its path), tools/call, JSON or SSE
 response, text content back to the model.`;
+    }
+
+    /** FLOW_PLAN = GraphAnalyzer.flowPlan() as a Python literal (pretty-printed, like ORDER). */
+    private static flowPlanLine(plan: any): string {
+        return 'FLOW_PLAN = ' + PythonEmitHelpers.pyLiteral(plan, true);
     }
 
     private static stateBlock(): string {
@@ -4202,12 +4242,13 @@ class WFState(TypedDict, total=False):
 
     Attributes:
         user_prompt: The original user input, set once at the start.
-        node_outputs: Each node stores its output as {source, text}.
+        node_outputs: Each node stores its last pass's output as {source, text, data?, files?}:
+                      its name, its text, and the data and files it passed on.
                       Annotated with _merge so parallel nodes don't conflict.
         final_output: The final text result, set by the output node.
     """
     user_prompt: str
-    node_outputs: Annotated[dict[str, dict[str, str]], _merge]
+    node_outputs: Annotated[dict[str, dict], _merge]
     routes: Annotated[dict[str, str], _merge]
     final_output: str
 `;
@@ -4246,13 +4287,17 @@ class WFState(TypedDict, total=False):
     }
 
     static contextBuilderBlock(): string {
-        return `def build_context(user_prompt: str, parent_ids: list[str], outputs: dict) -> str:
+        return `def build_context(user_prompt: str, parent_ids: list[str], outputs: dict, envelopes: dict | None = None,
+                  sizes: dict | None = None) -> str:
     """Build the HumanMessage content for an agent node.
 
     Args:
         user_prompt: The original user request
         parent_ids: Node IDs of direct predecessors (from EDGES)
         outputs: Current node_outputs state dict
+        envelopes: What each parent passed on (its envelope), when known. A parent that passed data or files is
+                   read as the editor's explicit block (input_block); one that passed text only, as its text.
+        sizes: Per parent, {file name: byte size} of the files it passed on (the block lists them)
 
     Returns:
         Formatted string with labeled inputs from each predecessor.
@@ -4268,7 +4313,12 @@ class WFState(TypedDict, total=False):
         parts.append("(no upstream inputs -- respond to the original user request directly)")
     else:
         for pid, out in valid:
-            parts += ["", f"### Input from: {out.get('source', pid)}", "", out.get("text", ""), "", "---"]
+            env = envelopes.get(pid) if envelopes else None
+            if env is not None and carries_parts(env):
+                parts += ["", input_block(out.get("source", pid), env, (sizes or {}).get(pid) or {}), "", "---"]
+                continue
+            text = env.get("text", "") if env is not None else out.get("text", "")
+            parts += ["", f"### Input from: {out.get('source', pid)}", "", text, "", "---"]
     return "\\n".join(parts)
 `;
     }
@@ -4301,7 +4351,7 @@ async def _run_local_node(nid: str, request: str) -> dict:
 
     t0 = time.monotonic()
     out = await node.run(request, trace)
-    NODE_DURATIONS[node.display] = time.monotonic() - t0
+    NODE_DURATIONS[node.display] = NODE_DURATIONS.get(node.display, 0.0) + time.monotonic() - t0   # every pass of a loop
     return out
 
 
@@ -4309,7 +4359,8 @@ def build_graph(recorder: RunRecorder | None = None) -> WorkflowGraph:
     """The workflow's graph over this file's nodes (AGENTS, PLAYBOOKS and CODE_NODES, run in this process);
     \`recorder\` records the run."""
     return WorkflowGraph(edges=EDGES, order=ORDER, node_types=NODE_TYPES, agents={**AGENTS, **PLAYBOOKS, **CODE_NODES},
-                         run_node=_run_local_node, start_documents=START_DOCUMENTS, recorder=recorder)
+                         plan=FLOW_PLAN, run_node=_run_local_node, start_documents=START_DOCUMENTS, recorder=recorder,
+                         scratch_dir=SKILLS.scratch_dir, agent_pass=agent_pass)
 
 
 async def run(user_prompt: str, graph: WorkflowGraph | None = None) -> str:

@@ -132,7 +132,7 @@ test('testPlaybookAndDispatcherSupportIsStatedHonestly', async () => {
 
 test('testEveryTargetRoutesTheDispatcherMenu', async () => {
   const all = await generateAll();
-  assert.ok(all.LangGraph.includes('add_conditional_edges'));
+  assert.ok(all.LangGraph.includes('chosen_ids = [] if route == END else [route]'));
   // ADK: the menu is nested under the dispatcher, so the children are NOT layer members.
   const adk = all.ADK;
   assert.ok(adk.includes('_DispatcherAgent('));

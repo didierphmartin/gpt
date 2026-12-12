@@ -241,7 +241,9 @@ test('LangGraphRuntime: the MCP client has a raw call', () => {
 test('LangGraphRuntime: the workflow graph routes code exits', () => {
   const g = LangGraphRuntime.workflowGraphBlock();
   assert.ok(g.includes('case "agent" | "playbook" | "code":'));
-  assert.ok(g.includes('def _code_router(self, nid: str):'));
+  // the exit taken picks the children (Flow skips the others) and Flow says what runs next
+  assert.ok(g.includes('chosen_ids = ((self.plan["nodes"][nid].get("exit_targets") or {}).get(out["route"]) or [])'));
+  assert.ok(g.includes('return Command(update=update, goto=ready or END)'));
   assert.ok(g.includes('"start": self.node_types.get(p) == "start"'));
 });
 

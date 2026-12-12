@@ -67,7 +67,7 @@ test('testEveryRequestUsesServerHeaders', () => {
   const src = LangGraphRuntime.mcpClientBlock();
   assert.equal(count(src, 'headers=self.HEADERS'), 0, 'all requests go through _headers()');
   assert.equal(count(src, 'headers=h,'), 2);
-  assert.equal(count(src, 'headers=self._headers(server_url)'), 2);
+  assert.equal(count(src, 'headers=self._headers(server_url)'), 3);   // tools/call twice, resources/read
 });
 
 /** extraServers: seeded for the user; useExtra says whether the agent calls them. */

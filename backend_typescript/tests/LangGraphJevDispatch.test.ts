@@ -209,8 +209,8 @@ test('testDispatcherWithNoRouteReachesEndInEveryGraph', async () => {
     a2a: lgFiles(await gen.generate(44, '3', { a2a: true }))['orchestrator.py'] ?? '',
   };
   for (const [mode, code] of Object.entries(graphs)) {
-    assert.ok(code.includes('return lambda state: state.get("routes", {}).get(nid) or END'), mode);
-    assert.ok(code.includes('sg.add_conditional_edges(nid, router, {t: t for t in menu} | {END: END})'), mode);
+    assert.ok(code.includes('chosen_ids = [] if route == END else [route]'), mode);
+    assert.ok(code.includes('ready = self.flow.finish(nid, ok=True, chosen=chosen, envelope=envelope)'), mode);
     assert.ok(code.includes('route = out["route"] if out["route"] in {t["id"] for t in ad["dispatch"]} else END'), mode);
   }
 });

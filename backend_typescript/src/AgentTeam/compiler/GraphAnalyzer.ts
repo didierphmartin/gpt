@@ -5,7 +5,9 @@ import { agentToArray } from '../AgentRepository';
 import {
   array_key_exists, array_map, copy, entries, has, in_array, intval, isEmptyArr, is_array, is_string, jsonDecodeAssoc,
   keysOf, oarr, preg_match, preg_replace, stdObj, strtolower, strval, substr, trim, truthy, values, deepCopy, empty,
+  is_numeric, toObject,
 } from './php';
+import { CodeNodeEmit } from '../CodeNodeEmit';
 
 /**
  * WorkflowGraphAnalyzer for the LangGraph compiler: the shared DSL-analysis front half, ported from
@@ -107,6 +109,179 @@ export class GraphAnalyzer {
     return out;
   }
 
+  // ------------------------------------------------------------------ loops
+
+  static readonly LOOP_NEEDS = 'a loop needs a code node with an exit out of it';
+  static readonly DEFAULT_MAX_LOOP_RUNS = 200;
+
+  /** Max loop runs of a node: config.max_loop_runs truncated when >= 1, else 200. */
+  static maxLoopRuns(node: any): number {
+    const v = dig(node, 'config', 'max_loop_runs');
+    const n = is_numeric(v) ? intval(v) : 0;
+    return n >= 1 ? n : GraphAnalyzer.DEFAULT_MAX_LOOP_RUNS;
+  }
+
+  /**
+   * Refuse a workflow with a loop, for a target that cannot run loops yet. `analyzed` is analyzeGraph()'s
+   * result (or analyze()'s, which carries it); the loop is named by its members in order from the head.
+   */
+  static refuseLoops(analyzed: any, target: string): void {
+    const loop = (coalesce(dig(analyzed, 'loops'), []) as any[])[0] ?? null;
+    if (loop === null) return;
+    const byId = coalesce(dig(analyzed, 'byId'), oarr());
+    const names = (loop.members as any[]).map((m) => '"' + GraphAnalyzer.loopNameOf(byId, strval(m)) + '"');
+    throw new Error('This workflow has a loop (' + names.join(' \u2192 ') + ' \u2192 back to ' + names[0] + '). '
+      + target + ' programs cannot run loops yet: compile it for LangGraph, or run it in the editor.');
+  }
+
+  /**
+   * The plan a compiled program's Flow (CompiledRuntimeEmit.flowBlock) runs on, baked as JSON: only the nodes a
+   * Start reaches (the editor runs nothing else), in analyzeGraph()'s order.
+   *   {start: [ids], nodes: {id: {kind, name, parents, children, exit_targets: {exit: [ids]}|null,
+   *    dispatch: [menu ids]|null, max_loop_runs}}, loops: [{head, from, members, exit_out}], closing: ["from>to"]}
+   * nodes and exit_targets are objects (stdObj), so json_encode keeps them objects whatever the ids.
+   */
+  static flowPlan(analyzed: any, rawEdges: any): any {
+    const byId = analyzed['byId'];
+    const order = (analyzed['order'] as any[]).map(strval);
+    const start = order.filter((id) => GraphAnalyzer.typeOf(byId[id]) === 'start');
+    const reached = new Set<string>();
+    const todo: string[] = [...start];
+    while (todo.length) {
+      const id = strval(todo.pop());
+      if (reached.has(id)) continue;
+      reached.add(id);
+      for (const c of values(dig(analyzed, 'children', id) ?? [])) todo.push(strval(c));
+    }
+    const only = (ids: any) => values(ids).map(strval).filter((i) => reached.has(i));
+    const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
+    const nodes = oarr();
+    for (const id of order) {
+      if (!reached.has(id)) continue;
+      const n = byId[id];
+      const kind = GraphAnalyzer.typeOf(n);
+      const cfg = is_array(dig(n, 'config')) ? n['config'] : [];
+      const rawExits = dig(cfg, 'exits');
+      let exits: string[] | null = is_array(rawExits) && !isEmptyArr(rawExits) ? values(rawExits).map(strval) : null;
+      if (kind === 'code') exits ??= ['next'];
+      else if (kind !== 'playbook' && kind !== 'start') exits = null;   // a Start on a Start option routes by its exits
+      nodes[id] = {
+        kind,
+        name: GraphAnalyzer.loopNameOf(byId, id),
+        parents: only(dig(analyzed, 'parents', id) ?? []),
+        children: only(dig(analyzed, 'children', id) ?? []),
+        exit_targets: exits === null ? null : toObject(CodeNodeEmit.exitTargets(id, exits, rawEdges, [...reached])),
+        dispatch: has(menus, id) ? values(menus[id]).map((t: any) => strval(t['id'])) : null,
+        max_loop_runs: GraphAnalyzer.maxLoopRuns(n),
+      };
+    }
+    const loops: any[] = [];
+    for (const l of coalesce(dig(analyzed, 'loops'), []) as any[]) {
+      const head = strval(l['to']);
+      if (!has(nodes, head)) continue;
+      const members = (l['members'] as any[]).map(strval);
+      let exitOut = '';
+      const et = nodes[head]['exit_targets'];
+      for (const [exit, targets] of entries<string[]>(et ?? [])) {
+        if (targets.some((t) => !members.includes(t))) {
+          exitOut = strval(exit);
+          break;
+        }
+      }
+      loops.push({ head, from: strval(l['from']), members, exit_out: exitOut });
+    }
+    const closing = keysOf(coalesce(dig(analyzed, 'closing'), [])).map(strval).filter((k) => reached.has(k.split('>')[0]));
+    return { start, nodes: stdObj(nodes), loops, closing };
+  }
+
+  /** Display name of a node in messages (nameOf in workflow-loops.js). */
+  private static loopNameOf(byId: any, id: string): string {
+    const c = is_array(dig(byId, id, 'config')) ? byId[id]['config'] : [];
+    for (const v of [dig(c, 'agent_name'), dig(c, 'name')]) {
+      if (v !== null && strval(v) !== '') return strval(v);
+    }
+    return `node ${id}`;
+  }
+
+  /**
+   * The loops of a {nodes, edges} graph, walking from every Start (WorkflowLoops.loops): a link to a node
+   * still open closes a loop. Returns [{from, to, output, members, error}]; the closing link is moved to the
+   * member's link back into the loop's code node, and error is LOOP_NEEDS when no member code node has a
+   * link leaving the loop. Reads the raw edges, one link per edge.
+   */
+  static loops(graph: any): Array<{ from: string; to: string; output: string; members: string[]; error: string | null }> {
+    const byId = oarr();
+    for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
+      const id = strval(coalesce(dig(n, 'id'), ''));
+      if (id !== '') byId[id] = n;
+    }
+    const links = new Map<string, Array<{ to: string; output: string }>>();
+    for (const id of keysOf(byId)) links.set(id, []);
+    for (const e of values(coalesce(dig(graph, 'edges'), []))) {
+      const from = edgeFrom(e);
+      const to = edgeTo(e);
+      if (from === '' || to === '' || !has(byId, from) || !has(byId, to)) continue;
+      links.get(from)!.push({ to, output: strval(coalesce(dig(e, 'from_port'), 'output_1')) });
+    }
+    const reach = (from: string): Set<string> => {
+      const seen = new Set<string>([from]);
+      const todo = [from];
+      while (todo.length) {
+        for (const l of links.get(todo.pop()!)!) {
+          if (!seen.has(l.to)) {
+            seen.add(l.to);
+            todo.push(l.to);
+          }
+        }
+      }
+      return seen;
+    };
+
+    const state = new Map<string, string>();
+    const closing: Array<{ from: string; to: string; output: string }> = [];
+    const visit = (id: string): void => {
+      state.set(id, 'open');
+      for (const l of links.get(id)!) {
+        const st = state.get(l.to) ?? null;
+        if (st === 'open') closing.push({ from: id, ...l });
+        else if (st === null) visit(l.to);
+      }
+      state.set(id, 'done');
+    };
+    for (const [id, n] of entries(byId)) {
+      if (GraphAnalyzer.typeOf(n) === 'start' && !state.has(id)) visit(id);
+    }
+
+    const out: Array<{ from: string; to: string; output: string; members: string[]; error: string | null }> = [];
+    for (const c of closing) {
+      const members = [...reach(c.to)].filter((id) => reach(id).has(c.from));
+      const inLoop = new Set(members);
+      let gate: string | null = null;
+      for (const m of members) {
+        if (GraphAnalyzer.typeOf(byId[m]) !== 'code') continue;
+        if (links.get(m)!.some((l) => !inLoop.has(l.to))) {
+          gate = m;
+          break;
+        }
+      }
+      if (gate === null) {
+        out.push({ from: c.from, to: c.to, output: c.output, members, error: GraphAnalyzer.LOOP_NEEDS });
+        continue;
+      }
+      let entry = { from: c.from, to: c.to, output: c.output, members, error: null as string | null };
+      search: for (const m of members) {
+        for (const l of links.get(m)!) {
+          if (l.to === gate) {
+            entry = { from: m, to: gate, output: l.output, members, error: null };
+            break search;
+          }
+        }
+      }
+      out.push(entry);
+    }
+    return out;
+  }
+
   /**
    * Pure, DB-free analysis of a {nodes, edges} graph: byId (oarr), order (Kahn), edges ({from, to}),
    * children / parents (oarr of lists), layers (longest-path levels), startNodeId.
@@ -138,8 +313,25 @@ export class GraphAnalyzer {
       parents[to].push(from);
     }
 
+    // Loops: their closing links are left out of the topological sort below.
+    const loops: any[] = [];
+    const closing = oarr<boolean>();
+    const loopHeads = oarr<any>();
+    for (const l of GraphAnalyzer.loops(graph)) {
+      if (l.error !== null) {
+        throw new Error(GraphAnalyzer.LOOP_NEEDS + ': ' + l.members.map((m) => GraphAnalyzer.loopNameOf(byId, strval(m))).join(', '));
+      }
+      loops.push(l);
+      closing[l.from + '>' + l.to] = true;
+      loopHeads[l.to] = l;
+    }
+
     const indeg = new Map<string, number>();
     for (const id of keysOf(byId)) indeg.set(id, parents[id].length);
+    for (const key of keysOf(closing)) {
+      const [cf, ct] = key.split('>', 2) as [string, string];
+      if ((children[cf] ?? []).includes(ct)) indeg.set(ct, indeg.get(ct)! - 1);
+    }
     const level = new Map<string, number>();
     const queue: string[] = [];
     for (const [id, d] of indeg) {
@@ -154,6 +346,7 @@ export class GraphAnalyzer {
       const id = queue.shift()!;
       order.push(id);
       for (const c of children[id]) {
+        if (has(closing, `${id}>${c}`)) continue;
         level.set(c, Math.max(level.get(c) ?? 0, (level.get(id) ?? 0) + 1));
         const w = work.get(c)! - 1;
         work.set(c, w);
@@ -161,7 +354,8 @@ export class GraphAnalyzer {
       }
     }
     if (order.length !== keysOf(byId).length) {
-      throw new Error('Workflow graph has a cycle or disconnected node');
+      throw new Error('Workflow graph has a cycle that is not a loop (no code node exits it): '
+        + keysOf(byId).filter((i) => !order.includes(i)).map((i) => GraphAnalyzer.loopNameOf(byId, i)).join(', '));
     }
 
     const byLevel = new Map<number, string[]>();
@@ -179,7 +373,7 @@ export class GraphAnalyzer {
       }
     }
 
-    return { byId, order, edges: norm, children, parents, layers, startNodeId };
+    return { byId, order, edges: norm, children, parents, layers, startNodeId, loops, closing, loopHeads };
   }
 
   /** Canonical node type: node_type, then type, then config.type (an empty value falls through); else 'agent'. */

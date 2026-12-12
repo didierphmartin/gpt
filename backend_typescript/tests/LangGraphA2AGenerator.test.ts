@@ -97,7 +97,7 @@ test('testOrchestratorDrivesAgentsOverA2A', { skip: noPy }, async () => {
   for (const needle of [
     '"""A2A orchestrator for workflow "Dispatcher demo"', 'AGENT ENDPOINTS', 'A2A RUN',
     'from a2a.client import create_client, ClientConfig', 'class AgentSupervisor', 'async def _run_remote_node(',
-    'def _handle_gate(', 'add_conditional_edges', 'A2A_AGENT_2_URL', '"file": "agents/2_techbuddy.py"',
+    'def _handle_gate(', 'return Command(update=update, goto=ready or END)', 'A2A_AGENT_2_URL', '"file": "agents/2_techbuddy.py"',
     '"port": 8701', '--keep-serving', '--no-spawn', 'TASK_STATE_INPUT_REQUIRED', '[gate] ', '[gate-answer] ',
     '# ---- node 2: techBuddy (agent)', 'case "agent" | "playbook" | "code":', 'PLAYBOOK_GATE_MODE',
     // AGENTS dict keys must be strings ("2", not 2) so they match ORDER/NODE_TYPES/state (live-run fix).
