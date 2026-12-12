@@ -224,6 +224,71 @@ PY;
         exec('rm -rf ' . escapeshellarg($dir));
     }
 
+    /**
+     * Two passes staging the same sender's files (an agent pass restages them before each script, code nodes stage
+     * theirs) while a script reads them: a reader never sees a file half written.
+     */
+    public function testConcurrentStagingNeverShowsAHalfWrittenFile(): void
+    {
+        $head = "from __future__ import annotations\nimport os, sys, subprocess, threading, json, re, time, asyncio, shutil\n"
+            . "from functools import cached_property\ndef node_print(line):\n    print(line)\nPACKAGE_DIR = '.'\n";
+        $dir = sys_get_temp_dir() . '/handoff-race-' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        $py = $head . CompiledRuntimeEmit::handoffBlock() . "\n" . \AgentTeam\Services\LangGraphRuntime::skillRuntimeBlock(true) . <<<'PY'
+
+root = sys.argv[1]
+rt = SkillRuntime("skills", "out", root)
+big = lambda c: {"v": c * 2000000}
+agent = [stage_for_agent(root, [("N", {"data": big(c), "files": [{"name": "m.json", "ref": "r", "type": "application/json"}]},
+                                 {"r": json.dumps(big(c)).encode()})]) for c in "AB"]
+code_env = {"files": [{"name": "m.json", "ref": "r", "type": "application/json"}]}
+stop, bad, reads = threading.Event(), [], [0]
+
+def write(i):
+    for n in range(40):
+        rt._stage_inputs(agent[(i + n) % 2], root + "/out")
+        stage_for_code(root + "/code", "N", "1", code_env, {"r": json.dumps(big("AB"[(i + n) % 2])).encode()}, set())
+
+def read():
+    while not stop.is_set():
+        for p in (root + "/input/N/data.json", root + "/input/N/m.json", root + "/code/input/N/m.json"):
+            try:
+                with open(p, "rb") as fh:
+                    raw = fh.read()
+            except FileNotFoundError:
+                continue
+            try:
+                json.loads(raw)
+                reads[0] += 1
+            except ValueError:
+                bad.append((p, len(raw)))
+
+r = threading.Thread(target=read)
+r.start()
+ws = [threading.Thread(target=write, args=(i,)) for i in range(2)]
+for w in ws:
+    w.start()
+for w in ws:
+    w.join()
+stop.set()
+r.join()
+left = [n for n in os.listdir(root + "/input/N") + os.listdir(root + "/code/input/N") if n.startswith(".staging-")]
+print("RESULT " + json.dumps({"bad": bad[:3], "reads": reads[0] > 0, "left": left}))
+PY;
+        file_put_contents("$dir/p.py", $py);
+        $out = [];
+        exec('python3 ' . escapeshellarg("$dir/p.py") . ' ' . escapeshellarg($dir) . ' 2>&1', $out, $rc);
+        exec('rm -rf ' . escapeshellarg($dir));
+        self::assertSame(0, $rc, implode("\n", $out));
+        self::assertContains('RESULT {"bad": [], "reads": true, "left": []}', $out, implode("\n", $out));
+    }
+
+    public function testIsStopIsTheReplysLastNonEmptyLine(): void
+    {
+        $r = $this->py('print(_j.dumps([is_stop("ok\nSTOP: validate: failed\n\n"), is_stop("STOP: x\nfine"), is_stop("  STOP: y  "), is_stop(""), is_stop(None), is_stop("STOPPED")]))');
+        self::assertSame(['STOP: validate: failed', null, 'STOP: y', null, null, null], $r);
+    }
+
     public function testBothLangGraphFormsEmbedTheBlockOnce(): void
     {
         $block = CompiledRuntimeEmit::handoffBlock();

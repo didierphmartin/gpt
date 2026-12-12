@@ -153,6 +153,11 @@ class AgentNode(Node):
         for skill in c.get("skills", []):
             text = await SKILLS.run_step(skill, text, self.llm)
             await trace(f"after skill {skill.get('dir') or 'inline'!r}: {len(text)} chars")
+        stop = is_stop(text)
+        if stop is not None:
+            # A reply ending with a STOP line fails the node (the editor's isStop): nothing is passed on, even what
+            # a tool or script declared, and the nodes after it are skipped.
+            raise RuntimeError(f"{self.display} failed: {stop}")
         if npass is None:
             return {"text": text, "route": "", "notes": "", "status": "ok"}
         return self._handed_on(npass, text)
@@ -1739,6 +1744,7 @@ class WorkflowGraph:
             raise self.errors[0]
         stuck = self.flow.waiting()
         if stuck:
+            # This text is the compiled programs' own: the editor has none (runSucceeded just marks the run unfinished).
             raise RuntimeError("the run ended before these nodes could run: "
                                + ", ".join(self.plan["nodes"][n]["name"] for n in stuck))
         return result.get("final_output", "")
@@ -3414,6 +3420,7 @@ class NodePass:
         self._answered: set = set()            # ids of the tool calls of this pass already answered
         self._turn = asyncio.Condition()        # signalled whenever a call is answered
         self._one = asyncio.Lock()              # one tool call at a time
+        self._running = 0                       # tool calls running (react()'s fallback without a tool-call hook)
 
     def new_step(self) -> None:
         """A skill step starts: its declaration is its own (the editor's per-step `declared`); what pass_on passed
@@ -3426,11 +3433,33 @@ class NodePass:
         self.declared = declared
         self.failed_after = False
 
+    @staticmethod
+    def ordering():
+        """The tool-call hook react() orders a turn's calls with: "middleware" (langchain create_agent's
+        AgentMiddleware.awrap_tool_call), "toolnode" (langgraph ToolNode(awrap_tool_call=)), or None when the
+        installed LangChain/LangGraph has neither."""
+        import inspect
+        if str(getattr(create_react_agent, "__module__", "")).startswith("langchain."):
+            try:
+                from langchain.agents.middleware import AgentMiddleware
+            except ImportError:
+                return None
+            return "middleware" if hasattr(AgentMiddleware, "awrap_tool_call") else None
+        try:
+            from langgraph.prebuilt import ToolNode
+            return "toolnode" if "awrap_tool_call" in inspect.signature(ToolNode).parameters else None
+        except (ImportError, TypeError, ValueError):
+            return None
+
     def react(self, llm, tools: list):
         """A turn's ReAct agent (create_react_agent: langchain's create_agent, else langgraph's) whose tool calls run
         one at a time, a round's pass_on calls after the round's other calls (and its earlier pass_on calls), so a
-        pass_on finds what a script of the same round wrote under /node-output/ (the editor's _wfRunStep order)."""
-        if str(getattr(create_react_agent, "__module__", "")).startswith("langchain."):
+        pass_on finds what a script of the same round wrote under /node-output/ (the editor's _wfRunStep order).
+        Without a tool-call hook (an older LangChain/LangGraph) the agent is built as before handoff, its tools
+        wrapped: calls still run one at a time and a pass_on waits for the calls in flight, but a pass_on that
+        starts before a call of its round is not held back for it."""
+        hook = NodePass.ordering()
+        if hook == "middleware":
             from langchain.agents.middleware import AgentMiddleware
 
             class InOrder(AgentMiddleware):
@@ -3443,8 +3472,37 @@ class NodePass:
                 async def awrap_tool_call(self, request, handler):
                     return await self.npass._in_order(request, handler)
             return create_react_agent(llm, tools, middleware=[InOrder(self)])
-        from langgraph.prebuilt import ToolNode
-        return create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))
+        if hook == "toolnode":
+            from langgraph.prebuilt import ToolNode
+            return create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))
+        node_print("  [handoff] this LangChain/LangGraph has no tool-call hook: a turn's tool calls are not strictly "
+                   "ordered (a pass_on waits only for the calls already running)")
+        return create_react_agent(llm, [self._serialised(t) for t in tools])
+
+    def _serialised(self, tool):
+        """react()'s fallback: `tool` with its calls run one at a time, counted while they run; pass_on waits until
+        no call is running. A tool that is not a StructuredTool is left as it is."""
+        if not isinstance(tool, StructuredTool):
+            return tool
+        if tool.name == "pass_on":
+            async def waits(**kwargs):
+                async with self._turn:
+                    await self._turn.wait_for(lambda: self._running == 0)
+                return await asyncio.to_thread(tool.func, **kwargs)
+            return tool.model_copy(update={"coroutine": waits})
+
+        async def one_at_a_time(*args, **kwargs):
+            self._running += 1   # before the first await: a pass_on started after this call waits for it
+            try:
+                async with self._one:
+                    if tool.coroutine is not None:
+                        return await tool.coroutine(*args, **kwargs)
+                    return await asyncio.to_thread(tool.func, *args, **kwargs)
+            finally:
+                async with self._turn:
+                    self._running -= 1
+                    self._turn.notify_all()
+        return tool.model_copy(update={"coroutine": one_at_a_time})
 
     async def _in_order(self, request, execute):
         """The tool-call wrapper of react(): the order and the one-at-a-time rule."""
@@ -3803,18 +3861,16 @@ class SkillRuntime:
         return out or "(skill produced no stdout)"
 
     def _stage_inputs(self, input_files, out_dir: str) -> None:
-        """Write each input_files entry (path -> content) at its remapped path; a failure is logged, not raised."""
+        """Write each input_files entry (path -> content) at its remapped path; a failure is logged, not raised.
+        A file is written whole or not at all (write_staged): parallel passes stage the same received files."""
         if isinstance(input_files, dict):
             for raw_path, content in input_files.items():
                 try:
                     target = self.remap_path(raw_path, out_dir)
-                    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
                     if isinstance(content, (bytes, bytearray)):   # a binary node-output file (handoff stage_for_agent)
-                        with open(target, "wb") as fh:
-                            fh.write(content)
+                        write_staged(target, bytes(content))
                         continue
-                    with open(target, "w", encoding="utf-8") as fh:
-                        fh.write(self.fix_overescaped(content))
+                    write_staged(target, self.fix_overescaped(content).encode("utf-8"))
                 except Exception as e:
                     node_print(f"  [run_skill_script] could not stage {raw_path}: {e}")
 

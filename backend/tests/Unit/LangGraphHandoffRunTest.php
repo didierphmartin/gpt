@@ -134,14 +134,14 @@ class LangGraphHandoffRunTest extends TestCase
      * Runs the program once through lg_run_probe.py with the stub model scripted by $script.
      * @return array{int, string, ?string, list<array>} exit code, console, final output (null when the run raised), model turns
      */
-    private function runWorkflow(array $graph, string $form, array $script): array
+    private function runWorkflow(array $graph, string $form, array $script, array $extraEnv = []): array
     {
         $target = $this->program($graph, $form);
         $log = "{$this->tmp}/stub.jsonl";
         @unlink($log);
         $env = ['STUB_SCRIPT' => json_encode($script), 'STUB_LOG' => $log, 'SYNERGYAI_SKILLS_DIR' => "{$this->tmp}/skills",
             'SYNERGYAI_OUTPUT_ROOT' => "{$this->tmp}/outputs", 'SYNERGYAI_SCRATCH_DIR' => "{$this->tmp}/scratch",
-            'RUNS_DIR' => "{$this->tmp}/runs"];
+            'RUNS_DIR' => "{$this->tmp}/runs"] + $extraEnv;
         $cmd = 'cd ' . escapeshellarg($this->tmp) . ' && env -u TYPESAFE_API_KEY -u MODEL_NAME';
         foreach ($env as $k => $v) {
             $cmd .= ' ' . $k . '=' . escapeshellarg($v);
@@ -370,5 +370,55 @@ class LangGraphHandoffRunTest extends TestCase
         self::assertStringContainsString('pass_on: file "r.md" (mcp-resource://Files/mem://missing) could not be read: resource not found', $console);
         self::assertStringNotContainsString('[node] [9] output', $console);
         self::assertStringNotContainsString('got ', $console);
+    }
+
+    /**
+     * A reply whose last non-empty line starts with STOP: fails the node (NodeEnvelope.isStop), with the editor's
+     * text (CodeNode.failureSummary); nothing is passed on though the node declared a file, and what follows is skipped.
+     * @dataProvider forms
+     */
+    public function test_a_stop_reply_fails_the_node_though_it_declared_a_file(string $form): void
+    {
+        $graph = self::chain([['agent', self::agent('Maker', ['tools' => ['make_report']])],
+            ['code', self::code('Check', "return 'got ' + repr(input)")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ['You are Maker.' => [['name' => 'make_report', 'args' => []]]],
+            ['STUB_REPLY' => json_encode(['You are Maker.' => "I checked the report.\nSTOP: validate: failed\n"])]);
+        self::assertNotSame(0, $rc, $console);
+        self::assertNull($final, $console);
+        self::assertStringContainsString('[node] [2] ✗ RuntimeError: Maker failed: STOP: validate: failed', $console);
+        self::assertStringNotContainsString('got ', $console, 'the code child is skipped');
+        self::assertStringNotContainsString('[node] [9] output', $console, 'the Output after it is skipped');
+    }
+
+    /**
+     * STOP: only on the last non-empty line fails the node; earlier in the reply it is text like any other.
+     * @dataProvider forms
+     */
+    public function test_a_stop_line_before_the_end_does_not_fail_the_node(string $form): void
+    {
+        $graph = self::chain([['agent', self::agent('Maker')], ['code', self::code('Check', "return 'got ' + repr(input)")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, [],
+            ['STUB_REPLY' => json_encode(['You are Maker.' => "STOP: not really\nall good"])]);
+        self::assertSame(0, $rc, $console);
+        self::assertSame("got 'STOP: not really\\nall good'", $final, $console);
+    }
+
+    /**
+     * On a LangChain/LangGraph with no tool-call hook (neither AgentMiddleware.awrap_tool_call nor
+     * ToolNode(awrap_tool_call=)) an agent still runs and passes on: its pass_on waits for the scripts in flight.
+     * @dataProvider forms
+     */
+    public function test_without_tool_call_hooks_an_agent_still_passes_on(string $form): void
+    {
+        $this->skill('writer', ['w.py' => "import os, sys, time\ntime.sleep(0.5)\nopen(os.path.join(sys.argv[1], 'a.txt'), 'w').write('from the script')\n"]);
+        $graph = self::chain([['agent', self::agent('Maker', ['bound_skill' => ['dir_name' => 'writer']])],
+            ['code', self::code('Check', "return 'got ' + open(input['files'][0]['path']).read() + ' / ' + input['text']")]]);
+        [$rc, $console, $final] = $this->runWorkflow($graph, $form, ["running the 'writer' skill" => [[
+            ['name' => 'run_skill_script', 'args' => ['script' => 'scripts/w.py', 'argv' => ['/node-output']]],
+            ['name' => 'pass_on', 'args' => ['text' => 'see file', 'files' => [['name' => 'a.txt', 'ref' => 'node-output:/a.txt', 'type' => 'text/plain']]]],
+        ]]], ['STUB_NO_TOOL_HOOKS' => '1']);
+        self::assertSame(0, $rc, $console);
+        self::assertStringContainsString('no tool-call hook', $console, 'the fallback ran');
+        self::assertSame('got from the script / see file', $final, $console);
     }
 }
