@@ -75,6 +75,8 @@ It brings together:
 | **What you set up** | Docker, then the [setup wizard](#the-setup-wizard) | Docker on an intranet server, then the same [setup wizard](#the-setup-wizard) | The manual install |
 | **Install guide** | [Individual install](#individual-install-docker) | [Corporate install](#corporate-install-docker-on-your-intranet) | [Manual install](#manual-install-apache--php) |
 
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
+
 ---
 
 ## Conversations: one place to talk to every model
@@ -90,6 +92,8 @@ and **Compare Response** sends the same prompt to two providers and shows their 
 Every conversation is saved and listed in the sidebar.
 
 ![The Chatbot: choose a provider at the top, your saved conversations on the left](images/conversations.png)
+
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
 
 ## Workflows: interpret to design, compile to ship
 
@@ -202,6 +206,8 @@ From the toolbar, *Compile workflow* offers **LangGraph**, **ADK (Google)**, **M
 - **Over HTTP:** `GET /api/v1/workflows/{id}/generate-python` (LangGraph), `generate-adk`,
   `generate-maf`, `generate-nooa`, with `?modular=1`, `?a2a=1`, `?format=zip`.
 
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
+
 ---
 
 ## What else it does
@@ -232,6 +238,8 @@ From the toolbar, *Compile workflow* offers **LangGraph**, **ADK (Google)**, **M
 - **Publishing.** Playbooks can be published to a robot account that runs them unattended.
 - **Accounts.** Firebase social login, passkeys, app keys, plans and subscriptions. The interface
   is in English, French and Spanish.
+
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
 
 ---
 
@@ -316,6 +324,8 @@ gpt/
 - The backend uses **two MySQL connections**: a primary `chatbot` DB (auth, contexts,
   provider settings) and a residual `portfolio_manager` connection inherited from the app this was
   derived from (documented in `docs/HARDENING.md`, which is not published — see *Documentation* below).
+
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
 
 ---
 
@@ -749,6 +759,8 @@ cp .env.example .env && ./run.sh
 Both read the same two databases and must share `JWT_SECRET` and `APP_KEY_SECRET` with the PHP backend,
 or a session issued by one is rejected by the other.
 
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
+
 ---
 
 ## Security
@@ -922,6 +934,8 @@ So a skill is code you choose to run. Only install skills from sources you trust
 would install a browser extension. Read a skill's scripts before running it; the skill editor shows
 them. Skills imported from GitHub or a zip are not reviewed by the app.
 
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
+
 ---
 
 ## Documentation
@@ -937,6 +951,8 @@ them. Skills imported from GitHub or a zip are not reviewed by the app.
 management, i18n, hardening) live in `docs/` in the working tree, which is deliberately kept out of
 this repository. Ask the maintainer if you need them.
 
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
+
 ---
 
 ## Tech stack
@@ -948,6 +964,8 @@ this repository. Ask the maintainer if you need them.
   OO Agents (NOOA), A2A (a2a-sdk) — executed by a local FastAPI runner, never by the web server.
 - **Frontend:** vanilla HTML/CSS/JS, Tailwind CSS, Marked.js, Highlight.js, Firebase compat SDK,
   **Pyodide** (CPython→WebAssembly), File System Access API, Drawflow (workflow editor).
+
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
 
 ## License
 
@@ -970,3 +988,5 @@ source. Third-party dependencies keep their own licences. Releases up to and
 including commit `3fff3e5` were published under MIT, and copies obtained under
 earlier terms keep those terms. The [LICENSE](LICENSE) file is the binding
 text; this summary is not.
+
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
