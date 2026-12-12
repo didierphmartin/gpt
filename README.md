@@ -10,6 +10,11 @@ runs inside their engine. GPT works differently. You design and debug in its own
 **compiler** turns the same canvas into ordinary, self-contained Python for one of **four
 production frameworks**. You can read that code, keep it and run it without this app.
 
+<p align="center">
+  <img src="images/conversations.png" alt="Conversation: chat with any provider, verify or compare responses" width="49%">
+  <img src="images/workflows.png" alt="Workflows: design an agent workflow on the canvas, then compile it" width="49%">
+</p>
+
 It brings together:
 
 - 🧠 **A multi-provider harness.** **Claude, OpenAI, Gemini, Grok, DeepSeek, Kimi, GLM** and
