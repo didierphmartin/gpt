@@ -68,22 +68,6 @@ class WorkflowGraphAnalyzer
         return $graph;
     }
 
-    /**
-     * Pure, DB-free analysis of a {nodes, edges} graph.
-     *
-     * Accepts all edge-field aliases used across the DSL:
-     *   from / from_node_id / source   →  from
-     *   to   / to_node_id   / target   →  to
-     *
-     * Returns:
-     *   byId        array<string,array>   node keyed by string id
-     *   order       string[]              topological node-id order (Kahn)
-     *   edges       array<int,array{from:string,to:string}>  normalised
-     *   children    array<string,string[]> node id → child ids
-     *   parents     array<string,string[]> node id → parent ids
-     *   layers      string[][]            topological layers (layer 0 = roots)
-     *   startNodeId string                id of the first 'start' node found
-     */
     public const LOOP_NEEDS = 'a loop needs a code node with an exit out of it';
     public const DEFAULT_MAX_LOOP_RUNS = 200;
 
@@ -267,6 +251,22 @@ class WorkflowGraphAnalyzer
         return $out;
     }
 
+    /**
+     * Pure, DB-free analysis of a {nodes, edges} graph.
+     *
+     * Accepts all edge-field aliases used across the DSL:
+     *   from / from_node_id / source   →  from
+     *   to   / to_node_id   / target   →  to
+     *
+     * Returns:
+     *   byId        array<string,array>   node keyed by string id
+     *   order       string[]              topological node-id order (Kahn)
+     *   edges       array<int,array{from:string,to:string}>  normalised
+     *   children    array<string,string[]> node id → child ids
+     *   parents     array<string,string[]> node id → parent ids
+     *   layers      string[][]            topological layers (layer 0 = roots)
+     *   startNodeId string                id of the first 'start' node found
+     */
     public static function analyzeGraph(array $graph): array
     {
         $nodes = $graph['nodes'] ?? [];
