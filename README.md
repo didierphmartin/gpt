@@ -74,6 +74,13 @@ A workflow is drawn on a canvas with nodes and the connections between them.
 - **Loop:** a connection back to an earlier node works like a **while** statement. The steps repeat
   until the condition is met.
 
+**Share and compile**
+
+- **Peer design:** a workflow can be shared with other users, so several people design it together.
+- **Compiled to Python applications:** the same canvas compiles into a standalone Python app for
+  **LangGraph/LangChain**, **Google ADK**, **Microsoft Agent Framework (MAF)** or **NVIDIA OO Agents
+  (NOOA)**.
+
 The example below turns a COBOL application into a web application. It maps the code, designs the
 new app, then builds the client and the backend in parallel, while an **Enumerator** loops over a
 list and converts each item. From the same toolbar you run it, compile it for one of four
