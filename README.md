@@ -672,69 +672,107 @@ or a session issued by one is rejected by the other.
 
 ## Security
 
-### Who can reach the app
+The app ships in three packages. They share the same protections, and each package adds its own
+rules for who can sign in and where it listens.
 
-Every call to a backend (PHP, Node.js or Python) needs a session. The three backends apply the same
-rules, so you can switch between them.
+### What every package does
 
-**Individual edition (Docker), the default.** The app listens on `127.0.0.1` only. Other machines on
-your network cannot reach it.
+- **Every backend call needs a session.** This applies to the PHP, Node.js and Python backends, which
+  apply the same rules, so you can switch between them. Only a short list of calls works without a
+  session: the sign-in routes of the package, the scheduler and voice (EVI) webhooks (which carry
+  their own tokens), the MCP app frame (which needs a ticket) and the health check.
+- **MCP apps open with a ticket.** An MCP app runs in an iframe, which cannot send the session
+  header. The page first asks `POST /mcp/app-ticket`, which needs the session. It gets a ticket that
+  opens one server and one resource for 120 seconds, signed with HMAC under the session secret.
+  `GET /mcp/app` refuses a request without a ticket.
+- **Provider keys are encrypted in the database.** The LLM and voice keys entered in the app are
+  never sent to the page; the backend uses them for you.
+  - When `API_KEYS_SECRET` is set, keys are sealed with AES-256-GCM under that secret, which is used
+    only for that. This covers the admin's keys (`system_llm_settings`) and each user's own keys.
+  - Before this change, admin keys were stored in the clear, and user keys were encrypted (AES-CBC)
+    under `JWT_SECRET`, so rotating the session secret made every stored user key unreadable. The two
+    secrets are now independent: you can rotate `JWT_SECRET` and keep your keys.
+  - Old formats are still read, so keys stored before the change keep working.
+  - The PHP, Node.js and Python backends read and write the same format; a shared test vector checks
+    it.
 
-- **No sign-in screen.** The page gets its session from `POST /auth/local-session`. The backend
-  gives one only to a page on this computer: the `Host` must be a loopback address, and the browser
-  must report a same-origin request (`Sec-Fetch-Site`) with a matching `Origin`. A program that is
-  not a browser can forge those headers. That is why automatic sign-in works only while the port is
-  bound to loopback.
-- **No credential in the page.** `config.js` holds no password and no token. The session token is
-  kept in the browser and sent with every call.
-- **No other way in.** The sign-in routes (login, register, Firebase, WebAuthn, setup) answer `404`
-  in this edition. Without a session, the backend answers only:
-  - `local-session` itself;
-  - the scheduler and the voice (EVI) webhooks, which carry their own tokens;
-  - the MCP app frame, which needs a ticket (see below);
-  - the health check.
-- **No cross-site access.** There is no wildcard CORS header, and the app cannot be framed by another
-  site (`frame-ancestors 'self'`).
+### Individual package (Docker)
 
-**Published on the network.** Set `GPT_BIND=0.0.0.0` in `.env` to let other machines reach the app.
-Automatic sign-in then turns off, and you sign in as `admin@localhost` with the password from
-`docker compose exec web grep GPT_AUTO_PASSWORD /run/gpt/secrets.env`.
+For one person on their own computer. There is no sign-in screen: the app is reachable from this
+computer only, and signs you in by itself.
 
-**Corporate and hosted editions** keep their sign-in screen and routes. The corporate compose file
-publishes the app on `0.0.0.0` on purpose.
+- **Listens on this computer only.** The app is published on `127.0.0.1:8080`, and the optional
+  Node.js and Python backends on `127.0.0.1` too. Other machines on your network cannot reach it.
+- **Automatic sign-in, for pages on this computer only.** The page gets its session from
+  `POST /auth/local-session`. The backend gives one only when the `Host` is a loopback address and the
+  browser reports a same-origin request (`Sec-Fetch-Site`) with a matching `Origin`. A program that
+  is not a browser can forge those headers. That is why automatic sign-in works only while the port
+  is bound to loopback.
+- **No credential in the page.** `config.js` holds no password and no token, and the startup log
+  says where the password is kept instead of printing it. The session token is kept in the browser
+  and sent with every call.
+- **No other way in.** The sign-in routes (login, register, Firebase, WebAuthn, setup) answer `404`.
+  Only `local-session` and the calls listed above work without a session.
+- **No cross-site access.** The API sends no CORS header, so other websites cannot read its answers,
+  and the app cannot be framed by another site (`frame-ancestors 'self'`).
+- **Published on the network.** Setting `GPT_BIND=0.0.0.0` in `.env` lets other machines reach the
+  app. Automatic sign-in then turns off, and you sign in as `admin@localhost` with the password from
+  `docker compose exec web grep GPT_AUTO_PASSWORD /run/gpt/secrets.env`.
+- **MCP gateway.** The `mcps` container is published on `127.0.0.1:8790` only. It refuses a `Host` or
+  `Origin` that is not local, which blocks DNS rebinding and requests other sites could send without
+  a preflight. Set `MCPS_ALLOWED_HOSTS` to allow more host names. The MCP servers you import run in
+  that container, which mounts only its own token, never the app's secrets.
+- **Provider keys.** The container generates `API_KEYS_SECRET` on its first start and keeps it, with
+  the other generated secrets, in the `gpt-secrets` volume. At each start,
+  `docker/rekey-api-keys.php` re-seals any key still in an old format. It can run any number of
+  times, and it leaves alone any key it cannot read.
+- **Back up the `gpt-secrets` volume.** Without `API_KEYS_SECRET`, the stored keys cannot be
+  decrypted, and you would have to enter them again.
 
-**MCP gateway and MCP apps.**
-- The MCP gateway container refuses a `Host` or `Origin` that is not local. This blocks DNS
-  rebinding and requests that other sites could send without a preflight. Set `MCPS_ALLOWED_HOSTS`
-  to allow more host names.
-- An MCP app runs in an iframe, which cannot send the session header. The page first asks
-  `POST /mcp/app-ticket`, which needs the session. That gives a ticket that opens one server and one
-  resource for 120 seconds, signed with HMAC under the session secret. `GET /mcp/app` refuses a
-  request without a ticket, in every edition.
+### Corporate package (Docker on your intranet)
 
-### Provider keys at rest
+For a company's staff, from their own browsers. Everyone signs in, through the corporate login
+service.
 
-The LLM and voice provider keys you enter in the app are stored in the database, encrypted, and are
-never sent to the page. The backend uses them for you.
+- **Listens on the network.** The corporate compose file publishes the app on every interface
+  (`0.0.0.0`), since staff reach it from their machines. Set `GPT_BIND` to restrict it. Put the server
+  behind your company's HTTPS reverse proxy, so passwords, sessions and conversations are encrypted
+  on the network.
+- **One sign-in, through the login service.** Every session comes from the login service, which
+  also signs in to the admin app (`gpt_admin`). The app's own credential routes refuse to issue a
+  session (`403`, "This installation signs in through its login service").
+- **No self sign-up.** Only an admin creates accounts, in `gpt_admin`. Only admins reach `gpt_admin`;
+  other users get the app only. Every conversation, setting and token count belongs to a named user.
+- **Cross-site requests.** The API answers requests from any origin (`Access-Control-Allow-Origin:
+  *`), but each request still needs a signed-in user's session token, which other sites cannot read.
+- **MCP gateway and provider keys** work as in the individual package: the gateway listens on the
+  server's `127.0.0.1:8790` only, `API_KEYS_SECRET` is generated on first start, and existing keys
+  are re-sealed at each start. Back up the `gpt-secrets` volume.
 
-- **Format.** Keys are sealed with AES-256-GCM under `API_KEYS_SECRET`, a secret used only for that.
-  This covers the admin's keys (`system_llm_settings`) and each user's own keys. Voice keys come from
-  the same tables.
-- **What changed.** Before, admin keys were stored in the clear, and user keys were encrypted
-  (AES-CBC) under `JWT_SECRET`. Rotating the session secret therefore made every stored user key
-  unreadable. The two secrets are now independent: you can rotate `JWT_SECRET` and keep your keys.
-- **Docker.** The container generates `API_KEYS_SECRET` on its first start and keeps it, with the
-  other generated secrets, in the `gpt-secrets` volume.
-  - At each start, `docker/rekey-api-keys.php` re-seals any key still in an old format, either clear
-    or legacy. It can run any number of times, and it leaves alone any key it cannot read.
-  - **Back up the `gpt-secrets` volume.** Without `API_KEYS_SECRET`, the stored keys cannot be
-    decrypted, and you would have to enter them again.
-- **Manual install and hosted.** `API_KEYS_SECRET` is optional in `backend/.env`. If you leave it
-  empty, keys are stored as before: admin keys in the clear, user keys under `JWT_SECRET`. Generate
-  one with `openssl rand -hex 32`. Keys already stored keep working, because old formats are still
-  read.
-- **Same format in all three backends.** The PHP, Node.js and Python backends read and write the same
-  format. A shared test vector checks it.
+### Web-based package (Apache + PHP)
+
+For a hosted web server, or an Apache and MySQL you already run. This is how our hosted service
+runs.
+
+- **Sign-in screen.** Users sign in with email and password, Firebase or a passkey (WebAuthn). On
+  our hosted service, registering needs a subscription.
+- **You secure the server.** There is no container: serve the app over HTTPS, and keep
+  `backend/.env` out of the web root's reach (the repository's `.htaccess` files deny it).
+- **Secrets in `backend/.env`.** `JWT_SECRET` and `APP_KEY_SECRET` are required (the backend refuses
+  to boot without them). If you run the Node.js or Python backend too, they must share these
+  secrets with the PHP backend.
+- **Provider keys.** `API_KEYS_SECRET` is optional. Generate one with `openssl rand -hex 32` and add
+  it to `backend/.env` (and to the other backends' `.env`).
+  - With it, keys are sealed under it from then on. Keys already stored keep working and are
+    re-sealed when they are saved again. To re-seal them all at once, run
+    `php docker/rekey-api-keys.php` with `MYSQL_HOST`, `MYSQL_DATABASE`, `MYSQL_USER` and
+    `MYSQL_PASSWORD` set for the database.
+  - Without it, keys are stored as before: admin keys in the clear, user keys under `JWT_SECRET`.
+  - Back up `API_KEYS_SECRET` with your other secrets. Without it, sealed keys cannot be decrypted.
+- **Cross-site requests.** As in the corporate package, the API answers any origin, and each request
+  still needs a session token.
+- **No MCP gateway container.** The backend connects to the MCP servers you register by their URL;
+  importing a server to run it locally is a Docker feature.
 
 ### How skill scripts run: the browser sandbox
 
@@ -804,7 +842,7 @@ document every key:
 
 | Real file (gitignored) | Template (committed) | Holds |
 |---|---|---|
-| `backend/.env` | `backend/.env.example` | DB connectors, `jwt_secret`, `app_key_secret`, `api_keys_secret` (optional, see [Provider keys at rest](#provider-keys-at-rest)), search/financial keys |
+| `backend/.env` | `backend/.env.example` | DB connectors, `jwt_secret`, `app_key_secret`, `api_keys_secret` (optional, see [Security](#web-based-package-apache--php)), search/financial keys |
 | `frontend/assets/js/config.js` | `config.example.js` | Firebase web config + voice provider keys |
 | `frontend/voice/config.json` | `voice/config.example.json` | voice PWA config |
 
