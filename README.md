@@ -47,7 +47,9 @@ It brings together:
 provider at the top (Claude, DeepSeek, Gemini, Grok, Kimi, OpenAI…) and switch at any time in the
 same conversation. Attach documents (PDF, Word, Excel, PowerPoint), speak instead of typing, reuse a
 prompt from your library, and let the model call the tools of your MCP servers. The count above the
-chat shows how many are available. **Verify Response** has a second provider fact-check each answer,
+chat shows how many are available. You can also create sophisticated workflows by describing them in
+plain English, French or Spanish, or attach a document to be used as a layout template.
+**Verify Response** has a second provider fact-check each answer,
 and **Compare Response** sends the same prompt to two providers and shows their answers side by side.
 Every conversation is saved and listed in the sidebar.
 
