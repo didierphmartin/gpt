@@ -798,7 +798,6 @@ PY;
         return $out;
     }
 
-
     /**
      * The uniform documentation body every generated script carries in its
      * module docstring: provenance, graph nodes, graph edges, execution
