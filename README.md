@@ -23,8 +23,6 @@ It brings together:
 - 📦 **Packaged know‑how.** Skills (Python that runs in your browser), MCP connectors, reusable
   code components, playbooks and automations that tie a workflow to ServiceNow, Outlook or SharePoint.
 
-> **Status:** standalone, self‑hostable. Secrets live outside the repo; the setup wizard and the application settings fine-tune the configuration.
-
 ---
 
 ## Contents
