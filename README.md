@@ -695,6 +695,13 @@ rules for who can sign in and where it listens.
   - Old formats are still read, so keys stored before the change keep working.
   - The PHP, Node.js and Python backends read and write the same format; a shared test vector checks
     it.
+- **Other websites cannot call the API.** The app's pages and its PHP API are served from one origin,
+  so they need no CORS header, and none is sent: a page on another site cannot read the API's answers.
+  - The Node.js and Python backends run on their own ports (3001, 3002). They answer a page on this
+    computer (`localhost`, `127.0.0.1`) calling them on this computer, and no other site.
+  - To let a partner site call the API from its pages, list its exact origin in
+    `CORS_ALLOWED_ORIGINS` (comma-separated, for example `https://partner.example`). All three
+    backends read it. Avoid `*`: it lets every site read the answers of a signed-in user's requests.
 
 ### Individual package (Docker)
 
@@ -713,8 +720,8 @@ computer only, and signs you in by itself.
   and sent with every call.
 - **No other way in.** The sign-in routes (login, register, Firebase, WebAuthn, setup) answer `404`.
   Only `local-session` and the calls listed above work without a session.
-- **No cross-site access.** The API sends no CORS header, so other websites cannot read its answers,
-  and the app cannot be framed by another site (`frame-ancestors 'self'`).
+- **No framing by other sites.** The app cannot be framed by another site (`frame-ancestors
+  'self'`), and, as in every package, other websites cannot call the API.
 - **Published on the network.** Setting `GPT_BIND=0.0.0.0` in `.env` lets other machines reach the
   app. Automatic sign-in then turns off, and you sign in as `admin@localhost` with the password from
   `docker compose exec web grep GPT_AUTO_PASSWORD /run/gpt/secrets.env`.
@@ -743,8 +750,9 @@ service.
   session (`403`, "This installation signs in through its login service").
 - **No self sign-up.** Only an admin creates accounts, in `gpt_admin`. Only admins reach `gpt_admin`;
   other users get the app only. Every conversation, setting and token count belongs to a named user.
-- **Cross-site requests.** The API answers requests from any origin (`Access-Control-Allow-Origin:
-  *`), but each request still needs a signed-in user's session token, which other sites cannot read.
+- **Other websites cannot call the API.** No other origin is allowed unless you list it in
+  `CORS_ALLOWED_ORIGINS` in `.env`; Docker passes it to every backend. The admin app and the
+  login service are served from the same origin as the app and need nothing there.
 - **MCP gateway and provider keys** work as in the individual package: the gateway listens on the
   server's `127.0.0.1:8790` only, `API_KEYS_SECRET` is generated on first start, and existing keys
   are re-sealed at each start. Back up the `gpt-secrets` volume.
@@ -769,8 +777,8 @@ runs.
     `MYSQL_PASSWORD` set for the database.
   - Without it, keys are stored as before: admin keys in the clear, user keys under `JWT_SECRET`.
   - Back up `API_KEYS_SECRET` with your other secrets. Without it, sealed keys cannot be decrypted.
-- **Cross-site requests.** As in the corporate package, the API answers any origin, and each request
-  still needs a session token.
+- **Other websites cannot call the API.** List a partner site that must call it in
+  `CORS_ALLOWED_ORIGINS`, in `backend/.env` and in the `.env` of any Node.js or Python backend you run.
 - **No MCP gateway container.** The backend connects to the MCP servers you register by their URL;
   importing a server to run it locally is a Docker feature.
 

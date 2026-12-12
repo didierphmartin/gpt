@@ -1,24 +1,40 @@
 """Port of CorsMiddleware.php. Headers are applied to EVERY response by main.py.
 
-Deviation from PHP (parity tracker): PHP is served same-origin with the frontend, so
-its literal `Access-Control-Allow-Origin: *` is never exercised by a browser. The
-Python backend runs cross-origin in development (frontend on http://localhost, API on
-http://localhost:3002) and the frontend sends `credentials: 'include'`; browsers reject
-a wildcard origin for credentialed requests. So when a request carries an `Origin`
-header and that origin is allowed, we echo it back and add
-`Access-Control-Allow-Credentials: true` + `Vary: Origin`. Requests without an `Origin`
-header (same-origin, curl, the PHP-parity differential) get PHP's exact headers.
+The PHP backend is served from the same origin as the pages and needs no CORS header. This backend runs on its own
+port (:3002), so a page on this computer reaches it from another origin (http://127.0.0.1:8080 -> http://localhost:3002)
+and sends `credentials: 'include'`, for which browsers refuse '*'. So an allowed origin is echoed with
+`Access-Control-Allow-Credentials: true` and `Vary: Origin`.
 
-`CORS_ALLOWED_ORIGINS` (comma-separated) restricts which origins are echoed; unset means
-every origin is echoed (the deployment is LAN-only behind authentication).
+Allowed: a page on this computer calling this backend on this computer, and the origins listed in
+`CORS_ALLOWED_ORIGINS` ('*' only if listed). Any other origin, and a request without one, gets no CORS header, so the
+browser refuses another site's request.
 """
 from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+LOOPBACK = {'localhost', '127.0.0.1', '::1'}
+
+
+def _hostname(value: str, is_origin: bool) -> str:
+    try:
+        return (urlsplit(value if is_origin else f'http://{value}').hostname or '').lower()
+    except ValueError:
+        return ''
+
+
+def origin_allowed(origin: str, host: str, allowed: list[str]) -> bool:
+    if not origin:
+        return False
+    if '*' in allowed or origin in allowed:
+        return True
+    return _hostname(origin, True) in LOOPBACK and _hostname(host, False) in LOOPBACK
 
 
 class CorsMiddleware:
     def __init__(self, config: dict | None = None):
         config = config or {}
-        self.allowed_origins = config.get('allowed_origins', ['*'])
+        self.allowed_origins = list(config.get('allowed_origins', []))
         self.allowed_methods = config.get('allowed_methods', ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'])
         self.allowed_headers = config.get('allowed_headers', ['Content-Type', 'Authorization'])
 
@@ -27,26 +43,13 @@ class CorsMiddleware:
             return {'status_code': 204, 'headers': {}, 'body': ''}
         return None
 
-    def headers(self, request_origin: str = '') -> dict:
-        headers = {
-            'Access-Control-Allow-Origin': self._origin(request_origin),
+    def headers(self, request_origin: str = '', request_host: str = '') -> dict:
+        if not origin_allowed(request_origin, request_host, self.allowed_origins):
+            return {'Vary': 'Origin'}
+        return {
+            'Access-Control-Allow-Origin': request_origin,
             'Access-Control-Allow-Methods': ', '.join(self.allowed_methods),
             'Access-Control-Allow-Headers': ', '.join(self.allowed_headers),
+            'Access-Control-Allow-Credentials': 'true',
+            'Vary': 'Origin',
         }
-        if request_origin and self._is_allowed(request_origin):
-            headers['Access-Control-Allow-Credentials'] = 'true'
-            headers['Vary'] = 'Origin'
-        return headers
-
-    def _is_allowed(self, request_origin: str) -> bool:
-        return '*' in self.allowed_origins or request_origin in self.allowed_origins
-
-    def _origin(self, request_origin: str) -> str:
-        # PHP: getAllowedOriginHeader() — kept verbatim for requests without an Origin.
-        if request_origin and self._is_allowed(request_origin):
-            return request_origin
-        if '*' in self.allowed_origins:
-            return '*'
-        if request_origin in self.allowed_origins:
-            return request_origin
-        return self.allowed_origins[0] if self.allowed_origins else '*'

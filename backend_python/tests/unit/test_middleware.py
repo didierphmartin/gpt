@@ -37,18 +37,17 @@ def token(sub=3, exp_delta=3600, secret=SECRET):
 
 def test_cors_headers_and_options():
     c = CorsMiddleware({})
-    assert c.headers() == {'Access-Control-Allow-Origin': '*',
-                           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-                           'Access-Control-Allow-Headers': 'Content-Type, Authorization'}
+    # No Origin (same-origin, curl): no CORS header.
+    assert c.headers() == {'Vary': 'Origin'}
     assert c.handle(ctx('OPTIONS')) == {'status_code': 204, 'headers': {}, 'body': ''}
     assert c.handle(ctx('GET')) is None
 
 
-def test_cors_echoes_origin_with_credentials_when_wildcard():
+def test_cors_a_page_on_this_computer_may_call_this_backend_on_this_computer():
     # Browsers reject '*' for credentialed requests (frontend uses credentials: 'include').
     c = CorsMiddleware({})
-    assert c.headers('http://localhost') == {
-        'Access-Control-Allow-Origin': 'http://localhost',
+    assert c.headers('http://127.0.0.1:8080', 'localhost:3002') == {
+        'Access-Control-Allow-Origin': 'http://127.0.0.1:8080',
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization',
         'Access-Control-Allow-Credentials': 'true',
@@ -56,19 +55,21 @@ def test_cors_echoes_origin_with_credentials_when_wildcard():
     }
 
 
-def test_cors_allowlist_echoes_match_and_denies_miss_like_php():
-    c = CorsMiddleware({'allowed_origins': ['https://app.example.com', 'http://localhost']})
-    hit = c.headers('http://localhost')
-    assert hit['Access-Control-Allow-Origin'] == 'http://localhost'
+def test_cors_another_site_gets_no_header():
+    c = CorsMiddleware({})
+    assert c.headers('https://evil.example', 'localhost:3002') == {'Vary': 'Origin'}
+    # A loopback Origin is not enough when the backend is reached under another name.
+    assert c.headers('http://localhost:3000', 'api.example.com') == {'Vary': 'Origin'}
+
+
+def test_cors_allowlist_echoes_match_and_denies_miss():
+    c = CorsMiddleware({'allowed_origins': ['https://app.example.com']})
+    hit = c.headers('https://app.example.com', 'api.example.com')
+    assert hit['Access-Control-Allow-Origin'] == 'https://app.example.com'
     assert hit['Access-Control-Allow-Credentials'] == 'true'
-    miss = c.headers('https://evil.example.com')
-    # PHP fallback: first allowed origin, no credentials header → browser blocks the call.
-    assert miss['Access-Control-Allow-Origin'] == 'https://app.example.com'
-    assert 'Access-Control-Allow-Credentials' not in miss
-    # No Origin header (same-origin / curl / PHP differential): PHP's exact headers.
-    assert c.headers() == {'Access-Control-Allow-Origin': 'https://app.example.com',
-                           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-                           'Access-Control-Allow-Headers': 'Content-Type, Authorization'}
+    assert c.headers('https://evil.example.com', 'api.example.com') == {'Vary': 'Origin'}
+    assert CorsMiddleware({'allowed_origins': ['*']}).headers('https://x.example', 'api.example.com')[
+        'Access-Control-Allow-Origin'] == 'https://x.example'
 
 
 def test_cors_allowed_origins_config_from_env(monkeypatch):
@@ -78,7 +79,7 @@ def test_cors_allowed_origins_config_from_env(monkeypatch):
     monkeypatch.setenv('CORS_ALLOWED_ORIGINS', ' https://a.example , http://localhost ,')
     assert load_config(env_file=None)['cors'] == {'allowed_origins': ['https://a.example', 'http://localhost']}
     monkeypatch.delenv('CORS_ALLOWED_ORIGINS')
-    assert load_config(env_file=None)['cors'] == {'allowed_origins': ['*']}
+    assert load_config(env_file=None)['cors'] == {'allowed_origins': []}
 
 
 def test_protected_route_without_header_is_401():
