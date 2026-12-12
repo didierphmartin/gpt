@@ -27,6 +27,45 @@ It brings together:
 
 ---
 
+## Contents
+
+- [Three ways to use it](#three-ways-to-use-it)
+- [Conversations: one place to talk to every model](#conversations-one-place-to-talk-to-every-model)
+- [Workflows: interpret to design, compile to ship](#workflows-interpret-to-design-compile-to-ship)
+  - [Single harness vs. compiled harness](#single-harness-vs-compiled-harness)
+  - [Design and debug in the interpreter](#design-and-debug-in-the-interpreter)
+  - [The building blocks](#the-building-blocks)
+  - [Compile to four frameworks](#compile-to-four-frameworks)
+- [What else it does](#what-else-it-does)
+- [Architecture](#architecture)
+- [Installation](#installation)
+  - [The setup wizard](#the-setup-wizard)
+  - [Individual install (Docker)](#individual-install-docker)
+  - [Share a workflow with someone else (individual edition)](#share-a-workflow-with-someone-else-individual-edition)
+  - [Using Rancher Desktop](#using-rancher-desktop)
+  - [Corporate install (Docker on your intranet)](#corporate-install-docker-on-your-intranet)
+  - [What the containers leave out, on purpose](#what-the-containers-leave-out-on-purpose)
+  - [Manual install (Apache + PHP)](#manual-install-apache--php)
+  - [No Apache? Install XAMPP](#no-apache-install-xampp)
+  - [1. Backend dependencies](#1-backend-dependencies)
+  - [2. Databases](#2-databases)
+  - [3. Backend secrets](#3-backend-secrets)
+  - [4. Frontend config](#4-frontend-config)
+  - [5. First run](#5-first-run)
+  - [Other backends (optional)](#other-backends-optional)
+- [Security](#security)
+  - [What every package does](#what-every-package-does)
+  - [Individual package (Docker)](#individual-package-docker)
+  - [Corporate package (Docker on your intranet)](#corporate-package-docker-on-your-intranet)
+  - [Web-based package (Apache + PHP)](#web-based-package-apache--php)
+  - [How skill scripts run: the browser sandbox](#how-skill-scripts-run-the-browser-sandbox)
+- [Configuration & secrets](#configuration--secrets)
+- [Documentation](#documentation)
+- [Tech stack](#tech-stack)
+- [License](#license)
+
+---
+
 ## Three ways to use it
 
 | | **Individual** | **Corporate** | **Hosted service** |
