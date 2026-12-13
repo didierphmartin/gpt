@@ -5128,8 +5128,8 @@ class WorkflowEditor {
      * elsewhere is the export's README.
      */
     async _showNooaSetupModal() {
-        // "mcp<2": nooa 0.0.8 targets the mcp 1.x SDK API (its own pin is unbounded).
-        const cmd = window.localFs.runnerShell.pip('install "nooa[mcp]" "mcp<2"');
+        // nooa 0.0.8: 0.0.13 aborts A2A agents that answer in plain text; "mcp<2": 0.0.8 targets the mcp 1.x SDK API.
+        const cmd = window.localFs.runnerShell.pip('install "nooa[mcp]==0.0.8" "mcp<2"');
         const folder = (await window.localFs?.getRootHandle?.())?.name || this.localFolderName || 'synergyAI';
         const backdrop = document.createElement('div');
         backdrop.className = 'fixed inset-0 z-[1000] bg-black/50 flex items-center justify-center p-4';

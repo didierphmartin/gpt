@@ -18,7 +18,7 @@ final class ExportReadmeTest extends TestCase
     public function testRequirementsCarryTheRunnersFloorsSortedByName(): void
     {
         self::assertSame(['a2a-sdk[http-server]>=1.1,<2', 'beautifulsoup4', 'httpx>=0.27.0', 'langchain>=0.3.0',
-            'langchain-anthropic>=0.3.0', 'mcp<2', 'nooa[mcp]'],
+            'langchain-anthropic>=0.3.0', 'mcp<2', 'nooa[mcp]==0.0.8'],
             PythonRequirements::lines(['nooa[mcp]', 'langchain-anthropic', 'httpx', 'mcp', 'beautifulsoup4', 'langchain', 'httpx', 'a2a-sdk[http-server]']));
         self::assertSame('pip install "google-adk>=2.3,<3" litellm "python-dotenv>=1.0.0"',
             PythonRequirements::pipInstall(['python-dotenv', 'litellm', 'google-adk']));
@@ -89,7 +89,7 @@ final class ExportReadmeTest extends TestCase
     /** ADK / MAF / NOOA agents in separate files: workflow.py's modes, api.py --listen, the framework pins. */
     public function testCompiledModularReadme(): void
     {
-        $pins = ['adk' => "google-adk>=2.3,<3\n", 'maf' => "agent-framework>=1.10,<2\n", 'nooa' => "mcp<2\nnooa[mcp]\n"];
+        $pins = ['adk' => "google-adk>=2.3,<3\n", 'maf' => "agent-framework>=1.10,<2\n", 'nooa' => "mcp<2\nnooa[mcp]==0.0.8\n"];
         foreach (['ADKGenerator' => 'adk', 'MAFGenerator' => 'maf', 'NOOAGenerator' => 'nooa'] as $class => $t) {
             $gen = DispatcherDemoFixture::generator("AgentTeam\\Services\\{$class}", DispatcherDemoFixture::pdo());
             $files = array_column($gen->generatePackage(DispatcherDemoFixture::WORKFLOW_ID)['files'], 'code', 'path');
