@@ -15,13 +15,13 @@ final class WorkflowNodeGraphTest extends TestCase
         $rows = [];
         foreach ($nodes as $n) {
             [$id, $type, $name] = $n;
-            $rows[] = ['id' => (string) $id, 'workflow_id' => $wf, 'node_type' => $type, 'agent_id' => null,
+            $rows[] = ['id' => $id, 'workflow_id' => $wf, 'node_type' => $type, 'agent_id' => null,
                 'config' => array_merge(['type' => $type, 'name' => $name], $n[3] ?? []),
                 'pos_x' => 0, 'pos_y' => 0, 'drawflow_node_id' => (string) $id];
         }
         $es = [];
         foreach ($edges as $i => [$from, $to]) {
-            $es[] = ['id' => (string) (100 + $i), 'workflow_id' => $wf, 'from_node_id' => (string) $from, 'to_node_id' => (string) $to,
+            $es[] = ['id' => 100 + $i, 'workflow_id' => $wf, 'from_node_id' => $from, 'to_node_id' => $to,
                 'from_port' => 'output_1', 'to_port' => 'input_1', 'condition_expr' => null];
         }
         return ['nodes' => $rows, 'edges' => $es];

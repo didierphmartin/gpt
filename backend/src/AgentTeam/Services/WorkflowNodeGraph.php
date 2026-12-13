@@ -77,13 +77,13 @@ final class WorkflowNodeGraph
             'chain' => array_merge($ctx['chain'], [['id' => (int) $b['id'], 'name' => (string) $b['name']]]),
             'path' => $path, 'host_id' => $hostId]), $next);
 
-        $map = [(string) $start['id'] => (string) $entryId];
+        $map = [(string) $start['id'] => $entryId];
         $own = array_values(array_filter($inner['nodes'], fn($n) => !self::isExpanded($n['id'])));
         usort($own, fn($x, $y) => (int) $x['id'] <=> (int) $y['id']);
         $nodes = [];
         foreach ($own as $n) {
             if ((string) $n['id'] === (string) $start['id'] || (string) $n['id'] === (string) $output['id']) continue;
-            $id = (string) $next++;
+            $id = $next++;
             $map[(string) $n['id']] = $id;
             $n['id'] = $id;
             $n['workflow_id'] = $hostWf;
@@ -93,12 +93,12 @@ final class WorkflowNodeGraph
             $nodes[] = $n;
         }
         $exitId = $next++;
-        $map[(string) $output['id']] = (string) $exitId;
+        $map[(string) $output['id']] = $exitId;
         foreach ($inner['nodes'] as $n) {
             if (self::isExpanded($n['id'])) $nodes[] = $n;   // already renamed by the inner splice
         }
 
-        $pass = fn(int $id, string $role, array $extra) => ['id' => (string) $id, 'workflow_id' => $hostWf, 'node_type' => 'passthrough',
+        $pass = fn(int $id, string $role, array $extra) => ['id' => $id, 'workflow_id' => $hostWf, 'node_type' => 'passthrough',
             'agent_id' => null, 'config' => array_merge(['type' => 'passthrough', 'role' => $role, 'name' => $wName,
                 'workflow_name' => (string) $b['name'], 'host_id' => $hostId, 'path' => $path], $extra),
             'pos_x' => (int) ($w['pos_x'] ?? 0), 'pos_y' => (int) ($w['pos_y'] ?? 0), 'drawflow_node_id' => null];
@@ -110,10 +110,10 @@ final class WorkflowNodeGraph
         usort($bEdges, fn($x, $y) => (int) $x['id'] <=> (int) $y['id']);
         $edges = [];
         foreach ($bEdges as $e) {
-            $e['id'] = (string) $next++;
+            $e['id'] = $next++;
             $e['workflow_id'] = $hostWf;
-            $e['from_node_id'] = $map[(string) $e['from_node_id']] ?? (string) $e['from_node_id'];
-            $e['to_node_id'] = $map[(string) $e['to_node_id']] ?? (string) $e['to_node_id'];
+            $e['from_node_id'] = $map[(string) $e['from_node_id']] ?? $e['from_node_id'];
+            $e['to_node_id'] = $map[(string) $e['to_node_id']] ?? $e['to_node_id'];
             $edges[] = $e;
         }
 
@@ -129,8 +129,8 @@ final class WorkflowNodeGraph
         }
         $outEdges = [];
         foreach ($graph['edges'] as $e) {
-            if ((string) $e['to_node_id'] === $wid) $e['to_node_id'] = (string) $entryId;
-            if ((string) $e['from_node_id'] === $wid) $e['from_node_id'] = (string) $exitId;
+            if ((string) $e['to_node_id'] === $wid) $e['to_node_id'] = $entryId;
+            if ((string) $e['from_node_id'] === $wid) $e['from_node_id'] = $exitId;
             $outEdges[] = $e;
         }
         return ['nodes' => $outNodes, 'edges' => array_merge($outEdges, $edges)];
