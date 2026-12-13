@@ -74,6 +74,7 @@ class NOOAGenerator
                 . 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             );
         }
+        WorkflowGraphAnalyzer::refuseWorkflowNodes($this->graphRepo->getGraph($workflowId), $loopTarget);
         $analyzer = new WorkflowGraphAnalyzer($this->db, $this->workflowRepo, $this->graphRepo, $this->agentRepo);
         $analyzed = $analyzer->analyze($workflowId, $userId);
         WorkflowGraphAnalyzer::refuseLoops($analyzed, $loopTarget);

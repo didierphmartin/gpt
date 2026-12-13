@@ -1,0 +1,86 @@
+<?php
+declare(strict_types=1);
+
+namespace Quantis\AIPortfolioAssistant\Tests\Unit;
+
+use AgentTeam\Services\ADKGenerator;
+use AgentTeam\Services\AgentRepository;
+use AgentTeam\Services\LangGraphGenerator;
+use AgentTeam\Services\MAFGenerator;
+use AgentTeam\Services\NOOAGenerator;
+use AgentTeam\Services\WorkflowGraphAnalyzer as A;
+use AgentTeam\Services\WorkflowGraphRepository;
+use AgentTeam\Services\WorkflowNodeGraph;
+use AgentTeam\Services\WorkflowRepository;
+use PHPUnit\Framework\TestCase;
+use Quantis\AIPortfolioAssistant\Tests\Unit\Support\DispatcherDemoFixture;
+
+/** Until each target compiles Workflow nodes (plans 3 and 4), it names the node and says where it runs. */
+final class CompiledWorkflowNodeRefusalTest extends TestCase
+{
+    private const MESSAGE = 'This workflow uses workflow "B" (node "W"). %s programs cannot run Workflow nodes yet: '
+        . 'run it in the editor or on the server.';
+
+    /** @return array<string,array{string}> */
+    public static function targets(): array
+    {
+        return ['langgraph' => ['LangGraph'], 'adk' => ['Google ADK'], 'maf' => ['Microsoft Agent Framework'],
+            'nooa' => ['NVIDIA OO Agents']];
+    }
+
+    /** @dataProvider targets */
+    public function testAnExpandedGraphIsRefusedWithTheNodeNamed(string $target): void
+    {
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => 20]], [4, 'output', 'Out']],
+            [[1, 2], [2, 4]]);
+        $graph = WorkflowNodeGraph::expand($a, ['id' => 1, 'name' => 'A', 'user_id' => 7],
+            WorkflowNodeGraphTest::loader([WorkflowNodeGraphTest::simpleB()]));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(sprintf(self::MESSAGE, $target));
+        A::refuseWorkflowNodes($graph, $target);
+    }
+
+    public function testAGraphWithoutWorkflowNodesPasses(): void
+    {
+        A::refuseWorkflowNodes(WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'output', 'Out']], [[1, 2]]), 'LangGraph');
+        $this->addToAssertionCount(1);
+    }
+
+    /** The demo workflow (44) with a Workflow node using B(50) on a branch Start → W → Output. */
+    private static function db(): \PDO
+    {
+        $db = DispatcherDemoFixture::pdo();
+        $wf = DispatcherDemoFixture::WORKFLOW_ID;
+        $db->exec("INSERT INTO agent_workflows (id, user_id, name, steps) VALUES (50, 3, 'B', '[]')");
+        $node = $db->prepare('INSERT INTO workflow_nodes (id, workflow_id, node_type, config) VALUES (?, ?, ?, ?)');
+        foreach ([[501, 50, 'start', 'Start'], [503, 50, 'output', 'Out']] as [$id, $w, $type, $name]) {
+            $node->execute([$id, $w, $type, json_encode(['type' => $type, 'name' => $name])]);
+        }
+        $node->execute([502, 50, 'agent', json_encode(['type' => 'agent', 'name' => 'b1', 'agent_name' => 'b1', 'instructions' => 'x'])]);
+        $node->execute([900, $wf, 'workflow', json_encode(['type' => 'workflow', 'name' => 'W', 'workflow_id' => 50])]);
+        $start = (int) $db->query("SELECT id FROM workflow_nodes WHERE workflow_id = {$wf} AND node_type = 'start'")->fetchColumn();
+        $out = (int) $db->query("SELECT id FROM workflow_nodes WHERE workflow_id = {$wf} AND node_type = 'output' LIMIT 1")->fetchColumn();
+        $edge = $db->prepare('INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id) VALUES (?, ?, ?)');
+        foreach ([[50, 501, 502], [50, 502, 503], [$wf, $start, 900], [$wf, 900, $out]] as $e) {
+            $edge->execute($e);
+        }
+        return $db;
+    }
+
+    /** @dataProvider targets */
+    public function testEachGeneratorRefuses(string $target): void
+    {
+        $db = self::db();
+        $wf = DispatcherDemoFixture::WORKFLOW_ID;
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(sprintf(self::MESSAGE, $target));
+        if ($target === 'LangGraph') {
+            (new LangGraphGenerator($db, new WorkflowRepository($db), new WorkflowGraphRepository($db), new AgentRepository($db),
+                sys_get_temp_dir() . '/no-skills', null))->generate($wf, '3');
+        } else {
+            $class = ['Google ADK' => ADKGenerator::class, 'Microsoft Agent Framework' => MAFGenerator::class,
+                'NVIDIA OO Agents' => NOOAGenerator::class][$target];
+            DispatcherDemoFixture::generator($class, $db, sys_get_temp_dir() . '/no-skills')->generate($wf, '3');
+        }
+    }
+}
