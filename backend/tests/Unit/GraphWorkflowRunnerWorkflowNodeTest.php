@@ -79,6 +79,30 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
             $reply = $replies[$agent->getName()] ?? fn() => 'ok';
             return ['success' => true, 'text' => $reply($input), 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]];
         });
+        $tools = Mockery::mock(\Quantis\AIPortfolioAssistant\Services\ToolsManager::class);
+        $tools->shouldReceive('getToolDefinitions')->andReturn([]);
+        $agents->shouldReceive('getToolsManager')->andReturn($tools);
+        // Parallel agents go through the executor's concurrent round, not AgentRunner::run: record them the same way.
+        $test = $this;
+        $agents->shouldReceive('createParallelExecutor')->andReturnUsing(fn() => new class($agents, $this->pdo, $test, $replies)
+            extends \AgentTeam\Services\ParallelAgentExecutor {
+            public function __construct($runner, $db, private $test, private array $replies)
+            {
+                parent::__construct($runner, $db, [], false);
+            }
+            protected function dispatchChunk(array $chunk): array
+            {
+                $out = [];
+                foreach ($chunk as $k => $state) {
+                    $name = $state['agent']->getName();
+                    $input = (string) ($state['input'] ?? '');
+                    $this->test->recordCall($name, $input, (string) ($state['messages'][0]['content'] ?? ''));
+                    $reply = $this->replies[$name] ?? fn() => 'ok';
+                    $out[$k] = ['success' => true, 'parsed' => ['text' => $reply($input), 'tool_calls' => [], 'usage' => null]];
+                }
+                return $out;
+            }
+        });
         $runner = new GraphWorkflowRunner($this->pdo, Mockery::mock(AgentRepository::class), $agents, $repo,
             ['workflow_runs_dir' => $this->runsDir]);
         $prev = ini_set('error_log', $this->runsDir . '/php.log');
@@ -87,6 +111,11 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
         } finally {
             ini_set('error_log', (string) $prev);
         }
+    }
+
+    public function recordCall(string $name, string $input, string $instructions): void
+    {
+        $this->calls[] = ['name' => $name, 'input' => $input, 'instructions' => $instructions];
     }
 
     private function call(string $name, int $nth = 0): array
@@ -175,5 +204,74 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
         self::assertFalse($out['success']);
         self::assertSame('Workflow "B" ended at "b_side" without reaching its Output', $out['output']);
         self::assertSame([], array_filter($this->calls, fn($c) => $c['name'] === 'a3'));
+    }
+
+    /** Review fix: an A dispatcher sees the Workflow node by its name and can choose it. */
+    public function testADispatcherInACanChooseTheWorkflowNode(): void
+    {
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'],
+            self::agent(2, 'd', 'Route it.', ['agent_type' => 'dispatcher', 'settings' => ['routing_mode' => 'llm']]),
+            self::agent(3, 'x'), [4, 'workflow', 'W', ['workflow_id' => 20]], [5, 'output', 'Out']],
+            [[1, 2], [2, 3], [2, 4], [3, 5], [4, 5]]);
+        $this->routeTo = 'W';
+        $out = $this->runA($a, [self::b()], ['b1' => fn() => 'B-ANSWER']);
+        self::assertTrue($out['success'], (string) ($out['error'] ?? ''));
+        self::assertStringContainsString('W', $this->call('d')['instructions'], 'W is on the menu');
+        self::assertSame([], array_filter($this->calls, fn($c) => $c['name'] === 'x'));
+        self::assertSame('B-ANSWER', $out['output']);
+    }
+
+    /** Review fix: a Workflow node beside two agents right after Start runs (it used to be dropped, the Output waited forever). */
+    public function testAWorkflowNodeBesideParallelAgentsAfterStartRuns(): void
+    {
+        set_time_limit(20);
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'p1'), self::agent(3, 'p2'),
+            [4, 'workflow', 'W', ['workflow_id' => 20]], [5, 'output', 'Out']], [[1, 2], [1, 3], [1, 4], [2, 5], [3, 5], [4, 5]]);
+        $out = $this->runA($a, [self::b()], ['b1' => fn() => 'B-ANSWER']);
+        set_time_limit(0);
+        self::assertTrue($out['success'], (string) ($out['error'] ?? ''));
+        self::assertStringContainsString('B-ANSWER', (string) $out['output']);
+    }
+
+    /** Review fix: [user_prompt] inside B is what W received, without B's Start documents. */
+    public function testBStartDocumentsDoNotEnterUserPrompt(): void
+    {
+        $b = WorkflowNodeGraphTest::wf(20, 'B', WorkflowNodeGraphTest::g([[1, 'start', 'Start',
+            ['documents' => [['storage' => 'local', 'id' => 'd1', 'name' => 'guide.md']]]],
+            self::agent(2, 'b1', 'Q=[user_prompt]'), [3, 'output', 'Out']], [[1, 2], [2, 3]], 20));
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => 20]], [4, 'output', 'Out']],
+            [[1, 2], [2, 4]]);
+        $this->runA($a, [$b], []);
+        $call = $this->call('b1');
+        self::assertStringStartsWith('Q=A-PROMPT', $call['instructions']);
+        self::assertStringNotContainsString('guide.md', $call['instructions']);
+        self::assertStringContainsString('guide.md', $call['input'], "the documents still reach B's first node");
+    }
+
+    /** Review fix: a nested workflow falls back to its enclosing workflow's input, not A's prompt. */
+    public function testANestedEntryFallsBackToTheEnclosingInput(): void
+    {
+        $c = WorkflowNodeGraphTest::wf(30, 'C', WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'c1', 'Q=[user_prompt]'),
+            [3, 'output', 'Out']], [[1, 2], [2, 3]], 30));
+        $b = WorkflowNodeGraphTest::wf(20, 'B', WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'b0'),
+            [3, 'workflow', 'V', ['workflow_id' => 30]], [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]], 20));
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'a1'), [3, 'workflow', 'W', ['workflow_id' => 20]],
+            [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]]);
+        $this->runA($a, [$b, $c], ['a1' => fn() => 'FROM-A1', 'b0' => fn() => '']);
+        self::assertStringStartsWith('Q=FROM-A1', $this->call('c1')['instructions']);
+    }
+
+    /** Review coverage: B's first nodes run in parallel; each sees W's input, and A's later node sees A's prompt again. */
+    public function testParallelNodesInBSeeTheEntryInputAndAGetsItsPromptBack(): void
+    {
+        $b = WorkflowNodeGraphTest::wf(20, 'B', WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'b1', 'Q=[user_prompt]'),
+            self::agent(3, 'b2', 'Q=[user_prompt]'), [4, 'output', 'Out']], [[1, 2], [1, 3], [2, 4], [3, 4]], 20));
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'a1'), [3, 'workflow', 'W', ['workflow_id' => 20]],
+            self::agent(4, 'a4', 'A=[user_prompt]'), [5, 'output', 'Out']], [[1, 2], [2, 3], [3, 4], [4, 5]]);
+        $out = $this->runA($a, [$b], ['a1' => fn() => 'FROM-A1']);
+        self::assertTrue($out['success'], (string) ($out['error'] ?? ''));
+        self::assertStringContainsString('Q=FROM-A1', $this->call('b1')['instructions']);
+        self::assertStringContainsString('Q=FROM-A1', $this->call('b2')['instructions']);
+        self::assertStringStartsWith('A=A-PROMPT', $this->call('a4')['instructions']);
     }
 }

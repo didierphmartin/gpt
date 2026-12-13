@@ -95,7 +95,10 @@ final class WorkflowNodeGraph
         $exitId = $next++;
         $map[(string) $output['id']] = $exitId;
         foreach ($inner['nodes'] as $n) {
-            if (self::isExpanded($n['id'])) $nodes[] = $n;   // already renamed by the inner splice
+            if (!self::isExpanded($n['id'])) continue;   // already renamed by the inner splice
+            // An inner entry or exit has no prompt of its own: it falls back to what this workflow's entry received.
+            if (!isset($n['config']['prompt_from'])) $n['config']['prompt_from'] = $entryId;
+            $nodes[] = $n;
         }
 
         $pass = fn(int $id, string $role, array $extra) => ['id' => $id, 'workflow_id' => $hostWf, 'node_type' => 'passthrough',

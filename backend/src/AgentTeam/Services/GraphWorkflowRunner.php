@@ -370,7 +370,9 @@ class GraphWorkflowRunner
                     $executedNodes
                 );
 
-                // Store results and mark as executed
+                // Store results and mark as executed; Start's other children (code, playbook, a Workflow node's entry)
+                // still run, as after any other node -- dropped, a node merging them waited forever.
+                $startOthers = array_values(array_filter($queue, fn($id) => ($nodes[$id]['node_type'] ?? '') !== 'agent'));
                 $queue = []; // Clear queue, we'll re-populate with next nodes
                 error_log("[GraphWorkflowRunner] Storing " . count($parallelResults) . " parallel results");
                 foreach ($parallelResults as $nodeId => $result) {
@@ -394,6 +396,10 @@ class GraphWorkflowRunner
                             $queue[] = $nextId;
                         }
                     }
+                }
+
+                foreach ($startOthers as $id) {
+                    if (!in_array($id, $executedNodes) && !in_array($id, $queue)) $queue[] = $id;
                 }
 
                 // Ensure DB connection after parallel execution
@@ -970,7 +976,8 @@ class GraphWorkflowRunner
         if ($from === null || !isset($this->nodeOutputs[(int) $from])) {
             return $userPrompt;
         }
-        $text = $this->nodeOutputs[(int) $from]['output'] ?? '';
+        // What the entry received (its 'prompt'), not its output, which starts with the used workflow's Start documents.
+        $text = $this->nodeOutputs[(int) $from]['prompt'] ?? $this->nodeOutputs[(int) $from]['output'] ?? '';
         return is_string($text) ? $text : (string) json_encode($text);
     }
 
@@ -988,10 +995,10 @@ class GraphWorkflowRunner
             $parents = CodeNodeStep::parents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
             $text = $parents ? implode("\n\n", array_column($parents, 'text')) : $userPrompt;
             $docs = $this->buildDocumentsContext($node);
-            $out = ['output' => $docs !== '' ? $docs . "\n\n---\n\n" . $text : $text];
+            $out = ['output' => $docs !== '' ? $docs . "\n\n---\n\n" . $text : $text, 'prompt' => $text];
         }
         return ['type' => 'passthrough', 'output' => $out['output'] ?? '', 'agent_name' => (string) ($cfg['name'] ?? 'Workflow'),
-            'success' => true];
+            'success' => true] + (isset($out['prompt']) ? ['prompt' => $out['prompt']] : []);
     }
 
     /**
