@@ -172,6 +172,10 @@ class WorkflowGraphRepository
         ];
         $graph = $this->withStartOptions($graph, $scope);
         // Workflow nodes are replaced by the workflow they use (WorkflowNodeGraph), for runners and compilers only.
+        // No Workflow node, no extra query (the CONTEXTS database is remote).
+        if (!in_array('workflow', array_column($graph['nodes'], 'node_type'), true)) {
+            return $graph;
+        }
         $row = $this->workflowRow($workflowId);
         if ($row === null) {
             return $graph;
