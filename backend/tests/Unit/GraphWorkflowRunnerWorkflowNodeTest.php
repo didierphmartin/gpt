@@ -26,6 +26,8 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
     private string $runsDir;
     /** @var array<int, array{name: string, input: string, instructions: string}> every agent call, in order */
     private array $calls = [];
+    /** The target a dispatcher agent routes to (route_to), or null. */
+    private ?string $routeTo = null;
 
     protected function setUp(): void
     {
@@ -70,6 +72,10 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
         $agents = Mockery::mock(AgentRunner::class);
         $agents->shouldReceive('run')->andReturnUsing(function (Agent $agent, string $input) use ($replies) {
             $this->calls[] = ['name' => $agent->getName(), 'input' => $input, 'instructions' => (string) $agent->getInstructions()];
+            if ($agent->getAgentType() === 'dispatcher' && $this->routeTo !== null) {
+                return ['success' => true, 'pending_client_tool_call' => true, 'usage' => ['input_tokens' => 1, 'output_tokens' => 1],
+                    'pending_tool_calls' => [['name' => 'route_to', 'input' => ['target' => $this->routeTo, 'notes' => '']]]];
+            }
             $reply = $replies[$agent->getName()] ?? fn() => 'ok';
             return ['success' => true, 'text' => $reply($input), 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]];
         });
@@ -144,5 +150,30 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
             && ($e['node_type'] ?? '') === 'agent'));
         self::assertNotEmpty($b1, 'b1 node_start with path [W]');
         self::assertSame(2, $b1[0]['host_id']);
+    }
+
+    public function testAFailedBNodeNamesTheWorkflow(): void
+    {
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => 20]], self::agent(3, 'a3'),
+            [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]]);
+        $out = $this->runA($a, [self::b()], ['b1' => fn() => "Looked.\nSTOP: no data"]);
+        self::assertFalse($out['success']);
+        self::assertSame('Workflow "B" failed at "b1": STOP: no data', $out['output']);
+        self::assertSame([], array_filter($this->calls, fn($c) => $c['name'] === 'a3'), "A's next node never runs");
+    }
+
+    public function testADispatcherInBThatSkipsTheOutputFailsTheRun(): void
+    {
+        // B: Start → d (dispatcher) → {b_out → Out, b_side (leaf)}; d routes to b_side.
+        $b = WorkflowNodeGraphTest::wf(20, 'B', WorkflowNodeGraphTest::g([[1, 'start', 'Start'],
+            self::agent(2, 'd', 'Route it.', ['agent_type' => 'dispatcher', 'settings' => ['routing_mode' => 'llm']]),
+            self::agent(3, 'b_out'), self::agent(4, 'b_side'), [5, 'output', 'Out']], [[1, 2], [2, 3], [2, 4], [3, 5]], 20));
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => 20]], self::agent(3, 'a3'),
+            [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]]);
+        $this->routeTo = 'b_side';
+        $out = $this->runA($a, [$b], []);
+        self::assertFalse($out['success']);
+        self::assertSame('Workflow "B" ended at "b_side" without reaching its Output', $out['output']);
+        self::assertSame([], array_filter($this->calls, fn($c) => $c['name'] === 'a3'));
     }
 }

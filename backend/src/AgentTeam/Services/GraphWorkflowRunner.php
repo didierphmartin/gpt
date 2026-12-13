@@ -606,6 +606,7 @@ class GraphWorkflowRunner
             error_log("[GraphWorkflowRunner] Traversal complete, executed " . count($executedNodes) . " nodes");
 
             $responseTime = (microtime(true) - $startTime) * 1000;
+            $runFailure ??= $this->unreachedExit($nodes, $executedNodes);
 
             // A failed node ends the run as an error: the result names the node and its error line.
             if ($runFailure !== null) {
@@ -778,7 +779,35 @@ class GraphWorkflowRunner
             $line = preg_replace('/^Error:\s*/', '', (string) $line);
         }
         $name = trim((string) ($node['config']['name'] ?? '')) ?: trim((string) ($node['config']['agent_name'] ?? '')) ?: trim((string) ($output['agent_name'] ?? '')) ?: (string) ($node['node_type'] ?? 'Node');
+        $wf = (string) ($node['config']['workflow_name'] ?? '');
+        if ($wf !== '') {   // a node of a workflow used as a step
+            return "Workflow \"{$wf}\" failed at \"{$name}\"" . ($line !== '' ? ": {$line}" : '');
+        }
         return $line !== '' ? "{$name} failed: {$line}" : "{$name} failed";
+    }
+
+    /**
+     * 'Workflow "<B>" ended at "<node>" without reaching its Output' for the first workflow used as a step whose
+     * entry ran but whose exit did not (a dispatcher inside it chose a branch that ends elsewhere); else null.
+     */
+    private function unreachedExit(array $nodes, array $executedNodes): ?string
+    {
+        foreach ($nodes as $id => $n) {
+            $cfg = $n['config'] ?? [];
+            if (($n['node_type'] ?? '') !== 'passthrough' || ($cfg['role'] ?? '') !== 'exit' || isset($this->nodeOutputs[(int) $id])) continue;
+            $entry = (int) ($cfg['entry_id'] ?? 0);
+            if (!isset($this->nodeOutputs[$entry])) continue;
+            $last = (string) ($cfg['name'] ?? 'Workflow');
+            foreach (array_reverse($executedNodes) as $ran) {
+                $rc = $nodes[$ran]['config'] ?? [];
+                if (isset($this->nodeOutputs[(int) $ran]) && (int) ($rc['prompt_from'] ?? 0) === $entry) {
+                    $last = (string) (($rc['name'] ?? '') ?: ($rc['agent_name'] ?? '') ?: $ran);
+                    break;
+                }
+            }
+            return 'Workflow "' . ($cfg['workflow_name'] ?? '') . "\" ended at \"{$last}\" without reaching its Output";
+        }
+        return null;
     }
 
     /** Every node reachable from a failed node that has not run yet is skipped (marked executed, never queued). */
