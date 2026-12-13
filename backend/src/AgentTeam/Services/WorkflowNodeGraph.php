@@ -139,9 +139,48 @@ final class WorkflowNodeGraph
     /** B's row, checked: it may be used as a step here. */
     private static function loadChecked(array $w, string $wName, array $ctx): array
     {
-        $b = ($ctx['load'])((int) (($w['config'] ?? [])['workflow_id'] ?? 0));
+        $bId = (int) (($w['config'] ?? [])['workflow_id'] ?? 0);
+        $say = "Workflow node \"{$wName}\": ";
+        $b = $bId > 0 ? ($ctx['load'])($bId) : null;
         if ($b === null) {
-            throw new \RuntimeException("Workflow node \"{$wName}\": the workflow it uses no longer exists.");
+            throw new WorkflowNodeError("{$say}the workflow it uses (id {$bId}) no longer exists.");
+        }
+        $bName = (string) $b['name'];
+        $names = array_column($ctx['chain'], 'name');
+        if (in_array((int) $b['id'], array_column($ctx['chain'], 'id'), true)) {
+            $back = implode(' → ', array_merge($names, [$bName]));
+            throw new WorkflowNodeError("{$say}workflow \"{$bName}\" leads back to a workflow already running ({$back}).");
+        }
+        if (count($ctx['chain']) > self::MAX_DEPTH) {
+            $deep = implode(' → ', array_merge($names, [$bName]));
+            throw new WorkflowNodeError("{$say}workflows are nested more than " . self::MAX_DEPTH . " deep ({$deep}).");
+        }
+        $host = $ctx['host'];
+        if ((int) $b['user_id'] !== (int) $host['user_id']) {
+            throw new WorkflowNodeError("{$say}workflow \"{$bName}\" belongs to another owner than \"{$host['name']}\".");
+        }
+        $reached = WorkflowGraphAnalyzer::reachableGraph($b['graph'])['nodes'] ?? [];
+        $types = array_map(fn($n) => (string) ($n['node_type'] ?? ''), $reached);
+        $start = null;
+        foreach ($reached as $n) {
+            if (($n['node_type'] ?? '') === 'start') { $start = $n; break; }
+        }
+        $kind = match (true) {
+            ($b['orchestration'] ?? 'workflow') === 'swarm' => 'a swarm',
+            (($start['config'] ?? [])['runtime_mode'] ?? 'batch') === 'realtime'
+                || array_filter($types, fn($t) => str_starts_with($t, 'realtime-')) !== [] => 'a realtime (voice)',
+            array_intersect($types, ['loader', 'splitter', 'vectorstore']) !== [] => 'an ingestion',
+            default => null,
+        };
+        if ($kind !== null) {
+            throw new WorkflowNodeError("{$say}workflow \"{$bName}\" is {$kind} workflow and cannot be used as a step.");
+        }
+        if ($start !== null && StartOptionGraph::optionId($start) !== null) {
+            throw new WorkflowNodeError("{$say}workflow \"{$bName}\" starts on a Start option and cannot be used as a step.");
+        }
+        $outputs = count(array_keys($types, 'output', true));
+        if ($start === null || $outputs !== 1) {
+            throw new WorkflowNodeError("{$say}workflow \"{$bName}\" must have exactly one Output node (it has {$outputs}).");
         }
         return $b;
     }

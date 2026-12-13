@@ -170,4 +170,98 @@ final class WorkflowNodeGraphTest extends TestCase
         [$entry] = self::role($out, 'entry');
         self::assertSame($docs, $entry['config']['documents']);
     }
+
+    private static function aUsing(int $bId = 20): array
+    {
+        return self::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => $bId]], [4, 'output', 'Out']], [[1, 2], [2, 4]]);
+    }
+
+    private function refused(array $wfs, string $message, ?array $a = null): void
+    {
+        $this->expectException(\AgentTeam\Services\WorkflowNodeError::class);
+        $this->expectExceptionMessage($message);
+        WorkflowNodeGraph::expand($a ?? self::aUsing(), self::host(), self::loader($wfs));
+    }
+
+    public function testMissingWorkflow(): void
+    {
+        $this->refused([], 'Workflow node "W": the workflow it uses (id 20) no longer exists.');
+    }
+
+    public function testNoOutput(): void
+    {
+        $this->refused([self::wf(20, 'B', self::g([[1, 'start', 'Start'], [2, 'agent', 'b1']], [[1, 2]], 20))],
+            'Workflow node "W": workflow "B" must have exactly one Output node (it has 0).');
+    }
+
+    public function testTwoOutputs(): void
+    {
+        $this->refused([self::wf(20, 'B', self::g([[1, 'start', 'Start'], [2, 'agent', 'b1'], [3, 'output', 'O1'], [4, 'output', 'O2']],
+            [[1, 2], [2, 3], [2, 4]], 20))], 'Workflow node "W": workflow "B" must have exactly one Output node (it has 2).');
+    }
+
+    public function testOtherOwner(): void
+    {
+        $b = self::simpleB();
+        $b['user_id'] = 99;
+        $this->refused([$b], 'Workflow node "W": workflow "B" belongs to another owner than "A".');
+    }
+
+    public function testSwarm(): void
+    {
+        $b = self::simpleB();
+        $b['orchestration'] = 'swarm';
+        $this->refused([$b], 'Workflow node "W": workflow "B" is a swarm workflow and cannot be used as a step.');
+    }
+
+    public function testRealtime(): void
+    {
+        $this->refused([self::wf(20, 'B', self::g([[1, 'start', 'Start', ['runtime_mode' => 'realtime']], [2, 'agent', 'b1'], [3, 'output', 'Out']],
+            [[1, 2], [2, 3]], 20))], 'Workflow node "W": workflow "B" is a realtime (voice) workflow and cannot be used as a step.');
+    }
+
+    public function testIngestion(): void
+    {
+        $this->refused([self::wf(20, 'B', self::g([[1, 'start', 'Start'], [2, 'loader', 'L'], [3, 'output', 'Out']],
+            [[1, 2], [2, 3]], 20))], 'Workflow node "W": workflow "B" is an ingestion workflow and cannot be used as a step.');
+    }
+
+    public function testStartOption(): void
+    {
+        $this->refused([self::wf(20, 'B', self::g([[1, 'start', 'Start', ['start_option' => 5]], [2, 'agent', 'b1'], [3, 'output', 'Out']],
+            [[1, 2], [2, 3]], 20))], 'Workflow node "W": workflow "B" starts on a Start option and cannot be used as a step.');
+    }
+
+    public function testCycleNamesTheChain(): void
+    {
+        $b = self::wf(20, 'B', self::g([[1, 'start', 'Start'], [2, 'workflow', 'Back', ['workflow_id' => 1]], [3, 'output', 'Out']], [[1, 2], [2, 3]], 20));
+        $a = self::wf(1, 'A', self::aUsing());
+        $this->refused([$a, $b], 'Workflow node "Back": workflow "A" leads back to a workflow already running (A → B → A).');
+    }
+
+    /** Workflows 20..(20+$n-1), each using the next; the last is a plain B. */
+    private static function chainOf(int $n): array
+    {
+        $wfs = [];
+        for ($i = 0; $i < $n; $i++) {
+            $id = 20 + $i;
+            $wfs[] = $i === $n - 1 ? self::simpleB($id, "B{$i}")
+                : self::wf($id, "B{$i}", self::g([[1, 'start', 'Start'], [2, 'workflow', "W{$i}", ['workflow_id' => $id + 1]], [3, 'output', 'Out']],
+                    [[1, 2], [2, 3]], $id));
+        }
+        return $wfs;
+    }
+
+    public function testEightDeepIsAllowed(): void
+    {
+        $out = WorkflowNodeGraph::expand(self::aUsing(), self::host(), self::loader(self::chainOf(8)));
+        self::assertNotEmpty(self::byName($out, 'b1'));
+    }
+
+    public function testNineDeepIsRefused(): void
+    {
+        $this->expectException(\AgentTeam\Services\WorkflowNodeError::class);
+        $this->expectExceptionMessage('workflows are nested more than 8 deep (A → B0 → B1 → B2 → B3 → B4 → B5 → B6 → B7 → B8)');
+        WorkflowNodeGraph::expand(self::aUsing(), self::host(), self::loader(self::chainOf(9)));
+    }
 }
