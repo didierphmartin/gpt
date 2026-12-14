@@ -13009,6 +13009,18 @@ class WorkflowEditor {
     }
 
     /**
+     * The agent form's model options, for the provider its select SHOWS: a stored provider the list does not
+     * offer (a node made before switching to GitHub Copilot) shows the first one, so its models are listed,
+     * with the rule a provider change applies. Nothing is stored until Done.
+     */
+    _agentFormModelOptions(agent) {
+        const names = (this.providers || []).map((p) => p && p.name);
+        const shown = names.includes(agent.provider) ? agent.provider : (names[0] || agent.provider || '');
+        const model = shown === agent.provider ? (agent.model || '') : this._modelOnProviderChange(shown, agent.model || '');
+        return this._playbookModelOptions(shown, model);
+    }
+
+    /**
      * <option> list for the playbook model select: the provider's models from
      * the shared catalog, plus "(provider default)" and — when the stored
      * model isn't in the catalog (admin-configured) — the stored value itself,
@@ -21857,7 +21869,7 @@ class WorkflowEditor {
                                     <div>
                                         <label class="block text-sm font-medium text-gray-700 mb-1">${tf('model')}</label>
                                         <select id="agent-model-input" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
-                                            ${this._playbookModelOptions(agent.provider || (this.providers?.[0]?.name || ''), agent.model || '')}
+                                            ${this._agentFormModelOptions(agent)}
                                         </select>
                                     </div>
                                 </div>

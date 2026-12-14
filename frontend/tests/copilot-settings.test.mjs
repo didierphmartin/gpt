@@ -172,6 +172,23 @@ test('agent node switched to Copilot: a model the plan does not list becomes the
   assert.equal(o._modelOnProviderChange('claude', 'claude-sonnet-4-5'), 'claude-sonnet-4-5', 'other providers keep it');
 });
 
+test('agent form of a node stored with another provider lists the Copilot plan, preselecting the user\'s model', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(`this.o = {${method(weSrc, '_agentFormModelOptions')}, ${method(weSrc, '_modelOnProviderChange')}, ${method(weSrc, '_playbookModelOptions')}};`, ctx);
+  const o = Object.assign(ctx.o, {
+    providers: [{ name: 'copilot', model: 'gpt-5.2', supported_models: ['auto', 'gpt-5.2'] }],
+    _modelCatalog: { deepseek: [{ id: 'deepseek-v4-pro' }] },
+    escapeHtml: (x) => String(x),
+  });
+  const html = o._agentFormModelOptions({ provider: 'deepseek', model: 'deepseek-v4-flash' });
+  assert.doesNotMatch(html, /deepseek/);
+  assert.match(html, /<option value="gpt-5\.2" selected>/);
+  assert.match(html, /<option value="auto" >/);
+  // A plan model already stored stays; a node on a listed provider is unchanged.
+  assert.match(o._agentFormModelOptions({ provider: 'deepseek', model: 'auto' }), /<option value="auto" selected>/);
+  assert.match(o._agentFormModelOptions({ provider: 'copilot', model: 'auto' }), /<option value="auto" selected>/);
+});
+
 test('a Copilot user\'s dispatchers route with their model: the list carries model_only, no /dispatch/route', async () => {
   const ctx = vm.createContext({});
   ctx.window = ctx;
