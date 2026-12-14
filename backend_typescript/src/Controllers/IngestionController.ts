@@ -8,6 +8,7 @@ import { Ctx, ControllerResult, buildCtx } from '../Support/Http';
 import { WorkflowRepository, phpIntval, phpEmpty } from '../AgentTeam/WorkflowRepository';
 import { IngestionCompiler } from '../AgentTeam/IngestionCompiler';
 import { VectorMcpStore } from '../AgentTeam/VectorMcpStore';
+import { CopilotAccess } from '../Services/CopilotAccess';
 import { IngestionLoader, LoaderDescriptor } from '../AgentTeam/IngestionLoader';
 import { IngestionSplitter } from '../AgentTeam/IngestionSplitter';
 import { MCPToolsLoader } from '../Services/MCPToolsLoader';
@@ -82,6 +83,15 @@ export class IngestionController {
     return v !== null && typeof v === 'object' ? v : {};
   }
 
+  /** Whether userId chose GitHub Copilot: it has no embeddings, so the vector store is refused (NO_EMBEDDINGS). */
+  private copilotUser(userId: unknown): Promise<boolean> {
+    return CopilotAccess.isRouted(CopilotAccess.userId(userId));
+  }
+
+  private static noEmbeddings(): ControllerResult {
+    return { success: false, error: CopilotAccess.NO_EMBEDDINGS, code: 'COPILOT_NO_EMBEDDINGS', status_code: 403 };
+  }
+
   /** POST /api/v1/workflows/{id}/ingestion/compile */
   async compile(ctx: Ctx): Promise<ControllerResult> {
     const userId = Number(ctx.user_id ?? 0);
@@ -89,6 +99,9 @@ export class IngestionController {
 
     if (!userId) {
       return { success: false, error: 'Authentication required', status_code: 401 };
+    }
+    if (!phpEmpty((ctx.body ?? {}).vectorstore) && (await this.copilotUser(userId))) {
+      return IngestionController.noEmbeddings(); // the compiled program embeds: Copilot has no embeddings
     }
     if (!workflowId) {
       return { success: false, error: 'Workflow ID is required', status_code: 400 };
@@ -452,6 +465,7 @@ export class IngestionController {
     if (!userId) {
       return { success: false, error: 'Authentication required', status_code: 401 };
     }
+    if (await this.copilotUser(userId)) return IngestionController.noEmbeddings();
     if (!workflowId) {
       return { success: false, error: 'Workflow ID is required', status_code: 400 };
     }
@@ -537,7 +551,8 @@ export class IngestionController {
         }
         const sessHeaders = sess.headers!;
         const vs = new VectorMcpStore((_sid: number, tool: string, args: any) =>
-          this.callMcpTool(String(srv.url), sessHeaders, tool, args)
+          this.callMcpTool(String(srv.url), sessHeaders, tool, args),
+          await this.copilotUser(userId)
         );
         const r = await vs.store(serverId, chunks, {
           provider: vsProvider,
@@ -627,6 +642,11 @@ export class IngestionController {
       // PHP isset() — false when the key is absent OR the value is null.
       const hasSplitter = body.splitter !== undefined && body.splitter !== null;
       const hasStore = body.vectorstore !== undefined && body.vectorstore !== null;
+      if (hasStore && (await this.copilotUser(userId))) {
+        sse({ type: 'error', error: CopilotAccess.NO_EMBEDDINGS });
+        done();
+        return;
+      }
       const splitterCfg = this.asArr(body.splitter ?? []);
       const storeCfg = this.asArr(body.vectorstore ?? []);
 
@@ -704,7 +724,8 @@ export class IngestionController {
         }
         const sessHeaders = sess.headers!;
         vs = new VectorMcpStore((_sid: number, tool: string, args: any) =>
-          this.callMcpTool(String(srv.url), sessHeaders, tool, args)
+          this.callMcpTool(String(srv.url), sessHeaders, tool, args),
+          await this.copilotUser(userId)
         );
       }
 
@@ -804,6 +825,7 @@ export class IngestionController {
     if (!userId) {
       return { success: false, error: 'Authentication required', status_code: 401 };
     }
+    if (await this.copilotUser(userId)) return IngestionController.noEmbeddings();
     if (!workflowId) {
       return { success: false, error: 'Workflow ID is required', status_code: 400 };
     }
@@ -842,7 +864,8 @@ export class IngestionController {
     }
 
     const vs = new VectorMcpStore((_sid: number, tool: string, args: any) =>
-      this.callMcpServer(String(srv.url), srv.headers ?? null, tool, args)
+      this.callMcpServer(String(srv.url), srv.headers ?? null, tool, args),
+      await this.copilotUser(userId)
     );
     let find: { results: Array<{ text: string; metadata: any; score: number | null }> };
     try {
@@ -881,6 +904,10 @@ export class IngestionController {
     const workflowId = phpIntval(ctx.params?.id ?? 0);
     if (!userId) {
       return { success: false, error: 'Authentication required', status_code: 401 };
+    }
+    const vectorstore = (ctx.body ?? {}).vectorstore;
+    if (vectorstore !== undefined && vectorstore !== null && (await this.copilotUser(userId))) {
+      return IngestionController.noEmbeddings();
     }
     if (!workflowId || !(await this.workflowRepository.canUserAccess(userId, workflowId))) {
       return { success: false, error: 'Workflow not found or access denied', status_code: 404 };
@@ -994,6 +1021,10 @@ export class IngestionController {
       sse({ type: 'error', error: 'Access denied' });
       return;
     }
+    if (!phpEmpty(config.has_store) && (await this.copilotUser(userId))) {
+      sse({ type: 'error', error: CopilotAccess.NO_EMBEDDINGS });
+      return;
+    }
     const count = descriptors.length;
 
     // NOTE (PHP quirk, faithfully mirrored): PHP reads $config['loader']['storage_mcp_id'],
@@ -1012,7 +1043,7 @@ export class IngestionController {
         return;
       }
       const sessHeaders = sess.headers!;
-      vs = new VectorMcpStore((_sid: number, tool: string, args: any) => this.callMcpTool(url, sessHeaders, tool, args));
+      vs = new VectorMcpStore((_sid: number, tool: string, args: any) => this.callMcpTool(url, sessHeaders, tool, args), await this.copilotUser(userId));
     }
 
     const chunkSize = phpIntval(config.chunk_size);

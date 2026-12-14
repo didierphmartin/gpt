@@ -6,6 +6,7 @@ import { SearchFunctions } from '../Functions/SearchFunctions';
 import { LLMProviderResolver } from '../Services/LLMProviderResolver';
 import { chatProviderRows } from '../Services/ProviderKinds';
 import { PackageResolver } from '../Services/PackageResolver';
+import { CopilotAccess } from '../Services/CopilotAccess';
 import { AgentDelegationFunctions } from '../AgentTeam/AgentDelegationFunctions';
 import { phpEmpty } from '../Playbook/php';
 
@@ -69,12 +70,14 @@ export class ProviderController {
   /** GET /api/v1/providers */
   async list(ctx: Ctx): Promise<ControllerResult> {
     try {
-      let allProviders = await this.getProvidersFromDatabase();
       const userId = ctx.user_id;
       const userIdForPackage = userId !== null && userId !== undefined && /^\d+$/.test(String(userId)) ? Number(userId) : null;
+      // A GitHub Copilot user is offered the Copilot plan only: never a key provider (and no package filter).
+      const copilot = await CopilotAccess.isRouted(CopilotAccess.userId(userId));
+      let allProviders = copilot ? [await this.copilotProvider(CopilotAccess.userId(userId))] : await this.getProvidersFromDatabase();
 
       // Package-based allowlist: keep only providers the caller's role-based package has enabled.
-      const allowedProviders = await this.resolvePackageAllowedProviders(userIdForPackage);
+      const allowedProviders = copilot ? null : await this.resolvePackageAllowedProviders(userIdForPackage);
       if (allowedProviders !== null) allProviders = allProviders.filter((p) => allowedProviders.includes(p.name ?? ''));
 
       // Built-in function names + the GLOBAL MCP servers' tool names the package allows (PHP loads
@@ -123,13 +126,35 @@ export class ProviderController {
     }
   }
 
+  /**
+   * The one provider a GitHub Copilot user picks from: the plan's models in the bridge's order, `model` =
+   * the user's pick when the plan has it, else the first listed (what the picker shows and the chat sends).
+   * Bridge down or not signed in: no models, unavailable, and why. Mirrors ProviderController::copilotProvider.
+   */
+  private async copilotProvider(userId: number | null): Promise<Record<string, any>> {
+    const models = await CopilotAccess.models();
+    const selected = await CopilotAccess.selectedModel(userId);
+    const entry: Record<string, any> = {
+      name: CopilotAccess.PROVIDER,
+      display_name: 'GitHub Copilot',
+      model: selected !== null && (models ?? []).includes(selected) ? selected : models?.[0] ?? null,
+      available: (models ?? []).length > 0,
+      supported_models: models ?? [],
+      api_format: 'openai',
+    };
+    if (models === null) entry.error = CopilotAccess.NOT_CONNECTED;
+    return entry;
+  }
+
   /** POST /api/v1/providers and /api/v1/providers/switch — validate the provider exists. */
   async switch(ctx: Ctx): Promise<ControllerResult> {
     const newProvider = ctx.body.provider ?? null;
     if (!newProvider) {
       return { status_code: 400, success: false, error: 'Provider name is required' };
     }
-    const cfg = await LLMProviderResolver.getProviderConfig(newProvider);
+    // A GitHub Copilot user: every provider name resolves to the bridge (PHP LLMManager::routeAllTo).
+    const routed = await CopilotAccess.isRouted(CopilotAccess.userId(ctx.user_id));
+    const cfg = routed ? true : await LLMProviderResolver.getProviderConfig(newProvider);
     if (!cfg) {
       return { status_code: 400, success: false, error: `Provider '${newProvider}' is not available` };
     }

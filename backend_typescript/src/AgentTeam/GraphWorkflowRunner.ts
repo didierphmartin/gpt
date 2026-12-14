@@ -1,3 +1,4 @@
+import { CopilotAccess } from '../Services/CopilotAccess';
 import { randomBytes } from 'crypto';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
@@ -1184,6 +1185,9 @@ export class GraphWorkflowRunner {
     const routingSettings: Record<string, any> =
       agent.settings !== null && typeof agent.settings === 'object' && !Array.isArray(agent.settings) ? agent.settings : {};
     const saved = String(routingSettings.routing_mode ?? '').trim();
+    // GitHub Copilot chosen (the run's user): always the model, through Copilot; no decision provider
+    // is consulted and the stored setting is kept, so switching back to provider keys restores it.
+    if (await CopilotAccess.isRouted(userId)) return null;
     // 'llm' = the model; any other value names a decision provider (a saved 'jev' is the jev
     // row's key); unset = the first decision provider the plan allows, else the model.
     const routingMode = saved !== '' ? saved : (await DecisionKeyResolver.defaultProvider(userId)) ?? 'llm';
@@ -2285,6 +2289,8 @@ export class GraphWorkflowRunner {
 
   private async computeNodeCost(provider: string | null, inputTokens: number, outputTokens: number): Promise<number | null> {
     if (!provider) return null;
+    // The Copilot plan pays: a node run through it costs nothing per token.
+    if (provider.toLowerCase() === CopilotAccess.PROVIDER) return 0;
     const [priceIn, priceOut] = await this.getProviderPricing(provider);
     if (priceIn === null && priceOut === null) return null;
     return (inputTokens * (priceIn ?? 0) + outputTokens * (priceOut ?? 0)) / 1_000_000;

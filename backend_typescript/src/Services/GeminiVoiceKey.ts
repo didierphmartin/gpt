@@ -2,6 +2,7 @@ import { config } from '../config/env';
 import { ApiKeyCrypto } from './ApiKeyCrypto';
 import { DecisionKeyResolver } from './DecisionKeyResolver';
 import { LLMProviderResolver } from './LLMProviderResolver';
+import { CopilotAccess } from './CopilotAccess';
 
 /**
  * The Gemini key a user's voice sessions use, found like every other provider key: the user's own
@@ -16,7 +17,10 @@ export interface GeminiVoiceKeyConfig {
 }
 
 export const GeminiVoiceKey = {
+  /** @throws CopilotRefusedError (NO_VOICE) when the user chose GitHub Copilot, key set or not (PHP VoiceKeys::resolve). */
   async resolve(userId: number | null, cfg: GeminiVoiceKeyConfig = config): Promise<string> {
+    // Copilot has no live voice, and a Copilot user never reaches a provider directly.
+    await CopilotAccess.refuseIfChosen(userId, CopilotAccess.NO_VOICE);
     const pkg = await DecisionKeyResolver.packageEntry(userId, 'gemini');
     if (pkg === false) return '';
 

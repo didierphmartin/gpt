@@ -44,9 +44,16 @@ export class PlaybookNodeRunner {
     private readonly factories: PlaybookNodeRunnerFactories = {},
   ) {}
 
+  /** The LLM round of a node run by runUser (WorkflowLlmClient: their Copilot choice decides where it goes). */
+  private defaultLlm(nodeConfig: Record<string, any>, runUser: number): PlaybookLlm {
+    const client = new WorkflowLlmClient(nodeConfig, undefined, runUser);
+    return (messages, toolDefs) => client.invoke(messages, toolDefs);
+  }
+
   /**
    * unattended: no human present, any gate ends the run as handed_off.
-   * mcpUserId: whose MCP servers the tools come from (a robot workflow's: the robot); default userId.
+   * mcpUserId: the run's user (a robot workflow's: the robot); default userId. The tools come from their
+   * MCP servers and the model calls follow their GitHub Copilot choice.
    */
   async run(
     userId: number,
@@ -98,13 +105,7 @@ export class PlaybookNodeRunner {
     const gates = new GateManager(state, bridge, 900000, unattended);
     const space = new PlaybookActionSpace(analysis.actions, native, mcp, state, doc.policy, gates);
 
-    let llm: PlaybookLlm;
-    if (this.factories.llm) {
-      llm = this.factories.llm(nodeConfig);
-    } else {
-      const client = new WorkflowLlmClient(nodeConfig);
-      llm = (messages, toolDefs) => client.invoke(messages, toolDefs);
-    }
+    const llm: PlaybookLlm = this.factories.llm ? this.factories.llm(nodeConfig) : this.defaultLlm(nodeConfig, mcpUser);
 
     const interpreter = new PlaybookInterpreter(space, state, transcript, llm, 40, emitAll);
     const result = await interpreter.runLeg(runId, 0, doc, [], requester, requestText);

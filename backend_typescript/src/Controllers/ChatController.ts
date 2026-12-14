@@ -20,6 +20,8 @@ import { ChatOptions, ChatResult, ClientTool, NativeAttachment, ProviderConfig, 
 import { AttachmentDispatcher } from '../Services/AttachmentDispatcher';
 import { buildMemoryBlock } from '../AgentTeam/UserMemoryRepository';
 import { MemoryAutoUpdater } from '../AgentTeam/MemoryAutoUpdater';
+import { MemoryExtractor } from '../AgentTeam/MemoryExtractor';
+import { CopilotAccess } from '../Services/CopilotAccess';
 import { SessionSearchService } from '../AgentTeam/SessionSearchService';
 import { mbLen, mbSub, phpBool, phpEmpty, uniqid } from '../Playbook/php';
 import { RobotOwnership, lockedResponse } from '../Services/RobotOwnership';
@@ -132,6 +134,9 @@ interface ChatInput {
   toolsFilter: string[] | null;
   maxTokens: number | null;
   temperature: number | null;
+  /** The model the request names in `model` / `verifier_model` (the picker's model for provider 'copilot'), or null. */
+  requestModel: string | null;
+  verifierModel: string | null;
   /** Whose MCP servers this request's tools load from: the robot for a robot workflow's node, else the caller (null). */
   mcpUserId?: number | null;
 }
@@ -515,9 +520,12 @@ export class ChatController {
     userId: number | null,
     executor: FunctionExecutor | null,
     overrides?: { max_tokens?: number | null; temperature?: number | null },
+    callModel: string | null = null,
   ): Promise<Resolved | null> {
     if (!provider) throw new Error(ChatController.PROVIDER_REQUIRED);
-    const cfg = await UserProviderOverlay.resolve(provider, userId);
+    // The user's GitHub Copilot choice comes with them (UserProviderOverlay.resolveRouted: last); callModel
+    // is the model this call names (the picker's Copilot model, a verifier's model), used only through Copilot.
+    const cfg = await UserProviderOverlay.resolveRouted(provider, userId, callModel);
     if (!cfg) return null;
     // Per-node overrides (workflow agent form) win over the provider-config defaults.
     if (overrides?.max_tokens != null) cfg.max_tokens = overrides.max_tokens;
@@ -577,7 +585,7 @@ export class ChatController {
       const tools = await this.loadToolSet(userId, { sessionSearch: true, toolsFilter: input.toolsFilter, mcpUserId: input.mcpUserId ?? null });
       const executor = ChatController.executorFor(tools, plan.serverTools, input.toolsFilter);
       // PHP's streaming path never applies the max_tokens / temperature overrides.
-      const resolved = await this.resolveProvider(provider, userId, executor);
+      const resolved = await this.resolveProvider(provider, userId, executor, undefined, CopilotAccess.withRequestModel(provider, input.requestModel));
       if (!resolved) throw new Error(`Provider '${provider}' not found`);
       const result: ChatResult = await resolved.impl.streamChat(opts, sse);
       const responseTimeMs = Date.now() - started;
@@ -604,8 +612,9 @@ export class ChatController {
       const vcBody = req.body ?? {};
       const isPending = !!result.pending_client_tool_call;
       const verifierProvider: string | null = vcBody.verifier_provider ?? null;
-      if (!isPending && phpBool(vcBody.verification_enabled ?? false) && verifierProvider && verifierProvider !== provider) {
-        const r = await this.runVerification(sse, opts.message, result.text ?? '', verifierProvider, userId, ChatController.executorFor(tools, 'all'), false);
+      if (!isPending && phpBool(vcBody.verification_enabled ?? false) && verifierProvider
+        && ChatController.isOtherLlm(provider, input.requestModel, verifierProvider, input.verifierModel)) {
+        const r = await this.runVerification(sse, opts.message, result.text ?? '', verifierProvider, userId, ChatController.executorFor(tools, 'all'), false, input.verifierModel);
         if (r) this.logPaneUsage(userId, 'verify_', verifierProvider, r, Date.now() - started - responseTimeMs);
       }
       const compareProvider: string | null = vcBody.compare_provider ?? null;
@@ -668,7 +677,8 @@ export class ChatController {
     try {
       const tools = await this.loadToolSet(userId, { sessionSearch: true, toolsFilter: input.toolsFilter, mcpUserId: input.mcpUserId ?? null });
       const executor = ChatController.executorFor(tools, plan.serverTools, input.toolsFilter);
-      const resolved = await this.resolveProvider(provider, userId, executor, { max_tokens: input.maxTokens, temperature: input.temperature });
+      const resolved = await this.resolveProvider(provider, userId, executor, { max_tokens: input.maxTokens, temperature: input.temperature },
+        CopilotAccess.withRequestModel(provider, input.requestModel));
       if (!resolved) throw new Error(`Provider '${provider}' not found`);
       started = Date.now();
       const result = await resolved.impl.chat(opts);
@@ -1038,6 +1048,8 @@ export class ChatController {
       toolsFilter: Array.isArray(body.tools) ? body.tools : null,
       maxTokens: isNumeric(body.max_tokens) ? Math.trunc(Number(body.max_tokens)) : null,
       temperature: isNumeric(body.temperature) ? Number(body.temperature) : null,
+      requestModel: ChatController.requestModel(body, 'model'),
+      verifierModel: ChatController.requestModel(body, 'verifier_model'),
     };
   }
 
@@ -1158,21 +1170,35 @@ export class ChatController {
     }
   }
 
-  /** PHP's post-response MemoryAutoUpdater run, with the user's resolved Claude config (or ANTHROPIC_API_KEY). */
+  /** PHP's post-response MemoryAutoUpdater run, with the user's resolved Claude config (or ANTHROPIC_API_KEY), or their Copilot. */
   private async runMemoryAutoUpdater(userId: number, sessionId: string, message: string, text: string): Promise<void> {
     try {
-      // PHP reads $config['claude'] after the user overlay: the user's own Claude key (and entry
-      // point) when they have one.
-      const claude = await UserProviderOverlay.resolve('claude', userId).catch(() => null);
-      const apiKey = claude?.api_key || process.env.ANTHROPIC_API_KEY || '';
-      if (apiKey === '') {
+      const updater = await ChatController.memoryUpdater(userId);
+      if (updater === null) {
         console.error('[ChatController] MemoryAutoUpdater skipped: no Claude API key in merged config or ANTHROPIC_API_KEY env');
         return;
       }
-      await new MemoryAutoUpdater(apiKey, claude?.base_url ?? '', claude?.chat_endpoint ?? '').run(userId, sessionId, message, text);
+      await updater.run(userId, sessionId, message, text);
     } catch (e: any) {
       console.error('[ChatController] MemoryAutoUpdater failed: ' + (e?.message ?? e));
     }
+  }
+
+  /**
+   * The post-turn memory updater for this user: Claude with its key, or for a GitHub Copilot user the
+   * Copilot bridge (no key, the memory model sent verbatim), never a provider directly. Null when there is
+   * no way. Mirrors ChatController::memoryUpdater.
+   */
+  static async memoryUpdater(userId: number): Promise<MemoryAutoUpdater | null> {
+    if (await CopilotAccess.isRouted(userId)) {
+      return new MemoryAutoUpdater('', CopilotAccess.bridgeUrl() + '/v1', '/chat/completions', undefined, undefined, MemoryExtractor.FORMAT_OPENAI);
+    }
+    // PHP reads $config['claude'] after the user overlay: the user's own Claude key (and entry point)
+    // when they have one.
+    const claude = await UserProviderOverlay.resolve('claude', userId).catch(() => null);
+    const apiKey = claude?.api_key || process.env.ANTHROPIC_API_KEY || '';
+    if (apiKey === '') return null;
+    return new MemoryAutoUpdater(apiKey, claude?.base_url ?? '', claude?.chat_endpoint ?? '');
   }
 
   /**
@@ -1200,7 +1226,8 @@ export class ChatController {
     if (quota !== null) return quota;
 
     try {
-      const cfg = await UserProviderOverlay.resolve(provider, userId);
+      // A Copilot user's call goes to the bridge with the model named here, else the provider's own.
+      const cfg = await UserProviderOverlay.resolveRouted(provider, userId, model !== '' ? model : null);
       if (!cfg) {
         return { success: false, error: `Provider '${provider}' not available`, status_code: 400 };
       }
@@ -1226,6 +1253,21 @@ export class ChatController {
         status_code: 500,
       };
     }
+  }
+
+  /**
+   * Whether the verifier is another LLM than the primary: another provider, or for GitHub Copilot (one
+   * provider, many models) another model.
+   */
+  private static isOtherLlm(provider: string | null, model: string | null, otherProvider: string | null, otherModel: string | null): boolean {
+    if (otherProvider !== provider) return true;
+    return provider === CopilotAccess.PROVIDER && otherModel !== null && otherModel !== model;
+  }
+
+  /** A model the request names in field (the picker's model for provider 'copilot'), or null. */
+  private static requestModel(body: Record<string, any>, field: string): string | null {
+    const model = body?.[field];
+    return typeof model === 'string' && model.trim() !== '' ? model.trim() : null;
   }
 
   /**
@@ -1294,7 +1336,8 @@ export class ChatController {
     const started = Date.now();
     // A separate assistant in PHP: the search tools (no session_search) + MCP under the package allowlist.
     const tools = await this.loadToolSet(userId, { sessionSearch: false, mcpAllowlist: await this.resolvePackageMcpAllowlist(userId) });
-    const r = await this.runVerification(sse, originalMessage, responseText, verifierProvider, userId, ChatController.executorFor(tools, 'all'), true);
+    const r = await this.runVerification(sse, originalMessage, responseText, verifierProvider, userId, ChatController.executorFor(tools, 'all'), true,
+      CopilotAccess.withRequestModel(verifierProvider, body.verifier_model));
     if (r) this.logPaneUsage(userId, 'verify_', verifierProvider, r, Date.now() - started);
     sse.end();
   }
@@ -1313,6 +1356,7 @@ export class ChatController {
     userId: number | null,
     executor: FunctionExecutor,
     standalone: boolean,
+    verifierModel: string | null = null,
   ): Promise<ChatResult | null> {
     try {
       sse.send('verification_start', { verifier: verifierProvider });
@@ -1332,7 +1376,7 @@ export class ChatController {
         'Be concise and focus on the most important points.\n' +
         'IMPORTANT: Write your entire verification in the same language as the Response to Verify (if the response is in French, answer in French; if in English, answer in English, etc.).';
 
-      const resolved = await this.resolveProvider(verifierProvider, userId, executor);
+      const resolved = await this.resolveProvider(verifierProvider, userId, executor, undefined, verifierModel);
       let result: ChatResult | null = null;
       if (!resolved) {
         if (standalone) throw new Error(`Verifier provider '${verifierProvider}' not available`);
@@ -1412,7 +1456,8 @@ export class ChatController {
       imageAttachments: attachments.image_attachments ?? [], pdfAttachments: attachments.pdf_attachments ?? [],
     };
     // Honor the frontend's streaming preference (default true).
-    const r = await this.runComparison(sse, scene, compareProvider, userId, tools, phpBool(body.streaming ?? true), true);
+    const r = await this.runComparison(sse, scene, compareProvider, userId, tools, phpBool(body.streaming ?? true), true,
+      CopilotAccess.withRequestModel(compareProvider, body.compare_model));
     if (r) this.logPaneUsage(userId, 'compare_', compareProvider, r, Date.now() - started);
     sse.end();
   }
@@ -1431,12 +1476,13 @@ export class ChatController {
     tools: ToolSet,
     useStreaming: boolean,
     standalone: boolean,
+    compareModel: string | null = null,
   ): Promise<ChatResult | null> {
     try {
       sse.send('compare_start', { comparer: compareProvider });
 
       const plan = ChatController.skillPlan('compare', compareProvider, scene.message, scene.history, scene.skillMetadata, scene.availableSkills);
-      const resolved = await this.resolveProvider(compareProvider, userId, ChatController.executorFor(tools, plan.serverTools));
+      const resolved = await this.resolveProvider(compareProvider, userId, ChatController.executorFor(tools, plan.serverTools), undefined, compareModel);
       let result: ChatResult | null = null;
       if (!resolved) {
         if (standalone) throw new Error(`Compare provider '${compareProvider}' not available`);

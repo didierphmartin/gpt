@@ -22,6 +22,7 @@ export class SkillToolChoice {
       case 'grok':
       case 'deepseek':
       case 'kimi':
+      case 'copilot': // the copilot bridge speaks OpenAI chat completions
         return { type: 'function', function: { name: SkillToolChoice.TOOL_NAME } };
       case 'claude':
       case 'anthropic':

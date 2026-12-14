@@ -39,8 +39,12 @@ export function handle(fn: (ctx: Ctx) => Promise<ControllerResult> | ControllerR
   return async (req: Request, res: Response): Promise<void> => {
     try {
       const result = await fn(buildCtx(req));
-      const { status_code = 200, ...body } = result;
-      res.status(status_code).json(body);
+      // http_headers: extra HTTP headers a controller asks for (e.g. Cache-Control: no-store on a secret);
+      // `http_headers`, not `headers`: some JSON bodies carry a `headers` field of their own (PHP index.php).
+      const { status_code = 200, http_headers, ...body } = result;
+      res.status(status_code);
+      for (const [name, value] of Object.entries((http_headers ?? {}) as Record<string, string>)) res.setHeader(name, value);
+      res.json(body);
     } catch (e: any) {
       console.error('[controller error]', e);
       res.status(500).json({ success: false, error: e?.message ?? 'Internal error' });

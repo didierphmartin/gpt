@@ -27,20 +27,39 @@ function stripFences(text: string): string {
 }
 
 export class MemoryExtractor {
+  static readonly FORMAT_ANTHROPIC = 'anthropic';
+  /** OpenAI chat completions, no key: the GitHub Copilot bridge (it holds the sign-in). */
+  static readonly FORMAT_OPENAI = 'openai';
+
   private readonly endpoint: string;
 
-  /** baseUrl / chatEndpoint: the resolved Claude config (a gateway when configured). */
-  constructor(private readonly apiKey: string, baseUrl = '', chatEndpoint = '') {
-    this.endpoint = (baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '') + (chatEndpoint || '/v1/messages');
+  /**
+   * baseUrl / chatEndpoint: the resolved Claude config (a gateway when configured), or with FORMAT_OPENAI
+   * the Copilot bridge's /v1 URL (no key).
+   */
+  constructor(private readonly apiKey: string, baseUrl = '', chatEndpoint = '', private readonly format: string = MemoryExtractor.FORMAT_ANTHROPIC) {
+    this.endpoint = format === MemoryExtractor.FORMAT_OPENAI
+      ? baseUrl.replace(/\/+$/, '') + (chatEndpoint || '/chat/completions')
+      : (baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '') + (chatEndpoint || '/v1/messages');
   }
 
-  /** One Messages API call; the first text block, or null when the call fails. */
+  /** Whether calls can be made: a Claude key, or the keyless Copilot bridge. */
+  private usable(): boolean {
+    return this.format === MemoryExtractor.FORMAT_OPENAI || this.apiKey !== '';
+  }
+
+  /** One non-streaming call (model verbatim); the reply text, or null when the call fails. */
   private async call(model: string, maxTokens: number, system: string, userContent: string, label: string): Promise<string | null> {
+    const openai = this.format === MemoryExtractor.FORMAT_OPENAI;
     try {
       const res = await fetch(this.endpoint, {
         method: 'POST',
-        headers: { 'x-api-key': this.apiKey, 'anthropic-version': API_VERSION, 'content-type': 'application/json' },
-        body: JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: userContent }] }),
+        headers: openai
+          ? { 'content-type': 'application/json' }
+          : { 'x-api-key': this.apiKey, 'anthropic-version': API_VERSION, 'content-type': 'application/json' },
+        body: JSON.stringify(openai
+          ? { model, max_tokens: maxTokens, messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }] }
+          : { model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: userContent }] }),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (res.status >= 400) throw new Error(`HTTP ${res.status}`); // Guzzle http_errors
@@ -50,7 +69,7 @@ export class MemoryExtractor {
       } catch {
         body = null;
       }
-      return String(body?.content?.[0]?.text ?? '');
+      return String((openai ? body?.choices?.[0]?.message?.content : body?.content?.[0]?.text) ?? '');
     } catch (e: any) {
       console.error(`[MemoryExtractor] ${label} failed: ` + (e?.message ?? e));
       return null;
@@ -58,7 +77,7 @@ export class MemoryExtractor {
   }
 
   async extract(model: string, currentMemory: string, currentUser: string, lastUserMsg: string, lastAssistantMsg: string): Promise<Extraction | null> {
-    if (this.apiKey === '') return null;
+    if (!this.usable()) return null;
     const text = await this.call(model, MAX_TOKENS, MemoryExtractor.systemPrompt(),
       MemoryExtractor.userContent(currentMemory, currentUser, lastUserMsg, lastAssistantMsg), 'API call');
     if (!text) return null;
@@ -70,7 +89,7 @@ export class MemoryExtractor {
    * (paraphrase, subset). Returns the input unchanged when the check cannot run.
    */
   async filterDuplicates(model: string, currentContent: string, additions: string[]): Promise<string[]> {
-    if (this.apiKey === '' || !additions.length || phpTrim(currentContent) === '') return additions;
+    if (!this.usable() || !additions.length || phpTrim(currentContent) === '') return additions;
     const system = 'You decide which candidate facts are genuinely new vs. already covered by existing memory. '
       + 'A candidate is ALREADY COVERED if the existing memory states it — even using different words, '
       + 'even as a subset, even as a near-paraphrase, even if the existing line is more general. '
@@ -106,7 +125,7 @@ export class MemoryExtractor {
 
   /** Compacts content to fit the budget, keeping mustKeep verbatim; null on failure. */
   async compact(model: string, content: string, budget: number, mustKeep: string[] = []): Promise<string | null> {
-    if (this.apiKey === '' || content === '') return null;
+    if (!this.usable() || content === '') return null;
     const system = `You are a memory compactor. Rewrite the given memory block so it fits within ${budget} characters. `
       + 'Preserve facts in the REQUIRED section verbatim. Drop the oldest or least-useful lines from the EXISTING section to make room. '
       + 'Merge duplicate or near-duplicate lines. Output ONLY the compacted text, no preamble, no quotes, no markdown fences.';

@@ -9,6 +9,7 @@ import { ToolsManager } from '../Services/ToolsManager';
 import { MCPToolsLoader } from '../Services/MCPToolsLoader';
 import { CombinedToolsExecutor } from '../Services/CombinedToolsExecutor';
 import { LLMProviderResolver } from '../Services/LLMProviderResolver';
+import { CopilotAccess } from '../Services/CopilotAccess';
 import { ProviderFactory } from '../Providers/ProviderFactory';
 import { LLMProvider } from '../Contracts/LLMProvider';
 import { FunctionExecutor, ToolDefinition } from '../Contracts/FunctionExecutor';
@@ -133,7 +134,7 @@ export class AgentRunner {
 
     try {
       // Get the LLM provider (applies the agent's model/temperature/max_tokens overrides)
-      const provider = await this.resolveProvider(agent);
+      const provider = await this.resolveProvider(agent, userId);
 
       // Set up unified function executor (built-in + MCP; managers also get delegation tools)
       const toolsFilter: string[] | null = context.tools_filter ?? null;
@@ -233,7 +234,7 @@ export class AgentRunner {
     }
 
     try {
-      const provider = await this.resolveProvider(agent); // applies agent model/temperature/max_tokens
+      const provider = await this.resolveProvider(agent, userId); // applies agent model/temperature/max_tokens
 
       const toolsFilter: string[] | null = context.tools_filter ?? null;
       await this.setupFunctionExecutor(provider, agent, userId, toolsFilter);
@@ -302,10 +303,13 @@ export class AgentRunner {
    * and buildOptions' `isset($settings['temperature'|'max_tokens'])` overrides. The TS providers read
    * model/temperature/max_tokens off their config, so we override the config rather than the provider.
    */
-  private async resolveProvider(agent: Agent): Promise<LLMProvider> {
+  private async resolveProvider(agent: Agent, userId: number | null = null): Promise<LLMProvider> {
     const base = await LLMProviderResolver.getProviderConfig(agent.provider);
-    if (!base) throw new Error(`Provider '${agent.provider}' not found`);
-    const cfg: any = { ...base };
+    // The run's user chose GitHub Copilot: the bridge with the node's model (else the named provider's),
+    // never a provider key (PHP: the runners rebuilt on CopilotAccess::apply + LLMManager::routeAllTo).
+    const routed = await CopilotAccess.route(userId, agent.provider, base, agent.model || null);
+    if (!routed && !base) throw new Error(`Provider '${agent.provider}' not found`);
+    const cfg: any = { ...(routed ?? base) };
     if (agent.model) cfg.model = agent.model; // PHP: only when getModel() is truthy
     const settings = agent.settings;
     if (settings && typeof settings === 'object' && !Array.isArray(settings)) {

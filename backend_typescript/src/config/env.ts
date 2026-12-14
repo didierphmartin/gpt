@@ -42,6 +42,11 @@ export const config = {
   // 'individual', 'corporate', or '' (hosted). The container entrypoint sets it.
   edition: process.env.GPT_EDITION ?? '',
 
+  // GitHub Copilot is offered on the individual edition only (the bridge holds one sign-in for the
+  // install). Developer opt-in elsewhere: COPILOT_DEV_SHARED_SIGNIN=1 (every user shares that sign-in).
+  // PHP config['copilot_dev_shared_signin']; the bridge URL comes from COPILOT_BRIDGE_URL (CopilotAccess).
+  copilot_dev_shared_signin: process.env.COPILOT_DEV_SHARED_SIGNIN === '1',
+
   // The individual edition's automatic sign-in (PHP config['auto_signin']): see autoSigninFrom.
   autoSignin: autoSigninFrom(process.env),
 

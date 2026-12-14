@@ -5,6 +5,7 @@ import { ProviderConfig } from '../Contracts/types';
 import { ApiKeyCrypto, ApiKeyKeys } from './ApiKeyCrypto';
 import { LLMProviderResolver } from './LLMProviderResolver';
 import { PackageResolver } from './PackageResolver';
+import { CopilotAccess } from './CopilotAccess';
 import { phpEmpty } from '../Playbook/php';
 
 /**
@@ -29,6 +30,17 @@ export class UserProviderOverlay {
     await UserProviderOverlay.applyPackageDefaults(cfg, userId);
     await UserProviderOverlay.applyUserApiKeys(cfg, userId, secret);
     return cfg;
+  }
+
+  /**
+   * resolve() and then the user's GitHub Copilot choice, last (PHP LLMProviderResolver::applyDbSettings
+   * ends with CopilotAccess::apply; LLMManager::routeAllTo then sends every name to the bridge): a Copilot
+   * user gets the bridge config with the model this provider would have used, or callModel when the call
+   * names one. Null only for a provider-keys user whose provider is not available.
+   */
+  static async resolveRouted(provider: string, userId: number | null, callModel: string | null = null): Promise<ProviderConfig | null> {
+    const named = await UserProviderOverlay.resolve(provider, userId);
+    return (await CopilotAccess.route(userId, provider, named, callModel)) ?? named;
   }
 
   /**
@@ -93,6 +105,8 @@ export class UserProviderOverlay {
         // An admin can switch a user's override off in gpt_admin.
         if (row.enabled !== undefined && row.enabled !== null && !Number(row.enabled)) continue;
         if (row.provider !== key) continue;
+        // The GitHub Copilot choice (CopilotAccess): a marker row, not a key.
+        if (row.provider === CopilotAccess.PROVIDER) continue;
 
         const decrypted = ApiKeyCrypto.reveal(String(row.api_key ?? ''), secret);
         if (decrypted) {

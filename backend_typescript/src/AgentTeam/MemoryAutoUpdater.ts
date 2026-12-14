@@ -16,38 +16,50 @@ export interface MemoryStore {
  */
 export class MemoryAutoUpdater {
   static readonly MIN_USER_MSG_CHARS = 20;
-  private readonly extractor: MemoryExtractor;
+  private readonly ext: MemoryExtractor;
 
+  /** format: MemoryExtractor.FORMAT_OPENAI for the GitHub Copilot bridge (no key; baseUrl = the bridge's /v1). */
   constructor(
     private readonly apiKey: string,
     baseUrl = '',
     chatEndpoint = '',
     private readonly store: MemoryStore = Memory,
     extractor?: MemoryExtractor,
+    private readonly format: string = MemoryExtractor.FORMAT_ANTHROPIC,
   ) {
-    this.extractor = extractor ?? new MemoryExtractor(apiKey, baseUrl, chatEndpoint);
+    this.ext = extractor ?? new MemoryExtractor(apiKey, baseUrl, chatEndpoint, format);
+  }
+
+  /** The extractor this updater calls (Claude with the key, or the keyless Copilot bridge). */
+  extractor(): MemoryExtractor {
+    return this.ext;
   }
 
   /** One chat turn: what was written, or null when short-circuited. */
   async run(userId: number, sessionId: string, lastUserMsg: string, lastAssistantMsg: string): Promise<{ reason: string; written: string[] } | null> {
-    if (userId <= 0 || this.apiKey === '') return null;
+    if (userId <= 0 || (this.apiKey === '' && this.format !== MemoryExtractor.FORMAT_OPENAI)) return null;
     if ([...lastUserMsg.replace(/^[ \t\n\r\0\x0B]+|[ \t\n\r\0\x0B]+$/g, '')].length < MemoryAutoUpdater.MIN_USER_MSG_CHARS) return null;
 
     const settings = await this.store.getSettings(userId);
     if (!settings.enabled) return null;
+    if (String(settings.model).trim() === '') {
+      // Never a guessed model (GitHub Copilot sends it verbatim).
+      console.error(`[MemoryAutoUpdater] skipped for user ${userId}: no memory model set`);
+      return null;
+    }
 
     const current = await this.store.getBoth(userId);
     const currentMemory = current[Memory.SCOPE_MEMORY] ?? '';
     const currentUser = current[Memory.SCOPE_USER] ?? '';
 
-    const result = await this.extractor.extract(settings.model, currentMemory, currentUser, lastUserMsg, lastAssistantMsg);
+    const result = await this.ext.extract(settings.model, currentMemory, currentUser, lastUserMsg, lastAssistantMsg);
     if (result === null) return null;
 
     const written: string[] = [];
     const memoryAdditions = result.memory_additions.length
-      ? await this.extractor.filterDuplicates(settings.model, currentMemory, result.memory_additions) : [];
+      ? await this.ext.filterDuplicates(settings.model, currentMemory, result.memory_additions) : [];
     const userAdditions = result.user_additions.length
-      ? await this.extractor.filterDuplicates(settings.model, currentUser, result.user_additions) : [];
+      ? await this.ext.filterDuplicates(settings.model, currentUser, result.user_additions) : [];
 
     if (memoryAdditions.length) {
       await this.applyScope(userId, Memory.SCOPE_MEMORY, currentMemory, memoryAdditions, result.reason, sessionId, settings.model, written);
@@ -73,7 +85,7 @@ export class MemoryAutoUpdater {
     }
 
     // Over budget — ask the model to compact, preserving the new additions verbatim.
-    const compacted = await this.extractor.compact(model, candidate, budget, additions);
+    const compacted = await this.ext.compact(model, candidate, budget, additions);
     if (compacted === null || compacted === '') {
       console.error(`[MemoryAutoUpdater] compact returned empty for user=${userId} scope=${scope}; skipping write`);
       return;

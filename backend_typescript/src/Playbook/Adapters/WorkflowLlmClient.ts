@@ -1,11 +1,12 @@
 import { LLMProviderResolver } from '../../Services/LLMProviderResolver';
+import { CopilotAccess } from '../../Services/CopilotAccess';
 import { ProviderFactory } from '../../Providers/ProviderFactory';
 import { LLMProvider } from '../../Contracts/LLMProvider';
 import { SkillToolBridge } from '../../AgentTeam/SkillToolBridge';
 import { LlmResponse } from '../PlaybookInterpreter';
 
 /** Builds the provider for one round (test seam). */
-export type ProviderMaker = (provider: string, model: string | null, settings: any) => Promise<LLMProvider>;
+export type ProviderMaker = (provider: string, model: string | null, settings: any, userId: number | null) => Promise<LLMProvider>;
 
 /**
  * One LLM round of the interpreter, on the node's provider/model/settings: the interpreter's messages
@@ -21,6 +22,8 @@ export class WorkflowLlmClient {
   constructor(
     private readonly nodeConfig: Record<string, any>,
     private readonly makeProvider: ProviderMaker = defaultProvider,
+    /** The run's user: their GitHub Copilot choice decides where the round goes. */
+    private readonly userId: number | null = null,
   ) {}
 
   async invoke(messages: any[], toolDefs: any[]): Promise<LlmResponse> {
@@ -28,7 +31,7 @@ export class WorkflowLlmClient {
     const providerKey = String(this.nodeConfig.agent_provider || '') || String(this.nodeConfig.provider || '') || 'openai';
     let response: any;
     try {
-      const provider = await this.makeProvider(providerKey, this.nodeConfig.model ?? null, this.nodeConfig.settings ?? []);
+      const provider = await this.makeProvider(providerKey, this.nodeConfig.model ?? null, this.nodeConfig.settings ?? [], this.userId);
       const tools = WorkflowLlmClient.flattenToolDefs(toolDefs);
       const first = messages[0];
       const hasSystem = first && first.role === 'system';
@@ -81,10 +84,12 @@ export class WorkflowLlmClient {
   }
 }
 
-async function defaultProvider(providerKey: string, model: string | null, settings: any): Promise<LLMProvider> {
+async function defaultProvider(providerKey: string, model: string | null, settings: any, userId: number | null = null): Promise<LLMProvider> {
   const base = await LLMProviderResolver.getProviderConfig(providerKey);
-  if (!base) throw new Error(`No API key for provider '${providerKey}'`);
-  const cfg: any = { ...base };
+  // A Copilot user's round goes to the bridge with the node's model (else the named provider's).
+  const routed = await CopilotAccess.route(userId, providerKey, base, model || null);
+  if (!routed && !base) throw new Error(`No API key for provider '${providerKey}'`);
+  const cfg: any = { ...(routed ?? base) };
   if (model) cfg.model = model;
   if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
     if (settings.temperature !== undefined && settings.temperature !== null) cfg.temperature = parseFloat(String(settings.temperature));

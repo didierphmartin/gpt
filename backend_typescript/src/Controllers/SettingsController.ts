@@ -7,6 +7,7 @@ import { db } from '../db/pools';
 import { config } from '../config/env';
 import { PackageResolver } from '../Services/PackageResolver';
 import { ApiKeyCrypto } from '../Services/ApiKeyCrypto';
+import { CopilotAccess } from '../Services/CopilotAccess';
 import { Ctx, ControllerResult } from '../Support/Http';
 import { phpAssoc, phpJsonDecodeAssoc } from '../Support/PhpJson';
 
@@ -213,6 +214,8 @@ export class SettingsController {
     const systemPrompts: Record<string, string> = {};
     const endpoints: Record<string, string> = {};
     for (const key of keys) {
+      // The GitHub Copilot choice is a marker row, not a provider key.
+      if (key.provider === CopilotAccess.PROVIDER) continue;
       const decrypted = this.decryptApiKey(key.api_key);
       const masked = decrypted ? '****' + decrypted.slice(-4) : null;
       result[key.provider] = { has_custom_key: !!decrypted, masked_key: masked, updated_at: key.updated_at };
@@ -226,7 +229,10 @@ export class SettingsController {
       await sql<{ provider: string; model: string }>`SELECT provider, model FROM user_model_selections WHERE user_id = ${userId}`.execute(db)
     ).rows;
     const models: Record<string, string> = {};
-    for (const row of modelRows) models[row.provider] = row.model;
+    for (const row of modelRows) {
+      if (row.provider === CopilotAccess.PROVIDER) continue; // Settings → AI models shows it (GET /settings/copilot)
+      models[row.provider] = row.model;
+    }
 
     // Package model-lock: when the user is on the package's shared key (has_custom_key === false),
     // the package's default_model is authoritative and the user's saved selection is ignored on the
@@ -311,10 +317,7 @@ export class SettingsController {
     for (const [provider, model] of Object.entries(models)) {
       if (!valid.includes(provider)) continue;
       if (typeof model !== 'string' || model.trim() === '') continue;
-      await sql`
-        INSERT INTO user_model_selections (user_id, provider, model, updated_at)
-        VALUES (${userId}, ${provider}, ${model.trim()}, NOW())
-        ON DUPLICATE KEY UPDATE model = VALUES(model), updated_at = NOW()`.execute(db);
+      await this.saveModelSelection(userId, provider, model.trim());
       modelCount++;
     }
 
@@ -360,11 +363,190 @@ export class SettingsController {
   /** DELETE /api/v1/settings/keys */
   async clearKeys(ctx: Ctx): Promise<ControllerResult> {
     const userId = ctx.user_id;
-    const delKeys = await sql`DELETE FROM user_api_keys WHERE user_id = ${userId}`.execute(db);
-    const delModels = await sql`DELETE FROM user_model_selections WHERE user_id = ${userId}`.execute(db);
+    // Provider keys only: the GitHub Copilot choice and its model stay (Settings → AI models).
+    const delKeys = await sql`DELETE FROM user_api_keys WHERE user_id = ${userId} AND provider <> ${CopilotAccess.PROVIDER}`.execute(db);
+    const delModels = await sql`DELETE FROM user_model_selections WHERE user_id = ${userId} AND provider <> ${CopilotAccess.PROVIDER}`.execute(db);
     const deletedCount = Number(delKeys.numAffectedRows ?? 0);
     const modelDeletedCount = Number(delModels.numAffectedRows ?? 0);
     return { success: true, message: `Cleared ${deletedCount} API key(s) and ${modelDeletedCount} model selection(s)` };
+  }
+
+  /** Upsert the user's model for provider (user_model_selections). */
+  private async saveModelSelection(userId: unknown, provider: string, model: string): Promise<void> {
+    await sql`
+      INSERT INTO user_model_selections (user_id, provider, model, updated_at)
+      VALUES (${userId}, ${provider}, ${model}, NOW())
+      ON DUPLICATE KEY UPDATE model = VALUES(model), updated_at = NOW()`.execute(db);
+  }
+
+  // --- Settings → AI models: provider keys or GitHub Copilot (own settings only) ----------
+
+  /**
+   * GET /settings/copilot → {available, chosen, connected, login, models, model_ids, model}; only
+   * {available: false, chosen} where the install does not offer Copilot. Never a token.
+   */
+  async getCopilot(ctx: Ctx): Promise<ControllerResult> {
+    const userId = CopilotAccess.userId(ctx.user_id);
+    if (userId === null) return SettingsController.notSignedIn();
+    const chosen = await CopilotAccess.isChosen(userId);
+    if (!CopilotAccess.isAvailable()) {
+      // Not offered here: no bridge call; `chosen` lets a user switched before switch back.
+      return { success: true, available: false, chosen, status_code: 200 };
+    }
+    // The bridge's account is shown to the user who chose Copilot only.
+    const [, health] = chosen ? await this.copilotBridge('GET', '/health') : [0, null];
+    const connected = health !== null && !phpEmptyValue(health.signed_in);
+    const modelIds = connected ? (await CopilotAccess.models()) ?? [] : [];
+    return {
+      success: true,
+      available: true,
+      chosen,
+      connected,
+      login: connected && typeof health?.login === 'string' ? health.login : null,
+      models: connected ? Math.trunc(Number(health?.models ?? modelIds.length)) || 0 : 0,
+      model_ids: modelIds,
+      model: await CopilotAccess.selectedModel(userId),
+      status_code: 200,
+    };
+  }
+
+  /** POST /settings/copilot {chosen: bool, model?: string}: the user's choice and their default Copilot model. */
+  async saveCopilot(ctx: Ctx): Promise<ControllerResult> {
+    const userId = CopilotAccess.userId(ctx.user_id);
+    if (userId === null) return SettingsController.notSignedIn();
+    const body = ctx.body ?? {};
+    if (typeof body.chosen !== 'boolean') return { success: false, error: 'chosen must be true or false', status_code: 400 };
+    const raw = body.model ?? null;
+    if (raw !== null && typeof raw !== 'string') return { success: false, error: 'model must be a string', status_code: 400 };
+    // Switching back to provider keys is always allowed.
+    if (body.chosen && !CopilotAccess.isAvailable()) return SettingsController.notAvailable();
+    await CopilotAccess.choose(userId, body.chosen);
+    const model = String(raw ?? '').trim();
+    if (model !== '') await this.saveModelSelection(userId, CopilotAccess.PROVIDER, model);
+    return { success: true, chosen: body.chosen, status_code: 200 };
+  }
+
+  /** POST /settings/copilot/connect: start GitHub's device sign-in → {user_code, verification_uri, expires_in}. */
+  async startCopilotConnect(ctx: Ctx): Promise<ControllerResult> {
+    if (CopilotAccess.userId(ctx.user_id) === null) return SettingsController.notSignedIn();
+    if (!CopilotAccess.isAvailable()) return SettingsController.notAvailable();
+    const [status, body] = await this.copilotBridge('POST', '/auth/device/start');
+    if (status !== 200 || body === null || typeof body.user_code !== 'string') return SettingsController.bridgeFailed(body);
+    return {
+      success: true,
+      user_code: body.user_code,
+      verification_uri: String(body.verification_uri ?? ''),
+      expires_in: Math.trunc(Number(body.expires_in ?? 0)) || 0,
+      status_code: 200,
+    };
+  }
+
+  /** GET /settings/copilot/connect: the sign-in's state → {state: pending|connected|failed, login?, models?, reason?}. */
+  async copilotConnectStatus(ctx: Ctx): Promise<ControllerResult> {
+    if (CopilotAccess.userId(ctx.user_id) === null) return SettingsController.notSignedIn();
+    if (!CopilotAccess.isAvailable()) return SettingsController.notAvailable();
+    return SettingsController.signInState(...(await this.copilotBridge('GET', '/auth/device/status')));
+  }
+
+  /** POST /settings/copilot/token {token}: sign in with a pasted fine-grained token (Copilot Requests). */
+  async setCopilotToken(ctx: Ctx): Promise<ControllerResult> {
+    if (CopilotAccess.userId(ctx.user_id) === null) return SettingsController.notSignedIn();
+    if (!CopilotAccess.isAvailable()) return SettingsController.notAvailable();
+    const token = ctx.body?.token ?? null;
+    if (typeof token !== 'string' || token.trim() === '') return { success: false, error: 'token is required', status_code: 400 };
+    const out = SettingsController.signInState(...(await this.copilotBridge('POST', '/auth/token', { token: token.trim() })));
+    if (typeof out.reason === 'string') out.reason = out.reason.split(token.trim()).join('***');
+    return out;
+  }
+
+  /** POST /settings/copilot/disconnect: sign the bridge out. */
+  async disconnectCopilot(ctx: Ctx): Promise<ControllerResult> {
+    if (CopilotAccess.userId(ctx.user_id) === null) return SettingsController.notSignedIn();
+    if (!CopilotAccess.isAvailable()) return SettingsController.notAvailable();
+    return SettingsController.signInState(...(await this.copilotBridge('POST', '/auth/logout')));
+  }
+
+  /**
+   * GET /settings/copilot/package-token → {token}: the bridge's sign-in, for the editor to write into a
+   * compiled Copilot program's own .env (COPILOT_GITHUB_TOKEN). Only for the signed-in user whose calls go
+   * through Copilot; null when the bridge holds none it can hand out (not signed in, or a device login whose
+   * token file was not found). Never logged; the bridge's body is never relayed; never cached (no-store).
+   */
+  async copilotPackageToken(ctx: Ctx): Promise<ControllerResult> {
+    const userId = CopilotAccess.userId(ctx.user_id);
+    if (userId === null) return SettingsController.notSignedIn();
+    if (!(await CopilotAccess.isRouted(userId))) {
+      return { success: false, error: 'Only for a user who reaches the models through GitHub Copilot.', status_code: 403 };
+    }
+    const [status, body] = await this.copilotBridge('GET', '/auth/token');
+    if (status !== 200 || body === null) {
+      return { success: false, error: 'The GitHub Copilot service is not reachable. Start it, then try again.', status_code: 502 };
+    }
+    const token = body.token ?? null;
+    return {
+      success: true,
+      token: typeof token === 'string' && token !== '' ? token : null,
+      status_code: 200,
+      http_headers: { 'Cache-Control': 'no-store' },
+    };
+  }
+
+  private static notAvailable(): ControllerResult {
+    return { success: false, error: CopilotAccess.NOT_AVAILABLE, status_code: 403 };
+  }
+
+  private static notSignedIn(): ControllerResult {
+    return { success: false, error: 'Authentication required', status_code: 401 };
+  }
+
+  /** The bridge's sign-in answer, field by field (never its whole body: no token can pass). */
+  private static signInState(status: number, body: Record<string, any> | null): ControllerResult {
+    const state = body?.state ?? null;
+    if (status !== 200 || !['pending', 'connected', 'failed'].includes(state)) return SettingsController.bridgeFailed(body);
+    CopilotAccess.forgetModels();
+    const out: ControllerResult = { success: true, state, status_code: 200 };
+    if (state === 'connected') {
+      out.login = typeof body?.login === 'string' ? body.login : null;
+      out.models = Math.trunc(Number(body?.models ?? 0)) || 0;
+    }
+    if (typeof body?.reason === 'string') out.reason = body.reason;
+    return out;
+  }
+
+  private static bridgeFailed(body: Record<string, any> | null): ControllerResult {
+    const message = body?.error?.message ?? body?.detail ?? null;
+    return {
+      success: false,
+      error: typeof message === 'string' && message !== '' ? message : 'The GitHub Copilot service is not reachable. Start it, then try again.',
+      status_code: 502,
+    };
+  }
+
+  /**
+   * One call to the copilot bridge's sign-in service: [HTTP status (0 = unreachable), decoded JSON object
+   * body or null]. Nothing of it is logged (GET /auth/token answers with the sign-in itself).
+   */
+  private async copilotBridge(method: 'GET' | 'POST', path: string, json: Record<string, any> | null = null): Promise<[number, Record<string, any> | null]> {
+    // device/start waits for GitHub's code, as does signing in with a pasted token; the others answer at once.
+    const timeout = path === '/auth/device/start' || (method === 'POST' && path === '/auth/token') ? 60_000 : 10_000;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(timeout) };
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(json ?? {});
+    }
+    try {
+      const res = await fetch(CopilotAccess.bridgeUrl() + path, init);
+      let body: any = null;
+      try {
+        body = JSON.parse(await res.text());
+      } catch {
+        body = null;
+      }
+      return [res.status, body !== null && typeof body === 'object' && !Array.isArray(body) ? body : null];
+    } catch {
+      return [0, null];
+    }
   }
 
   // --- Auto-heal settings -----------------------------------------------------------------
@@ -771,4 +953,9 @@ export class SettingsController {
       return { status_code: 500, success: false, error: e?.message ?? 'Save failed' };
     }
   }
+}
+
+/** PHP empty() for a decoded JSON value. */
+function phpEmptyValue(v: unknown): boolean {
+  return v === undefined || v === null || v === false || v === 0 || v === '' || v === '0' || (Array.isArray(v) && v.length === 0);
 }

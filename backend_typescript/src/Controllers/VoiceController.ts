@@ -3,6 +3,7 @@ import { db } from '../db/pools';
 import { config } from '../config/env';
 import { Ctx, ControllerResult } from '../Support/Http';
 import { GeminiVoiceKey } from '../Services/GeminiVoiceKey';
+import { CopilotAccess, CopilotRefusedError } from '../Services/CopilotAccess';
 
 /**
  * VoiceController — faithful TS mirror of src/Controllers/VoiceController.php.
@@ -282,8 +283,13 @@ export class VoiceController {
         };
       }
 
+      // PHP resolves the grok key per user too (VoiceKeys::resolve), which refuses a Copilot user.
+      await CopilotAccess.refuseIfChosen(CopilotAccess.userId(userId), CopilotAccess.NO_VOICE);
       return await this.generateGrokEphemeralToken(userId !== null ? String(userId) : null);
     } catch (e: any) {
+      if (e instanceof CopilotRefusedError) {
+        return { success: false, error: e.message, code: 'COPILOT_NO_VOICE', status_code: 403 };
+      }
       console.error('[VoiceController] Error generating ephemeral token: ' + (e?.message ?? e));
       return {
         success: false,
@@ -496,8 +502,16 @@ export class VoiceController {
 
     // Never a key: only whether this user has one (the mic shows only then).
     configs.grok.available = String(this.cfg.grok_voice?.api_key ?? '').trim() !== '';
-    if (provider === 'gemini') {
-      configs.gemini.available = (await this.geminiKey(ctx)) !== '';
+    try {
+      // A GitHub Copilot user has no live voice (PHP: VoiceKeys::resolve refuses, key set or not).
+      await CopilotAccess.refuseIfChosen(CopilotAccess.userId(ctx.user_id ?? null), CopilotAccess.NO_VOICE);
+      if (provider === 'gemini') {
+        configs.gemini.available = (await this.geminiKey(ctx)) !== '';
+      }
+    } catch (e) {
+      if (!(e instanceof CopilotRefusedError)) throw e;
+      configs[provider].available = false;
+      configs[provider].unavailable_reason = e.message;
     }
 
     return {

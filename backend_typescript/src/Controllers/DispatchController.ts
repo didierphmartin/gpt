@@ -6,6 +6,7 @@ import { DecisionRouters } from '../Services/DecisionRouters';
 import { DecisionUsage, UsageWriter } from '../Services/DecisionUsage';
 import { config } from '../config/env';
 import { ApiKeyCrypto, ApiKeyKeys } from '../Services/ApiKeyCrypto';
+import { CopilotAccess } from '../Services/CopilotAccess';
 
 /**
  * Decision-model routing for the browser run path. Mirrors backend/src/Controllers/DispatchController.php.
@@ -26,6 +27,11 @@ export class DispatchController {
   /** GET /dispatch/providers: every decision provider and whether this user can route with it. Never a key. */
   async providers(ctx: Ctx): Promise<ControllerResult> {
     const userId = this.userId(ctx);
+    // A Copilot user's dispatchers route with their own model through Copilot, whatever routing_mode
+    // they store (model_only; GraphWorkflowRunner does the same).
+    if (await CopilotAccess.isRouted(userId)) {
+      return { success: true, default: null, providers: [], model_only: true, status_code: 200 };
+    }
     const list = [];
     for (const row of await DecisionProviders.rows()) {
       const key = String(row.provider_key);
@@ -51,7 +57,7 @@ export class DispatchController {
         supported: true,
       });
     }
-    return { success: true, default: await DecisionKeyResolver.defaultProvider(userId), providers: list, status_code: 200 };
+    return { success: true, default: await DecisionKeyResolver.defaultProvider(userId), providers: list, model_only: false, status_code: 200 };
   }
 
   /** GET /dispatch/{key}/status */
@@ -102,6 +108,10 @@ export class DispatchController {
     }
 
     const userId = this.userId(ctx);
+    // A Copilot user's dispatchers route with their own model through Copilot: no decision provider.
+    if (await CopilotAccess.isRouted(userId)) {
+      return { success: false, error: CopilotAccess.NO_DECISION_PROVIDERS, code: 'COPILOT_NO_DECISION_PROVIDERS', status_code: 403 };
+    }
     const resolved = await DecisionKeyResolver.resolve(userId, provider, this.secret);
     const router = resolved.key !== '' ? DecisionRouters.make(resolved, floor, this.http) : null;
     const list = Array.isArray(targets) ? targets : Object.values(targets);

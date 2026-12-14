@@ -289,6 +289,15 @@ router.get('/api/v1/settings/keys', handle((ctx) => settings.getKeys(ctx)));
 router.post('/api/v1/settings/keys', handle((ctx) => settings.saveKeys(ctx)));
 router.delete('/api/v1/settings/keys', handle((ctx) => settings.clearKeys(ctx)));
 router.get('/api/v1/settings/phone', handle((ctx) => settings.getPhoneStatus(ctx)));
+// Settings → AI models: provider keys or GitHub Copilot, and its sign-in (own settings; the token only
+// through package-token, for the user whose calls go through Copilot).
+router.get('/api/v1/settings/copilot', handle((ctx) => settings.getCopilot(ctx)));
+router.post('/api/v1/settings/copilot', handle((ctx) => settings.saveCopilot(ctx)));
+router.post('/api/v1/settings/copilot/connect', handle((ctx) => settings.startCopilotConnect(ctx)));
+router.get('/api/v1/settings/copilot/connect', handle((ctx) => settings.copilotConnectStatus(ctx)));
+router.post('/api/v1/settings/copilot/token', handle((ctx) => settings.setCopilotToken(ctx)));
+router.post('/api/v1/settings/copilot/disconnect', handle((ctx) => settings.disconnectCopilot(ctx)));
+router.get('/api/v1/settings/copilot/package-token', handle((ctx) => settings.copilotPackageToken(ctx)));
 router.get('/api/v1/settings/storage', handle((ctx) => settings.getStorageSettings(ctx)));
 router.post('/api/v1/settings/storage', handle((ctx) => settings.saveStorageSettings(ctx)));
 router.get('/api/v1/settings/heal', handle((ctx) => settings.getHealSettings(ctx)));

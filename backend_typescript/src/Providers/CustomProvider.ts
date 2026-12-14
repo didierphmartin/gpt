@@ -1,6 +1,7 @@
 import { ChatOptions, ProviderConfig } from '../Contracts/types';
 import { CompletionResponse, OpenAICompatibleProvider, ProviderError, guzzleHttpErrorMessage } from './OpenAICompatibleProvider';
 import { DeepSeekProvider } from './DeepSeekProvider';
+import { CopilotAccess } from '../Services/CopilotAccess';
 
 /**
  * Mirrors src/Providers/CustomProvider.php: the generic OpenAI-compatible handler for every
@@ -115,9 +116,36 @@ export class CustomProvider extends OpenAICompatibleProvider {
     return payload;
   }
 
+  protected transportError(e: any): Error {
+    // The copilot bridge gave no answer (down): the user's words, not a socket error.
+    if (this.name === CopilotAccess.PROVIDER) return new ProviderError(CopilotAccess.NOT_CONNECTED, 503, this.name);
+    return super.transportError(e);
+  }
+
   protected httpError(status: number, reason: string, body: string): never {
+    if (this.name === CopilotAccess.PROVIDER) throw CustomProvider.copilotError(status, reason, body, this.url());
     if (status === 429) throw ProviderError.rateLimited(this.name);
     if (status === 401) throw ProviderError.authenticationFailed(this.name);
     throw ProviderError.apiError(this.name, guzzleHttpErrorMessage('POST', this.url(), status, reason, body), status);
+  }
+
+  /**
+   * The copilot bridge's failures, for the user: not signed in (401) → NOT_CONNECTED; any other answer →
+   * the bridge's own error text as is (e.g. `model "x" is not in this Copilot plan`). Mirrors
+   * CustomProvider::copilotError (the bridge down is transportError).
+   */
+  private static copilotError(status: number, reason: string, body: string, url: string): ProviderError {
+    if (status === 401) return new ProviderError(CopilotAccess.NOT_CONNECTED, 503, CopilotAccess.PROVIDER);
+    let decoded: any = null;
+    try {
+      decoded = JSON.parse(body);
+    } catch {
+      decoded = null;
+    }
+    const message = decoded !== null && typeof decoded === 'object' ? decoded.error?.message ?? decoded.detail ?? null : null;
+    if (typeof message !== 'string' || message === '') {
+      return ProviderError.apiError(CopilotAccess.PROVIDER, guzzleHttpErrorMessage('POST', url, status, reason, body), status);
+    }
+    return new ProviderError(message, status, CopilotAccess.PROVIDER);
   }
 }

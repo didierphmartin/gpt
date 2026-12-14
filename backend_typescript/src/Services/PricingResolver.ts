@@ -30,6 +30,10 @@ export function classifyRow(row: PriceRow | undefined, key: string): [number, nu
 export async function resolvePricing(provider: string): Promise<[number, number]> {
   const p = provider.toLowerCase();
   const key = ALIASES[p] ?? p;
+  if (key === 'copilot') {
+    // The Copilot plan pays (premium requests): no per-token price is invented.
+    throw new PricingUnavailableError('GitHub Copilot has no per-token price: usage is covered by the Copilot plan');
+  }
   let row: PriceRow | undefined;
   try {
     row = (

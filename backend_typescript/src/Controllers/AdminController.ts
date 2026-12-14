@@ -1,3 +1,4 @@
+import { CopilotAccess } from '../Services/CopilotAccess';
 import bcrypt from 'bcryptjs';
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -926,6 +927,8 @@ export class AdminController {
 
     const keys: Record<string, any> = {};
     for (const row of rows) {
+      // The user's GitHub Copilot choice is a marker row, not a provider key.
+      if (row.provider === CopilotAccess.PROVIDER) continue;
       // The usable key: v2-sealed, legacy-encrypted (SettingsController before) or in the clear (this
       // controller before). One that will not open is '' — unusable, as on the chat path.
       const apiKey = ApiKeyCrypto.reveal(String(row.api_key ?? ''), ApiKeyCrypto.keys(config));

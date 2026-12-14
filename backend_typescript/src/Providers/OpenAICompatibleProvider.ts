@@ -117,6 +117,10 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
   protected requestHeaders(): Record<string, string> {
     return { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.apiKey };
   }
+  /** The error for a request that got no answer (Guzzle ConnectException: no status). */
+  protected transportError(e: any): Error {
+    return ProviderError.apiError(this.name, e?.cause?.message ?? e?.message ?? 'Request failed', 0);
+  }
   /** Called at the start of chat() with the options (thinking switches etc.). */
   protected beginCall(_opts: ChatOptions): void {}
   /** Called when chat() leaves (PHP finally blocks). */
@@ -349,7 +353,7 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
       });
     } catch (e: any) {
       // A transport failure (Guzzle ConnectException: no status).
-      throw ProviderError.apiError(this.name, e?.cause?.message ?? e?.message ?? 'Request failed', 0);
+      throw this.transportError(e);
     }
     if (res.status >= 400) {
       const body = await res.text().catch(() => '');

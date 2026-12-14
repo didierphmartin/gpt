@@ -12,6 +12,8 @@
  * content[0].text and check `error` ourselves.
  */
 
+import { CopilotAccess, CopilotRefusedError } from '../Services/CopilotAccess';
+
 export type VectorMcpDispatch = (serverId: number, tool: string, args: any) => Promise<any>;
 
 /** PHP trim() charset. */
@@ -77,8 +79,13 @@ export interface FindResult {
 export class VectorMcpStore {
   private dispatch: VectorMcpDispatch;
 
-  constructor(dispatch: VectorMcpDispatch) {
+  /** copilotUser: the user chose GitHub Copilot, which has no embeddings: store/find are refused. */
+  constructor(dispatch: VectorMcpDispatch, private readonly copilotUser = false) {
     this.dispatch = dispatch;
+  }
+
+  private refuseForCopilot(): void {
+    if (this.copilotUser) throw new CopilotRefusedError(CopilotAccess.NO_EMBEDDINGS);
   }
 
   /**
@@ -86,6 +93,7 @@ export class VectorMcpStore {
    * skipped; every stored chunk carries the same per-file metadata.
    */
   async store(serverId: number, chunks: any[], cfg: Record<string, any>): Promise<StoreResult> {
+    this.refuseForCopilot();
     const collection: string | null = cfg.collection ?? null;
     const metadata = phpIsArray(cfg.metadata ?? null) ? cfg.metadata : [];
 
@@ -136,6 +144,7 @@ export class VectorMcpStore {
    * shape; tolerates a missing/non-numeric score.
    */
   async find(serverId: number, query: string, cfg: Record<string, any>): Promise<FindResult> {
+    this.refuseForCopilot();
     const args: Record<string, any> = {
       provider: String(cfg.provider ?? ''),
       connection: phpCastArray(cfg.connection ?? []),
