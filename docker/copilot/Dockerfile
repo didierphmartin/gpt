@@ -11,7 +11,8 @@ COPY --from=cli /usr/local/bin/node /usr/local/bin/node
 COPY --from=cli /opt/copilot-cli /opt/copilot-cli
 RUN ln -s /opt/copilot-cli/bin/copilot /usr/local/bin/copilot
 
-RUN pip install --no-cache-dir microsoft-copilot-sdk==2.0.12 fastapi uvicorn certifi
+# The versions the bridge was tested with (the SDK venv).
+RUN pip install --no-cache-dir microsoft-copilot-sdk==2.0.12 fastapi==0.168.0 uvicorn==0.56.0 certifi==2026.11.20
 
 # The SDK downloads its runtime on first start. Do it now, into a fixed folder
 # outside the /state volume, and point run time at the same folder.

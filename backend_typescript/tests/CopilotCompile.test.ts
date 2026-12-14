@@ -131,6 +131,9 @@ test('the README never contains a token', async () => {
   assert.equal(readme.split('Python 3.11 or newer').length - 1, 1);
   assert.ok(!readme.includes('3.10'));
   assert.ok(!readme.includes('editor writes'));
+  // Review M4: the bridge's state (session transcripts) stays out of a shared folder; Thinking is not passed on.
+  assert.ok(readme.includes('add `.copilot/` to `.gitignore`'));
+  assert.ok(readme.includes("A node's Thinking setting has no effect through GitHub Copilot: the bridge does not pass it to the model."));
 });
 
 test('a node that needs embeddings is refused', () => {

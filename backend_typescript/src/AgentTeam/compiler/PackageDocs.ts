@@ -188,7 +188,10 @@ export class PackageDocs {
       '   A classic token (`ghp_...`) is ignored.',
       '2. Else the GitHub account signed in on this machine with the GitHub CLI (`gh auth login`).',
       '',
-      'The bridge keeps its state in `.copilot/` in this folder.',
+      'The bridge keeps its state in `.copilot/` in this folder, session transcripts included: leave it out when',
+      'you share or commit this folder (add `.copilot/` to `.gitignore`).',
+      '',
+      'A node\'s Thinking setting has no effect through GitHub Copilot: the bridge does not pass it to the model.',
       '',
     ];
   }

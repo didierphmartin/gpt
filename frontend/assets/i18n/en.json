@@ -1588,7 +1588,8 @@
         "estimatedCost": "Estimated Cost",
         "costUnavailable": "Pricing not set for this provider",
         "costBasis": "Based on centralized per-token pricing",
-        "copilotPlanBasis": "Paid by your GitHub Copilot plan: no per-token price"
+        "copilotPlanBasis": "Paid by your GitHub Copilot plan: no per-token price",
+        "copilotThinkingNote": "The Thinking setting has no effect through GitHub Copilot."
       },
       "logs": {
         "title": "Execution Logs",

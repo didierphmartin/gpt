@@ -122,6 +122,9 @@ def test_readme_never_contains_token(monkeypatch):
     assert readme.count('Python 3.11 or newer') == 1
     assert '3.10' not in readme
     assert 'editor writes' not in readme
+    # Review M4: the bridge's state (session transcripts) stays out of a shared folder; Thinking is not passed on.
+    assert 'add `.copilot/` to `.gitignore`' in readme
+    assert "A node's Thinking setting has no effect through GitHub Copilot: the bridge does not pass it to the model." in readme
 
 
 def test_embedding_node_refused():

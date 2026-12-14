@@ -24299,6 +24299,7 @@ Based on the analysis...
                             : costUsd == null
                             ? (tf('costUnavailable') || 'Pricing not set for this provider')
                             : (tf('costBasis') || 'Based on centralized per-token pricing')}</div>
+                        ${copilotPlan ? `<div style="font-size:14px;font-weight:700;color:#92400e;margin-top:8px;">${this.escapeHtml(tf('copilotThinkingNote'))}</div>` : ''}
                     </div>
                 </div>
 

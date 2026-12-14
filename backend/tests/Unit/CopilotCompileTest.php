@@ -133,6 +133,9 @@ final class CopilotCompileTest extends TestCase
         $this->assertSame(1, substr_count($readme, 'Python 3.11 or newer'));
         $this->assertStringNotContainsString('3.10', $readme);
         $this->assertStringNotContainsString('editor writes', $readme);
+        // Review M4: the bridge's state (session transcripts) stays out of a shared folder; Thinking is not passed on.
+        $this->assertStringContainsString('add `.copilot/` to `.gitignore`', $readme);
+        $this->assertStringContainsString("A node's Thinking setting has no effect through GitHub Copilot: the bridge does not pass it to the model.", $readme);
     }
 
     public function testEmbeddingNodeRefused(): void

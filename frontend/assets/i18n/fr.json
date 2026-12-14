@@ -1588,7 +1588,8 @@
         "estimatedCost": "Coût estimé",
         "costUnavailable": "Tarification non définie pour ce fournisseur",
         "costBasis": "Basé sur la tarification centralisée par token",
-        "copilotPlanBasis": "Payé par votre forfait GitHub Copilot : aucun prix par jeton"
+        "copilotPlanBasis": "Payé par votre forfait GitHub Copilot : aucun prix par jeton",
+        "copilotThinkingNote": "Le réglage Réflexion est sans effet avec GitHub Copilot."
       },
       "logs": {
         "title": "Journaux d'exécution",

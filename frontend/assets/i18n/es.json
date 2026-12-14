@@ -1588,7 +1588,8 @@
         "estimatedCost": "Costo estimado",
         "costUnavailable": "Precio no definido para este proveedor",
         "costBasis": "Basado en precios centralizados por token",
-        "copilotPlanBasis": "Pagado por su plan de GitHub Copilot: sin precio por token"
+        "copilotPlanBasis": "Pagado por su plan de GitHub Copilot: sin precio por token",
+        "copilotThinkingNote": "El ajuste Razonamiento no tiene efecto a través de GitHub Copilot."
       },
       "logs": {
         "title": "Registros de ejecución",
