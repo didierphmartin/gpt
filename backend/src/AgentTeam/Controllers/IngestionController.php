@@ -107,6 +107,9 @@ final class IngestionController
         if (!$userId) {
             return ['success' => false, 'error' => 'Authentication required', 'status_code' => 401];
         }
+        if (!empty($request['body']['vectorstore']) && $this->copilotUser($userId)) {
+            return self::noEmbeddings();   // the compiled program embeds: Copilot has no embeddings
+        }
         if (!$workflowId) {
             return ['success' => false, 'error' => 'Workflow ID is required', 'status_code' => 400];
         }

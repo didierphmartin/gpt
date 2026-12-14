@@ -325,6 +325,11 @@ final class CopilotRoutingTest extends TestCase
 
         $r = $c->runStart(['user_id' => self::USER, 'params' => ['id' => 5], 'body' => ['vectorstore' => $store, 'loader' => ['path' => '/x']]]);
         $this->assertSame(CopilotAccess::NO_EMBEDDINGS, $r['error']);
+
+        // The compiled ingestion program embeds too: refused before any script is written.
+        $r = $c->compile(['user_id' => self::USER, 'params' => ['id' => 5], 'body' => ['vectorstore' => $store, 'loader' => ['path' => '/x']]]);
+        $this->assertFalse($r['success']);
+        $this->assertSame(CopilotAccess::NO_EMBEDDINGS, $r['error']);
     }
 
     public function testVectorStoreRefusesForCopilotUser(): void

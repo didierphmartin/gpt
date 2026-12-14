@@ -129,6 +129,10 @@ final class CopilotCompileTest extends TestCase
         $this->assertStringStartsWith("# Copilot demo\n\n## Reaching the models\n", $readme);
         $this->assertStringContainsString('`COPILOT_GITHUB_TOKEN`', $readme);
         $this->assertStringContainsString('gh auth login', $readme);
+        // One Python minimum (the bridge's), and no promise that the editor wrote the token.
+        $this->assertSame(1, substr_count($readme, 'Python 3.11 or newer'));
+        $this->assertStringNotContainsString('3.10', $readme);
+        $this->assertStringNotContainsString('editor writes', $readme);
     }
 
     public function testEmbeddingNodeRefused(): void

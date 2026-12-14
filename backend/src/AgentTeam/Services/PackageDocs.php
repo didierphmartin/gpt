@@ -98,11 +98,12 @@ final class PackageDocs
         $L[] = '';
         $L[] = '## Requirements';
         $L[] = '';
-        $L[] = '- Python 3.10 or newer (the code uses `match` statements). Check with `python3 --version`';
+        $L[] = !empty($vars['copilot'])
+            ? '- Python 3.11 or newer (`copilot_bridge.py` needs it). Check with `python3 --version`'
+            : '- Python 3.10 or newer (the code uses `match` statements). Check with `python3 --version`';
         $L[] = '  (Windows: `py --version`).';
         if (!empty($vars['copilot'])) {
-            $L[] = '- A GitHub account with a Copilot plan, and Python 3.11 or newer for `copilot_bridge.py` (see';
-            $L[] = '  **Reaching the models** above).';
+            $L[] = '- A GitHub account with a Copilot plan (see **Reaching the models** above).';
         } elseif ($vars['keys']) {
             $L[] = '- An API key for each LLM provider the workflow uses: '
                 . implode(', ', array_map(fn($k, $p) => implode(', ', $p) . " (`{$k}`)", array_keys($vars['keys']), $vars['keys'])) . '.';
@@ -199,13 +200,13 @@ final class PackageDocs
             '',
             'This program reaches its models through GitHub Copilot: each node uses its own model from your Copilot',
             'plan, with no provider API key. It starts `' . CopilotCompile::BRIDGE_FILE . '` (in this folder) by itself, on a free',
-            'local port, and stops it when it exits. The bridge needs Python 3.11 or newer.',
+            'local port, and stops it when it exits.',
             '',
             'It signs in to GitHub with, in this order:',
             '',
-            "1. `{$t}` in this folder's `.env` (the editor writes it there when it compiles the program): a GitHub",
-            '   token with Copilot access -- GitHub Copilot\'s own sign-in, or a fine-grained personal access token with',
-            '   the "Copilot Requests" permission (github.com > Settings > Developer settings > Personal access tokens).',
+            "1. `{$t}` in this folder's `.env`: a GitHub token with Copilot access -- GitHub Copilot's own",
+            '   sign-in, or a fine-grained personal access token with the "Copilot Requests" permission',
+            '   (github.com > Settings > Developer settings > Personal access tokens).',
             '   A classic token (`ghp_...`) is ignored.',
             '2. Else the GitHub account signed in on this machine with the GitHub CLI (`gh auth login`).',
             '',
