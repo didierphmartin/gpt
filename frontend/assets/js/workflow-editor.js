@@ -13016,9 +13016,10 @@ class WorkflowEditor {
      */
     _playbookModelOptions(provider, current) {
         const catalog = (this._modelCatalog && this._modelCatalog[provider]) || [];
-        // No catalog entry (GitHub Copilot): the models /providers lists for the provider, in its order.
+        // GitHub Copilot (no catalog entry): the plan's models, as /providers lists them, in its order. Only
+        // copilot: a keys provider without a catalog entry keeps "(provider default)" alone, as before.
         const entry = (this.providers || []).find((p) => p && p.name === provider);
-        const models = catalog.length ? catalog : (entry?.supported_models || []).map((id) => ({ id }));
+        const models = provider === 'copilot' ? (entry?.supported_models || []).map((id) => ({ id })) : catalog;
         // GitHub Copilot has no provider default (a call without a model is refused): a model is always
         // chosen, the user's pick from /providers (`model`) else the plan's first.
         const noDefault = provider === 'copilot';
@@ -25325,7 +25326,7 @@ Based on the analysis...
             warning: { bg: '#fef3c7', border: '#f59e0b', text: '#92400e' }
         };
         const color = colors[type] || colors.info;
-        const warning = type === 'warning';   // bold, and up long enough to read
+        const warning = type === 'warning';   // bold (the warning style); its time on screen is every toast's
 
         const notification = document.createElement('div');
         notification.className = 'workflow-notification';
@@ -25362,13 +25363,13 @@ Based on the analysis...
 
         document.body.appendChild(notification);
 
-        // Auto remove after 4 seconds (a warning: 10)
+        // Auto remove after 4 seconds
         setTimeout(() => {
             notification.style.opacity = '0';
             notification.style.transform = 'translateX(100%)';
             notification.style.transition = 'all 0.3s ease';
             setTimeout(() => notification.remove(), 300);
-        }, warning ? 10000 : 4000);
+        }, 4000);
     }
 
     // ==========================================
