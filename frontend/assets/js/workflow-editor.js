@@ -297,15 +297,18 @@ class WorkflowEditor {
     }
 
     /**
-     * Twin mode (this._twinMode): the palette shows only Start and Output (the Step card is added here
-     * by a later task); every other card and section is hidden. A normal workflow shows them all.
+     * Twin mode (this._twinMode): the palette shows only Start, Step and Output; every other card and
+     * section is hidden. A normal workflow shows them all, except the Step card (twins only).
      */
     _applyTwinPalette() {
         if (!this.agentsPanel) return;
         const twin = !!this._twinMode;
-        const keep = new Set(['start', 'output']);
+        const keep = new Set(['start', 'step', 'output']);
         this.agentsPanel.querySelectorAll('.workflow-agent-card').forEach(card => {
-            card.style.display = twin && !keep.has(card.dataset.nodeType) ? 'none' : '';
+            const type = card.dataset.nodeType;
+            // the Step card exists only in a twin; a twin keeps Start, Step and Output
+            const hide = twin ? !keep.has(type) : type === 'step';
+            card.style.display = hide ? 'none' : '';
         });
         this.agentsPanel.querySelectorAll('.workflow-section').forEach(sec => {
             const header = sec.querySelector('.workflow-section-header');
@@ -313,7 +316,10 @@ class WorkflowEditor {
             sec.style.display = hide ? 'none' : '';
         });
         const count = this.agentsPanel.querySelector('.workflow-section-header[data-section="essentials"] .section-count');
-        if (count) count.textContent = twin ? '2' : '3';
+        if (count) {
+            const cards = this.agentsPanel.querySelectorAll('.workflow-section-content[data-section="essentials"] .workflow-agent-card');
+            count.textContent = String([...cards].filter(c => c.style.display !== 'none').length);
+        }
     }
 
     /**
@@ -377,6 +383,16 @@ class WorkflowEditor {
                             <div class="agent-info">
                                 <div class="agent-name">${this.t('workflow.nodes.start')}</div>
                                 <div class="agent-type">${this.t('workflow.nodes.startDesc')}</div>
+                            </div>
+                        </div>
+                        <!-- Step Node (Digital Twin only: _applyTwinPalette hides it in a workflow) -->
+                        <div class="workflow-agent-card special step-card"
+                             draggable="true"
+                             data-node-type="step">
+                            <div class="agent-icon">📄</div>
+                            <div class="agent-info">
+                                <div class="agent-name">${this.escapeHtml(this.t('twin.step.paletteName'))}</div>
+                                <div class="agent-type">${this.escapeHtml(this.t('twin.step.paletteDesc'))}</div>
                             </div>
                         </div>
                         <!-- Agent Template Node -->
@@ -2935,6 +2951,12 @@ class WorkflowEditor {
                     return;
                 }
 
+                // Step nodes (Digital Twin): name, text and the attached runnable.
+                if (editBtn.dataset.step === 'true' && nodeId) {
+                    this.showStepNodeModal(nodeId);
+                    return;
+                }
+
                 // Workflow nodes: name and the workflow it uses.
                 if (editBtn.dataset.subworkflow === 'true' && nodeId) {
                     this.showWorkflowNodeModal(nodeId);
@@ -3010,6 +3032,15 @@ class WorkflowEditor {
                     const nodeId = drawflowNode.id.replace('node-', '');
                     this.showAgentEditForm(this.editor.getNodeFromId(nodeId)?.data?.agent_id || null, nodeId);
                 }
+                return;
+            }
+
+            // Step nodes: a click opens the step form.
+            const stepNode = e.target.closest('.workflow-node.step-node');
+            if (stepNode && !e.target.closest('.node-delete-btn')) {
+                e.stopPropagation();
+                const drawflowNode = stepNode.closest('.drawflow-node');
+                if (drawflowNode) this.showStepNodeModal(drawflowNode.id.replace('node-', ''));
                 return;
             }
 
@@ -10074,6 +10105,13 @@ class WorkflowEditor {
                 this.showWorkflowNodeModal(String(wid));
                 break;
             }
+            case 'step': {
+                // A twin's Step: documentation first (run null); its form opens at once for the name and text.
+                const sid = this.addStepNode(x, y, { name: this._stepDefaultName(), doc: '', run: null });
+                this._workflowDirty = true;
+                this.showStepNodeModal(String(sid));
+                break;
+            }
             case 'realtime-start':
                 this.addRealtimeStartNode(x, y);
                 break;
@@ -10403,13 +10441,471 @@ class WorkflowEditor {
         show(w ? t(`warn.${w.key}`, { ...w.vars, kind: w.vars.kind ? t(`kinds.${w.vars.kind}`) : '' }) : '');
     }
 
+    /** The names of this canvas's Step nodes, one node left out (the one being edited). */
+    _stepNames(exceptId = null) {
+        const all = this.editor.export().drawflow.Home.data;
+        return Object.entries(all)
+            .filter(([id, n]) => n.data?.type === 'step' && String(id) !== String(exceptId))
+            .map(([, n]) => n.data.name);
+    }
+
+    /** "Step", else "Step 2", "Step 3", ...: the first name no Step on the canvas has. */
+    _stepDefaultName() {
+        const base = this.t('twin.step.paletteName');
+        const names = this._stepNames();
+        for (let i = 1; ; i++) {
+            const c = i === 1 ? base : `${base} ${i}`;
+            if (window.TwinStep.uniqueName(names, c)) return c;
+        }
+    }
+
+    /**
+     * A Digital Twin Step node: data {type:'step', name, doc, run}. run null = a documentation step (📄);
+     * a runnable attached = an active step (⚙️). Spec 2026-12-14-process-panel-design §2.
+     */
+    addStepNode(x, y, config = {}) {
+        const name = String(config.name || this.t('twin.step.paletteName'));
+        const html = `
+            <div class="workflow-node step-node configurable">
+                <div class="node-header step-doc">
+                    <span class="node-icon">📄</span>
+                    <span class="node-title">${this.escapeHtml(name)}</span>
+                    <button class="node-delete-btn" title="Delete node">×</button>
+                </div>
+                <div class="node-body" style="display:block;">
+                    <div class="step-body"></div>
+                    <div style="display:flex;justify-content:flex-end;"><button class="node-edit-btn" data-step="true" title="Edit">✏️</button></div>
+                </div>
+            </div>`;
+        const run = config.run && typeof config.run === 'object' ? config.run : null;
+        const id = this.editor.addNode('step', 1, 1, x, y, 'step', {
+            ...config, type: 'step', node_type: 'step', name, doc: String(config.doc || ''), run,
+        }, html);
+        this.hideHelpOverlay();
+        this.updateStepNodeDisplay(String(id));
+        return id;
+    }
+
+    /** What a step's run is attached to, for the node body: "<kind> · <this>". */
+    _stepRunName(run) {
+        switch (run?.kind) {
+            case 'code': return this.t('twin.step.inlineCode');
+            case 'component': return run.component_name || window.CodeComponents?.cache.get(run.code_component_id)?.name || `#${run.code_component_id}`;
+            case 'workflow':
+            case 'process': return run.workflow_name || `#${run.workflow_id}`;
+            case 'tool': return `${run.server}.${run.tool}`;
+            default: return '';
+        }
+    }
+
+    /** The node's look from its data: header step-doc (📄, muted) or step-active (⚙️), and its body text. */
+    updateStepNodeDisplay(nodeId) {
+        const d = this.editor.getNodeFromId(nodeId)?.data || {};
+        const root = document.querySelector(`#node-${nodeId} .step-node`);
+        if (!root) return;
+        const active = window.TwinStep.isActive(d);
+        const header = root.querySelector('.node-header');
+        header.classList.toggle('step-active', active);
+        header.classList.toggle('step-doc', !active);
+        root.querySelector('.node-icon').textContent = active ? '⚙️' : '📄';
+        root.querySelector('.node-title').textContent = d.name || this.t('twin.step.paletteName');
+        const text = active ? `${d.run.kind} · ${this._stepRunName(d.run)}` : window.TwinStep.previewLines(d.doc, 3).join('\n');
+        const body = root.querySelector('.step-body');
+        body.textContent = text || this.t('twin.step.noDoc');
+        body.classList.toggle('step-empty', !text);
+    }
+
+    /**
+     * The Step form: name (unique among the twin's steps), the documentation (WYSIWYG, SkillMdEditor), and an
+     * optional runnable: code (the Code node's window), a code component, a workflow, a sub-process (another
+     * twin) or an MCP tool call. Detach keeps the text. One Save writes the node.
+     */
+    async showStepNodeModal(nodeId) {
+        const node = this.editor.getNodeFromId(nodeId);
+        if (!node || document.getElementById('step-node-overlay')) return;
+        const t = (k, p) => this.t(`twin.step.${k}`, p);
+        const esc = (v) => this.escapeHtml(String(v ?? ''));
+        const CN = window.CodeNode, SO = window.StartOptions, CC = window.CodeComponents, TS = window.TwinStep;
+        const d = node.data || {};
+        // The run being edited: written to the node only by Save. Each kind remembers its choice while the form is open.
+        let run = d.run && typeof d.run === 'object' ? JSON.parse(JSON.stringify(d.run)) : null;
+        const byKind = {};
+        const mark = (mandatory) => (mandatory
+            ? ` <span style="color:#dc2626;">*</span> <span style="font-weight:400;">(${esc(t('mandatory'))})</span>`
+            : ` <span style="font-weight:400;color:#64748b;">(${esc(t('optional'))})</span>`);
+        const overlay = document.createElement('div');
+        overlay.id = 'step-node-overlay';
+        overlay.className = 'storage-config-overlay';
+        overlay.innerHTML = `
+            <div class="storage-config-modal" style="width:min(760px,95vw);max-height:92vh;display:flex;flex-direction:column;">
+                <div class="storage-config-header"><h3><span data-f="icon"></span> <span data-f="title"></span></h3>
+                    <button class="storage-config-close" data-act="close">×</button></div>
+                <div class="storage-config-body" style="overflow:auto;flex:1;font-size:14px;">
+                    <div class="storage-config-grid">
+                        <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('name'))}${mark(true)}</label>
+                            <div style="display:flex;align-items:center;gap:10px;">
+                                <input data-f="name" type="text" maxlength="80" style="font-size:14px;flex:1;">
+                                <span data-f="name-err" style="font-size:14px;font-weight:700;color:#b91c1c;"></span></div></div>
+                        <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('doc'))}${mark(false)}</label>
+                            <div data-f="doc-host" style="border:1px solid #cbd5e1;border-radius:6px;min-height:180px;"></div>
+                            <textarea data-f="doc" rows="8" style="font-size:14px;display:none;"></textarea></div>
+                        <div class="storage-config-folder full" style="border-top:1px solid #e2e8f0;padding-top:10px;">
+                            <label style="font-size:14px;">${esc(t('attach'))}${mark(false)}</label>
+                            <div style="display:flex;align-items:center;gap:10px;">
+                                <select data-f="kind" style="font-size:14px;"></select>
+                                <button type="button" class="storage-config-btn" data-act="detach">${esc(t('detach'))}</button></div>
+                            <div data-f="runbox" style="margin-top:10px;"></div>
+                            <div data-f="run-msg" style="font-size:14px;font-weight:700;color:#b91c1c;margin-top:8px;display:none;"></div>
+                        </div>
+                    </div>
+                </div>
+                <div data-f="result" style="font-size:14px;font-weight:700;margin:0;padding:0 16px;color:#b91c1c;"></div>
+                <div class="storage-config-footer">
+                    <button class="storage-config-btn cancel" data-act="close">${esc(this.t('common.cancel'))}</button>
+                    <button class="storage-config-btn save" data-act="save">${esc(t('save'))}</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const f = (k) => overlay.querySelector(`[data-f="${k}"]`);
+
+        // Name: checked as typed, beside the field.
+        const nameProblem = () => {
+            const name = f('name').value.trim();
+            if (!name) return t('nameRequired');
+            return TS.uniqueName(this._stepNames(nodeId), name) ? '' : t('nameTaken');
+        };
+        f('name').value = d.name || '';
+        const showName = () => {
+            f('title').textContent = `${t('title')} — ${f('name').value.trim()}`;
+            f('name-err').textContent = nameProblem();
+        };
+        f('name').addEventListener('input', showName);
+        showName();
+
+        // Documentation: the formatted markdown editor; the textarea when it cannot load.
+        f('doc').value = String(d.doc || '');
+        let docEd = null, closed = false;
+        const plainDoc = () => { f('doc-host').replaceChildren(); f('doc-host').style.display = 'none'; f('doc').style.display = ''; };
+        (async () => {
+            const SME = window.SkillMdEditor;
+            if (!SME) { plainDoc(); return; }
+            let ed = null;
+            try {
+                ed = SME.formattedAdapter();
+                await ed.mount(f('doc-host'), f('doc').value);
+                if (closed) { ed.destroy(); return; }
+                ed.onChange(() => { f('doc').value = ed.getText(); });
+                docEd = ed;
+            } catch (e) {
+                console.warn('[workflow] step text editor unavailable, plain text box kept:', e);
+                try { ed?.destroy(); } catch (_) { /* gone */ }
+                if (!closed) plainDoc();
+            }
+        })();
+        const readDoc = () => (docEd ? docEd.getText() : f('doc').value);
+        const close = () => {
+            closed = true;
+            try { docEd?.destroy(); } catch (_) { /* gone */ }
+            docEd = null;
+            overlay.remove();
+        };
+
+        // Arguments (component, tool): one field per argument; a value may hold {name} placeholders filled from the step's input.
+        let argFields = [];
+        const mountArgs = (box, fields) => {
+            argFields = fields;
+            box.replaceChildren();
+            const p = (text, style) => { const el = document.createElement('p'); el.textContent = text; el.style.cssText = `font-size:14px;margin:0 0 6px;${style || ''}`; return el; };
+            if (!fields.length) { box.appendChild(p(t('noArgs'), 'color:#94a3b8;font-style:italic;')); return; }
+            box.appendChild(p(t('argsHint'), 'color:#475569;'));
+            const inputs = {};
+            const sync = () => { run.args = SO.startArgs(run.args, fields, Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value]))); };
+            for (const { name, description, required, default: dflt } of fields) {
+                const row = document.createElement('div');
+                row.className = 'storage-config-folder full';
+                const lab = document.createElement('label');
+                lab.style.fontSize = '14px';
+                lab.textContent = name;
+                if (required) lab.insertAdjacentHTML('beforeend', ' <span style="color:#dc2626;">*</span>');
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.style.fontSize = '14px';
+                const v = run.args?.[name];
+                input.value = v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+                if (dflt !== undefined && dflt !== '') input.placeholder = String(dflt);
+                input.addEventListener('input', sync);
+                inputs[name] = input;
+                row.append(lab, input);
+                if (description) { const s = document.createElement('small'); s.style.fontSize = '14px'; s.textContent = description; row.appendChild(s); }
+                box.appendChild(row);
+            }
+        };
+
+        // What a run still needs before Save: the tool kind needs a server AND a tool (toolCode would emit undefined).
+        const runProblem = () => {
+            switch (run?.kind) {
+                case 'code': return String(run.code || '').trim() ? '' : t('codeRequired');
+                case 'component': return run.code_component_id ? '' : t('pickComponent');
+                case 'workflow':
+                case 'process': return run.workflow_id ? '' : t('pickWorkflow');
+                case 'tool': return run.server && run.tool ? '' : t('toolNeedsBoth');
+                default: return '';
+            }
+        };
+        const refreshState = () => {
+            const p = runProblem();
+            f('run-msg').textContent = p;
+            f('run-msg').style.display = p ? '' : 'none';
+            const saveBtn = overlay.querySelector('[data-act="save"]');
+            saveBtn.disabled = !!p;
+            saveBtn.style.opacity = p ? '0.5' : '';
+            saveBtn.style.cursor = p ? 'not-allowed' : '';
+            overlay.querySelector('[data-act="detach"]').style.display = run ? '' : 'none';
+            const open = overlay.querySelector('[data-act="open"]');
+            if (open) open.disabled = !run?.workflow_id;
+            f('icon').textContent = run ? '⚙️' : '📄';
+        };
+
+        const renderCode = (box) => {
+            box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span data-f="code-sum" style="font-size:14px;"></span>
+                <button type="button" class="storage-config-btn" data-act="edit-code">${esc(t('editCode'))}</button></div>`;
+            f('code-sum').textContent = t('codeSummary', {
+                lines: String(run.code || '').split('\n').length,
+                exits: (Array.isArray(run.exits) && run.exits.length ? run.exits : ['done']).join(', '),
+                servers: (run.mcp_servers || []).join(', ') || '—',
+            });
+        };
+
+        const renderComponent = async (box, my) => {
+            if (!CC.cache.all().length) { try { await CC.cache.load(CC.api()); } catch (_) { /* the list stays empty */ } }
+            if (my !== seq) return;
+            const rows = CC.cache.all().slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+            box.innerHTML = `<label style="font-size:14px;">${esc(t('component'))}${mark(true)}</label>
+                <select data-f="comp" style="font-size:14px;width:100%;"></select>
+                ${rows.length ? '' : `<p style="font-size:14px;color:#475569;margin:4px 0 0;">${esc(t('noComponents'))}</p>`}
+                <div data-f="args" style="margin-top:10px;"></div>`;
+            const sel = f('comp');
+            sel.add(new Option(t('chooseComponent'), ''));
+            for (const r of rows) sel.add(new Option(r.name || `#${r.id}`, String(r.id)));
+            if (run.code_component_id && !rows.some((r) => Number(r.id) === Number(run.code_component_id))) {
+                sel.add(new Option(run.component_name || `#${run.code_component_id}`, String(run.code_component_id)));
+            }
+            sel.value = run.code_component_id ? String(run.code_component_id) : '';
+            const showArgs = () => {
+                const row = run.code_component_id ? CC.cache.get(run.code_component_id) : null;
+                mountArgs(f('args'), row ? CN.argFieldsFor({ arg_decls: row.args, code: row.code }) : []);
+            };
+            sel.addEventListener('change', () => {
+                const row = sel.value ? CC.cache.get(sel.value) : null;
+                run = { kind: 'component', code_component_id: row ? Number(row.id) : null, ...(row ? { component_name: row.name } : {}), args: {} };
+                showArgs();
+                refreshState();
+            });
+            showArgs();
+        };
+
+        const renderWorkflow = async (box, my) => {
+            const kind = run.kind;
+            const list = await this._workflowPickList(kind === 'process' ? 'twin' : 'workflow');
+            if (my !== seq) return;
+            box.innerHTML = `<label style="font-size:14px;">${esc(t(kind))}${mark(true)}</label>
+                <div style="display:flex;align-items:center;gap:10px;">
+                    <select data-f="wf" style="font-size:14px;flex:1;"></select>
+                    <button type="button" class="storage-config-btn" data-act="open">↗ ${esc(t('open'))}</button></div>`;
+            const sel = f('wf');
+            this._fillWorkflowSelect(sel, list, run.workflow_id, t('choose'));
+            sel.addEventListener('change', () => {
+                const id = Number(sel.value || 0);
+                const w = list.find((x) => Number(x.id) === id);
+                run = { kind, workflow_id: id || null, ...(w ? { workflow_name: w.name } : {}) };
+                refreshState();
+            });
+        };
+
+        const renderTool = async (box, my) => {
+            const servers = await this._loadMcpServersMeta(true);
+            if (my !== seq) return;
+            box.innerHTML = `<label style="font-size:14px;">${esc(t('server'))}${mark(true)}</label><div data-f="srv"></div>
+                <label style="font-size:14px;display:block;margin-top:10px;">${esc(t('tool'))}${mark(true)}</label>
+                <select data-f="tool" style="font-size:14px;width:100%;"></select>
+                <div data-f="tool-info" style="font-size:14px;color:#475569;margin-top:4px;"></div>
+                <label style="font-size:14px;display:block;margin-top:10px;">${esc(t('args'))}</label><div data-f="args"></div>`;
+            const known = new Set(servers.map((m) => m.name));
+            const rows = servers.map((m) => ({ key: m.name, label: m.name, meta: m }))
+                .concat(run.server && !known.has(run.server) ? [{ key: run.server, label: run.server, meta: null }] : []);
+            f('srv').innerHTML = window.McpServerPick.gridHtml(rows, run.server ? [run.server] : [], {
+                esc, slug: CN.slug,
+                labels: { notYours: esc(t('notYours')), disabled: esc(t('disabled')), mock: 'mock', empty: esc(t('noServers')) },
+            });
+            let tools = [];
+            const toolArgs = (name) => {
+                const tool = tools.find((x) => x.name === name);
+                f('tool-info').textContent = tool?.description || '';
+                const fields = (window.CodeNodeAssist?.schemaLines(tool?.inputSchema) || []).filter((l) => l.depth === 0)
+                    .map((l) => ({ name: l.name, description: l.description, required: l.required, default: '' }));
+                mountArgs(f('args'), fields);
+            };
+            const listTools = async () => {
+                const sel = f('tool');
+                sel.replaceChildren();
+                tools = [];
+                mountArgs(f('args'), []);
+                f('tool-info').textContent = '';
+                const meta = servers.find((m) => m.name === run.server);
+                if (!meta) { sel.add(new Option(t('chooseServerFirst'), '')); sel.disabled = true; return; }
+                sel.disabled = true;
+                sel.add(new Option(t('listingTools'), ''));
+                const server = run.server;
+                const r = await this._mcpProxyListToolEntries(meta);
+                if (my !== seq || run?.kind !== 'tool' || run.server !== server) return;
+                sel.replaceChildren();
+                if (r.error) { sel.add(new Option(t('toolsFailed', { error: r.error }), '')); return; }
+                tools = r.tools;
+                sel.disabled = false;
+                sel.add(new Option(t('chooseTool'), ''));
+                for (const x of tools) sel.add(new Option(x.name, x.name));
+                if (run.tool && !tools.some((x) => x.name === run.tool)) sel.add(new Option(run.tool, run.tool));
+                sel.value = run.tool || '';
+                if (run.tool) toolArgs(run.tool);
+            };
+            f('srv').querySelectorAll('input[data-server]').forEach((cb) => cb.addEventListener('change', () => {
+                // One server: checking one unchecks the others.
+                f('srv').querySelectorAll('input[data-server]').forEach((o) => { if (o !== cb) o.checked = false; });
+                run = { kind: 'tool', server: cb.checked ? cb.dataset.server : '', tool: '', args: {} };
+                refreshState();
+                listTools();
+            }));
+            f('tool').addEventListener('change', () => {
+                run = { kind: 'tool', server: run.server, tool: f('tool').value, args: {} };
+                toolArgs(run.tool);
+                refreshState();
+            });
+            await listTools();
+        };
+
+        let seq = 0;
+        const renderRun = async () => {
+            const my = ++seq;
+            argFields = [];
+            const box = f('runbox');
+            box.replaceChildren();
+            f('kind').value = run?.kind || '';
+            refreshState();
+            if (!run) return;
+            try {
+                if (run.kind === 'code') renderCode(box);
+                else if (run.kind === 'component') await renderComponent(box, my);
+                else if (run.kind === 'workflow' || run.kind === 'process') await renderWorkflow(box, my);
+                else if (run.kind === 'tool') await renderTool(box, my);
+            } catch (e) {
+                if (my === seq) box.textContent = String(e?.message || e);
+            }
+            if (my === seq) refreshState();
+        };
+
+        const fresh = (kind) => {
+            if (kind === 'code') {
+                const c = this._defaultCodeConfig();
+                return { kind, code: c.code, exits: c.exits, mcp_servers: [], timeout_s: c.timeout_s };
+            }
+            if (kind === 'component') return { kind, code_component_id: null, args: {} };
+            if (kind === 'workflow' || kind === 'process') return { kind, workflow_id: null };
+            if (kind === 'tool') return { kind, server: '', tool: '', args: {} };
+            return null;
+        };
+        for (const k of ['', 'code', 'component', 'workflow', 'process', 'tool']) f('kind').add(new Option(t(`kinds.${k || 'none'}`), k));
+        f('kind').addEventListener('change', () => {
+            if (run) byKind[run.kind] = run;
+            const k = f('kind').value;
+            run = k ? (byKind[k] || fresh(k)) : null;
+            renderRun();
+        });
+
+        const save = () => {
+            f('result').textContent = '';
+            showName();
+            if (nameProblem()) { f('name').focus(); return false; }
+            const p = runProblem();
+            if (p) { f('result').textContent = p; return false; }
+            const missing = argFields.filter((a) => a.required && (run?.args?.[a.name] ?? '') === '').map((a) => a.name);
+            if (missing.length) { f('result').textContent = t('argsMissing', { names: missing.join(', ') }); return false; }
+            const cur = this.editor.getNodeFromId(nodeId)?.data || {};
+            this.editor.updateNodeDataFromId(nodeId, {
+                ...cur, type: 'step', node_type: 'step', name: f('name').value.trim(), doc: readDoc(), run: run ? { ...run } : null,
+            });
+            this._workflowDirty = true;
+            this.updateStepNodeDisplay(nodeId);
+            return true;
+        };
+
+        overlay.addEventListener('click', (ev) => {
+            const btn = ev.target.closest('[data-act]');
+            if (!btn || btn.disabled) return;
+            const act = btn.dataset.act;
+            if (act === 'close') { close(); return; }
+            if (act === 'save') { if (save()) close(); return; }
+            if (act === 'detach') { run = null; renderRun(); return; }
+            if (act === 'edit-code' && run?.kind === 'code') {
+                // The Code node's own window, on this step's code: its Save comes back here (the step's Save writes the node).
+                const cur = this.editor.getNodeFromId(nodeId)?.data || {};
+                this.showCodeNodeModal(nodeId, {
+                    data: { name: f('name').value.trim() || cur.name, code: run.code, exits: run.exits, mcp_servers: run.mcp_servers,
+                        timeout_s: run.timeout_s, args: run.args, reuse: cur.reuse, run_again: cur.run_again },
+                    onApply: (cfg) => {
+                        run = { kind: 'code', code: cfg.code, ...(cfg.exits.length ? { exits: cfg.exits } : {}), mcp_servers: cfg.mcp_servers,
+                            timeout_s: cfg.timeout_s, ...(cfg.args && Object.keys(cfg.args).length ? { args: cfg.args } : {}) };
+                        renderRun();
+                    },
+                });
+                return;
+            }
+            if (act === 'open' && run?.workflow_id) {
+                // Drill down as the Workflow node's ↗ Open does; a sub-process opens as a twin. The step is saved first.
+                if (!save()) return;
+                const id = Number(run.workflow_id);
+                const twin = run.kind === 'process';
+                close();
+                if (twin) this.loadWorkflow(id, { twin: true }); else this.loadWorkflow(id);
+            }
+        });
+
+        renderRun();
+    }
+
+    /**
+     * The workflows a picker offers, this one excluded, by name: kind 'workflow' (the editor's list) or
+     * 'twin' (GET /workflows?kind=twin, for a Step's sub-process).
+     */
+    async _workflowPickList(kind = 'workflow') {
+        let rows = [];
+        if (kind === 'twin') {
+            try {
+                const r = await fetch(`${this.apiBase}/workflows?kind=twin&_=${Date.now()}`, { headers: this.getAuthHeaders(), cache: 'no-store' });
+                if (r.ok) { const j = await r.json(); rows = j.data || j.workflows || []; }
+            } catch (_) { /* list stays empty */ }
+        } else {
+            if (!Array.isArray(this.workflows) || !this.workflows.length) { try { await this.loadWorkflowsList(); } catch (_) { /* list stays empty */ } }
+            rows = this.workflows || [];
+        }
+        return rows.filter((w) => String(w.id) !== String(this.currentWorkflowId))
+            .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    }
+
+    /** A workflow <select>: the "choose" row, the list, and a linked id the list lacks (gone or not listed: the link is kept). */
+    _fillWorkflowSelect(sel, list, selectedId, chooseLabel) {
+        sel.add(new Option(chooseLabel, '', false, !selectedId));
+        for (const w of list) sel.add(new Option(w.name || `#${w.id}`, String(w.id), false, String(w.id) === String(selectedId)));
+        if (selectedId && !list.some((w) => String(w.id) === String(selectedId))) {
+            sel.add(new Option(`#${selectedId}`, String(selectedId), true, true));
+        }
+    }
+
     /** The Workflow node's window: its name and the workflow it uses (the user's workflows, this one excluded). */
     async showWorkflowNodeModal(nodeId) {
         const t = (k, p) => this.t(`workflow.workflowNode.${k}`, p);
         const d = this.editor.getNodeFromId(nodeId)?.data || {};
-        if (!Array.isArray(this.workflows) || !this.workflows.length) { try { await this.loadWorkflowsList(); } catch (_) { /* list stays empty */ } }
-        const list = (this.workflows || []).filter((w) => String(w.id) !== String(this.currentWorkflowId))
-            .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+        const list = await this._workflowPickList('workflow');
         const overlay = document.createElement('div');
         overlay.className = 'storage-config-overlay';
         overlay.innerHTML = `
@@ -10431,11 +10927,7 @@ class WorkflowEditor {
         const f = (k) => overlay.querySelector(`[data-f="${k}"]`);
         f('name').value = d.name || t('paletteName');
         const sel = f('wf');
-        sel.add(new Option(t('choose'), '', false, !d.workflow_id));
-        for (const w of list) sel.add(new Option(w.name || `#${w.id}`, String(w.id), false, String(w.id) === String(d.workflow_id)));
-        if (d.workflow_id && !list.some((w) => String(w.id) === String(d.workflow_id))) {
-            sel.add(new Option(`#${d.workflow_id}`, String(d.workflow_id), true, true));   // gone or not listed: keep the link
-        }
+        this._fillWorkflowSelect(sel, list, d.workflow_id, t('choose'));
         const close = () => overlay.remove();
         overlay.querySelectorAll('[data-act="close"]').forEach((b) => { b.onclick = close; });
         overlay.querySelector('[data-act="save"]').onclick = () => {
@@ -10461,8 +10953,11 @@ class WorkflowEditor {
         const CC = window.CodeComponents;
         const node = nodeId ? this.editor.getNodeFromId(nodeId) : null;
         if (!node && !opts.component) return;
+        // opts.data + opts.onApply: a Step's code attachment edited in this window. The form reads opts.data,
+        // and Save hands the config to onApply instead of writing the node (never linked, no library save).
+        const attached = !!(node && opts.data && typeof opts.onApply === 'function');
         // A linked node reads its component from the cache, which only the library pane loads: load it once.
-        const linkId = node?.data?.code_component_id;
+        const linkId = attached ? null : node?.data?.code_component_id;
         if (linkId && !node.data.code_component_missing && !CC.cache.get(linkId) && !opts._cacheTried) {
             return CC.cache.load(CC.api()).catch(() => {}).then(() => this.showCodeNodeModal(nodeId, { ...opts, _cacheTried: true }));
         }
@@ -10471,7 +10966,7 @@ class WorkflowEditor {
         // The library did not load: the component may well exist, so this is not "missing" -- the
         // inline Save (which drops the link) and Save to library stay off until a load succeeds.
         const libraryUnavailable = !!(linkId && !node.data.code_component_missing && !comp && CC.cache.loadFailed());
-        const d = node ? node.data || {} : { name: comp.name || '', ...(comp.id ? comp : this._defaultCodeConfig()) };
+        const d = attached ? opts.data : node ? node.data || {} : { name: comp.name || '', ...(comp.id ? comp : this._defaultCodeConfig()) };
         const CN = window.CodeNode;
         const tab = (k, label) => `<button data-tab="${k}" class="agent-modal-tab px-4 py-2 text-sm font-medium border-b-2 -mb-px">${label}</button>`;
         const pane = (k, html) => `<div data-pane="${k}" style="display:none;">${html}</div>`;
@@ -10594,6 +11089,8 @@ class WorkflowEditor {
             f('link').style.color = '#b91c1c';
             f('link').textContent = this.t('codeLibrary.loadFailed');
             overlay.querySelector('[data-act="save"]').style.display = 'none';
+        } else if (attached) {
+            // a Step's code: Save returns it to the step form; no library link
         } else if (node && (node.data.code_component_missing || node.data.code_component_id)) {
             // Its component is gone (flagged, or absent from a library that loaded): Save turns it into an inline node, or Save to library re-links it.
             f('link').style.display = '';
@@ -10993,6 +11490,12 @@ class WorkflowEditor {
                     await this._persistIfDirty();
                     window.codeLibrary?.loadTree?.();
                 } catch (e) { show(e.message, true); }
+                return;
+            }
+            if (attached) {
+                opts.onApply(cfg);
+                overlay.remove();
+                warnUnknown();
                 return;
             }
             if (!editingComponent) {
@@ -14505,7 +15008,9 @@ class WorkflowEditor {
                 orchestration: this.orchestration,
                 mlflow_tracing: this.mlflowTracing ? 1 : 0,
             debug_mode: this.debugMode ? 1 : 0,
-                output_folder: this.outputFolder || null
+                output_folder: this.outputFolder || null,
+                // a copy of a twin is a twin (the default kind is 'workflow')
+                ...(this._twinMode ? { kind: 'twin' } : {}),
             };
 
             console.log('[WorkflowEditor] Saving workflow as new with payload:', payload);
@@ -14858,6 +15363,15 @@ class WorkflowEditor {
                         const y = node.position?.y || node.pos_y || 100;
                         const dbNodeId = node.db_id || node.id;
                         const drawflowId = this.addCodeNode(x, y, node.config || {});
+                        idMap[node.id] = String(drawflowId);
+                        if (dbNodeId) this.dbNodeToDrawflowMap[dbNodeId] = String(drawflowId);
+                        return;
+                    }
+                    case 'step': {
+                        const x = node.position?.x || node.pos_x || 100;
+                        const y = node.position?.y || node.pos_y || 100;
+                        const dbNodeId = node.db_id || node.id;
+                        const drawflowId = this.addStepNode(x, y, node.config || {});
                         idMap[node.id] = String(drawflowId);
                         if (dbNodeId) this.dbNodeToDrawflowMap[dbNodeId] = String(drawflowId);
                         return;

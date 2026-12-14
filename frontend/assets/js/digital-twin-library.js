@@ -107,7 +107,7 @@ class DigitalTwinLibrary {
             await new Promise(r => setTimeout(r, 50));
             ed = window.workflowEditor;
         }
-        if (!ed) { this.setStatus('Workflow editor not available'); return; }
+        if (!ed) { this.setStatus(this.t('twin.editorUnavailable')); return; }
         await ed.loadWorkflow(id, { twin: true });
     }
 

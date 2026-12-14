@@ -481,6 +481,11 @@
     color: #9333ea;
 }
 
+.workflow-agent-card.step-card .agent-icon {
+    background: #ccfbf1;
+    color: #0d9488;
+}
+
 /* Pipeline order badge (1·2·3) on the ingestion palette cards — a hint that
    these nodes go on the canvas in this order (loader → splitter → vectorstore). */
 .workflow-agent-card.ingestion-node .ingestion-order {
@@ -1603,6 +1608,30 @@ svg.connection.wf-edge-loop-error .main-path {
     color: #9333ea;
     background: rgba(168, 85, 247, 0.15);
 }
+
+/* Step node (Digital Twin): a documentation step is muted grey (📄), an active one teal (⚙️). */
+.workflow-node.step-node .node-header.step-doc {
+    background: linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 100%);
+}
+.workflow-node.step-node .node-header.step-doc .node-title { color: #475569; }
+.workflow-node.step-node .node-header.step-active {
+    background: linear-gradient(135deg, #ccfbf1 0%, #99f6e4 100%);
+}
+.workflow-node.step-node .node-header.step-active .node-icon {
+    color: #0d9488;
+    background: rgba(13, 148, 136, 0.15);
+}
+.workflow-node.step-node .step-body {
+    display: block;
+    font-size: 14px;
+    line-height: 1.35;
+    color: #334155;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-width: 220px;
+    padding: 6px 8px;
+}
+.workflow-node.step-node .step-body.step-empty { color: #94a3b8; font-style: italic; }
 
 /* Exits: one per line on every code node, never broken inside a name. */
 .workflow-node.code-node .node-config-display {

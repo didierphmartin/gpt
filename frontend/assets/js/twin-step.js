@@ -70,5 +70,22 @@
         return null;
     }
 
-    return { lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive };
+    // True when candidate differs from every name (case-insensitive, surrounding spaces ignored).
+    function uniqueName(names, candidate) {
+        const c = String(candidate || '').trim().toLowerCase();
+        return !(names || []).some(n => String(n || '').trim().toLowerCase() === c);
+    }
+
+    // The first n non-empty lines of a markdown doc as plain text (block markers and emphasis dropped).
+    function previewLines(doc, n = 3) {
+        return String(doc || '').split(/\r?\n/)
+            .map(l => l.trim()
+                .replace(/^(#{1,6}\s+|>\s*|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)/, '')
+                .replace(/(\*\*|__|\*|_|`)/g, '')
+                .trim())
+            .filter(Boolean)
+            .slice(0, n);
+    }
+
+    return { lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
 });

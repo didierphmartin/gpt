@@ -52,3 +52,17 @@ assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'code', code: 'ret
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'tool', server: 's', tool: 't' } }, 'file'), null);
 assert.strictEqual(T.tagMismatch({ type: 'step', run: null }, 'file'), null);
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'code', code: '' } }, 'data'), null);
+
+// uniqueName
+assert.strictEqual(T.uniqueName(['Load', 'Convert'], 'Send'), true);
+assert.strictEqual(T.uniqueName(['Load', 'Convert'], 'convert'), false);
+assert.strictEqual(T.uniqueName(['Load', ' Convert '], '  CONVERT'), false);
+assert.strictEqual(T.uniqueName([], 'x'), true);
+assert.strictEqual(T.uniqueName([null, undefined, 'a'], 'b'), true);
+
+// previewLines: the first non-empty lines of a doc as plain text
+assert.deepStrictEqual(T.previewLines('# Title\n\nSome **bold** text\n- item one\n> quote\nfifth'), ['Title', 'Some bold text', 'item one']);
+assert.deepStrictEqual(T.previewLines('1. first\n- [ ] task\n`code`', 5), ['first', 'task', 'code']);
+assert.deepStrictEqual(T.previewLines(''), []);
+assert.deepStrictEqual(T.previewLines(null), []);
+console.log('twin-step: ok');
