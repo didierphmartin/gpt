@@ -201,6 +201,8 @@ class GraphWorkflowRunner
         if (isset($node['config']['host_id'])) {
             $data['host_id'] = (int) $node['config']['host_id'];
             $data['path'] = $node['config']['path'] ?? [];
+            // Its entry and exit: when the Workflow node starts and ends on A's canvas (WorkflowNode.liveEvents).
+            if (isset($node['config']['role'])) $data['role'] = (string) $node['config']['role'];
         }
 
         if ($extra) {

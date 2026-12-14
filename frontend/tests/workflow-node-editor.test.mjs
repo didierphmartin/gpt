@@ -70,3 +70,17 @@ test('every workflow.workflowNode key the editor uses exists in en, es and fr', 
         }
     }
 });
+
+test('a server run log of B fills its Workflow node (replay of the run events)', () => {
+    const ed = makeEditor();
+    Object.assign(ed, { nodeExecutionData: {}, dbNodeToDrawflowMap: { 1595: '3' } });
+    const at = { host_id: 1595, path: ['Use B'], drawflow_id: null };
+    ed._applyRunEventToNodeData({ type: 'node_start', node_id: 500000000, node_type: 'passthrough', role: 'entry', input: 'hi', ...at });
+    ed._applyRunEventToNodeData({ type: 'node_complete', node_id: 500000001, node_type: 'agent', agent_name: 'T', success: true, output: 'x', ...at });
+    ed._applyRunEventToNodeData({ type: 'node_complete', node_id: 500000002, node_type: 'passthrough', role: 'exit', success: true, output: 'FR', ...at });
+    const nd = ed.nodeExecutionData['3'];
+    assert.equal(nd.input, 'hi');
+    assert.equal(nd.output, 'FR');
+    assert.deepEqual(Array.from(nd.activity, (a) => a.message), ['Use B › T: done']);
+    assert.equal(ed.nodeExecutionData['500000001'], undefined);
+});

@@ -181,6 +181,22 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
         self::assertSame(2, $b1[0]['host_id']);
     }
 
+    public function testEntryAndExitEventsCarryTheirRole(): void
+    {
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => 20]], [4, 'output', 'Out']],
+            [[1, 2], [2, 4]]);
+        $this->runA($a, [self::b()], []);
+        $roles = [];
+        foreach (glob($this->runsDir . '/*.jsonl') ?: [] as $f) {
+            foreach (file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+                $e = json_decode($line, true);
+                if (($e['node_type'] ?? '') === 'passthrough') $roles[] = [$e['type'], $e['role'] ?? null];
+            }
+        }
+        self::assertContains(['node_start', 'entry'], $roles);
+        self::assertContains(['node_complete', 'exit'], $roles);
+    }
+
     public function testAFailedBNodeNamesTheWorkflow(): void
     {
         $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => 20]], self::agent(3, 'a3'),

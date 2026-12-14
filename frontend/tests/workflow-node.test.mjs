@@ -137,3 +137,23 @@ test('failure and unreached-exit messages', () => {
     assert.equal(WN.failureSummary({ workflow_name: 'B' }, 'Translator', ''), 'Workflow "B" failed at "Translator"');
     assert.equal(WN.unreachedExit('B', 'Router'), 'Workflow "B" ended at "Router" without reaching its Output');
 });
+
+test('liveEvents: a server run of B shows on its Workflow node', () => {
+    const plain = { type: 'node_start', node_id: 7, drawflow_id: '3' };
+    assert.deepEqual(WN.liveEvents(plain), [plain]);
+    const at = { host_id: 2, path: ['Use B'], drawflow_id: null };
+    assert.deepEqual(WN.liveEvents({ type: 'node_start', node_id: 500000000, node_type: 'passthrough', role: 'entry', input: 'hi', ...at }),
+        [{ type: 'node_start', node_id: 2, drawflow_id: null, input: 'hi' }]);
+    assert.deepEqual(WN.liveEvents({ type: 'node_start', node_id: 500000001, node_type: 'agent', agent_name: 'T', ...at }), []);
+    assert.deepEqual(WN.liveEvents({ type: 'node_complete', node_id: 500000001, node_type: 'agent', agent_name: 'T', success: true, output: 'x', ...at }),
+        [{ type: 'node_log', node_id: 2, drawflow_id: null, level: 'info', phase: 'done', message: 'Use B › T: done' }]);
+    assert.deepEqual(WN.liveEvents({ type: 'node_complete', node_id: 500000001, node_type: 'agent', agent_name: 'T', success: false, error: 'Error: boom\nx', ...at }), [
+        { type: 'node_log', node_id: 2, drawflow_id: null, level: 'error', phase: 'error', message: 'Use B › T: failed: boom' },
+        { type: 'node_complete', node_id: 2, drawflow_id: null, success: false, error: 'boom' }]);
+    assert.deepEqual(WN.liveEvents({ type: 'node_complete', node_id: 500000002, node_type: 'passthrough', role: 'exit', success: true, output: 'FR', ...at }),
+        [{ type: 'node_complete', node_id: 2, drawflow_id: null, success: true, output: 'FR', agent_name: 'Use B' }]);
+    // a nested workflow's entry and exit stay inside the outer node
+    assert.deepEqual(WN.liveEvents({ type: 'node_start', node_id: 500000003, node_type: 'passthrough', role: 'entry', host_id: 2, path: ['Use B', 'Use C'] }), []);
+    assert.deepEqual(WN.liveEvents({ type: 'node_log', node_id: 500000001, message: 'calling tool', level: 'info', phase: 'tool', ...at }),
+        [{ type: 'node_log', node_id: 2, drawflow_id: null, level: 'info', phase: 'tool', message: 'Use B › calling tool' }]);
+});

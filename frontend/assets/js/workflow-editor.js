@@ -3689,6 +3689,8 @@ class WorkflowEditor {
     /** One server run event: on the canvas while it follows the runs, in the feed while the live overlay is open. */
     _liveApply(ev) {
         if (!this._monitoring && !this._following) return;
+        // A node of a used workflow is not on the canvas: its events become its Workflow node's (WorkflowNode.liveEvents).
+        if (ev?.host_id != null && window.WorkflowNode) { for (const e of window.WorkflowNode.liveEvents(ev)) this._liveApply(e); return; }
         this._liveNodeData(ev);
         const a = window.StartOptions.liveAction(ev, this._startNodeId());
         if (!a) return;
@@ -23491,6 +23493,7 @@ Based on the analysis...
     // Map one persisted run event into this.nodeExecutionData, mirroring the
     // live SSE handlers, so a node form can be populated from the JSONL log.
     _applyRunEventToNodeData(event) {
+        if (event?.host_id != null && window.WorkflowNode) { for (const e of window.WorkflowNode.liveEvents(event)) this._applyRunEventToNodeData(e); return; }
         const dfId = this.dbNodeToDrawflowMap?.[event.node_id] || event.drawflow_id || event.node_id;
         if (dfId == null) return;
         if (!this.nodeExecutionData[dfId]) this.nodeExecutionData[dfId] = {};

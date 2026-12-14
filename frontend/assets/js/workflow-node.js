@@ -237,5 +237,38 @@
 
     const unreachedExit = (bName, lastName) => `Workflow "${bName}" ended at "${lastName}" without reaching its Output`;
 
-    return { ID_BASE, MAX_DEPTH, isExpanded, kindOf, toNodes, check, warning, expand, failureSummary, unreachedExit };
+    const firstLine = (text) => (String(text ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/^Error:\s*/, '');
+
+    /**
+     * A server run event as A's canvas shows it (the server's twin of _wfRunPassthrough / _wfHostReport): an event of
+     * a node copied from a used workflow (it carries host_id, the Workflow node's database id) becomes events of that
+     * Workflow node: its entry starts it, its exit completes it, each other node adds one Activity line, a failure
+     * fails it. Nested entries and exits stay inside. Any other event comes back as it is.
+     */
+    function liveEvents(ev) {
+        if (!ev || typeof ev !== 'object' || ev.host_id == null) return [ev];
+        const host = { node_id: ev.host_id, drawflow_id: null };
+        const path = Array.isArray(ev.path) ? ev.path : [];
+        if (ev.node_type === 'passthrough') {
+            if (path.length !== 1) return [];
+            if (ev.type === 'node_start' && ev.role === 'entry') return [{ type: 'node_start', ...host, input: ev.input }];
+            if (ev.type === 'node_complete' && ev.role === 'exit') {
+                return [{ type: 'node_complete', ...host, success: ev.success !== false, output: ev.output, agent_name: path[0] }];
+            }
+            return [];
+        }
+        const label = [...path, ev.agent_name || `node ${ev.node_id}`].join(' › ');
+        if (ev.type === 'node_complete') {
+            if (ev.success !== false) return [{ type: 'node_log', ...host, level: 'info', phase: 'done', message: `${label}: done` }];
+            const err = firstLine(ev.error ?? ev.output);
+            return [{ type: 'node_log', ...host, level: 'error', phase: 'error', message: `${label}: failed: ${err}` },
+                { type: 'node_complete', ...host, success: false, error: err }];
+        }
+        if (ev.type === 'node_log' && ev.message) {
+            return [{ type: 'node_log', ...host, level: ev.level || 'info', phase: ev.phase || '', message: `${path.join(' › ')} › ${ev.message}` }];
+        }
+        return [];
+    }
+
+    return { ID_BASE, MAX_DEPTH, isExpanded, kindOf, toNodes, check, warning, expand, failureSummary, unreachedExit, liveEvents };
 });
