@@ -339,8 +339,8 @@ class WorkflowGraphRepository
     public function createEdge(int $workflowId, array $edgeData): int
     {
         $sql = "INSERT INTO workflow_edges
-                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)
-                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr)";
+                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)
+                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr, :meta)";
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute([
@@ -349,7 +349,8 @@ class WorkflowGraphRepository
             'to_node_id' => (int) $edgeData['to_node_id'],
             'from_port' => $edgeData['from_port'] ?? 'output_1',
             'to_port' => $edgeData['to_port'] ?? 'input_1',
-            'condition_expr' => $edgeData['condition_expr'] ?? null
+            'condition_expr' => $edgeData['condition_expr'] ?? null,
+            'meta' => is_array($edgeData['meta'] ?? null) ? json_encode($edgeData['meta']) : null,
         ]);
 
         return (int) $this->db->lastInsertId();
@@ -449,7 +450,8 @@ class WorkflowGraphRepository
                         'to_node_id' => $toDbId,
                         'from_port' => $edge['from_port'] ?? 'output_1',
                         'to_port' => $edge['to_port'] ?? 'input_1',
-                        'condition_expr' => $edge['condition_expr'] ?? $edge['condition'] ?? null
+                        'condition_expr' => $edge['condition_expr'] ?? $edge['condition'] ?? null,
+                        'meta' => $edge['meta'] ?? null,
                     ]);
                 }
             }
@@ -499,19 +501,30 @@ class WorkflowGraphRepository
 
         $frontendEdges = [];
         foreach ($edges as $edge) {
-            $frontendEdges[] = [
-                'id' => (string) $edge['id'],
-                'from' => (string) $edge['from_node_id'],
-                'to' => (string) $edge['to_node_id'],
-                'from_port' => $edge['from_port'],
-                'to_port' => $edge['to_port'],
-                'condition' => $edge['condition_expr']
-            ];
+            $frontendEdges[] = self::edgeForFrontend($edge);
         }
 
         return [
             'nodes' => $frontendNodes,
             'edges' => $frontendEdges
+        ];
+    }
+
+    /** One workflow_edges row as the editor reads it; meta (JSON column) is decoded to an array or null. */
+    public static function edgeForFrontend(array $edge): array
+    {
+        $meta = $edge['meta'] ?? null;
+        if (is_string($meta)) {
+            $meta = json_decode($meta, true);
+        }
+        return [
+            'id' => (string) $edge['id'],
+            'from' => (string) $edge['from_node_id'],
+            'to' => (string) $edge['to_node_id'],
+            'from_port' => $edge['from_port'],
+            'to_port' => $edge['to_port'],
+            'condition' => $edge['condition_expr'],
+            'meta' => is_array($meta) ? $meta : null,
         ];
     }
 
