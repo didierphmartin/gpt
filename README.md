@@ -34,6 +34,7 @@ It brings together:
   - [Design and debug in the interpreter](#design-and-debug-in-the-interpreter)
   - [The building blocks](#the-building-blocks)
   - [Compile to four frameworks](#compile-to-four-frameworks)
+- [Model connections](#model-connections)
 - [What else it does](#what-else-it-does)
 - [Architecture](#architecture)
 - [Installation](#installation)
@@ -208,6 +209,27 @@ From the toolbar, *Compile workflow* offers **LangGraph**, **ADK (Google)**, **M
   the code as *you*, so a workflow can read your files and ask you questions mid-run.
 - **Over HTTP:** `GET /api/v1/workflows/{id}/generate-python` (LangGraph), `generate-adk`,
   `generate-maf`, `generate-nooa`, with `?modular=1`, `?a2a=1`, `?format=zip`.
+
+<p align="right"><a href="#contents">↑ Back to contents</a></p>
+
+---
+
+## Model connections
+
+The chatbot and the workflows connect **directly** to every model source: there is no middle layer
+between GPT and the provider. Compiled workflows do the same from their own folder.
+
+<p align="center"><img src="images/model-connections.svg" width="850" alt="The chatbot and workflows connect directly to the LLM providers, the decision-model providers and GitHub Copilot"></p>
+
+- **LLM providers:** Claude, OpenAI, Gemini, Grok, DeepSeek, Kimi, GLM and self-hosted
+  OpenAI-compatible models (vLLM, Gemma). They answer in conversations, Verify, Compare and agent
+  nodes. Keys are set per organisation and per user, and each provider can point at a gateway endpoint.
+- **Decision-model providers:** TypeSafe **Jev** and **OpenAI Decisions**. A dispatcher uses one to
+  choose its next branch, as an alternative to an LLM router. Their keys are kept with the LLM keys
+  (Settings → LLMs and Decision API Keys).
+- **GitHub Copilot:** reach the models through a GitHub Copilot plan instead of provider keys, so
+  model use is billed and governed by Copilot. The choice is made in the setup wizard or in Settings,
+  and covers the whole app and compiled workflows. GPT keeps running the tools; Copilot only answers.
 
 <p align="right"><a href="#contents">↑ Back to contents</a></p>
 
@@ -976,6 +998,11 @@ this repository. Ask the maintainer if you need them.
   OO Agents (NOOA), A2A (a2a-sdk) — executed by a local FastAPI runner, never by the web server.
 - **Frontend:** vanilla HTML/CSS/JS, Tailwind CSS, Marked.js, Highlight.js, Firebase compat SDK,
   **Pyodide** (CPython→WebAssembly), File System Access API, Drawflow (workflow editor).
+- **External services: web version only.** Firebase (social login) and the other external services are
+  used only by the [web-based package](#web-based-package-apache--php). The individual and corporate
+  Docker packages call no outside service, except the model connections you set up yourself: the LLM
+  providers, the decision-model providers and GitHub Copilot (see
+  [Model connections](#model-connections)).
 
 <p align="right"><a href="#contents">↑ Back to contents</a></p>
 
