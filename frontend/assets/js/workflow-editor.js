@@ -10315,10 +10315,12 @@ class WorkflowEditor {
                     <span class="node-title">${this.escapeHtml(name)}</span>
                     <button class="node-delete-btn" title="Delete node">×</button>
                 </div>
-                <div class="node-body" style="display:flex;align-items:center;gap:6px;">
-                    <small class="node-config-display wf-node-uses" style="font-size:14px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></small>
-                    <span class="wf-node-open" data-wf-open="true" style="font-size:14px;color:#2563eb;cursor:pointer;white-space:nowrap;"></span>
-                    <button class="node-edit-btn" data-subworkflow="true" title="Edit">✏️</button>
+                <div class="node-body" style="display:block;">
+                    <div class="node-config-display wf-node-uses" style="font-size:14px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;max-width:200px;"></div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;">
+                        <span class="wf-node-open" data-wf-open="true" style="font-size:14px;color:#2563eb;cursor:pointer;white-space:nowrap;"></span>
+                        <button class="node-edit-btn" data-subworkflow="true" title="Edit">✏️</button>
+                    </div>
                 </div>
                 <div class="wf-node-warning" style="display:none;padding:0 8px 6px;font-size:14px;font-weight:700;color:#b91c1c;max-width:260px;"></div>
             </div>`;
