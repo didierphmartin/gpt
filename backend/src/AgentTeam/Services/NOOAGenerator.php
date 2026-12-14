@@ -149,8 +149,118 @@ class NOOAGenerator
         $runNodes = array_map(fn() => self::A2A_RUN_NODE, CompiledA2AEmit::layout($analyzed));
         $files = CompiledPackage::files($analyzed, $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles,
             self::TARGET, 'a2a');
-        return CompiledArchitectureDoc::attach(CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
-            preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_nooa_a2a', 'NVIDIA NOOA'), $analyzed, 'nooa', 'a2a');
+        $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
+            preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_nooa_a2a', 'NVIDIA NOOA');
+        if (CopilotCompile::isCopilot($analyzed)) {
+            // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
+            // agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
+            // its own start (kept as the fallback for a server started alone).
+            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
+                ? ['code' => self::withCopilotBridgeStart($f['code'], 'the A2A orchestrator')] + $f : $f, $pkg['files']);
+        }
+        return CompiledArchitectureDoc::attach($pkg, $analyzed, 'nooa', 'a2a');
+    }
+
+    /**
+     * Copilot mode: $code with the lines that give COPILOT_BASE_URL a value inserted right after its .env is read
+     * (COPILOT_GITHUB_TOKEN), before nooa is imported and any model client is built: copilot_bridge.py, in the
+     * program folder, read by path and started on a free local port -- unless the environment already names one
+     * (an A2A agent server spawned by its launcher inherits the launcher's). Every name it binds is deleted again:
+     * NOOA's common.py exports its _ names too (`from common import *`).
+     */
+    private static function withCopilotBridgeStart(string $code, string $where): string
+    {
+        $anchor = "load_dotenv(os.path.join(_HERE, \".env\"))   # this program folder only, never the runner python/.env\n";
+        if (substr_count($code, $anchor) !== 1) {
+            throw new \LogicException("NOOA: the load_dotenv line of {$where} no longer matches");
+        }
+        return str_replace($anchor, $anchor . <<<'PY'
+if not os.environ.get("COPILOT_BASE_URL"):
+    # GitHub Copilot: every model client goes through copilot_bridge.py, in this program folder, started once per run.
+    import importlib.util as _importlib_util
+    _copilot_spec = _importlib_util.spec_from_file_location("copilot_bridge", os.path.join(_HERE, "copilot_bridge.py"))
+    _copilot_bridge = sys.modules["copilot_bridge"] = _importlib_util.module_from_spec(_copilot_spec)
+    _copilot_spec.loader.exec_module(_copilot_bridge)
+    os.environ["COPILOT_BASE_URL"] = _copilot_bridge.start_background()
+    del _importlib_util, _copilot_spec, _copilot_bridge
+
+PY, $code);
+    }
+
+    /**
+     * Copilot mode: make_llm() with a `copilot` entry in OPENAI_COMPATIBLE. Its base URL is COPILOT_BASE_URL (the
+     * <PREFIX>_BASE_URL of its key variable's name), its key "copilot" (the bridge needs none, the client requires
+     * one). An empty COPILOT_BASE_URL stops the run: without a base the client would call OpenAI's own endpoint,
+     * and a Copilot program never reaches a provider directly.
+     */
+    private static function withCopilotClient(string $block): string
+    {
+        $edits = [
+            "    \"glm\":      (\"GLM_API_KEY\",      \"https://api.z.ai/api/paas/v4\"),\n" =>
+                "    \"glm\":      (\"GLM_API_KEY\",      \"https://api.z.ai/api/paas/v4\"),\n"
+                . "    # GitHub Copilot: the program's copilot_bridge.py, at COPILOT_BASE_URL (set at program start).\n"
+                . "    \"copilot\":  (\"COPILOT_API_KEY\",  None),\n",
+            "        base = os.environ.get(env_key.replace(\"_API_KEY\", \"_BASE_URL\")) or base\n"
+            . "        if base:\n"
+            . "            return get_llm_client(\"openai/\" + str(model), api_base=base,\n"
+            . "                                  api_key=os.environ.get(env_key), **kwargs)\n" => <<<'PY'
+        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base
+        if p == "copilot" and not base:
+            # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.
+            raise RuntimeError(
+                "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+                "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
+        if base:
+            # GitHub Copilot's bridge takes no key; the OpenAI-compatible client requires one.
+            return get_llm_client("openai/" + str(model), api_base=base,
+                                  api_key="copilot" if p == "copilot" else os.environ.get(env_key), **kwargs)
+
+PY,
+        ];
+        foreach ($edits as $anchor => $with) {
+            if (substr_count($block, $anchor) !== 1) {
+                throw new \LogicException('NOOA: make_llm no longer matches: ' . trim(strtok($anchor, "\n")));
+            }
+            $block = str_replace($anchor, $with, $block);
+        }
+        return $block;
+    }
+
+    /**
+     * Copilot mode: the playbook interpreter's model factory (_make_llm, in NOOA's copy of PlaybookEmit's support
+     * block) with its `copilot` arm -- a ChatOpenAI on the bridge, never without its base URL -- in its docstring
+     * and its error text too.
+     */
+    private static function withCopilotPlaybookArm(string $support): string
+    {
+        $edits = [
+            "      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n" =>
+                "      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n"
+                . "      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n",
+            "        case _:\n            raise RuntimeError(\n                f\"Unknown provider {provider!r}. Supported:" => <<<'PY'
+        case "copilot":
+            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            if not os.environ.get("COPILOT_BASE_URL"):
+                raise RuntimeError(
+                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
+            from langchain_openai import ChatOpenAI
+            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",
+                              temperature=temperature, max_tokens=max_tokens)
+        case _:
+            raise RuntimeError(
+                f"Unknown provider {provider!r}. Supported:
+PY,
+            "Supported: claude, openai, gemini, grok, deepseek, kimi, glm.\"" =>
+                "Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot.\"",
+        ];
+        foreach ($edits as $anchor => $with) {
+            if (substr_count($support, $anchor) !== 1) {
+                throw new \LogicException('NOOA: the playbook model factory no longer matches: ' . trim(strtok($anchor, "\n")));
+            }
+            $support = str_replace($anchor, $with, $support);
+        }
+        return $support;
     }
 
     /** An A2A server's run_node: runs this server's node (NODE["id"]) with the runtime in common.py and workflow.py. */
@@ -221,8 +331,10 @@ PY;
         }
         $hasDocs = !empty($analyzed['startDocuments']);
 
+        $copilot = CopilotCompile::isCopilot($analyzed);
         $parts = [];
-        $parts[] = self::headerBlock($analyzed, $hasMcp);
+        $parts[] = $copilot ? self::withCopilotBridgeStart(self::headerBlock($analyzed, $hasMcp), 'the program header')
+            : self::headerBlock($analyzed, $hasMcp);
         $parts[] = self::banner('PROVIDER CLIENT FACTORY',
             'make_llm() builds the NOOA UnifiedLLM client (litellm routing) for',
             'each agent node. Every provider-specific detail lives here:',
@@ -230,7 +342,7 @@ PY;
             '(kimi/deepseek/glm sampling rules). The node form Thinking',
             'attribute is honored here. To support a new provider: add it to',
             'OPENAI_COMPATIBLE (or a dedicated branch in make_llm).');
-        $parts[] = self::llmFactoryBlock();
+        $parts[] = $copilot ? self::withCopilotClient(self::llmFactoryBlock()) : self::llmFactoryBlock();
         if ($hasMcp || !empty($analyzed['code']) || !empty($analyzed['playbooks']) || !empty($analyzed['package'])) {
             $parts[] = self::banner('MCP CLIENT',
                 'HTTP JSON-RPC client for the code nodes, playbook #Actions and the',
@@ -295,7 +407,8 @@ PY;
                 'a stub per unbound one. The node output is that transcript.');
             // NOOA emits its own MCP client (mcpBlock), but not the shared
             // _call_mcp_tool the interpreter's bound actions call -- so ask for it.
-            $parts[] = PlaybookEmit::supportBlock(false);   // _call_mcp_tool: the MCP client above
+            $support = PlaybookEmit::supportBlock(false);   // _call_mcp_tool: the MCP client above
+            $parts[] = $copilot ? self::withCopilotPlaybookArm($support) : $support;
             $parts[] = PlaybookEmit::runtimeBlock();
             $parts[] = !empty($analyzed['split'])
                 ? 'PLAYBOOKS = {}   # node id -> playbook, filled by workflow.py from agents/'
