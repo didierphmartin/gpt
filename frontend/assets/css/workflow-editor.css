@@ -129,6 +129,12 @@
     width: auto;
     height: auto;
 }
+/* The Code node's ⚙️ (a colour emoji) sits on yellow, like its node on the canvas. */
+.workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.code-card .agent-icon {
+    background: #fde68a !important;
+    border-radius: 8px;
+    padding: 2px 4px;
+}
 /* The Workflow node's ⧉ is purple, like its node on the canvas. */
 .workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.subworkflow-card .agent-icon {
     color: #9333ea !important;
@@ -463,6 +469,11 @@
 .workflow-agent-card.ingestion-node .agent-icon {
     background: #e0f2fe;
     color: #0284c7;
+}
+
+.workflow-agent-card.code-card .agent-icon {
+    background: #fef3c7;
+    color: #d97706;
 }
 
 .workflow-agent-card.subworkflow-card .agent-icon {

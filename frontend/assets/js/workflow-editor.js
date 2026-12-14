@@ -421,7 +421,7 @@ class WorkflowEditor {
                         <span class="section-count">2</span>
                     </div>
                     <div class="workflow-section-content ${collapsedSections.logic ? 'collapsed' : ''}" data-section="logic">
-                        <div class="workflow-agent-card special ingestion-node" draggable="true" data-node-type="code">
+                        <div class="workflow-agent-card special ingestion-node code-card" draggable="true" data-node-type="code">
                             <div class="agent-icon">⚙️</div><div class="agent-info"><div class="agent-name">Code</div><div class="agent-type">Python run(input, call_tool)</div></div></div>
                         <div class="workflow-agent-card special ingestion-node subworkflow-card" draggable="true" data-node-type="workflow">
                             <div class="agent-icon">⧉</div><div class="agent-info"><div class="agent-name">${this.escapeHtml(this.t('workflow.workflowNode.paletteName'))}</div><div class="agent-type">${this.escapeHtml(this.t('workflow.workflowNode.paletteDesc'))}</div></div></div>
