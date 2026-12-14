@@ -60,6 +60,7 @@ It brings together:
   - [How skill scripts run: the browser sandbox](#how-skill-scripts-run-the-browser-sandbox)
 - [Documentation](#documentation)
 - [Tech stack](#tech-stack)
+  - [External services depend on the package](#external-services-depend-on-the-package)
 - [License](#license)
 
 ---
@@ -261,7 +262,8 @@ between GPT and the provider. Compiled workflows do the same from their own fold
 - **Automations.** Packages a ServiceNow catalog item and flow with a GPT playbook and workflow, with
   a drift check and a dev/test install.
 - **Publishing.** Playbooks can be published to a robot account that runs them unattended.
-- **Accounts.** Firebase social login, passkeys, app keys, plans and subscriptions. The interface
+- **Accounts.** Passkeys, app keys, plans and subscriptions, plus Firebase social login in the
+  web-based and corporate packages (the individual package is built without Firebase). The interface
   is in English, French and Spanish.
 
 <p align="right"><a href="#contents">↑ Back to contents</a></p>
@@ -747,8 +749,9 @@ cp frontend/assets/js/config.example.js frontend/assets/js/config.js
 cp frontend/voice/config.example.json   frontend/voice/config.json
 ```
 
-Fill in the Firebase web config (needed only for social login). Both files are gitignored. Note that
-anything placed here is **served to the browser** — it is not a secret store.
+Fill in the Firebase web config (needed only for social login in this web-based install). Both
+files are gitignored. Note that anything placed here is **served to the browser** — it is not a
+secret store.
 
 ### 5. First run
 
@@ -996,13 +999,22 @@ this repository. Ask the maintainer if you need them.
   tsx/tsc) and **Python** (FastAPI + uvicorn).
 - **Compiled workflows:** Python 3.10+ — LangGraph, Google ADK, Microsoft Agent Framework, NVIDIA
   OO Agents (NOOA), A2A (a2a-sdk) — executed by a local FastAPI runner, never by the web server.
-- **Frontend:** vanilla HTML/CSS/JS, Tailwind CSS, Marked.js, Highlight.js, Firebase compat SDK,
+- **Frontend:** vanilla HTML/CSS/JS, Tailwind CSS, Marked.js, Highlight.js, Firebase compat SDK
+  (web-based and corporate packages only; not in the individual build),
   **Pyodide** (CPython→WebAssembly), File System Access API, Drawflow (workflow editor).
-- **External services: web version only.** Firebase (social login) and the other external services are
-  used only by the [web-based package](#web-based-package-apache--php). The individual and corporate
-  Docker packages call no outside service, except the model connections you set up yourself: the LLM
-  providers, the decision-model providers and GitHub Copilot (see
-  [Model connections](#model-connections)).
+
+### External services depend on the package
+
+> [!IMPORTANT]
+> **The individual package is built without Firebase and calls no external service** other than the
+> model connections you set up yourself. Firebase is used only by the web-based and corporate
+> packages; the other external services only by the web-based package.
+
+| External service | [Web-based](#web-based-package-apache--php) | [Corporate](#corporate-package-docker-on-your-intranet) | [Individual](#individual-package-docker) |
+|---|:---:|:---:|:---:|
+| **Firebase** (social login) | ✅ | ✅ | ❌ not in the build |
+| **Other external services** | ✅ | ❌ | ❌ |
+| **Model connections:** LLM providers, decision-model providers, GitHub Copilot ([details](#model-connections)) | ✅ | ✅ | ✅ |
 
 <p align="right"><a href="#contents">↑ Back to contents</a></p>
 
