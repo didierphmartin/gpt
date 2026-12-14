@@ -13,10 +13,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol, Union
+from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, Protocol, Union
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 
 # --- Events a live session yields --------------------------------------------------------------------------------
@@ -321,3 +325,376 @@ async def _quiet_close(session: LiveSession) -> None:
         await session.close()
     except Exception:  # noqa: BLE001 - a session that will not close is dropped anyway
         pass
+
+
+# --- The real backend: GitHub Copilot through microsoft-copilot-sdk ------------------------------------------------
+
+def _usage(prompt_tokens: int | None, completion_tokens: int | None) -> dict | None:
+    if prompt_tokens is None and completion_tokens is None:
+        return None
+    p, c = prompt_tokens or 0, completion_tokens or 0
+    return {"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
+
+
+class _SdkSession:
+    """A ``LiveSession`` over one Copilot SDK session. Tools are declared without handlers, so each tool the model
+    calls raises ``external_tool.requested`` and waits for ``handle_pending_tool_call``.
+
+    A tool batch ends when every tool request listed by the assistant message (``assistant.message`` carries its
+    ``tool_requests``) has its ``external_tool.requested`` event; a reply ends at ``session.idle``. Events are read by
+    their type name, so this class needs no SDK import (``pending_request`` builds the SDK's
+    ``HandlePendingToolCallRequest``). ``delete``, when given, removes the session's state from disk on close: the
+    bridge never resumes a closed session (it seeds a new one), so keeping it would only fill the state folder."""
+
+    def __init__(self, session: Any, tool_names: list[str], pending_request: Any, delete: Any = None):
+        self._session = session
+        self._delete = delete
+        self._tools = set(tool_names)
+        self._pending_request = pending_request
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._running = False
+        loop = asyncio.get_running_loop()
+        self._unsubscribe = session.on(lambda event: loop.call_soon_threadsafe(self._queue.put_nowait, event))
+
+    def send(self, prompt: str) -> AsyncIterator[Event]:
+        return self._turn(lambda: self._session.send(prompt))
+
+    def resolve(self, results: dict[str, str]) -> AsyncIterator[Event]:
+        async def post() -> None:
+            for request_id, text in results.items():
+                await self._session.rpc.tools.handle_pending_tool_call(
+                    self._pending_request(request_id=request_id, result=text))
+        return self._turn(post)
+
+    async def _turn(self, start: Any) -> AsyncIterator[Event]:
+        self._running = True
+        await start()
+        listed: list[str] | None = None        # tool_call_ids the assistant message asked for
+        requested: dict[str, ToolRequest] = {}  # tool_call_id -> its pending request
+        reply, prompt_tokens, completion_tokens = "", None, None
+        while True:
+            event = await self._queue.get()
+            if getattr(event, "agent_id", None):  # a sub-agent's event, not this conversation's
+                continue
+            kind, data = getattr(event.type, "value", event.type), event.data
+            if kind == "assistant.message_delta":
+                if data.delta_content:
+                    yield Delta(data.delta_content)
+            elif kind == "assistant.message":
+                reply = data.content or ""
+                calls = [r.tool_call_id for r in (data.tool_requests or [])
+                         if r.name in self._tools or r.name.removeprefix("custom:") in self._tools]
+                listed = calls or None
+            elif kind == "external_tool.requested":
+                requested[data.tool_call_id] = ToolRequest(data.request_id, data.tool_name,
+                                                           _arguments_dict(data.arguments))
+            elif kind == "assistant.usage":
+                if data.input_tokens is not None:
+                    prompt_tokens = (prompt_tokens or 0) + data.input_tokens
+                if data.output_tokens is not None:
+                    completion_tokens = (completion_tokens or 0) + data.output_tokens
+            elif kind == "session.error":
+                self._running = False
+                yield Failed(data.message or data.error_type or "Copilot session error")
+                return
+            elif kind == "session.idle":
+                self._running = False
+                if data.aborted:
+                    yield Failed("Copilot aborted the turn")
+                else:
+                    yield Done(reply, _usage(prompt_tokens, completion_tokens))
+                return
+            if listed and all(call_id in requested for call_id in listed):
+                self._running = False
+                for call_id in listed:
+                    yield requested[call_id]
+                return
+
+    async def close(self) -> None:
+        self._unsubscribe()
+        if self._running:
+            try:
+                await self._session.abort()
+            except Exception:  # noqa: BLE001 - disconnecting below ends it anyway
+                pass
+        await self._session.disconnect()
+        if self._delete is not None:
+            await self._delete()
+
+
+def _arguments_dict(arguments: Any) -> dict:
+    arguments = _canonical_args(arguments)
+    return arguments if isinstance(arguments, dict) else {} if arguments is None else {"input": arguments}
+
+
+class SdkBackend:
+    """The ``Backend`` over GitHub Copilot: one ``CopilotClient`` for the process, many sessions.
+
+    Signs in with ``token`` when given, else with the machine's logged-in user (``gh``/Copilot CLI login). The SDK is
+    imported only when the client starts, so the module stays importable without it."""
+
+    MODELS_TTL = 300
+
+    def __init__(self, state_dir: str, token: str | None):
+        self.state_dir = os.path.abspath(os.path.expanduser(state_dir))
+        self._token = token or None
+        self._client: Any = None
+        self._lock: asyncio.Lock | None = None
+        self._models: list[str] | None = None
+        self._models_at = 0.0
+
+    async def _ensure_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        self._lock = self._lock or asyncio.Lock()
+        async with self._lock:
+            if self._client is None:
+                if not os.environ.get("SSL_CERT_FILE"):
+                    try:  # python.org builds on macOS ship without root certificates; the runtime download needs some
+                        import certifi
+                        os.environ["SSL_CERT_FILE"] = certifi.where()
+                    except ImportError:
+                        pass
+                from copilot import CopilotClient, RuntimeConnection
+                os.makedirs(self.state_dir, exist_ok=True)
+                github = {"token": self._token} if self._token else {"use_logged_in_user": True}
+                client = CopilotClient(mode="empty", github=github,
+                                       runtime=RuntimeConnection.for_default(base_directory=self.state_dir))
+                await client.start()
+                self._client = client
+        return self._client
+
+    async def open(self, model: str, system: str, tools: list[dict]) -> LiveSession:
+        from copilot import Tool
+        from copilot.rpc import HandlePendingToolCallRequest
+        from copilot.session import PermissionHandler
+        client = await self._ensure_client()
+        workdir = os.path.join(self.state_dir, "work")  # empty: no project files for the agent to pick up
+        os.makedirs(workdir, exist_ok=True)
+        definitions = [Tool(name=t["name"], description=t.get("description") or "", parameters=t.get("parameters"),
+                            skip_permission=True) for t in tools]
+        session = await client.create_session(
+            model=model,
+            permissions={"on_request": PermissionHandler.approve_all},
+            system_message={"mode": "replace", "content": system},
+            events={"streaming": True},
+            tools={"definitions": definitions, "available_tools": [f"custom:{t['name']}" for t in tools]},
+            working_directory=workdir,
+        )
+        return _SdkSession(session, [t["name"] for t in tools], HandlePendingToolCallRequest,
+                           delete=lambda: client.delete_session(session.session_id))
+
+    async def models(self) -> list[str]:
+        if self._models is None or time.monotonic() - self._models_at > self.MODELS_TTL:
+            client = await self._ensure_client()
+            self._models = [m.id for m in await client.list_models()]
+            self._models_at = time.monotonic()
+        return list(self._models)
+
+    async def status(self) -> dict:
+        try:
+            client = await self._ensure_client()
+            auth = await client.get_auth_status()
+            signed_in = bool(auth.is_authenticated)
+            return {"signed_in": signed_in, "login": auth.login if signed_in else None,
+                    "models": len(await self.models()) if signed_in else 0}
+        except Exception as exc:  # noqa: BLE001 - health reports, never raises
+            return {"signed_in": False, "login": None, "models": 0, "error": self._scrub(str(exc) or type(exc).__name__)}
+
+    def _scrub(self, text: str) -> str:
+        return text.replace(self._token, "***") if self._token else text
+
+    async def close(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            await client.stop()
+
+
+# --- HTTP surface ---------------------------------------------------------------------------------------------------
+
+SWEEP_SECONDS = 60
+
+
+def _error_body(status: int, message: str) -> dict:
+    return {"error": {"message": message, "type": "invalid_request_error" if 400 <= status < 500 else "api_error"}}
+
+
+def _apply_tool_choice(request: dict) -> dict:
+    """``tool_choice`` as the tools declared: ``none`` declares none, a named tool declares only it."""
+    choice, tools = request.get("tool_choice"), request.get("tools") or []
+    if choice == "none":
+        tools = []
+    elif isinstance(choice, dict):
+        name = (choice.get("function") or {}).get("name") or choice.get("name")
+        tools = [t for t in tools if t.get("function", t).get("name") == name]
+    return {**request, "tools": tools}
+
+
+async def _check_model(backend: Backend, model: Any) -> None:
+    if not model or not isinstance(model, str):
+        raise BridgeError(400, "model is required")
+    if model == "auto":
+        return
+    try:
+        plan = await backend.models()
+    except Exception as exc:  # noqa: BLE001
+        raise BridgeError(502, str(exc) or type(exc).__name__) from exc
+    if model not in plan:
+        raise BridgeError(400, f'model "{model}" is not in this Copilot plan')
+
+
+def _sse(data: Any) -> str:
+    return "data: " + (data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)) + "\n\n"
+
+
+async def _stream(first: dict, chunks: AsyncIterator[dict], include_usage: bool) -> AsyncIterator[str]:
+    try:
+        yield _sse(first)
+        async for chunk in chunks:
+            usage = chunk.pop("usage", None) if include_usage else None
+            yield _sse(chunk)
+            if usage is not None:
+                yield _sse({k: chunk[k] for k in ("id", "object", "created", "model")} | {"choices": [], "usage": usage})
+        yield _sse("[DONE]")
+    except BridgeError as exc:
+        yield _sse(_error_body(exc.status, exc.message))
+    finally:
+        await chunks.aclose()
+
+
+async def _sweep_forever(bridge: Bridge) -> None:
+    while True:
+        await asyncio.sleep(SWEEP_SECONDS)
+        try:
+            await bridge.sweep()
+        except Exception:  # noqa: BLE001 - the next sweep tries again
+            pass
+
+
+def create_app(bridge: Bridge, backend: Backend, auth: Optional[Any] = None) -> "FastAPI":
+    """The bridge's FastAPI app: ``/v1/models``, ``/v1/chat/completions``, ``/health``."""
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse, StreamingResponse
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        sweeper = asyncio.create_task(_sweep_forever(bridge))
+        try:
+            yield
+        finally:
+            sweeper.cancel()
+            await bridge.close_all()
+            close = getattr(backend, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    app = FastAPI(title="Copilot bridge", lifespan=lifespan)
+    app.state.bridge, app.state.backend, app.state.auth = bridge, backend, auth
+
+    def error(status: int, message: str) -> JSONResponse:
+        return JSONResponse(_error_body(status, message), status_code=status)
+
+    @app.get("/health")
+    async def health() -> dict:
+        return await backend.status()
+
+    @app.get("/v1/models")
+    async def models():
+        try:
+            ids = await backend.models()
+        except Exception as exc:  # noqa: BLE001
+            return error(502, str(exc) or type(exc).__name__)
+        return {"object": "list", "data": [{"id": i, "object": "model", "owned_by": "github-copilot"} for i in ids]}
+
+    async def chat_completions(request):
+        try:
+            body = await request.json()
+        except ValueError:
+            return error(400, "the request body is not JSON")
+        if not isinstance(body, dict):
+            return error(400, "the request body must be a JSON object")
+        body = _apply_tool_choice(body)
+        try:
+            await _check_model(backend, body.get("model"))
+            if not body.get("stream"):
+                return JSONResponse(await bridge.complete(body))
+            chunks = bridge.run(body)
+            try:
+                first = await chunks.__anext__()
+            except StopAsyncIteration:
+                raise BridgeError(502, "Copilot session ended without a reply") from None
+        except BridgeError as exc:
+            return error(exc.status, exc.message)
+        include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+        return StreamingResponse(_stream(first, chunks, include_usage), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
+    # Set here, not as ``request: Request``: postponed annotations would be looked up in the module's globals.
+    chat_completions.__annotations__ = {"request": Request}
+    app.post("/v1/chat/completions")(chat_completions)
+    return app
+
+
+def _wait_for_health(url: str, timeout: float) -> None:
+    import urllib.request
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as r:
+                if r.status == 200:
+                    return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(0.2)
+
+
+def start_background(state_dir: str | None = None) -> str:
+    """Serve the bridge on ``127.0.0.1:<free port>`` in a daemon thread; returns its ``.../v1`` base URL.
+
+    Signs in with ``COPILOT_GITHUB_TOKEN`` when set, else with the machine's logged-in user. The state folder
+    defaults to ``.copilot`` beside this file."""
+    import socket
+    import threading
+
+    import uvicorn
+    state = state_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".copilot")
+    backend = SdkBackend(state, os.environ.get("COPILOT_GITHUB_TOKEN") or None)
+    app = create_app(Bridge(backend), backend)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    threading.Thread(target=server.run, kwargs={"sockets": [sock]}, name="copilot-bridge", daemon=True).start()
+    _wait_for_health(f"http://127.0.0.1:{port}/health", timeout=180)
+    return f"http://127.0.0.1:{port}/v1"
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description="OpenAI chat-completions bridge to GitHub Copilot.")
+    ap.add_argument("--serve", action="store_true", help="run the HTTP server")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8792)
+    ap.add_argument("--state", help="folder for the Copilot runtime's state (required with --serve)")
+    ap.add_argument("--auth", action="store_true", help="also serve the sign-in routes (app service only)")
+    args = ap.parse_args(argv)
+    if not args.serve:
+        ap.print_help()
+        return 2
+    if not args.state:
+        ap.error("--serve needs --state DIR")
+    import uvicorn
+    backend = SdkBackend(args.state, os.environ.get("COPILOT_GITHUB_TOKEN") or None)
+    uvicorn.run(create_app(Bridge(backend), backend, auth=None), host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
