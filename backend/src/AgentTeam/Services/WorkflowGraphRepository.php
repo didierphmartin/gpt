@@ -170,8 +170,41 @@ class WorkflowGraphRepository
             'nodes' => $this->nodesIn($workflowId, $scope),
             'edges' => $this->getEdges($workflowId)
         ];
+        $graph = $this->withStartOptions($graph, $scope);
+        // Workflow nodes are replaced by the workflow they use (WorkflowNodeGraph), for runners and compilers only.
+        // No Workflow node, no extra query (the CONTEXTS database is remote).
+        if (!in_array('workflow', array_column($graph['nodes'], 'node_type'), true)) {
+            return $graph;
+        }
+        $row = $this->workflowRow($workflowId);
+        if ($row === null) {
+            return $graph;
+        }
+        return WorkflowNodeGraph::expand($graph, $row, function (int $id): ?array {
+            $b = $this->workflowRow($id);
+            if ($b === null) {
+                return null;
+            }
+            $scope = $this->linkScope($id);
+            $b['graph'] = $this->withStartOptions(['nodes' => $this->nodesIn($id, $scope), 'edges' => $this->getEdges($id)], $scope);
+            return $b;
+        });
+    }
+
+    private function withStartOptions(array $graph, \Closure $scope): array
+    {
         $codeStore = new \Quantis\AIPortfolioAssistant\CodeComponent\CodeComponentStore($this->db);
         return StartOptionGraph::expand($graph, fn(int $id): ?array => $codeStore->get($scope()[0], $id, $scope()[1]));
+    }
+
+    /** ['id', 'name', 'user_id', 'orchestration'] of a workflow, or null. */
+    private function workflowRow(int $workflowId): ?array
+    {
+        $st = $this->db->prepare('SELECT id, name, user_id, orchestration FROM agent_workflows WHERE id = ?');
+        $st->execute([$workflowId]);
+        $r = $st->fetch(PDO::FETCH_ASSOC);
+        return $r === false ? null : ['id' => (int) $r['id'], 'name' => (string) $r['name'], 'user_id' => (int) $r['user_id'],
+            'orchestration' => (string) ($r['orchestration'] ?? 'workflow')];
     }
 
     /**

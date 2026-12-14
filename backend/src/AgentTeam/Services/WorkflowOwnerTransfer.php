@@ -30,11 +30,56 @@ final class WorkflowOwnerTransfer
         }
     }
 
+    /**
+     * A workflow and the workflows it uses as steps (Workflow nodes, at any depth) have one owner: every one it uses
+     * must already be the robot's, and it must not be used by another workflow of its current owner.
+     */
+    private function assertWorkflowNodes(int $robot, int $owner, int $workflowId, string $name): void
+    {
+        $seen = [$workflowId => true];
+        $todo = [$workflowId];
+        while ($todo) {
+            foreach ($this->workflowNodes('workflow_id = ?', [array_shift($todo)]) as [$node, $uses]) {
+                if (isset($seen[$uses])) continue;
+                $seen[$uses] = true;
+                $row = $this->rows('SELECT user_id, name FROM agent_workflows WHERE id = ?', [$uses])[0] ?? null;
+                if ($row === null) continue;   // a missing workflow is the run's error, not the transfer's
+                if ((int) $row['user_id'] !== $robot) {
+                    throw new WorkflowTransferError('workflow_node', "Workflow \"{$row['name']}\" (used by node \"{$node}\") must belong to the robot "
+                        . "before \"{$name}\" can be transferred.", 409);
+                }
+                $todo[] = $uses;
+            }
+        }
+        if ($owner === $robot) return;
+        foreach ($this->workflowNodes('workflow_id IN (SELECT id FROM agent_workflows WHERE user_id = ? AND id <> ?)', [$owner, $workflowId], true)
+                 as [$node, $uses, $in]) {
+            if ($uses === $workflowId) {
+                throw new WorkflowTransferError('workflow_node', "Workflow \"{$name}\" is used by \"{$in}\" (node \"{$node}\"): "
+                    . 'transfer that workflow first, or remove the node.', 409);
+            }
+        }
+    }
+
+    /** [node name, the workflow it uses, (with $withName) the name of the workflow it is in] of the Workflow nodes matching $where. */
+    private function workflowNodes(string $where, array $args, bool $withName = false): array
+    {
+        $out = [];
+        foreach ($this->rows("SELECT n.config, w.name FROM workflow_nodes n JOIN agent_workflows w ON w.id = n.workflow_id
+            WHERE n.node_type = 'workflow' AND n.{$where}", $args) as $r) {
+            $cfg = json_decode((string) $r['config'], true);
+            $uses = (int) (is_array($cfg) ? ($cfg['workflow_id'] ?? 0) : 0);
+            if ($uses > 0) $out[] = [(string) ($cfg['name'] ?? ''), $uses, (string) $r['name']];
+        }
+        return $out;
+    }
+
     /** @return array{needs_servers: string[], shared_with: array<array{id: int, name: string}>, clashes: array<array{kind: string, name: string}>} */
     public function preview(int $callerId, int $workflowId): array
     {
         [$robot, $owner, $name] = $this->load($callerId, $workflowId);
         $this->assertPublicSkills($workflowId);
+        $this->assertWorkflowNodes($robot, $owner, $workflowId, $name);
         $links = $this->links($workflowId);
         if ($owner === $robot) {
             return ['needs_servers' => $this->missingServers($robot, $links['servers']), 'shared_with' => [], 'clashes' => []];
@@ -54,6 +99,7 @@ final class WorkflowOwnerTransfer
     {
         [$robot, $owner, $name] = $this->load($callerId, $workflowId);
         $this->assertPublicSkills($workflowId);
+        $this->assertWorkflowNodes($robot, $owner, $workflowId, $name);
         $moved = ['components' => [], 'playbooks' => [], 'agents' => []];
         if ($owner !== $robot) {
             $moved = $this->plan($owner, $this->links($workflowId));

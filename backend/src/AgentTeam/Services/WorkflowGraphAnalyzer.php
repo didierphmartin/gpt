@@ -83,6 +83,21 @@ class WorkflowGraphAnalyzer
      * Refuse a workflow with a loop, for a target that cannot run loops yet. $analyzed is analyzeGraph()'s
      * result (or analyze()'s, which carries it); the loop is named by its members in order from the head.
      */
+    /**
+     * Refuse a graph holding a workflow used as a step (WorkflowNodeGraph's entry node), for a target that cannot
+     * compile Workflow nodes yet. $graph: the expanded {nodes, edges} getGraph() returns.
+     */
+    public static function refuseWorkflowNodes(array $graph, string $target): void
+    {
+        foreach ($graph['nodes'] ?? [] as $n) {
+            $cfg = $n['config'] ?? [];
+            if (($n['node_type'] ?? '') === 'passthrough' && ($cfg['role'] ?? '') === 'entry') {
+                throw new \RuntimeException('This workflow uses workflow "' . ($cfg['workflow_name'] ?? '') . '" (node "'
+                    . ($cfg['name'] ?? '') . '"). ' . $target . ' programs cannot run Workflow nodes yet: run it in the editor or on the server.');
+            }
+        }
+    }
+
     public static function refuseLoops(array $analyzed, string $target): void
     {
         $loop = ($analyzed['loops'] ?? [])[0] ?? null;

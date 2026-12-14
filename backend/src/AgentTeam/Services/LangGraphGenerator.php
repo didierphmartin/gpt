@@ -822,6 +822,7 @@ class LangGraphGenerator
         // Only what Start reaches is the workflow: unconnected canvas nodes stay out.
         $graph = GraphWorkflowRunner::configuredTemplatesAsAgents(
             WorkflowGraphAnalyzer::reachableGraph($this->graphRepo->getGraph($workflowId)));
+        WorkflowGraphAnalyzer::refuseWorkflowNodes($graph, 'LangGraph');
         // The server runner's node rules (spec 2026-10-15 §7): a template it would refuse, and any type
         // nothing runs, are compile errors -- not a silent no-op in the compiled graph.
         foreach ($graph['nodes'] ?? [] as $n) {

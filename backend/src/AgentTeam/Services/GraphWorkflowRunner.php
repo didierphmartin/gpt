@@ -197,6 +197,11 @@ class GraphWorkflowRunner
             'agent_name' => $extra['agent_name'] ?? null,
             'timestamp' => microtime(true),
         ];
+        // A node copied from a workflow used as a step: the Workflow node it shows on, and the way there.
+        if (isset($node['config']['host_id'])) {
+            $data['host_id'] = (int) $node['config']['host_id'];
+            $data['path'] = $node['config']['path'] ?? [];
+        }
 
         if ($extra) {
             $data = array_merge($data, $extra);
@@ -366,7 +371,9 @@ class GraphWorkflowRunner
                     $executedNodes
                 );
 
-                // Store results and mark as executed
+                // Store results and mark as executed; Start's other children (code, playbook, a Workflow node's entry)
+                // still run, as after any other node -- dropped, a node merging them waited forever.
+                $startOthers = array_values(array_filter($queue, fn($id) => ($nodes[$id]['node_type'] ?? '') !== 'agent'));
                 $queue = []; // Clear queue, we'll re-populate with next nodes
                 error_log("[GraphWorkflowRunner] Storing " . count($parallelResults) . " parallel results");
                 foreach ($parallelResults as $nodeId => $result) {
@@ -390,6 +397,10 @@ class GraphWorkflowRunner
                             $queue[] = $nextId;
                         }
                     }
+                }
+
+                foreach ($startOthers as $id) {
+                    if (!in_array($id, $executedNodes) && !in_array($id, $queue)) $queue[] = $id;
                 }
 
                 // Ensure DB connection after parallel execution
@@ -430,11 +441,11 @@ class GraphWorkflowRunner
                     $config = $node['config'] ?? [];
                     $mergeStrategy = $config['merge_strategy'] ?? 'labeled';
                     $context = $this->buildContextForNode($node['id'], $edges, $executedNodes, $mergeStrategy);
-                    $nodeInput = !empty($context) ? "Do your job on the following input:\n\n{$context}" : $userPrompt;
-                } elseif (in_array($node['node_type'], ['code', 'playbook', 'output'], true)) {
+                    $nodeInput = !empty($context) ? "Do your job on the following input:\n\n{$context}" : $this->promptFor($node, $userPrompt);
+                } elseif (in_array($node['node_type'], ['code', 'playbook', 'output', 'passthrough'], true)) {
                     // what the node receives: its parents' output, as its run reads it (the form's Input tab)
                     $parents = CodeNodeStep::parents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
-                    $nodeInput = $parents ? implode("\n\n", array_column($parents, 'text')) : $userPrompt;
+                    $nodeInput = $parents ? implode("\n\n", array_column($parents, 'text')) : $this->promptFor($node, $userPrompt);
                 }
 
                 // Emit node_start event with input content
@@ -602,6 +613,7 @@ class GraphWorkflowRunner
             error_log("[GraphWorkflowRunner] Traversal complete, executed " . count($executedNodes) . " nodes");
 
             $responseTime = (microtime(true) - $startTime) * 1000;
+            $runFailure ??= $this->unreachedExit($nodes, $executedNodes);
 
             // A failed node ends the run as an error: the result names the node and its error line.
             if ($runFailure !== null) {
@@ -774,7 +786,35 @@ class GraphWorkflowRunner
             $line = preg_replace('/^Error:\s*/', '', (string) $line);
         }
         $name = trim((string) ($node['config']['name'] ?? '')) ?: trim((string) ($node['config']['agent_name'] ?? '')) ?: trim((string) ($output['agent_name'] ?? '')) ?: (string) ($node['node_type'] ?? 'Node');
+        $wf = (string) ($node['config']['workflow_name'] ?? '');
+        if ($wf !== '') {   // a node of a workflow used as a step
+            return "Workflow \"{$wf}\" failed at \"{$name}\"" . ($line !== '' ? ": {$line}" : '');
+        }
         return $line !== '' ? "{$name} failed: {$line}" : "{$name} failed";
+    }
+
+    /**
+     * 'Workflow "<B>" ended at "<node>" without reaching its Output' for the first workflow used as a step whose
+     * entry ran but whose exit did not (a dispatcher inside it chose a branch that ends elsewhere); else null.
+     */
+    private function unreachedExit(array $nodes, array $executedNodes): ?string
+    {
+        foreach ($nodes as $id => $n) {
+            $cfg = $n['config'] ?? [];
+            if (($n['node_type'] ?? '') !== 'passthrough' || ($cfg['role'] ?? '') !== 'exit' || isset($this->nodeOutputs[(int) $id])) continue;
+            $entry = (int) ($cfg['entry_id'] ?? 0);
+            if (!isset($this->nodeOutputs[$entry])) continue;
+            $last = (string) ($cfg['name'] ?? 'Workflow');
+            foreach (array_reverse($executedNodes) as $ran) {
+                $rc = $nodes[$ran]['config'] ?? [];
+                if (isset($this->nodeOutputs[(int) $ran]) && (int) ($rc['prompt_from'] ?? 0) === $entry) {
+                    $last = (string) (($rc['name'] ?? '') ?: ($rc['agent_name'] ?? '') ?: $ran);
+                    break;
+                }
+            }
+            return 'Workflow "' . ($cfg['workflow_name'] ?? '') . "\" ended at \"{$last}\" without reaching its Output";
+        }
+        return null;
     }
 
     /** Every node reachable from a failed node that has not run yet is skipped (marked executed, never queued). */
@@ -913,6 +953,7 @@ class GraphWorkflowRunner
     private function executeNode(array $node, int $userId, string $userPrompt, array $edges, array $executedNodes): array
     {
         $nodeType = $node['node_type'];
+        $userPrompt = $this->promptFor($node, $userPrompt);
 
         return match ($nodeType) {
             'agent' => $this->executeAgentNode($node, $userId, $userPrompt, $edges, $executedNodes),
@@ -920,8 +961,45 @@ class GraphWorkflowRunner
             'playbook' => $this->executePlaybookNode($node, $userId, $userPrompt, $edges),
             'code' => $this->executeCodeNode($node, $userId, $userPrompt, $edges),
             'output' => $this->executeOutputNode($node, $edges, $executedNodes),
+            'passthrough' => $this->executePassthroughNode($node, $edges, $executedNodes, $userPrompt),
+            'workflow' => throw new \RuntimeException('Workflow node "' . ($node['config']['name'] ?? $node['id']) . '" was not expanded.'),
             default => ['type' => $nodeType, 'output' => null],
         };
+    }
+
+    /**
+     * The user prompt as $node sees it: a node copied from a workflow used as a step sees what its Workflow node
+     * received (config.prompt_from = that copy's entry), never the outer workflow's prompt.
+     */
+    private function promptFor(array $node, string $userPrompt): string
+    {
+        $from = $node['config']['prompt_from'] ?? null;
+        if ($from === null || !isset($this->nodeOutputs[(int) $from])) {
+            return $userPrompt;
+        }
+        // What the entry received (its 'prompt'), not its output, which starts with the used workflow's Start documents.
+        $text = $this->nodeOutputs[(int) $from]['prompt'] ?? $this->nodeOutputs[(int) $from]['output'] ?? '';
+        return is_string($text) ? $text : (string) json_encode($text);
+    }
+
+    /**
+     * The two ends of a workflow used as a step (WorkflowNodeGraph). The entry passes on what the Workflow node
+     * received, after the used workflow's Start documents, as its Start would. The exit passes on what the used
+     * workflow's Output produced (the Output rule).
+     */
+    private function executePassthroughNode(array $node, array $edges, array $executedNodes, string $userPrompt): array
+    {
+        $cfg = $node['config'] ?? [];
+        if (($cfg['role'] ?? '') === 'exit') {
+            $out = $this->executeOutputNode($node, $edges, $executedNodes);
+        } else {
+            $parents = CodeNodeStep::parents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
+            $text = $parents ? implode("\n\n", array_column($parents, 'text')) : $userPrompt;
+            $docs = $this->buildDocumentsContext($node);
+            $out = ['output' => $docs !== '' ? $docs . "\n\n---\n\n" . $text : $text, 'prompt' => $text];
+        }
+        return ['type' => 'passthrough', 'output' => $out['output'] ?? '', 'agent_name' => (string) ($cfg['name'] ?? 'Workflow'),
+            'success' => true] + (isset($out['prompt']) ? ['prompt' => $out['prompt']] : []);
     }
 
     /**
@@ -944,6 +1022,7 @@ class GraphWorkflowRunner
             'agent_name' => $config['agent_name'] ?? $config['name'] ?? '',
             'node_id' => $node['id'],
             'node_name' => $config['name'] ?? "Node {$node['id']}",
+            'user_prompt' => $userPrompt,
         ];
 
         // Node-level skill content: appended as a distinct "## Skill" section
@@ -2303,7 +2382,8 @@ class GraphWorkflowRunner
             // Build initial context and task BEFORE emitting node_start (with merge strategy from config)
             $mergeStrategy = $config['merge_strategy'] ?? 'labeled';
             $context = $this->buildContextForNode($nodeId, $edges, $executedNodes, $mergeStrategy);
-            $task = !empty($context) ? "Do your job on the following input:\n\n{$context}" : $userPrompt;
+            $nodePrompt = $this->promptFor($node, $userPrompt);
+            $task = !empty($context) ? "Do your job on the following input:\n\n{$context}" : $nodePrompt;
 
             // Emit node_start with input content
             $this->emitNodeEvent('node_start', $node, [
@@ -2315,6 +2395,7 @@ class GraphWorkflowRunner
                 'agent_name' => $config['agent_name'] ?? $config['name'] ?? '',
                 'node_id' => $node['id'],
                 'node_name' => $config['name'] ?? "Node {$node['id']}",
+                'user_prompt' => $nodePrompt,
             ];
 
             $agent = null;
@@ -2766,7 +2847,7 @@ class GraphWorkflowRunner
             // Determine task input
             $task = !empty($context)
                 ? "Do your job on the following input:\n\n{$context}"
-                : $userPrompt;
+                : $this->promptFor($node, $userPrompt);
 
             // Emit node_start event with input content
             $this->emitNodeEvent('node_start', $node, [
