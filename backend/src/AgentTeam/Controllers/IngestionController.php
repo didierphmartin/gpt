@@ -41,7 +41,7 @@ final class IngestionController
     /** Whether $userId chose GitHub Copilot: it has no embeddings, so the vector store is refused (NO_EMBEDDINGS). */
     private function copilotUser(mixed $userId): bool
     {
-        return CopilotAccess::isChosen($this->db, CopilotAccess::userId($userId));
+        return CopilotAccess::isRouted($this->db, $this->config, CopilotAccess::userId($userId));
     }
 
     private static function noEmbeddings(): array

@@ -2967,6 +2967,7 @@
     "save": "Enregistrer",
     "saved": "Enregistré.",
     "saveFailed": "Impossible d'enregistrer : {error}",
+    "notAvailable": "GitHub Copilot est offert dans l'édition individuelle.",
     "noVoice": "Non disponible avec GitHub Copilot : Copilot n'offre pas la voix en direct."
   }
 }

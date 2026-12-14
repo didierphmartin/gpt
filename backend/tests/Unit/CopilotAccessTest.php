@@ -308,8 +308,15 @@ final class CopilotAccessTest extends TestCase
         return [$url, $log];
     }
 
+    /** These tests exercise routing: Copilot is offered (developer opt-in; editions are covered by CopilotSettingsRoutesTest). */
+    protected function setUp(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN=1');
+    }
+
     protected function tearDown(): void
     {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
         if ($this->server) {
             proc_terminate($this->server);
             proc_close($this->server);

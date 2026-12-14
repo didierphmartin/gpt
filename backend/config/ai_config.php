@@ -87,6 +87,10 @@ return [
     // 'individual' | 'corporate' | '' (hosted). See Services\Edition.
     'edition' => $_ENV['GPT_EDITION'] ?? '',
 
+    // GitHub Copilot is offered on the individual edition only (the bridge holds one sign-in for the
+    // install). Developer opt-in elsewhere: COPILOT_DEV_SHARED_SIGNIN=1 (every user shares that sign-in).
+    'copilot_dev_shared_signin' => ($_ENV['COPILOT_DEV_SHARED_SIGNIN'] ?? getenv('COPILOT_DEV_SHARED_SIGNIN')) === '1',
+
     // Individual edition: POST /auth/local-session signs the one user in (AuthController::localSession). The
     // entrypoint sets 1 only when the port is published on loopback; reached from the network, sign in with the
     // password instead.

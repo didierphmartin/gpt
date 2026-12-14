@@ -26,6 +26,7 @@ final class CopilotAccess
     public const NOT_CONNECTED = "GitHub Copilot isn't connected. Connect it in Settings → AI models.";
     public const NO_EMBEDDINGS = 'Not available with GitHub Copilot: Copilot does not offer embeddings.';
     public const NO_VOICE = 'Not available with GitHub Copilot: Copilot does not offer live voice.';
+    public const NOT_AVAILABLE = 'GitHub Copilot is available in the individual edition.';
     public const NO_DECISION_PROVIDERS = 'Not available with GitHub Copilot: dispatchers route with their own model through Copilot.';
 
     private const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8792';
@@ -33,6 +34,27 @@ final class CopilotAccess
 
     /** @var array<string, array{at: int, models: list<string>}> the bridge's model ids per bridge URL */
     private static array $models = [];
+
+    /**
+     * Whether this install offers GitHub Copilot. The bridge holds ONE sign-in
+     * for the whole install, so only the individual edition (one person) has
+     * it; a developer can opt in on another edition with
+     * COPILOT_DEV_SHARED_SIGNIN=1 (config copilot_dev_shared_signin), knowing
+     * every user then shares that one GitHub account.
+     */
+    public static function isAvailable(array $config): bool
+    {
+        if (Edition::isIndividual($config) || ($config['copilot_dev_shared_signin'] ?? false) === true) {
+            return true;
+        }
+        return getenv('COPILOT_DEV_SHARED_SIGNIN') === '1';
+    }
+
+    /** Whether $userId's calls go through Copilot: chosen, on an install that offers it. */
+    public static function isRouted(PDO $db, array $config, ?int $userId): bool
+    {
+        return self::isAvailable($config) && self::isChosen($db, $userId);
+    }
 
     /** Whether $userId chose GitHub Copilot (an enabled 'copilot' row). */
     public static function isChosen(PDO $db, ?int $userId): bool
@@ -80,10 +102,10 @@ final class CopilotAccess
         return rtrim((string) ($config['copilot_bridge_url'] ?? getenv('COPILOT_BRIDGE_URL') ?: self::DEFAULT_BRIDGE_URL), '/');
     }
 
-    /** $config with the copilot provider and `llm_access = copilot` when $userId chose Copilot; unchanged otherwise. */
+    /** $config with the copilot provider and `llm_access = copilot` when $userId chose Copilot and the install offers it; unchanged otherwise. */
     public static function apply(PDO $db, array $config, ?int $userId): array
     {
-        if (!self::isChosen($db, $userId)) {
+        if (!self::isRouted($db, $config, $userId)) {
             return $config;
         }
         $config['llm_access'] = self::PROVIDER;
@@ -110,10 +132,10 @@ final class CopilotAccess
         return is_numeric($raw) && (int) $raw > 0 ? (int) $raw : null;
     }
 
-    /** Throws $message (NO_EMBEDDINGS / NO_VOICE) when $userId chose Copilot, which cannot serve that call. */
-    public static function refuseIfChosen(PDO $db, ?int $userId, string $message): void
+    /** Throws $message (NO_EMBEDDINGS / NO_VOICE) when $userId's calls go through Copilot, which cannot serve that call. */
+    public static function refuseIfChosen(PDO $db, array $config, ?int $userId, string $message): void
     {
-        if (self::isChosen($db, $userId)) {
+        if (self::isRouted($db, $config, $userId)) {
             throw new CopilotRefusedException($message);
         }
     }

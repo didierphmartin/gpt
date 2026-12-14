@@ -93,7 +93,7 @@
             this.o = Object.assign({ theme: 'light', withModel: false, withSave: false }, o);
             this.uid = 'cpa' + Math.random().toString(36).slice(2, 8);
             this.s = {
-                loaded: false, chosen: false, selected: 'keys', connected: false, login: null, models: 0,
+                loaded: false, available: true, chosen: false, selected: 'keys', connected: false, login: null, models: 0,
                 modelIds: [], model: '', code: null, link: null, waiting: false, busy: false,
                 error: '', message: '', messageOk: true, showToken: false, token: '',
             };
@@ -106,14 +106,19 @@
         /** Whether the radio shows GitHub Copilot (saved or not). */
         isCopilot() { return this.s.selected === 'copilot'; }
 
+        /** Whether the radio differs from the saved choice (a host's own Save must save the block first). */
+        needsSave() { return this.s.loaded && this.isCopilot() !== this.s.chosen; }
+
         async load() {
             const d = await call('GET', '/settings/copilot');
             if (d.success) {
                 Object.assign(this.s, {
-                    loaded: true, chosen: !!d.chosen, connected: !!d.connected, login: d.login || null,
-                    models: d.models || 0, modelIds: d.model_ids || [], model: d.model || '',
+                    loaded: true, available: d.available !== false, chosen: !!d.chosen, connected: !!d.connected,
+                    login: d.login || null, models: d.models || 0, modelIds: d.model_ids || [], model: d.model || '',
                 });
                 if (!this._touched) this.s.selected = d.chosen ? 'copilot' : 'keys';
+                // Not offered on this install: no Copilot choice; a user switched before is switched back on Save.
+                if (!this.s.available) this.s.selected = 'keys';
             } else {
                 this.s.loaded = true;
                 this.s.error = d.error || '';
@@ -143,6 +148,19 @@
             if (!c) return;
             const th = THEMES[this.o.theme] || THEMES.light;
             const s = this.s;
+            if (!s.available) {
+                // Nothing to choose here. Only a user who had chosen Copilot is told why it is gone.
+                c.innerHTML = !s.chosen ? '' : `
+                    <div class="${th.box}">
+                        <p class="text-sm font-bold ${th.warn}">${esc(this.t('copilot.notAvailable'))}</p>
+                        ${!this.o.withSave ? (s.message && !s.messageOk ? `<p class="text-sm font-bold ${th.warn} mt-2">${esc(s.message)}</p>` : '') : `
+                        <div class="flex items-center justify-end gap-3 mt-4">
+                            ${s.message ? `<span class="text-sm ${s.messageOk ? th.ok : th.warn + ' font-bold'}">${esc(s.message)}</span>` : ''}
+                            <button type="button" class="${th.btn}" data-cpa="save" ${s.busy ? 'disabled' : ''}>${esc(this.t('copilot.save'))}</button>
+                        </div>`}
+                    </div>`;
+                return;
+            }
             const id = (n) => `${this.uid}-${n}`;
             const radio = (value, label) => `
                 <label class="flex items-center gap-2 text-sm ${th.text} cursor-pointer">

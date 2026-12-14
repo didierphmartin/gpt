@@ -179,7 +179,11 @@ class SettingsPanel {
             });
             this.copilotBlock.mount(host);
         }
-        this.copilotBlock.load();
+        // Not offered on this install and never chosen: no "AI models" section at all.
+        this.copilotBlock.load().then(() => {
+            const b = this.copilotBlock;
+            document.getElementById('settings-ai-models-section')?.classList.toggle('hidden', !b.s.available && !b.s.chosen);
+        });
     }
 
     /**
@@ -4385,6 +4389,15 @@ class SettingsPanel {
      * Save custom API keys to backend
      */
     async saveApiKeys() {
+        // One effective Save: back on "My own provider keys" after Copilot was saved,
+        // this Save also un-chooses Copilot (as the wizard's Save does).
+        if (this.copilotBlock?.needsSave()) {
+            const res = await this.copilotBlock.save();
+            if (!res.ok) {
+                this.showNotification(this.t('copilot.saveFailed').replace('{error}', res.error || ''), 'error');
+                return;
+            }
+        }
         try {
             const userId = this.getUserId();
             const keys = {};

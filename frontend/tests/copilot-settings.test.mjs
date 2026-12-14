@@ -197,3 +197,54 @@ test('Hume EVI live voice is refused for a Copilot user', () => {
   assert.match(chatSrc, /async connectToEVI\(\) \{\n\s+const refused = this\._eviRefusal\(\);/);
   assert.match(chatSrc, /if \(providerName === 'evi'\) \{\n\s+const refused = this\._eviRefusal\(\);/);
 });
+
+test('not offered on this install: no Copilot choice; a user switched before is told why and switched back on Save', async () => {
+  const none = block({ 'GET /settings/copilot': { success: true, available: false, chosen: false } }, { withSave: true });
+  await none.b.load();
+  assert.equal(none.host.innerHTML, '');
+  assert.equal(none.b.isCopilot(), false);
+  assert.equal(none.b.needsSave(), false);
+  assert.deepEqual(none.choices, [false]);
+
+  const answers = { 'GET /settings/copilot': { success: true, available: false, chosen: true }, 'POST /settings/copilot': { success: true, chosen: false } };
+  const was = block(answers, { withSave: true });
+  await was.b.load();
+  assert.match(was.host.innerHTML, /font-bold[^"]*">GitHub Copilot is available in the individual edition\./);
+  assert.doesNotMatch(was.host.innerHTML, /data-cpa="choice"/);
+  assert.equal(was.b.needsSave(), true);
+  answers['GET /settings/copilot'] = { success: true, available: false, chosen: false };
+  assert.equal((await was.b.save()).ok, true);
+  assert.deepEqual(was.calls.find((c) => c.key === 'POST /settings/copilot').body, { chosen: false });
+});
+
+test('Settings: the provider-keys Save also saves the choice when the radio differs from it', async () => {
+  const src = read('js/settings-panel.js');
+  const order = [];
+  const ctx = vm.createContext({
+    console, JSON, Object,
+    document: { getElementById: () => null },
+    fetch: async () => { order.push('keys'); return { ok: true, json: async () => ({ success: true }) }; },
+  });
+  ctx.window = ctx;
+  vm.runInContext(`this.o = {${method(src, 'saveApiKeys', 'async ')}};`, ctx);
+  const panel = (needs, ok = true) => Object.assign(Object.create(ctx.o), {
+    providers: ['claude'], allKeyProviders: () => ['claude'], providerLocked: {}, notes: [],
+    getUserId: () => 2, getAuthToken: () => 't', apiBaseUrl: '/api', t: (k) => EN[k.slice(8)] ?? k,
+    loadApiKeys() {}, showNotification(m, kind) { this.notes.push(kind); },
+    copilotBlock: { needsSave: () => needs, save: async () => { order.push('copilot'); return ok ? { ok: true } : { ok: false, error: 'x' }; } },
+  });
+
+  // getElementById is null: endpoints/prompts are empty, so saveApiKeys stops at "No changes" — after the choice.
+  await panel(true).saveApiKeys();
+  assert.deepEqual(order, ['copilot']);
+
+  order.length = 0;
+  await panel(false).saveApiKeys();
+  assert.deepEqual(order, [], 'radio matches the saved choice: nothing extra');
+
+  order.length = 0;
+  const p = panel(true, false);
+  await p.saveApiKeys();
+  assert.deepEqual(order, ['copilot'], 'a failed choice save stops the keys save');
+  assert.deepEqual(p.notes, ['error']);
+});

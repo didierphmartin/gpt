@@ -39,7 +39,7 @@ class DispatchController
         $userId = $this->userId($request);
         // A Copilot user's dispatchers route with their own model through Copilot,
         // whatever routing_mode they store (model_only; GraphWorkflowRunner does the same).
-        if (CopilotAccess::isChosen($this->db, $userId)) {
+        if (CopilotAccess::isRouted($this->db, $this->config, $userId)) {
             return ['success' => true, 'default' => null, 'providers' => [], 'model_only' => true, 'status_code' => 200];
         }
         $list = [];
@@ -134,7 +134,7 @@ class DispatchController
 
         $userId = $this->userId($request);
         // A Copilot user's dispatchers route with their own model through Copilot: no decision provider.
-        if (CopilotAccess::isChosen($this->db, $userId)) {
+        if (CopilotAccess::isRouted($this->db, $this->config, $userId)) {
             return ['success' => false, 'error' => CopilotAccess::NO_DECISION_PROVIDERS, 'code' => 'COPILOT_NO_DECISION_PROVIDERS', 'status_code' => 403];
         }
         $resolved = DecisionKeyResolver::resolve($this->db, $this->config, $userId, $provider);

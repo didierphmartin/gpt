@@ -571,19 +571,29 @@ class SettingsController
     // Settings → AI models: provider keys or GitHub Copilot (own settings only)
     // ------------------------------------------------------------------
 
-    /** GET /settings/copilot → {chosen, connected, login, models, model_ids, model}. Never a token. */
+    /**
+     * GET /settings/copilot → {available, chosen, connected, login, models, model_ids, model}; only
+     * {available: false, chosen} where the install does not offer Copilot. Never a token.
+     */
     public function getCopilot(array $request): array
     {
         $userId = CopilotAccess::userId($request['user_id'] ?? null);
         if ($userId === null) {
             return $this->notSignedIn();
         }
-        [, $health] = $this->copilotBridge('GET', '/health');
+        $chosen = CopilotAccess::isChosen($this->db, $userId);
+        if (!CopilotAccess::isAvailable($this->config)) {
+            // Not offered here: no bridge call; `chosen` lets a user switched before switch back.
+            return ['success' => true, 'available' => false, 'chosen' => $chosen, 'status_code' => 200];
+        }
+        // The bridge's account is shown to the user who chose Copilot only.
+        [, $health] = $chosen ? $this->copilotBridge('GET', '/health') : [0, null];
         $connected = is_array($health) && !empty($health['signed_in']);
         $modelIds = $connected ? (CopilotAccess::models($this->config) ?? []) : [];
         return [
             'success' => true,
-            'chosen' => CopilotAccess::isChosen($this->db, $userId),
+            'available' => true,
+            'chosen' => $chosen,
             'connected' => $connected,
             'login' => $connected && is_string($health['login'] ?? null) ? $health['login'] : null,
             'models' => $connected ? (int) ($health['models'] ?? count($modelIds)) : 0,
@@ -608,6 +618,10 @@ class SettingsController
         if ($model !== null && !is_string($model)) {
             return ['success' => false, 'error' => 'model must be a string', 'status_code' => 400];
         }
+        // Switching back to provider keys is always allowed.
+        if ($body['chosen'] && !CopilotAccess::isAvailable($this->config)) {
+            return $this->notAvailable();
+        }
         $this->ensureApiKeysTableExists();
         CopilotAccess::choose($this->db, $userId, $body['chosen'], $this->config);
         $model = trim((string) $model);
@@ -623,6 +637,9 @@ class SettingsController
     {
         if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
             return $this->notSignedIn();
+        }
+        if (!CopilotAccess::isAvailable($this->config)) {
+            return $this->notAvailable();
         }
         [$status, $body] = $this->copilotBridge('POST', '/auth/device/start');
         if ($status !== 200 || !is_array($body) || !is_string($body['user_code'] ?? null)) {
@@ -643,6 +660,9 @@ class SettingsController
         if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
             return $this->notSignedIn();
         }
+        if (!CopilotAccess::isAvailable($this->config)) {
+            return $this->notAvailable();
+        }
         return $this->signInState(...$this->copilotBridge('GET', '/auth/device/status'));
     }
 
@@ -651,6 +671,9 @@ class SettingsController
     {
         if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
             return $this->notSignedIn();
+        }
+        if (!CopilotAccess::isAvailable($this->config)) {
+            return $this->notAvailable();
         }
         $token = $request['body']['token'] ?? null;
         if (!is_string($token) || trim($token) === '') {
@@ -669,7 +692,15 @@ class SettingsController
         if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
             return $this->notSignedIn();
         }
+        if (!CopilotAccess::isAvailable($this->config)) {
+            return $this->notAvailable();
+        }
         return $this->signInState(...$this->copilotBridge('POST', '/auth/logout'));
+    }
+
+    private function notAvailable(): array
+    {
+        return ['success' => false, 'error' => CopilotAccess::NOT_AVAILABLE, 'status_code' => 403];
     }
 
     private function notSignedIn(): array

@@ -129,24 +129,26 @@ PHP;
         return is_file($log) ? array_values(array_filter(explode("\n", (string) file_get_contents($log)))) : [];
     }
 
-    private function settings(string $bridgeUrl): SettingsController
+    /** Copilot is available on the individual edition (one person, one sign-in) by default here. */
+    private function settings(string $bridgeUrl, array $config = ['edition' => 'individual']): SettingsController
     {
-        return new SettingsController($this->db, ['auth' => ['jwt_secret' => 's'], 'copilot_bridge_url' => $bridgeUrl]);
+        return new SettingsController($this->db, $config + ['auth' => ['jwt_secret' => 's'], 'copilot_bridge_url' => $bridgeUrl]);
     }
 
     public function testChoiceRoundTrip(): void
     {
-        [$url] = $this->bridge();
+        [$url, $log] = $this->bridge();
         $c = $this->settings($url);
 
         $out = $c->getCopilot(['user_id' => self::USER]);
         $this->assertTrue($out['success']);
+        $this->assertTrue($out['available']);
         $this->assertFalse($out['chosen']);
-        $this->assertTrue($out['connected']);
-        $this->assertSame('jdoe', $out['login']);
-        $this->assertSame(2, $out['models']);
-        $this->assertSame(['auto', 'gpt-5.2'], $out['model_ids']);
-        $this->assertNull($out['model']);
+        // A keys user is not shown the bridge's account: /health is asked for Copilot users only.
+        $this->assertFalse($out['connected']);
+        $this->assertNull($out['login']);
+        $this->assertSame([], $out['model_ids']);
+        $this->assertSame([], self::requests($log));
 
         $saved = $c->saveCopilot(['user_id' => self::USER, 'body' => ['chosen' => true, 'model' => 'gpt-5.2']]);
         $this->assertTrue($saved['success'], (string) ($saved['error'] ?? ''));
@@ -154,6 +156,10 @@ PHP;
         $this->assertSame('gpt-5.2', CopilotAccess::selectedModel($this->db, self::USER));
         $out = $c->getCopilot(['user_id' => self::USER]);
         $this->assertTrue($out['chosen']);
+        $this->assertTrue($out['connected']);
+        $this->assertSame('jdoe', $out['login']);
+        $this->assertSame(2, $out['models']);
+        $this->assertSame(['auto', 'gpt-5.2'], $out['model_ids']);
         $this->assertSame('gpt-5.2', $out['model']);
 
         // Another user is untouched; switching back keeps the model pick for later.
@@ -223,6 +229,7 @@ PHP;
     public function testBridgeDownSaysSo(): void
     {
         $c = $this->settings('http://' . $this->freePort());
+        CopilotAccess::choose($this->db, self::USER, true, []);
 
         $out = $c->getCopilot(['user_id' => self::USER]);
         $this->assertTrue($out['success'], 'the choice still reads');
@@ -291,7 +298,7 @@ PHP;
 
     public function testCopilotUserGetsNoDecisionProviders(): void
     {
-        $dispatch = new DispatchController($this->db, ['auth' => ['jwt_secret' => 's']]);
+        $dispatch = new DispatchController($this->db, ['auth' => ['jwt_secret' => 's'], 'edition' => 'individual']);
         $before = $dispatch->providers(['user_id' => self::USER]);
         $this->assertSame(['jev'], array_column($before['providers'], 'key'));
         $this->assertFalse($before['model_only']);
@@ -302,5 +309,87 @@ PHP;
         $this->assertSame([], $out['providers']);
         $this->assertNull($out['default']);
         $this->assertTrue($out['model_only'], 'every dispatcher routes with its model, whatever it stores');
+    }
+
+    /** @return list<array> hosted and corporate: one shared bridge sign-in would serve several people */
+    public static function editionsWithoutCopilot(): array
+    {
+        return ['hosted' => [['edition' => '']], 'corporate' => [['edition' => 'corporate']]];
+    }
+
+    /** @dataProvider editionsWithoutCopilot */
+    public function testCopilotIsNotAvailableOnSharedEditions(array $config): void
+    {
+        [$url, $log] = $this->bridge();
+        $c = $this->settings($url, $config);
+        $u = ['user_id' => self::USER];
+
+        $out = $c->getCopilot($u);
+        $this->assertTrue($out['success']);
+        $this->assertFalse($out['available']);
+        $this->assertFalse($out['chosen']);
+        $this->assertArrayNotHasKey('login', $out);
+
+        foreach ([
+            fn() => $c->saveCopilot($u + ['body' => ['chosen' => true]]),
+            fn() => $c->startCopilotConnect($u),
+            fn() => $c->copilotConnectStatus($u),
+            fn() => $c->setCopilotToken($u + ['body' => ['token' => 'github_pat_x']]),
+            fn() => $c->disconnectCopilot($u),
+        ] as $i => $call) {
+            $r = $call();
+            $this->assertFalse($r['success'], "call $i");
+            $this->assertSame(403, $r['status_code'], "call $i");
+            $this->assertSame(CopilotAccess::NOT_AVAILABLE, $r['error']);
+        }
+        $this->assertFalse(CopilotAccess::isChosen($this->db, self::USER));
+
+        // Someone switched before (or a stray row): GET says so, switching back is always allowed.
+        CopilotAccess::choose($this->db, self::USER, true, []);
+        $out = $c->getCopilot($u);
+        $this->assertTrue($out['chosen']);
+        $this->assertFalse($out['available']);
+        $this->assertTrue($c->saveCopilot($u + ['body' => ['chosen' => false]])['success']);
+        $this->assertFalse(CopilotAccess::isChosen($this->db, self::USER));
+
+        $this->assertSame([], self::requests($log), 'the shared bridge is never called');
+    }
+
+    /** @dataProvider editionsWithoutCopilot */
+    public function testChosenRowDoesNotRouteWhenNotAvailable(array $config): void
+    {
+        CopilotAccess::choose($this->db, self::USER, true, []);
+        $this->assertSame($config, CopilotAccess::apply($this->db, $config, self::USER), 'behaves as keys');
+        $this->assertFalse(CopilotAccess::isRouted($this->db, $config, self::USER));
+
+        $dispatch = (new DispatchController($this->db, $config + ['auth' => ['jwt_secret' => 's']]))->providers(['user_id' => self::USER]);
+        $this->assertFalse($dispatch['model_only']);
+        $this->assertSame(['jev'], array_column($dispatch['providers'], 'key'));
+
+        $routed = CopilotAccess::apply($this->db, ['edition' => 'individual'], self::USER);
+        $this->assertSame('copilot', $routed['llm_access']);
+    }
+
+    public function testDeveloperOptInMakesItAvailable(): void
+    {
+        $this->assertFalse(CopilotAccess::isAvailable(['edition' => '']));
+        $this->assertTrue(CopilotAccess::isAvailable(['edition' => 'individual']));
+        $this->assertTrue(CopilotAccess::isAvailable(['edition' => '', 'copilot_dev_shared_signin' => true]));
+        $this->assertTrue(CopilotAccess::isAvailable(['edition' => 'corporate', 'copilot_dev_shared_signin' => true]));
+        $this->assertFalse(CopilotAccess::isAvailable(['edition' => '', 'copilot_dev_shared_signin' => false]));
+
+        putenv('COPILOT_DEV_SHARED_SIGNIN=1');
+        try {
+            $this->assertTrue(CopilotAccess::isAvailable(['edition' => '']));
+        } finally {
+            putenv('COPILOT_DEV_SHARED_SIGNIN');
+        }
+        $this->assertFalse(CopilotAccess::isAvailable(['edition' => '']));
+
+        [$url] = $this->bridge();
+        $c = $this->settings($url, ['edition' => '', 'copilot_dev_shared_signin' => true]);
+        $this->assertTrue($c->getCopilot(['user_id' => self::USER])['available']);
+        $this->assertTrue($c->saveCopilot(['user_id' => self::USER, 'body' => ['chosen' => true]])['success']);
+        $this->assertSame('ABCD-1234', $c->startCopilotConnect(['user_id' => self::USER])['user_code']);
     }
 }

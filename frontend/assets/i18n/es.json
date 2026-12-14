@@ -2967,6 +2967,7 @@
     "save": "Guardar",
     "saved": "Guardado.",
     "saveFailed": "No se pudo guardar: {error}",
+    "notAvailable": "GitHub Copilot está disponible en la edición individual.",
     "noVoice": "No disponible con GitHub Copilot: Copilot no ofrece voz en directo."
   }
 }

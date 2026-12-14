@@ -53,8 +53,8 @@
     <script src="assets/js/backend-health.js?v=20261103-docker-restart"></script>
     <!-- Install prompt overlay. Self-contained — captures beforeinstallprompt
          and surfaces a styled dialog a few seconds in. -->
-    <script src="assets/js/copilot-access.js?v=20261213-copilot-settings"></script>
-    <script src="assets/js/pwa-install-prompt.js?v=20261213-copilot-settings" defer></script>
+    <script src="assets/js/copilot-access.js?v=20261213-copilot-available"></script>
+    <script src="assets/js/pwa-install-prompt.js?v=20261213-copilot-available" defer></script>
     <!-- Settings → Account "App installation" panel: shows install status and
          platform-specific uninstall steps. -->
     <script src="assets/js/pwa-uninstall-info.js?v=20260426-1" defer></script>
@@ -2851,7 +2851,7 @@
                 <!-- API Keys Tab Content -->
                 <div id="settings-tab-keys" class="settings-tab-content">
                     <!-- AI models: provider keys or GitHub Copilot (copilot-access.js, mounted by settings-panel.js) -->
-                    <div class="settings-section">
+                    <div class="settings-section" id="settings-ai-models-section">
                         <h3>
                             <svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path>
@@ -4402,7 +4402,7 @@
     <!-- Local File System bootstrap — exposes window.localFs for skills,
          workflows, artifacts. Must load before settings-panel uses it. -->
     <script src="assets/js/local-fs.js?v=20261211-python-version"></script>
-    <script src="assets/js/settings-panel.js?v=20261213-copilot-settings"></script>
+    <script src="assets/js/settings-panel.js?v=20261213-copilot-available"></script>
     <script src="assets/js/agent-teams-panel.js?v=20261005-flush-on-clear"></script>
     <!-- Drawflow workflow editor -->
     <script src="https://cdn.jsdelivr.net/npm/drawflow@0.0.60/dist/drawflow.min.js"></script>

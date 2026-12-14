@@ -43,8 +43,15 @@ final class CopilotRoutingTest extends TestCase
     /** @var resource[] */
     private array $servers = [];
 
+    /** These tests exercise routing: Copilot is offered (developer opt-in; editions are covered by CopilotSettingsRoutesTest). */
+    protected function setUp(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN=1');
+    }
+
     protected function tearDown(): void
     {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
         foreach ($this->servers as $s) {
             proc_terminate($s);
             proc_close($s);
