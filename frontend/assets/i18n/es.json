@@ -200,7 +200,8 @@
     "ready": "Listo",
     "viewFunctions": "Ver Funciones",
     "viewContext": "Ver Contexto",
-    "tokensUsed": "Tokens usados"
+    "tokensUsed": "Tokens usados",
+    "copilotPlan": "Plan de Copilot"
   },
   "welcome": {
     "message": "Inicia una conversación con tu Asistente IA"

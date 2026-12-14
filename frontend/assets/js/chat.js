@@ -1817,12 +1817,14 @@ class ChatApp {
             }`;
             btn.disabled = !isAvailable;
             btn.dataset.provider = provider.name;
+            // Why it is unavailable (e.g. GitHub Copilot not connected), at the button.
+            if (provider.error) btn.title = provider.error;
 
             btn.innerHTML = `
                 <span>${style.icon}</span>
                 <span>${provider.display_name}</span>
                 ${isActive ? `<span class="text-xs">(${window.i18n.t('provider.active')})</span>` : ''}
-                ${!isAvailable ? `<span class="text-xs">(${window.i18n.t('provider.unavailable')})</span>` : ''}
+                ${!isAvailable ? `<span class="text-xs">(${provider.error ? this.escapeHtml(provider.error) : window.i18n.t('provider.unavailable')})</span>` : ''}
             `;
 
             if (isAvailable) {
@@ -1932,6 +1934,16 @@ class ChatApp {
         } finally {
             this.hideProgress();
         }
+    }
+
+    /**
+     * The model to send with provider $name: GitHub Copilot needs the picked
+     * model on every request (/providers gives it as `model`); other
+     * providers use their configured model, so nothing is sent.
+     */
+    _pickerModel(name) {
+        if (name !== 'copilot') return undefined;
+        return this.providers.find(p => p.name === name)?.model || undefined;
     }
 
     getProviderDisplayName(name) {
@@ -2296,6 +2308,7 @@ class ChatApp {
                 streaming: !turnRunsSkillTransform,
                 user_id: storedUser?.id || 'demo-user',
                 provider: this.currentProvider,
+                model: this._pickerModel(this.currentProvider),
                 // Skill content appended to system prompt server-side. Set
                 // when either chip-dragged OR auto-picked — both paths feed
                 // the same downstream branch.
@@ -2565,7 +2578,7 @@ class ChatApp {
             // The compareOnly endpoint expects compare_provider (not
             // provider) and ignores verifier/compare flags.
             const compareRequestBody = compareInParallel ? (() => {
-                const b = { ...requestBody, compare_provider: this.selectedComparer };
+                const b = { ...requestBody, compare_provider: this.selectedComparer, compare_model: this._pickerModel(this.selectedComparer) };
                 delete b.provider;
                 delete b.verification_enabled;
                 delete b.verifier_provider;
@@ -3249,7 +3262,9 @@ class ChatApp {
                     const totalTokens = finalResponse.usage.total_tokens || (inputTokens + outputTokens);
                     this.totalTokens += totalTokens;
                     // Show breakdown: In: X | Out: Y | Total: Z
-                    this.tokenInfo.textContent = `In: ${inputTokens.toLocaleString()} | Out: ${outputTokens.toLocaleString()} | Total: ${this.totalTokens.toLocaleString()}`;
+                    // GitHub Copilot has no per-token price: the plan pays.
+                    const plan = this.currentProvider === 'copilot' ? ` | ${window.i18n.t('infoBar.copilotPlan')}` : '';
+                    this.tokenInfo.textContent = `In: ${inputTokens.toLocaleString()} | Out: ${outputTokens.toLocaleString()} | Total: ${this.totalTokens.toLocaleString()}${plan}`;
                 }
             }
 
@@ -5060,6 +5075,7 @@ class ChatApp {
             conversation_history: continuationHistory,
             return_context: true,
             compare_provider: this.selectedComparer,
+            compare_model: this._pickerModel(this.selectedComparer),
             attachment_ids: [],
             // Same rule as the primary continuation: stream only when
             // the bubble is visible. In compare-skill 2-iframe mode the
@@ -8520,6 +8536,7 @@ class ChatApp {
                     message: lastUserMessage,
                     conversation_history: historyForReplay,
                     compare_provider: this.selectedComparer,
+                    compare_model: this._pickerModel(this.selectedComparer),
                     user_id: storedUser?.id || 'demo-user'
                 })
             });
@@ -8631,6 +8648,7 @@ class ChatApp {
                     original_message: originalMessage,
                     response_text: responseText,
                     verifier_provider: this.selectedVerifier,
+                    verifier_model: this._pickerModel(this.selectedVerifier),
                     user_id: storedUser?.id || 'demo-user'
                 })
             });

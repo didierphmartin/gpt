@@ -46,20 +46,25 @@ class ProviderController
             $config = LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($request['user_id'] ?? null));
             $assistant = new AIPortfolioAssistant($config);
 
-            // First try to load providers from database (system_llm_settings)
-            $allProviders = $this->getProvidersFromDatabase();
             $currentProvider = null;
-
-            if (empty($allProviders)) {
-                // Fallback to config file for providers
-                $allProviders = $assistant->getAllProviders();
+            $userIdForPackage = $request['user_id'] ?? null;
+            // A GitHub Copilot user is offered the Copilot plan only: never a key provider.
+            $copilot = CopilotAccess::isActive($config);
+            if ($copilot) {
+                $allProviders = [$this->copilotProvider($config, CopilotAccess::userId($userIdForPackage))];
+            } else {
+                // First try to load providers from database (system_llm_settings)
+                $allProviders = $this->getProvidersFromDatabase();
+                if (empty($allProviders)) {
+                    // Fallback to config file for providers
+                    $allProviders = $assistant->getAllProviders();
+                }
             }
 
             // Package-based allowlist: keep only providers that the caller's
             // role-based package has enabled. Guests / unauthenticated callers
             // fall through to the guest package via PackageResolver.
-            $userIdForPackage = $request['user_id'] ?? null;
-            $allowedProviders = $this->resolvePackageAllowedProviders(
+            $allowedProviders = $copilot ? null : $this->resolvePackageAllowedProviders(
                 is_numeric($userIdForPackage) ? (int)$userIdForPackage : null
             );
             if ($allowedProviders !== null) {
@@ -183,6 +188,30 @@ class ProviderController
                 'status_code' => 400
             ];
         }
+    }
+
+    /**
+     * The one provider a GitHub Copilot user picks from: the plan's models in
+     * the bridge's order, `model` = the user's pick when the plan has it, else
+     * the first listed (what the picker shows and the chat sends). Bridge down
+     * or not signed in: no models, unavailable, and why.
+     */
+    private function copilotProvider(array $config, ?int $userId): array
+    {
+        $models = CopilotAccess::models($config);
+        $selected = CopilotAccess::selectedModel($this->db, $userId);
+        $entry = [
+            'name' => CopilotAccess::PROVIDER,
+            'display_name' => 'GitHub Copilot',
+            'model' => $selected !== null && in_array($selected, $models ?? [], true) ? $selected : ($models[0] ?? null),
+            'available' => !empty($models),
+            'supported_models' => $models ?? [],
+            'api_format' => 'openai',
+        ];
+        if ($models === null) {
+            $entry['error'] = CopilotAccess::NOT_CONNECTED;
+        }
+        return $entry;
     }
 
     /**

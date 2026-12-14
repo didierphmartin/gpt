@@ -29,6 +29,10 @@ final class CopilotAccess
     public const NO_DECISION_PROVIDERS = 'Not available with GitHub Copilot: dispatchers route with their own model through Copilot.';
 
     private const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8792';
+    private const MODELS_TTL = 600;
+
+    /** @var array<string, array{at: int, models: list<string>}> the bridge's model ids per bridge URL */
+    private static array $models = [];
 
     /** Whether $userId chose GitHub Copilot (an enabled 'copilot' row). */
     public static function isChosen(PDO $db, ?int $userId): bool
@@ -142,5 +146,80 @@ final class CopilotAccess
         }
         $model = $config[$provider]['model'] ?? $config['providers'][$provider]['model'] ?? null;
         return is_string($model) && $model !== '' ? $model : null;
+    }
+
+    /**
+     * The Copilot plan's model ids, in the bridge's order (GET /v1/models),
+     * cached per process for 10 minutes per bridge URL. Null when the bridge
+     * is down or not signed in; a failure is never cached.
+     *
+     * @return list<string>|null
+     */
+    public static function models(array $config): ?array
+    {
+        $base = self::bridgeUrl($config);
+        $hit = self::$models[$base] ?? null;
+        if ($hit !== null && time() - $hit['at'] < self::MODELS_TTL) {
+            return $hit['models'];
+        }
+        $ch = curl_init($base . '/v1/models');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        ]);
+        $body = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        $data = is_string($body) && $status === 200 ? (json_decode($body, true)['data'] ?? null) : null;
+        if (!is_array($data)) {
+            return null;
+        }
+        $ids = [];
+        foreach ($data as $m) {
+            if (is_array($m) && is_string($m['id'] ?? null) && $m['id'] !== '') {
+                $ids[] = $m['id'];
+            }
+        }
+        self::$models[$base] = ['at' => time(), 'models' => $ids];
+        return $ids;
+    }
+
+    /** Drop the cached model lists (tests). */
+    public static function forgetModels(): void
+    {
+        self::$models = [];
+    }
+
+    /** The Copilot model $userId picked in Settings (user_model_selections), or null. */
+    public static function selectedModel(PDO $db, ?int $userId): ?string
+    {
+        if ($userId === null) {
+            return null;
+        }
+        try {
+            $stmt = $db->prepare("SELECT model FROM user_model_selections WHERE user_id = ? AND provider = ? LIMIT 1");
+            $stmt->execute([$userId, self::PROVIDER]);
+            $model = $stmt->fetchColumn();
+            return is_string($model) && $model !== '' ? $model : null;
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * $config with the model a request names for provider 'copilot' (the
+     * user's pick in the model picker), for this call. Any other provider,
+     * an empty model, or Copilot not active: unchanged.
+     */
+    public static function withRequestModel(array $config, ?string $provider, ?string $model): array
+    {
+        $model = trim((string) $model);
+        if ($provider !== self::PROVIDER || $model === '' || !self::isActive($config)) {
+            return $config;
+        }
+        $config['providers'][self::PROVIDER]['model'] = $model;
+        return $config;
     }
 }

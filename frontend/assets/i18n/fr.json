@@ -200,7 +200,8 @@
     "ready": "Prêt",
     "viewFunctions": "Voir les Fonctions",
     "viewContext": "Voir le Contexte",
-    "tokensUsed": "Jetons utilisés"
+    "tokensUsed": "Jetons utilisés",
+    "copilotPlan": "Forfait Copilot"
   },
   "welcome": {
     "message": "Commencez une conversation avec votre Assistant IA"

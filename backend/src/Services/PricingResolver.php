@@ -29,6 +29,10 @@ final class PricingResolver
     public function resolve(string $provider): array
     {
         $key = self::ALIASES[strtolower($provider)] ?? strtolower($provider);
+        if ($key === CopilotAccess::PROVIDER) {
+            // The Copilot plan pays (premium requests): no per-token price is invented.
+            throw new PricingUnavailableException('GitHub Copilot has no per-token price: usage is covered by the Copilot plan');
+        }
         if (isset($this->cache[$key])) {
             return $this->cache[$key];
         }

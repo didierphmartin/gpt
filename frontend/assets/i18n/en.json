@@ -200,7 +200,8 @@
     "ready": "Ready",
     "viewFunctions": "View Functions",
     "viewContext": "View Context",
-    "tokensUsed": "Tokens used"
+    "tokensUsed": "Tokens used",
+    "copilotPlan": "Copilot plan"
   },
   "welcome": {
     "message": "Start a conversation with your AI Assistant"

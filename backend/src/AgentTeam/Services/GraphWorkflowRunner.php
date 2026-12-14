@@ -1466,6 +1466,8 @@ class GraphWorkflowRunner
     private function computeNodeCost(?string $provider, int $inputTokens, int $outputTokens): ?float
     {
         if (!$provider) return null;
+        // The Copilot plan pays: a node run through it costs nothing per token.
+        if (strtolower($provider) === \Quantis\AIPortfolioAssistant\Services\CopilotAccess::PROVIDER) return 0.0;
         [$priceIn, $priceOut] = $this->getProviderPricing($provider);
         if ($priceIn === null && $priceOut === null) return null;
         return ($inputTokens * ($priceIn ?? 0) + $outputTokens * ($priceOut ?? 0)) / 1_000_000;

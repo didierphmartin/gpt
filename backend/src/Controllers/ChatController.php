@@ -1246,7 +1246,8 @@ class ChatController
                 $clientToolNames,
                 $systemPromptOverride,
                 $includeMemory,
-                !empty($input['return_context'])
+                !empty($input['return_context']),
+                self::requestModel($input, 'model')
             );
         }
 
@@ -1270,7 +1271,8 @@ class ChatController
             $maxTokensOverride,
             $temperatureOverride,
             !empty($input['return_context']),
-            $effortOverride
+            $effortOverride,
+            self::requestModel($input, 'model')
         );
     }
 
@@ -1372,6 +1374,7 @@ class ChatController
         $config = $this->applyDatabaseProviderSettings($this->config, $userId);
         $config = $this->applyPackageDefaults($config, $userId);
         $config = $this->applyUserApiKeys($config, $userId, $verifierProvider);
+        $config = CopilotAccess::withRequestModel($config, $verifierProvider, self::requestModel($input, 'verifier_model'));
         $assistant = new AIPortfolioAssistant($config);
 
         $usageLogger = null;
@@ -1603,6 +1606,7 @@ class ChatController
         $config = $this->applyDatabaseProviderSettings($this->config, $userId);
         $config = $this->applyPackageDefaults($config, $userId);
         $config = $this->applyUserApiKeys($config, $userId, $compareProvider);
+        $config = CopilotAccess::withRequestModel($config, $compareProvider, self::requestModel($input, 'compare_model'));
         $assistant = new AIPortfolioAssistant($config);
 
         $usageLogger = null;
@@ -1832,7 +1836,8 @@ class ChatController
         array $clientToolNames = [],
         ?string $systemPromptOverride = null,
         bool $includeMemory = true,
-        bool $returnContext = false
+        bool $returnContext = false,
+        ?string $requestModel = null
     ): array {
         // Increase execution time limit for large responses
         set_time_limit(600);
@@ -1848,6 +1853,7 @@ class ChatController
 
         // Then apply user's custom API keys (user keys override everything)
         $config = $this->applyUserApiKeys($config, $userId, $provider);
+        $config = CopilotAccess::withRequestModel($config, $provider, $requestModel);
         $assistant = new AIPortfolioAssistant($config);
 
         // Initialize usage logger
@@ -2603,7 +2609,8 @@ class ChatController
         ?int $maxTokensOverride = null,
         ?float $temperatureOverride = null,
         bool $returnContext = false,
-        ?string $effortOverride = null
+        ?string $effortOverride = null,
+        ?string $requestModel = null
     ): array {
         // Apply database provider settings first (overrides hardcoded config)
         $config = $this->applyDatabaseProviderSettings($this->config, $userId);
@@ -2613,6 +2620,7 @@ class ChatController
 
         // Then apply user's custom API keys (user keys override everything)
         $config = $this->applyUserApiKeys($config, $userId, $provider);
+        $config = CopilotAccess::withRequestModel($config, $provider, $requestModel);
 
         // Per-node overrides from the workflow agent form win over the provider-config
         // defaults. Write into the provider's config block at its actual location — root
@@ -2991,6 +2999,13 @@ class ChatController
             error_log("[ChatController] MCP allowlist resolution failed: " . $e->getMessage());
             return null; // fail open
         }
+    }
+
+    /** A model the request names in $field (the picker's model for provider 'copilot'), or null. */
+    private static function requestModel(array $input, string $field): ?string
+    {
+        $model = $input[$field] ?? null;
+        return is_string($model) && trim($model) !== '' ? trim($model) : null;
     }
 
     private function applyUserApiKeys(array $config, string $userId, ?string $provider = null): array
