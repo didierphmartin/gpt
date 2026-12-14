@@ -252,6 +252,17 @@ def test_failed_event_becomes_openai_error():
     assert backend.sessions[0].closed
 
 
+def test_turn_ending_without_done_is_an_error():
+    backend = FakeBackend([[cb.Delta("partial")]])
+    bridge = cb.Bridge(backend)
+    with pytest.raises(cb.BridgeError) as err:
+        run(bridge.complete(req(USER)))
+    assert err.value.status == 502
+    assert err.value.message == "Copilot session ended without a reply"
+    assert backend.sessions[0].closed
+    assert bridge._sessions == []
+
+
 def test_transcript_prompt_shape():
     messages = [
         {"role": "user", "content": "Where is order A-1042?"},

@@ -280,9 +280,7 @@ class Bridge:
                 self._keep(held, messages, assistant, [c.request_id for c in calls])
                 yield chunk({}, "tool_calls")
                 return
-            finished = True
-            self._keep(held, messages, {"role": "assistant", "content": "".join(text)}, [])
-            yield chunk({}, "stop")
+            raise BridgeError(502, "Copilot session ended without a reply")
         except BridgeError:
             raise
         except Exception as exc:  # noqa: BLE001
