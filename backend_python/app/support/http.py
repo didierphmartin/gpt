@@ -73,8 +73,11 @@ def render(result: dict) -> Response | None:
         return _raw(result.get('error', 'Unknown error'), status, {'Content-Type': 'text/plain'})
     if 'raw_body' in result:
         return _raw(result['raw_body'], status, dict(result.get('headers') or {}))
-    body = {k: v for k, v in result.items() if k not in ('status_code', 'content_type')}
-    return json_response(status, body)
+    # Extra HTTP headers a controller asks for (e.g. Cache-Control: no-store on a secret); `http_headers`,
+    # not `headers`: some JSON bodies carry a `headers` field of their own (MCP server headers).
+    extra = result.get('http_headers')
+    body = {k: v for k, v in result.items() if k not in ('status_code', 'content_type', 'http_headers')}
+    return json_response(status, body, dict(extra) if isinstance(extra, dict) and extra else None)
 
 
 def _raw(content, status: int, headers: dict) -> Response:

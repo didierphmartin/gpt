@@ -15,6 +15,7 @@ class ProviderException(AIAssistantException):
         super().__init__(message, code, previous, context)
         self._provider = None
         self._http_status_code = None
+        self._explained = False
 
     def setProvider(self, provider: str):
         """Set the provider name."""
@@ -62,3 +63,15 @@ class ProviderException(AIAssistantException):
         exception.setProvider(provider)
         exception.setHttpStatusCode(status_code)
         return exception
+
+    @staticmethod
+    def explained(provider: str, message: str, status_code: int = 500):
+        """An error already written for the user (what happened, what to do): shown as is."""
+        exception = ProviderException(message, status_code)
+        exception.setProvider(provider)
+        exception.setHttpStatusCode(status_code)
+        exception._explained = True
+        return exception
+
+    def isExplained(self) -> bool:
+        return self._explained

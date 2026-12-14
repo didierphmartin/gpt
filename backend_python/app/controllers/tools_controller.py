@@ -21,6 +21,7 @@ import json
 import re
 
 from app.ai_portfolio_assistant import AIPortfolioAssistant
+from app.services.copilot_access import CopilotAccess
 from app.services.llm_provider_resolver import LLMProviderResolver
 from app.services.mcp_tools_loader import MCPToolsLoader
 from app.services.package_resolver import PackageResolver
@@ -64,7 +65,7 @@ class ToolsController:
 
         # Get built-in tools
         if typeFilter in ('all', 'builtin'):
-            config = LLMProviderResolver.applyDbSettings(self.db, self.config)
+            config = LLMProviderResolver.applyDbSettings(self.db, self.config, userId=CopilotAccess.userId(request.get('user_id')))
             assistant = AIPortfolioAssistant(config)
             try:
                 toolsManager = assistant.getToolsManager()
@@ -185,7 +186,7 @@ class ToolsController:
             }
 
         # Try built-in tools first.
-        config = LLMProviderResolver.applyDbSettings(self.db, self.config)
+        config = LLMProviderResolver.applyDbSettings(self.db, self.config, userId=CopilotAccess.userId(request.get('user_id')))
         assistant = AIPortfolioAssistant(config)
         try:
             toolsManager = assistant.getToolsManager()
@@ -291,7 +292,7 @@ class ToolsController:
 
         assistant = None
         try:
-            config = LLMProviderResolver.applyDbSettings(self.db, self.config)
+            config = LLMProviderResolver.applyDbSettings(self.db, self.config, userId=CopilotAccess.userId(request.get('user_id')))
             assistant = AIPortfolioAssistant(config)
             # Use a cheap/fast provider when configured; fall back to default.
             # Tools=[] keeps the classifier from calling anything itself.

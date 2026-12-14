@@ -8,6 +8,7 @@ a single-use Live token minted with it.
 from __future__ import annotations
 
 from app.services.api_key_crypto import ApiKeyCrypto
+from app.services.copilot_access import CopilotAccess
 from app.services.decision_key_resolver import NOT_ALLOWED, DecisionKeyResolver
 from app.services.llm_provider_resolver import LLMProviderResolver
 from app.support.phpcompat import php_strval, php_trim
@@ -16,6 +17,10 @@ from app.support.phpcompat import php_strval, php_trim
 class GeminiVoiceKey:
     @staticmethod
     def resolve(db, config: dict, userId: int | None) -> str:
+        """Raises CopilotRefusedException (NO_VOICE) when the user chose GitHub Copilot,
+        key set or not (PHP VoiceKeys::resolve)."""
+        # Copilot has no live voice, and a Copilot user never reaches a provider directly.
+        CopilotAccess.refuseIfChosen(db, config, userId, CopilotAccess.NO_VOICE)
         package = DecisionKeyResolver.packageEntry(db, userId, 'gemini')
         if package is NOT_ALLOWED:
             return ''

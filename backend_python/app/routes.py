@@ -197,6 +197,14 @@ ROUTES = [
     ('POST', '/api/v1/settings/provider/active', ('SettingsController', 'setActiveProvider')),
     ('DELETE', '/api/v1/settings/provider', ('SettingsController', 'deleteProvider')),
     ('GET', '/api/v1/settings/phone', ('SettingsController', 'getPhoneStatus')),
+    # Settings → AI models: provider keys or GitHub Copilot, and its sign-in (own settings; never the token)
+    ('GET', '/api/v1/settings/copilot', ('SettingsController', 'getCopilot')),
+    ('POST', '/api/v1/settings/copilot', ('SettingsController', 'saveCopilot')),
+    ('POST', '/api/v1/settings/copilot/connect', ('SettingsController', 'startCopilotConnect')),
+    ('GET', '/api/v1/settings/copilot/connect', ('SettingsController', 'copilotConnectStatus')),
+    ('POST', '/api/v1/settings/copilot/token', ('SettingsController', 'setCopilotToken')),
+    ('POST', '/api/v1/settings/copilot/disconnect', ('SettingsController', 'disconnectCopilot')),
+    ('GET', '/api/v1/settings/copilot/package-token', ('SettingsController', 'copilotPackageToken')),
     # Decision-model routing (browser run path; keys stay server-side)
     ('GET', '/api/v1/dispatch/providers', ('DispatchController', 'providers')),
     ('POST', '/api/v1/dispatch/route', ('DispatchController', 'route')),

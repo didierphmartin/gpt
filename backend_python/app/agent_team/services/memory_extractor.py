@@ -75,6 +75,17 @@ def _first_text(body: dict) -> str:
     return ''
 
 
+def _first_choice_text(body: dict) -> str:
+    """(string) (body['choices'][0]['message']['content'] ?? '')"""
+    choices = body.get('choices') if isinstance(body, dict) else None
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        message = choices[0].get('message')
+        content = message.get('content') if isinstance(message, dict) else None
+        if isinstance(content, str):
+            return content
+    return ''
+
+
 def _to_array(v):
     """PHP (array) cast."""
     if isinstance(v, list):
@@ -91,12 +102,59 @@ class MemoryExtractor:
     API_VERSION = '2023-06-01'
     MAX_TOKENS = 512
 
-    def __init__(self, apiKey: str, baseUrl: str = '', chatEndpoint: str = ''):
+    FORMAT_ANTHROPIC = 'anthropic'
+    # OpenAI chat completions, no key: the GitHub Copilot bridge (it holds the sign-in).
+    FORMAT_OPENAI = 'openai'
+
+    def __init__(self, apiKey: str, baseUrl: str = '', chatEndpoint: str = '', format: str = FORMAT_ANTHROPIC):
         """baseUrl / chatEndpoint: the resolved Claude base_url and chat_endpoint
-        (a gateway when configured; its prefix may live in chatEndpoint)."""
+        (a gateway when configured; its prefix may live in chatEndpoint), or with
+        FORMAT_OPENAI the Copilot bridge's /v1 URL (no key)."""
         self.apiKey = apiKey
-        self.endpoint = (baseUrl or self.DEFAULT_BASE_URL).rstrip('/') + (chatEndpoint or '/v1/messages')
+        self.format = format
+        self.endpoint = (baseUrl.rstrip('/') + (chatEndpoint or '/chat/completions')
+                         if format == self.FORMAT_OPENAI
+                         else (baseUrl or self.DEFAULT_BASE_URL).rstrip('/') + (chatEndpoint or '/v1/messages'))
         self.http = httpx.Client(timeout=30)
+
+    def _usable(self) -> bool:
+        """Whether calls can be made: a Claude key, or the keyless Copilot bridge."""
+        return self.format == self.FORMAT_OPENAI or self.apiKey != ''
+
+    def _send(self, model: str, maxTokens: int, system: str, userContent: str) -> str:
+        """One non-streaming call; returns the reply text ('' when none). model is
+        sent verbatim. Raises httpx.HTTPError / ValueError (PHP GuzzleException)."""
+        if self.format == self.FORMAT_OPENAI:
+            response = self.http.post(
+                self.endpoint,
+                headers={'content-type': 'application/json'},
+                json={
+                    'model': model,
+                    'max_tokens': maxTokens,
+                    'messages': [
+                        {'role': 'system', 'content': system},
+                        {'role': 'user', 'content': userContent},
+                    ],
+                },
+            )
+            response.raise_for_status()
+            return _first_choice_text(response.json())
+        response = self.http.post(
+            self.endpoint,
+            headers={
+                'x-api-key': self.apiKey,
+                'anthropic-version': self.API_VERSION,
+                'content-type': 'application/json',
+            },
+            json={
+                'model': model,
+                'max_tokens': maxTokens,
+                'system': system,
+                'messages': [{'role': 'user', 'content': userContent}],
+            },
+        )
+        response.raise_for_status()
+        return _first_text(response.json())
 
     def close(self) -> None:
         """Python-only addition: PHP has no equivalent — Guzzle clients die
@@ -111,34 +169,18 @@ class MemoryExtractor:
         lastUserMsg: str,
         lastAssistantMsg: str,
     ) -> dict | None:
-        if self.apiKey == '':
+        if not self._usable():
             return None
 
         system = self._buildSystemPrompt()
         userContent = self._buildUserContent(currentMemory, currentUser, lastUserMsg, lastAssistantMsg)
 
         try:
-            response = self.http.post(
-                self.endpoint,
-                headers={
-                    'x-api-key': self.apiKey,
-                    'anthropic-version': self.API_VERSION,
-                    'content-type': 'application/json',
-                },
-                json={
-                    'model': model,
-                    'max_tokens': self.MAX_TOKENS,
-                    'system': system,
-                    'messages': [{'role': 'user', 'content': userContent}],
-                },
-            )
-            response.raise_for_status()
-            body = response.json()
+            text = self._send(model, self.MAX_TOKENS, system, userContent)
         except (httpx.HTTPError, ValueError) as e:
             error_log(f'[MemoryExtractor] API call failed: {e}')
             return None
 
-        text = _first_text(body)
         if text == '':
             return None
 
@@ -152,7 +194,7 @@ class MemoryExtractor:
         Runs only when the first-stage extractor proposed additions, so no cost
         on the common "nothing to save" turns.
         """
-        if self.apiKey == '' or php_empty(additions) or currentContent.strip() == '':
+        if not self._usable() or php_empty(additions) or currentContent.strip() == '':
             return additions
 
         system = (
@@ -168,27 +210,12 @@ class MemoryExtractor:
         userContent = f"EXISTING MEMORY:\n{currentContent}\n\nCANDIDATES:\n" + "\n".join(candidateLines)
 
         try:
-            response = self.http.post(
-                self.endpoint,
-                headers={
-                    'x-api-key': self.apiKey,
-                    'anthropic-version': self.API_VERSION,
-                    'content-type': 'application/json',
-                },
-                json={
-                    'model': model,
-                    'max_tokens': 128,
-                    'system': system,
-                    'messages': [{'role': 'user', 'content': userContent}],
-                },
-            )
-            response.raise_for_status()
-            body = response.json()
+            text = self._send(model, 128, system, userContent)
         except (httpx.HTTPError, ValueError) as e:
             error_log(f'[MemoryExtractor] filterDuplicates call failed: {e}')
             return additions
 
-        text = _first_text(body).strip()
+        text = text.strip()
         if text == '':
             return additions
 
@@ -222,7 +249,7 @@ class MemoryExtractor:
         """
         if mustKeep is None:
             mustKeep = []
-        if self.apiKey == '' or content == '':
+        if not self._usable() or content == '':
             return None
 
         system = (
@@ -235,27 +262,12 @@ class MemoryExtractor:
         userContent = f"REQUIRED (keep verbatim):\n{requiredBlock}\n\nEXISTING (may be trimmed):\n{content}"
 
         try:
-            response = self.http.post(
-                self.endpoint,
-                headers={
-                    'x-api-key': self.apiKey,
-                    'anthropic-version': self.API_VERSION,
-                    'content-type': 'application/json',
-                },
-                json={
-                    'model': model,
-                    'max_tokens': math.ceil(budget / 2),
-                    'system': system,
-                    'messages': [{'role': 'user', 'content': userContent}],
-                },
-            )
-            response.raise_for_status()
-            body = response.json()
+            text = self._send(model, math.ceil(budget / 2), system, userContent)
         except (httpx.HTTPError, ValueError) as e:
             error_log(f'[MemoryExtractor] compact call failed: {e}')
             return None
 
-        text = _first_text(body).strip()
+        text = text.strip()
         if text == '':
             return None
 

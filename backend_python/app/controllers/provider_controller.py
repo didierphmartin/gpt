@@ -10,6 +10,7 @@ import json
 
 from app.agent_team.functions.agent_delegation_functions import AgentDelegationFunctions
 from app.ai_portfolio_assistant import AIPortfolioAssistant
+from app.services.copilot_access import CopilotAccess
 from app.services.llm_provider_resolver import LLMProviderResolver
 from app.services.mcp_tools_loader import MCPToolsLoader
 from app.services.package_resolver import PackageResolver
@@ -33,22 +34,27 @@ class ProviderController:
             # Apply DB-backed LLM provider settings (system_llm_settings is the
             # source of truth post-cutover; ai_config.php no longer carries
             # provider blocks). Without this, the assistant has no providers.
-            config = LLMProviderResolver.applyDbSettings(self.db, self.config)
+            config = LLMProviderResolver.applyDbSettings(self.db, self.config,
+                                                         userId=CopilotAccess.userId(request.get('user_id')))
             assistant = AIPortfolioAssistant(config)
             try:
-                # First try to load providers from database (system_llm_settings)
-                allProviders = self._getProvidersFromDatabase()
                 currentProvider = None
-
-                if php_empty(allProviders):
-                    # Fallback to config file for providers
-                    allProviders = assistant.getAllProviders()
+                userIdForPackage = request.get('user_id')
+                # A GitHub Copilot user is offered the Copilot plan only: never a key provider.
+                copilot = CopilotAccess.isActive(config)
+                if copilot:
+                    allProviders = [self._copilotProvider(config, CopilotAccess.userId(userIdForPackage))]
+                else:
+                    # First try to load providers from database (system_llm_settings)
+                    allProviders = self._getProvidersFromDatabase()
+                    if php_empty(allProviders):
+                        # Fallback to config file for providers
+                        allProviders = assistant.getAllProviders()
 
                 # Package-based allowlist: keep only providers that the caller's
                 # role-based package has enabled. Guests / unauthenticated callers
                 # fall through to the guest package via PackageResolver.
-                userIdForPackage = request.get('user_id')
-                allowedProviders = self._resolvePackageAllowedProviders(
+                allowedProviders = None if copilot else self._resolvePackageAllowedProviders(
                     php_intval(userIdForPackage) if is_numeric(userIdForPackage) else None
                 )
                 if allowedProviders is not None:
@@ -141,6 +147,26 @@ class ProviderController:
                 'status_code': 500
             }
 
+    def _copilotProvider(self, config: dict, userId: int | None) -> dict:
+        """The one provider a GitHub Copilot user picks from: the plan's models in
+        the bridge's order, `model` = the user's pick when the plan has it, else
+        the first listed (what the picker shows and the chat sends). Bridge down
+        or not signed in: no models, unavailable, and why."""
+        models = CopilotAccess.models(config)
+        selected = CopilotAccess.selectedModel(self.db, userId)
+        listed = models if models is not None else []
+        entry = {
+            'name': CopilotAccess.PROVIDER,
+            'display_name': 'GitHub Copilot',
+            'model': selected if selected is not None and selected in listed else (listed[0] if listed else None),
+            'available': not php_empty(models),
+            'supported_models': listed,
+            'api_format': 'openai',
+        }
+        if models is None:
+            entry['error'] = CopilotAccess.NOT_CONNECTED
+        return entry
+
     def switch(self, request) -> dict:
         """Switch to a different AI provider."""
         newProvider = (request.get('body') or {}).get('provider')
@@ -153,7 +179,8 @@ class ProviderController:
             }
 
         try:
-            config = LLMProviderResolver.applyDbSettings(self.db, self.config)
+            config = LLMProviderResolver.applyDbSettings(self.db, self.config,
+                                                         userId=CopilotAccess.userId(request.get('user_id')))
             assistant = AIPortfolioAssistant(config)
             try:
                 assistant.setProvider(newProvider)

@@ -31,6 +31,7 @@ from app.agent_team.services.agent_repository import AgentRepository
 from app.agent_team.services.agent_runner import AgentRunner
 from app.agent_team.services.stream_context import StreamContext
 from app.ai_portfolio_assistant import AIPortfolioAssistant
+from app.services.copilot_access import CopilotAccess
 from app.services.llm_provider_resolver import LLMProviderResolver
 from app.services.mcp_tools_loader import MCPToolsLoader
 from app.support.logger import error_log
@@ -60,26 +61,34 @@ class AgentController:
         # Create AIPortfolioAssistant to get LLMManager and ToolsManager.
         # DB-overlay first so the assistant registers all providers from
         # system_llm_settings (the file no longer carries provider blocks).
-        config = LLMProviderResolver.applyDbSettings(db, config)
+        # The user is not known yet: a run calls _followUser() with its user.
+        self.assistant = None
+        self._buildRunner(LLMProviderResolver.applyDbSettings(db, config))
+
+    def _buildRunner(self, config: dict) -> None:
         self.config = config
         # Python-only: kept as an attribute (rather than a dropped local)
         # so `run`/`chat` can close its provider httpx.Client(s) in
         # `finally` once the runner stack is done with it — PHP has no
-        # equivalent since Guzzle clients die with the request.
+        # equivalent since Guzzle clients die with the request. A rebuilt
+        # runner closes the assistant it replaces.
+        if self.assistant is not None:
+            self.assistant.close()
         self.assistant = AIPortfolioAssistant(config)
-        self.assistant.setDatabase(db)
-
-        # Create MCPToolsLoader
-        mcpToolsLoader = MCPToolsLoader(db)
-
-        # Create AgentRunner with all dependencies
+        self.assistant.setDatabase(self.db)
         self.runner = AgentRunner(
             self.assistant.getLLMManager(),
             self.assistant.getToolsManager(),
-            mcpToolsLoader,
-            db,
+            MCPToolsLoader(self.db),
+            self.db,
             config,
         )
+
+    def _followUser(self, userId) -> None:
+        """The runner follows the user: rebuilt on a GitHub Copilot config when they chose it."""
+        config = CopilotAccess.apply(self.db, self.config, php_intval(userId))
+        if config is not self.config:
+            self._buildRunner(config)
 
     # ========================================================================
     # GET /api/v1/agents — List agents accessible to the current user
@@ -699,6 +708,7 @@ class AgentController:
                 return self.error('tools must be an array of tool names', 400)
 
             # Execute agent with optional tools filter
+            self._followUser(userId)
             response = self.runner.run(
                 agent,
                 input_,
@@ -785,6 +795,7 @@ class AgentController:
 
             # Create stream context for agent activity events
             streamContext = StreamContext(sseCallback, userId)
+            self._followUser(userId)
             self.runner.setStreamContext(streamContext)
 
             # Execute with streaming (pass tools filter via context)

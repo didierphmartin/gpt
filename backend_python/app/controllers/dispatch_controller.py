@@ -10,6 +10,7 @@ user, and never returned. The /dispatch/jev URLs remain as aliases.
 from __future__ import annotations
 
 from app.agent_team.services.jev_router import JevRouter
+from app.services.copilot_access import CopilotAccess
 from app.services.decision_key_resolver import DecisionKeyResolver
 from app.services.decision_providers import DecisionProviders
 from app.services.decision_routers import DecisionRouters
@@ -28,6 +29,10 @@ class DispatchController:
     def providers(self, request: dict) -> dict:
         """GET /dispatch/providers: every decision provider and whether this user can route with it. Never a key."""
         userId = self._userId(request)
+        # A Copilot user's dispatchers route with their own model through Copilot,
+        # whatever routing_mode they store (model_only; GraphWorkflowRunner does the same).
+        if CopilotAccess.isRouted(self.db, self.config, userId):
+            return {'success': True, 'default': None, 'providers': [], 'model_only': True, 'status_code': 200}
         lst = []
         for row in DecisionProviders.rows(self.db):
             key = php_strval(row.get('provider_key'))
@@ -54,7 +59,7 @@ class DispatchController:
                 'supported': True,
             })
         return {'success': True, 'default': DecisionKeyResolver.defaultProvider(self.db, userId),
-                'providers': lst, 'status_code': 200}
+                'providers': lst, 'model_only': False, 'status_code': 200}
 
     def status(self, request: dict, *routeParams) -> dict:
         """GET /dispatch/{key}/status"""
@@ -107,6 +112,10 @@ class DispatchController:
 
         targetList = list(targets.values()) if isinstance(targets, dict) else targets
         userId = self._userId(request)
+        # A Copilot user's dispatchers route with their own model through Copilot: no decision provider.
+        if CopilotAccess.isRouted(self.db, self.config, userId):
+            return {'success': False, 'error': CopilotAccess.NO_DECISION_PROVIDERS,
+                    'code': 'COPILOT_NO_DECISION_PROVIDERS', 'status_code': 403}
         resolved = DecisionKeyResolver.resolve(self.db, self.config, userId, provider)
         router = DecisionRouters.make(resolved, floor, self.http) if resolved['key'] != '' else None
         out = router.route(text, targetList, question) if router is not None else DecisionRouters.unavailable(resolved, provider)

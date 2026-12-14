@@ -26,6 +26,7 @@ from app.controllers.auth_controller import password_hash
 from app.controllers.requires_admin import require_admin
 from app.providers._http import SHARED_SSL_CONTEXT
 from app.services import edition
+from app.services.copilot_access import CopilotAccess
 from app.services.api_key_crypto import ApiKeyCrypto
 from app.services.login_accounts import LoginAccounts
 from app.services.decision_providers import DecisionProviders
@@ -814,6 +815,9 @@ class AdminController:
         apiKeys = ApiKeyCrypto.keys(self.config)
         keys: dict = {}
         for row in rows:
+            # The user's GitHub Copilot choice is a marker row, not a provider key.
+            if row['provider'] == CopilotAccess.PROVIDER:
+                continue
             # Sealed by Settings/this controller; older admin writes are in the clear.
             apiKey = ApiKeyCrypto.reveal(row.get('api_key'), apiKeys)
             keys[row['provider']] = {

@@ -18,13 +18,13 @@ Tokens are compared in constant time (hmac.compare_digest, PHP hash_equals),
 and a blank SCHEDULER_TOKEN never matches (PHP 0270343).
 
 `executeScheduler` (PHP 120-237, `private` -> `_executeScheduler` here)
-builds the same AIPortfolioAssistant/AgentRunner/WorkflowRunner/
-GraphWorkflowRunner stack WorkflowController.__init__ builds (Phase 5), but
-per-call (inside this method, not the constructor) exactly as PHP does —
-matching PHP's own comment that this is a request-scoped assistant, not a
-shared one. `self.assistant` is a Python-only attribute (PHP has no
-equivalent — Guzzle clients die with the request) so `run()`'s outer
-`finally` can close its provider httpx.Client(s), same rule as
+builds the AIPortfolioAssistant/AgentRunner/WorkflowRunner/
+GraphWorkflowRunner stack per schedule user (ScheduleTick.runnersPerUser,
+on the config built for that user: their GitHub Copilot choice decides where
+the model calls go), per-call exactly as PHP does. `self.assistant` is a
+Python-only attribute (PHP has no equivalent — Guzzle clients die with the
+request) holding those per-user runners so `run()`'s outer `finally` can
+close their provider httpx.Client(s), same rule as
 WorkflowController.run/runStream (Phase 5).
 """
 from __future__ import annotations
@@ -32,18 +32,11 @@ from __future__ import annotations
 import hmac
 
 from app.agent_team.services.active_workflow_service import ActiveWorkflowService
-from app.agent_team.services.agent_repository import AgentRepository
-from app.agent_team.services.agent_runner import AgentRunner
-from app.agent_team.services.graph_workflow_runner import GraphWorkflowRunner
 from app.agent_team.services.schedule_tick import ScheduleTick
 from app.services.robot_skill_policy import RobotSkillPolicy
 from app.services.skill_store import SkillStore
 from app.agent_team.services.scheduled_workflow_service import ScheduledWorkflowService
 from app.agent_team.services.workflow_repository import WorkflowRepository
-from app.agent_team.services.workflow_runner import WorkflowRunner
-from app.ai_portfolio_assistant import AIPortfolioAssistant
-from app.services.llm_provider_resolver import LLMProviderResolver
-from app.services.mcp_tools_loader import MCPToolsLoader
 from app.support.logger import error_log
 from app.support.phpcompat import php_now, php_tz
 
@@ -131,43 +124,15 @@ class SchedulerController:
     def _executeScheduler(self) -> dict:
         workflowRepository = WorkflowRepository(self.db)
         graphRepository = workflowRepository.getGraphRepository()
-        agentRepository = AgentRepository(self.db)
-
-        # Create AI assistant for LLM and tools. DB-overlay so providers from
-        # system_llm_settings register correctly (post-cutover the file no
-        # longer carries provider blocks).
-        config = LLMProviderResolver.applyDbSettings(self.db, self.config)
-        self.assistant = AIPortfolioAssistant(config)
-        self.assistant.setDatabase(self.db)
-        mcpToolsLoader = MCPToolsLoader(self.db)
-
-        agentRunner = AgentRunner(
-            self.assistant.getLLMManager(),
-            self.assistant.getToolsManager(),
-            mcpToolsLoader,
-            self.db,
-            self.config,
-        )
-
-        graphWorkflowRunner = GraphWorkflowRunner(
-            self.db,
-            agentRepository,
-            agentRunner,
-            graphRepository,
-            self.config,
-        )
-
-        workflowRunner = WorkflowRunner(
-            self.db,
-            agentRepository,
-            agentRunner,
-            self.config,
-        )
-
+        # Runners per schedule user (owner or robot), on the config built for that user:
+        # their GitHub Copilot choice decides where the model calls go.
+        runnersFor = ScheduleTick.runnersPerUser(self.db, self.config)
+        # Python-only: run()'s finally closes every assistant the per-user runners built.
+        self.assistant = runnersFor
         tick = ScheduleTick(
             self.scheduleService,
-            ScheduleTick.workflowRunner(workflowRepository, graphRepository, graphWorkflowRunner, workflowRunner,
-                                        RobotSkillPolicy(self.db, self.config, SkillStore.fromEnv(self.config))),
+            ScheduleTick.workflowRunnerPerUser(workflowRepository, graphRepository, runnersFor,
+                                               RobotSkillPolicy(self.db, self.config, SkillStore.fromEnv(self.config))),
         )
         # A missing active_workflows table (not migrated yet) must not break the tick: then nothing is due,
         # never every schedule.

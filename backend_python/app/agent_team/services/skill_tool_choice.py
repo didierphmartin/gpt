@@ -15,7 +15,7 @@ class SkillToolChoice:
     @staticmethod
     def forProvider(provider: str) -> Optional[dict]:
         p = provider.lower()
-        if p in ('openai', 'grok', 'deepseek', 'kimi'):
+        if p in ('openai', 'grok', 'deepseek', 'kimi', 'copilot'):   # the copilot bridge speaks OpenAI chat completions
             return {'type': 'function', 'function': {'name': SkillToolChoice.TOOL_NAME}}
         if p in ('claude', 'anthropic'):
             return {'type': 'tool', 'name': SkillToolChoice.TOOL_NAME}

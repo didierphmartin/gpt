@@ -7,6 +7,7 @@ A price of 0 is valid (e.g. self-hosted). NULL / missing / query error throws.
 from __future__ import annotations
 
 from app.exceptions import PricingUnavailableException
+from app.services.copilot_access import CopilotAccess
 
 ALIASES = {'anthropic': 'claude', 'google': 'gemini'}
 
@@ -18,6 +19,9 @@ class PricingResolver:
 
     def resolve(self, provider: str) -> tuple[float, float]:
         key = ALIASES.get(provider.lower(), provider.lower())
+        if key == CopilotAccess.PROVIDER:
+            # The Copilot plan pays (premium requests): no per-token price is invented.
+            raise PricingUnavailableException('GitHub Copilot has no per-token price: usage is covered by the Copilot plan')
         if key in self._cache:
             return self._cache[key]
 

@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 
+from app.exceptions import CopilotRefusedException
+from app.services.copilot_access import CopilotAccess
 from app.support.phpcompat import (
     is_numeric,
     php_array_cast as _phpArrayCast,
@@ -33,8 +35,14 @@ def _isArrayLike(v) -> bool:
 
 
 class VectorMcpStore:
-    def __init__(self, dispatch: Callable[[int, str, dict], dict]):
+    def __init__(self, dispatch: Callable[[int, str, dict], dict], copilotUser: bool = False):
+        """copilotUser: the user chose GitHub Copilot, which has no embeddings: store/find are refused."""
         self._dispatch = dispatch
+        self._copilotUser = copilotUser
+
+    def _refuseForCopilot(self) -> None:
+        if self._copilotUser:
+            raise CopilotRefusedException(CopilotAccess.NO_EMBEDDINGS)
 
     def store(self, serverId: int, chunks: list, cfg: dict) -> dict:
         """Store all chunks for one file in a SINGLE `store` call. Blank chunks
@@ -49,6 +57,7 @@ class VectorMcpStore:
 
         Returns {stored, errors, collection}.
         """
+        self._refuseForCopilot()
         collection = cfg.get('collection')
         metaRaw = cfg.get('metadata')
         metadata = metaRaw if _isArrayLike(metaRaw) else []
@@ -100,6 +109,7 @@ class VectorMcpStore:
         cfg: {provider, connection, collection, embedding?, limit?}
         Returns {results: [{text, metadata, score}]}.
         """
+        self._refuseForCopilot()
         provider = cfg.get('provider')
         collection = cfg.get('collection')
         limit = cfg.get('limit')

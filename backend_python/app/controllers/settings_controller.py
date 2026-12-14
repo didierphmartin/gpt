@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import json
 import os
+
+import httpx
 import re
 from pathlib import Path
 
 from app.config import PHP_BACKEND
 from app.services.api_key_crypto import ApiKeyCrypto
+from app.services.copilot_access import CopilotAccess
 from app.exceptions import PricingUnavailableException
 from app.services.decision_access import package_allowed
 from app.services.decision_providers import DecisionProviders
@@ -215,6 +218,9 @@ class SettingsController:
         systemPrompts = {}
         endpoints = {}
         for key in keys:
+            # The GitHub Copilot choice is a marker row, not a provider key.
+            if key['provider'] == CopilotAccess.PROVIDER:
+                continue
             decrypted = self.decryptApiKey(key['api_key'])
             masked = '****' + decrypted[-4:] if not php_empty(decrypted) else None
 
@@ -241,6 +247,8 @@ class SettingsController:
 
         models = {}
         for row in modelRows:
+            if row['provider'] == CopilotAccess.PROVIDER:
+                continue   # Settings → AI models shows it (GET /settings/copilot)
             models[row['provider']] = row['model']
 
         # Resolve the user's package so the UI can render the model lock:
@@ -403,17 +411,7 @@ class SettingsController:
             if php_empty(php_trim(model)):
                 continue
 
-            sql = ("INSERT INTO user_model_selections (user_id, provider, model, updated_at)"
-                   " VALUES (:user_id, :provider, :model, NOW())"
-                   " ON DUPLICATE KEY UPDATE"
-                   " model = VALUES(model),"
-                   " updated_at = NOW()")
-
-            self.db.execute(sql, {
-                ':user_id': userId,
-                ':provider': provider,
-                ':model': php_trim(model),
-            })
+            self._saveModelSelection(userId, provider, php_trim(model))
 
             modelCount += 1
 
@@ -481,6 +479,196 @@ class SettingsController:
             'status_code': 200,
         }
 
+    def _saveModelSelection(self, userId, provider: str, model: str) -> None:
+        """Upsert the user's model for provider (user_model_selections)."""
+        sql = ("INSERT INTO user_model_selections (user_id, provider, model, updated_at)"
+               " VALUES (:user_id, :provider, :model, NOW())"
+               " ON DUPLICATE KEY UPDATE"
+               " model = VALUES(model),"
+               " updated_at = NOW()")
+
+        self.db.execute(sql, {
+            ':user_id': userId,
+            ':provider': provider,
+            ':model': model,
+        })
+
+    # ------------------------------------------------------------------
+    # Settings → AI models: provider keys or GitHub Copilot (own settings only)
+    # ------------------------------------------------------------------
+
+    COPILOT_UNREACHABLE = 'The GitHub Copilot service is not reachable. Start it, then try again.'
+
+    def getCopilot(self, request) -> dict:
+        """GET /settings/copilot → {available, chosen, connected, login, models, model_ids, model}; only
+        {available: false, chosen} where the install does not offer Copilot. Never a token."""
+        userId = CopilotAccess.userId(request.get('user_id'))
+        if userId is None:
+            return self._notSignedIn()
+        chosen = CopilotAccess.isChosen(self.db, userId)
+        if not CopilotAccess.isAvailable(self.config):
+            # Not offered here: no bridge call; `chosen` lets a user switched before switch back.
+            return {'success': True, 'available': False, 'chosen': chosen, 'status_code': 200}
+        # The bridge's account is shown to the user who chose Copilot only.
+        health = self._copilotBridge('GET', '/health')[1] if chosen else None
+        connected = isinstance(health, dict) and not php_empty(health.get('signed_in'))
+        modelIds = (CopilotAccess.models(self.config) or []) if connected else []
+        return {
+            'success': True,
+            'available': True,
+            'chosen': chosen,
+            'connected': connected,
+            'login': health['login'] if connected and isinstance(health.get('login'), str) else None,
+            'models': php_intval(health['models'] if health.get('models') is not None else len(modelIds)) if connected else 0,
+            'model_ids': modelIds,
+            'model': CopilotAccess.selectedModel(self.db, userId),
+            'status_code': 200,
+        }
+
+    def saveCopilot(self, request) -> dict:
+        """POST /settings/copilot {chosen: bool, model?: string}: the user's choice and their default Copilot model."""
+        userId = CopilotAccess.userId(request.get('user_id'))
+        if userId is None:
+            return self._notSignedIn()
+        body = request.get('body') if isinstance(request.get('body'), dict) else {}
+        if not isinstance(body.get('chosen'), bool):
+            return {'success': False, 'error': 'chosen must be true or false', 'status_code': 400}
+        model = body.get('model')
+        if model is not None and not isinstance(model, str):
+            return {'success': False, 'error': 'model must be a string', 'status_code': 400}
+        # Switching back to provider keys is always allowed.
+        if body['chosen'] and not CopilotAccess.isAvailable(self.config):
+            return self._notAvailable()
+        self.ensureApiKeysTableExists()
+        CopilotAccess.choose(self.db, userId, body['chosen'], self.config)
+        model = php_trim(model if model is not None else '')
+        if model != '':
+            self.ensureUserModelsTableExists()
+            self._saveModelSelection(userId, CopilotAccess.PROVIDER, model)
+        return {'success': True, 'chosen': body['chosen'], 'status_code': 200}
+
+    def startCopilotConnect(self, request) -> dict:
+        """POST /settings/copilot/connect: start GitHub's device sign-in → {user_code, verification_uri, expires_in}."""
+        if CopilotAccess.userId(request.get('user_id')) is None:
+            return self._notSignedIn()
+        if not CopilotAccess.isAvailable(self.config):
+            return self._notAvailable()
+        status, body = self._copilotBridge('POST', '/auth/device/start')
+        if status != 200 or not isinstance(body, dict) or not isinstance(body.get('user_code'), str):
+            return self._bridgeFailed(status, body)
+        return {
+            'success': True,
+            'user_code': body['user_code'],
+            'verification_uri': php_strval(body.get('verification_uri') if body.get('verification_uri') is not None else ''),
+            'expires_in': php_intval(body.get('expires_in') if body.get('expires_in') is not None else 0),
+            'status_code': 200,
+        }
+
+    def copilotConnectStatus(self, request) -> dict:
+        """GET /settings/copilot/connect: the sign-in's state → {state: pending|connected|failed, login?, models?, reason?}."""
+        if CopilotAccess.userId(request.get('user_id')) is None:
+            return self._notSignedIn()
+        if not CopilotAccess.isAvailable(self.config):
+            return self._notAvailable()
+        return self._signInState(*self._copilotBridge('GET', '/auth/device/status'))
+
+    def setCopilotToken(self, request) -> dict:
+        """POST /settings/copilot/token {token}: sign in with a pasted fine-grained token (Copilot Requests)."""
+        if CopilotAccess.userId(request.get('user_id')) is None:
+            return self._notSignedIn()
+        if not CopilotAccess.isAvailable(self.config):
+            return self._notAvailable()
+        body = request.get('body') if isinstance(request.get('body'), dict) else {}
+        token = body.get('token')
+        if not isinstance(token, str) or php_trim(token) == '':
+            return {'success': False, 'error': 'token is required', 'status_code': 400}
+        out = self._signInState(*self._copilotBridge('POST', '/auth/token', {'token': php_trim(token)}))
+        if 'reason' in out:
+            out['reason'] = out['reason'].replace(php_trim(token), '***')
+        return out
+
+    def disconnectCopilot(self, request) -> dict:
+        """POST /settings/copilot/disconnect: sign the bridge out."""
+        if CopilotAccess.userId(request.get('user_id')) is None:
+            return self._notSignedIn()
+        if not CopilotAccess.isAvailable(self.config):
+            return self._notAvailable()
+        return self._signInState(*self._copilotBridge('POST', '/auth/logout'))
+
+    def copilotPackageToken(self, request) -> dict:
+        """GET /settings/copilot/package-token → {token}: the bridge's sign-in, for the editor to write into a
+        compiled Copilot program's own .env (COPILOT_GITHUB_TOKEN). Only for the signed-in user whose calls go
+        through Copilot; None when the bridge holds none it can hand out (not signed in, or a device login whose
+        token file was not found). Never logged; the bridge's body is never relayed."""
+        userId = CopilotAccess.userId(request.get('user_id'))
+        if userId is None:
+            return self._notSignedIn()
+        if not CopilotAccess.isRouted(self.db, self.config, userId):
+            return {'success': False, 'error': 'Only for a user who reaches the models through GitHub Copilot.',
+                    'status_code': 403}
+        status, body = self._copilotBridge('GET', '/auth/token')
+        if status != 200 or not isinstance(body, dict):
+            return {'success': False, 'error': self.COPILOT_UNREACHABLE, 'status_code': 502}
+        token = body.get('token')
+        return {'success': True, 'token': token if isinstance(token, str) and token != '' else None, 'status_code': 200,
+                'http_headers': {'Cache-Control': 'no-store'}}
+
+    def _notAvailable(self) -> dict:
+        return {'success': False, 'error': CopilotAccess.NOT_AVAILABLE, 'status_code': 403}
+
+    @staticmethod
+    def _notSignedIn() -> dict:
+        return {'success': False, 'error': 'Authentication required', 'status_code': 401}
+
+    def _signInState(self, status: int, body: dict | None) -> dict:
+        """The bridge's sign-in answer, field by field (never its whole body: no token can pass)."""
+        state = body.get('state') if isinstance(body, dict) else None
+        if status != 200 or state not in ('pending', 'connected', 'failed'):
+            return self._bridgeFailed(status, body)
+        CopilotAccess.forgetModels()
+        out = {'success': True, 'state': state, 'status_code': 200}
+        if state == 'connected':
+            out['login'] = body['login'] if isinstance(body.get('login'), str) else None
+            out['models'] = php_intval(body.get('models') if body.get('models') is not None else 0)
+        if isinstance(body.get('reason'), str):
+            out['reason'] = body['reason']
+        return out
+
+    def _bridgeFailed(self, status: int, body: dict | None) -> dict:
+        message = None
+        if isinstance(body, dict):
+            err = body.get('error')
+            message = err.get('message') if isinstance(err, dict) else None
+            if message is None:
+                message = body.get('detail')
+        return {
+            'success': False,
+            'error': message if isinstance(message, str) and message != '' else self.COPILOT_UNREACHABLE,
+            'status_code': 502,
+        }
+
+    def _copilotBridge(self, method: str, path: str, json_body: dict | None = None) -> tuple:
+        """One call to the copilot bridge's sign-in service → (HTTP status (0 = unreachable), decoded JSON
+        body or None). Nothing of the request or the answer is logged (a token may be in either)."""
+        url = CopilotAccess.bridgeUrl(self.config) + path
+        # device/start waits for GitHub's code; the others answer at once.
+        total = 60 if path == '/auth/device/start' or (method == 'POST' and path == '/auth/token') else 10
+        headers = {'Accept': 'application/json'}
+        content = None
+        if method == 'POST':
+            headers['Content-Type'] = 'application/json'
+            content = php_json_encode(json_body if json_body is not None else {}).encode('utf-8')
+        try:
+            response = httpx.request(method, url, headers=headers, content=content,
+                                     timeout=httpx.Timeout(total, connect=3))
+        except httpx.HTTPError:
+            return 0, None
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        return response.status_code, body if isinstance(body, dict) else None
+
     def clearKeys(self, request) -> dict:
         """Clear all user's custom API keys."""
         userId = request['user_id']
@@ -488,11 +676,12 @@ class SettingsController:
         self.ensureApiKeysTableExists()
         self.ensureUserModelsTableExists()
 
-        sql = "DELETE FROM user_api_keys WHERE user_id = :user_id"
-        deletedCount = self.db.execute(sql, {':user_id': userId})
+        # Provider keys only: the GitHub Copilot choice and its model stay (Settings → AI models).
+        sql = "DELETE FROM user_api_keys WHERE user_id = :user_id AND provider <> :copilot"
+        deletedCount = self.db.execute(sql, {':user_id': userId, ':copilot': CopilotAccess.PROVIDER})
 
-        modelSql = "DELETE FROM user_model_selections WHERE user_id = :user_id"
-        modelDeletedCount = self.db.execute(modelSql, {':user_id': userId})
+        modelSql = "DELETE FROM user_model_selections WHERE user_id = :user_id AND provider <> :copilot"
+        modelDeletedCount = self.db.execute(modelSql, {':user_id': userId, ':copilot': CopilotAccess.PROVIDER})
 
         return {
             'success': True,

@@ -20,7 +20,10 @@ from app.support.phpcompat import php_empty
 class MemoryAutoUpdater:
     MIN_USER_MSG_CHARS = 20
 
-    def __init__(self, db, apiKey: str, baseUrl: str = '', chatEndpoint: str = ''):
+    def __init__(self, db, apiKey: str, baseUrl: str = '', chatEndpoint: str = '',
+                 format: str = MemoryExtractor.FORMAT_ANTHROPIC):
+        """format: MemoryExtractor.FORMAT_OPENAI for the GitHub Copilot bridge (no key; baseUrl = the bridge's /v1)."""
+        self.format = format
         self.db = db
         self.apiKey = apiKey
         self.baseUrl = baseUrl
@@ -29,10 +32,14 @@ class MemoryAutoUpdater:
         self.eventsRepo = UserMemoryEventsRepository(db)
         self.settingsRepo = UserMemorySettingsRepository(db)
 
+    def extractor(self) -> MemoryExtractor:
+        """The extractor this updater calls (Claude with the key, or the keyless Copilot bridge)."""
+        return MemoryExtractor(self.apiKey, self.baseUrl, self.chatEndpoint, self.format)
+
     def run(self, userId: int, sessionId: str, lastUserMsg: str, lastAssistantMsg: str) -> dict | None:
         """Run the auto-update flow for one chat turn. Returns a dict describing
         what happened (for tests/debug) or None if short-circuited."""
-        if userId <= 0 or self.apiKey == '':
+        if userId <= 0 or (self.apiKey == '' and self.format != MemoryExtractor.FORMAT_OPENAI):
             return None
         if len(lastUserMsg.strip()) < self.MIN_USER_MSG_CHARS:
             return None
@@ -40,12 +47,16 @@ class MemoryAutoUpdater:
         settings = self.settingsRepo.get(userId)
         if not settings['enabled']:
             return None
+        if str(settings['model'] if settings['model'] is not None else '').strip() == '':
+            # Never a guessed model (GitHub Copilot sends it verbatim).
+            error_log(f"[MemoryAutoUpdater] skipped for user {userId}: no memory model set")
+            return None
 
         current = self.memoryRepo.getBoth(userId)
         currentMemory = current[UserMemoryRepository.SCOPE_MEMORY]
         currentUser = current[UserMemoryRepository.SCOPE_USER]
 
-        extractor = MemoryExtractor(self.apiKey, self.baseUrl, self.chatEndpoint)
+        extractor = self.extractor()
         try:
             result = extractor.extract(
                 settings['model'],

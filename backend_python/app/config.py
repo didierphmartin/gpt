@@ -119,6 +119,10 @@ def load_config(env_file: str | None = '__default__') -> dict:
             'model': 'gemini-2.5-flash-native-audio-preview-12-2025', 'default_voice': 'Zephyr',
         },
         'edition': _e('GPT_EDITION'),   # ai_config.php: 'individual' | 'corporate' | '' (hosted)
+        # GitHub Copilot is offered on the individual edition only (the bridge holds one sign-in for the
+        # install). Developer opt-in elsewhere: COPILOT_DEV_SHARED_SIGNIN=1 (every user shares that sign-in).
+        # The bridge URL comes from COPILOT_BRIDGE_URL (CopilotAccess.bridgeUrl), as in PHP.
+        'copilot_dev_shared_signin': _e('COPILOT_DEV_SHARED_SIGNIN') == '1',
         # ai_config.php: GPT_AUTO_SIGNIN === '1' (the PHP entrypoint sets it). This container gets GPT_BIND from
         # compose instead, so without GPT_AUTO_SIGNIN it is the entrypoint's rule: on only when GPT_BIND is loopback.
         'auto_signin': _auto_signin(),

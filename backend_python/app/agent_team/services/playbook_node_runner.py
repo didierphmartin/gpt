@@ -66,8 +66,9 @@ class PlaybookNodeRunner:
 
     def run(self, userId: int, nodeConfig: dict, requestText: str, emit: Callable[[dict], None],
             unattended: bool = False, mcpUserId: int | None = None) -> dict:
-        """unattended: no human present, any gate ends the run as handed_off. mcpUserId: whose MCP servers the tools
-        come from (a robot workflow's: the robot); default userId.
+        """unattended: no human present, any gate ends the run as handed_off. mcpUserId: the run's user (a robot
+        workflow's: the robot); default userId. The tools come from their MCP servers and the model calls follow
+        their GitHub Copilot choice.
         @return {output: str, run_id: int, status: str, gate: str|None}"""
         # PHP sets default_socket_timeout / mysqlnd.net_read_timeout to 30s here
         # (playbook legs are long-lived and a dead connection with no read
@@ -134,7 +135,7 @@ class PlaybookNodeRunner:
         # WorkflowLlmClient is an invokable object, which already satisfies
         # that contract directly (llmFactory overrides — see
         # PlaybookNodeRunnerTest — already return real callables).
-        llm = self.llmFactory(nodeConfig) if self.llmFactory is not None else WorkflowLlmClient(nodeConfig, self.config, pdo)
+        llm = self.llmFactory(nodeConfig) if self.llmFactory is not None else WorkflowLlmClient(nodeConfig, self.config, pdo, mcpUser)
 
         interpreter = PlaybookInterpreter(space, state, transcript, llm, 40, _emit)
 

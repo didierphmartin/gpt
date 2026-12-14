@@ -23,6 +23,7 @@ import copy
 import json
 
 from app.services.api_key_crypto import ApiKeyCrypto
+from app.services.copilot_access import CopilotAccess
 from app.support.logger import error_log
 from app.services.provider_kinds import is_router_row
 from app.support.phpcompat import php_empty
@@ -39,7 +40,7 @@ def _php_bool(v) -> bool:
 
 class LLMProviderResolver:
     @staticmethod
-    def applyDbSettings(db, config: dict, keys: dict | None = None) -> dict:
+    def applyDbSettings(db, config: dict, keys: dict | None = None, userId: int | None = None) -> dict:
         """Return config with provider blocks built from `system_llm_settings`.
         Failures (table missing, permission denied) log and return the input
         unchanged so the caller doesn't crash on an environment that hasn't
@@ -54,7 +55,14 @@ class LLMProviderResolver:
 
         `keys` (ApiKeyCrypto.keys) opens the stored api_key; defaults to the
         keys from `config` itself.
+
+        Last, the user's GitHub Copilot choice (CopilotAccess.apply; PHP's third
+        parameter `?int $userId`, here `userId=`): with no user id, Copilot stays off.
         """
+        return CopilotAccess.apply(db, LLMProviderResolver._applySystemRows(db, config, keys), userId)
+
+    @staticmethod
+    def _applySystemRows(db, config: dict, keys: dict | None) -> dict:
         if keys is None:
             keys = ApiKeyCrypto.keys(config)
         config = copy.deepcopy(config)

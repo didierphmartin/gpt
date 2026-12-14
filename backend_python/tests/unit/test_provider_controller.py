@@ -38,7 +38,7 @@ def ctx(body=None, user_id=3):
 @pytest.fixture
 def quiet(monkeypatch):
     # No DB-backed provider settings, no package restrictions, no MCP servers.
-    monkeypatch.setattr('app.controllers.provider_controller.LLMProviderResolver.applyDbSettings', staticmethod(lambda db, cfg: cfg))
+    monkeypatch.setattr('app.controllers.provider_controller.LLMProviderResolver.applyDbSettings', staticmethod(lambda db, cfg, keys=None, userId=None: cfg))
     class PR:
         def __init__(self, db): pass
         def resolveForUser(self, uid): return {'capabilities': {}}

@@ -19,6 +19,8 @@ import time
 from app.ai_portfolio_assistant import AIPortfolioAssistant
 from app.controllers.chat_sse_clients import ComparisonSseClient, VerificationSseClient
 from app.agent_team.services.memory_auto_updater import MemoryAutoUpdater
+from app.agent_team.services.memory_extractor import MemoryExtractor
+from app.services.copilot_access import CopilotAccess
 from app.agent_team.services.session_search_service import SessionSearchService
 from app.agent_team.services.user_memory_repository import UserMemoryRepository
 from app.exceptions import ProviderException
@@ -77,6 +79,46 @@ class ChatController:
     # ------------------------------------------------------------------
     # Error humanization
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _memoryUpdater(db, config: dict) -> MemoryAutoUpdater | None:
+        """The post-turn memory updater for this config: Claude with its key, or
+        for a GitHub Copilot user the Copilot bridge (no key, the memory model
+        sent verbatim), never a provider directly. None when there is no way."""
+        if CopilotAccess.isActive(config):
+            return MemoryAutoUpdater(db, '', str(config['providers'][CopilotAccess.PROVIDER]['base_url']),
+                                     '/chat/completions', MemoryExtractor.FORMAT_OPENAI)
+        apiKey = _claude_api_key(config)
+        if apiKey == '':
+            return None
+        return MemoryAutoUpdater(db, apiKey, _claude_cfg_str(config, 'base_url'), _claude_cfg_str(config, 'chat_endpoint'))
+
+    def _setExecutorOnProviders(self, llmManager, executor, requested: str | None) -> None:
+        """The chat's function executor on every enabled provider and on the
+        requested one: under GitHub Copilot each name gets its own routed copy,
+        and a chat requested as 'copilot' uses the 'copilot' copy, which the
+        enabled keys alone would never reach."""
+        names = list(self._getEnabledProviderKeys())
+        if requested is not None and requested != '' and requested not in names:
+            names.append(requested)
+        for providerName in names:
+            providerInstance = llmManager.getProvider(providerName)
+            if providerInstance and hasattr(providerInstance, 'setFunctionExecutor'):
+                providerInstance.setFunctionExecutor(executor)
+
+    @staticmethod
+    def _isOtherLlm(provider: str | None, model: str | None, otherProvider: str | None, otherModel: str | None) -> bool:
+        """Whether the verifier is another LLM than the primary: another provider,
+        or for GitHub Copilot (one provider, many models) another model."""
+        if otherProvider != provider:
+            return True
+        return provider == CopilotAccess.PROVIDER and otherModel is not None and otherModel != model
+
+    @staticmethod
+    def _requestModel(input_: dict, field: str) -> str | None:
+        """A model the request names in field (the picker's model for provider 'copilot'), or None."""
+        model = input_.get(field)
+        return model.strip() if isinstance(model, str) and model.strip() != '' else None
 
     @staticmethod
     def humanizeProviderError(raw: str) -> str:
@@ -826,6 +868,9 @@ class ChatController:
                     continue
 
                 key_provider = key_row['provider']
+                # The GitHub Copilot choice (CopilotAccess): a marker row, not a key.
+                if key_provider == CopilotAccess.PROVIDER:
+                    continue
                 user_system_prompt = key_row.get('system_prompt')
 
                 # v2, legacy-encrypted, or in the clear (older gpt_admin writes).
@@ -953,12 +998,13 @@ class ChatController:
 
         return None
 
-    def _applyDatabaseProviderSettings(self, config: dict) -> dict:
+    def _applyDatabaseProviderSettings(self, config: dict, userId) -> dict:
         """Delegates to LLMProviderResolver — kept as a thin wrapper because
         `verify()`, `compareOnly()`, and the streaming/non-streaming chat
         handlers all call this name. Logic lives in the service so all other
         controllers that instantiate AIPortfolioAssistant can share it."""
-        return LLMProviderResolver.applyDbSettings(self.db, config)
+        # The user's GitHub Copilot choice comes with them (CopilotAccess.apply, last).
+        return LLMProviderResolver.applyDbSettings(self.db, config, userId=CopilotAccess.userId(userId))
 
     # ------------------------------------------------------------------
     # Request flows — chat() and its two handlers.
@@ -1199,6 +1245,8 @@ class ChatController:
                 systemPromptOverride,
                 includeMemory,
                 not php_empty(input_.get('return_context')),
+                self._requestModel(input_, 'model'),
+                self._requestModel(input_, 'verifier_model'),
             )
 
         # Non-streaming response
@@ -1221,6 +1269,7 @@ class ChatController:
             maxTokensOverride,
             temperatureOverride,
             not php_empty(input_.get('return_context')),
+            self._requestModel(input_, 'model'),
         )
 
     # ------------------------------------------------------------------
@@ -1250,7 +1299,7 @@ class ChatController:
         if quotaCheck is not None:
             return quotaCheck
 
-        config = self._applyDatabaseProviderSettings(self.config)
+        config = self._applyDatabaseProviderSettings(self.config, userId)
         config = self._applyPackageDefaults(config, userId)
         config = self._applyUserApiKeys(config, userId, provider)
         assistant = AIPortfolioAssistant(config)
@@ -1319,9 +1368,10 @@ class ChatController:
         if quotaCheck is not None:
             return quotaCheck
 
-        config = self._applyDatabaseProviderSettings(self.config)
+        config = self._applyDatabaseProviderSettings(self.config, userId)
         config = self._applyPackageDefaults(config, userId)
         config = self._applyUserApiKeys(config, userId, verifierProvider)
+        config = CopilotAccess.withRequestModel(config, verifierProvider, self._requestModel(input_, 'verifier_model'))
         assistant = AIPortfolioAssistant(config)
 
         usageLogger = None
@@ -1531,9 +1581,10 @@ class ChatController:
             except Exception as e:  # noqa: BLE001
                 error_log('[ChatController::compareOnly] Attachment dispatch failed: ' + str(e))
 
-        config = self._applyDatabaseProviderSettings(self.config)
+        config = self._applyDatabaseProviderSettings(self.config, userId)
         config = self._applyPackageDefaults(config, userId)
         config = self._applyUserApiKeys(config, userId, compareProvider)
+        config = CopilotAccess.withRequestModel(config, compareProvider, self._requestModel(input_, 'compare_model'))
         assistant = AIPortfolioAssistant(config)
 
         usageLogger = None
@@ -1763,6 +1814,8 @@ class ChatController:
         systemPromptOverride: str | None = None,
         includeMemory: bool = True,
         returnContext: bool = False,
+        requestModel: str | None = None,
+        verifierModel: str | None = None,
     ) -> dict:
         imageAttachments = imageAttachments if imageAttachments is not None else []
         pdfAttachments = pdfAttachments if pdfAttachments is not None else []
@@ -1776,13 +1829,14 @@ class ChatController:
         error_log("[ChatController] handleStreamingChat provider: " + (str(provider) if provider is not None else 'null'))
 
         # Apply database provider settings first (overrides hardcoded config)
-        config = self._applyDatabaseProviderSettings(self.config)
+        config = self._applyDatabaseProviderSettings(self.config, userId)
 
         # Then the user's role-based package (sits below user overrides)
         config = self._applyPackageDefaults(config, userId)
 
         # Then apply user's custom API keys (user keys override everything)
         config = self._applyUserApiKeys(config, userId, provider)
+        config = CopilotAccess.withRequestModel(config, provider, requestModel)
         assistant = AIPortfolioAssistant(config)
 
         # Initialize usage logger
@@ -1837,11 +1891,7 @@ class ChatController:
                     error_log("[ChatController] Tool filter applied: " + ', '.join(str(t) for t in _arr_values(toolsFilter)))
 
                 # Set executor on all providers
-                llmManager = assistant.getLLMManager()
-                for providerName in self._getEnabledProviderKeys():
-                    providerInstance = llmManager.getProvider(providerName)
-                    if providerInstance and hasattr(providerInstance, 'setFunctionExecutor'):
-                        providerInstance.setFunctionExecutor(executor)
+                self._setExecutorOnProviders(assistant.getLLMManager(), executor, provider)
             elif toolsFilter is not None:
                 # No MCP tools but filter is specified - filter base tools only
                 baseToolsManager = assistant.getToolsManager()
@@ -1849,11 +1899,7 @@ class ChatController:
                 filteredExecutor.setAllowedTools(toolsFilter)
                 error_log("[ChatController] Tool filter applied (base tools only): " + ', '.join(str(t) for t in _arr_values(toolsFilter)))
 
-                llmManager = assistant.getLLMManager()
-                for providerName in self._getEnabledProviderKeys():
-                    providerInstance = llmManager.getProvider(providerName)
-                    if providerInstance and hasattr(providerInstance, 'setFunctionExecutor'):
-                        providerInstance.setFunctionExecutor(filteredExecutor)
+                self._setExecutorOnProviders(assistant.getLLMManager(), filteredExecutor, provider)
         except Exception as e:  # noqa: BLE001
             error_log("[MCP] Failed to load MCP tools: " + str(e))
 
@@ -2146,7 +2192,8 @@ class ChatController:
             isPendingClientTool = not php_empty(response.get('pending_client_tool_call'))
 
             # Phase 2: Verification
-            if not isPendingClientTool and verificationEnabled and verifierProvider and verifierProvider != provider:
+            if (not isPendingClientTool and verificationEnabled and verifierProvider
+                    and self._isOtherLlm(provider, requestModel, verifierProvider, verifierModel)):
                 self._handleVerification(
                     assistant,
                     sendEvent,
@@ -2158,6 +2205,7 @@ class ChatController:
                     userId,
                     startTime,
                     responseTimeMs,
+                    verifierModel,
                 )
 
             # Phase 3: Compare
@@ -2224,9 +2272,8 @@ class ChatController:
                     # longer has it — reading from $this->config here
                     # gave an empty key and silently disabled memory
                     # auto-extraction. Use the merged $config instead.
-                    apiKey = _claude_api_key(config)
-                    if apiKey != '':
-                        updater = MemoryAutoUpdater(self.db, apiKey, _claude_cfg_str(config, 'base_url'), _claude_cfg_str(config, 'chat_endpoint'))
+                    updater = self._memoryUpdater(self.db, config)
+                    if updater is not None:
                         updater.run(php_intval(userId), sessionId, str(message), str(response['text']))
                     else:
                         error_log('[ChatController] MemoryAutoUpdater skipped: no Claude API key in merged config or ANTHROPIC_API_KEY env')
@@ -2321,6 +2368,7 @@ class ChatController:
         userId: str,
         startTime: float,
         mainResponseTimeMs: int,
+        verifierModel: str | None = None,
     ) -> None:
         """Handle verification with another LLM."""
         try:
@@ -2363,6 +2411,7 @@ class ChatController:
                     {
                         'provider': verifierProvider,
                         'tools': verifierTools,
+                        **({'model': verifierModel} if verifierModel is not None else {}),
                     },
                 )
 
@@ -2592,6 +2641,7 @@ class ChatController:
         maxTokensOverride: int | None = None,
         temperatureOverride: float | None = None,
         returnContext: bool = False,
+        requestModel: str | None = None,
     ) -> dict:
         imageAttachments = imageAttachments if imageAttachments is not None else []
         pdfAttachments = pdfAttachments if pdfAttachments is not None else []
@@ -2600,13 +2650,14 @@ class ChatController:
         clientToolNames = clientToolNames if clientToolNames is not None else []
 
         # Apply database provider settings first (overrides hardcoded config)
-        config = self._applyDatabaseProviderSettings(self.config)
+        config = self._applyDatabaseProviderSettings(self.config, userId)
 
         # Then the user's role-based package (sits below user overrides)
         config = self._applyPackageDefaults(config, userId)
 
         # Then apply user's custom API keys (user keys override everything)
         config = self._applyUserApiKeys(config, userId, provider)
+        config = CopilotAccess.withRequestModel(config, provider, requestModel)
 
         # Per-node overrides from the workflow agent form win over the provider-config
         # defaults. Write into the provider's config block at its actual location — root
@@ -2666,22 +2717,14 @@ class ChatController:
                     executor = filteredExecutor
                     error_log("[ChatController] Tool filter applied: " + ', '.join(str(t) for t in _arr_values(toolsFilter)))
 
-                llmManager = assistant.getLLMManager()
-                for providerName in self._getEnabledProviderKeys():
-                    providerInstance = llmManager.getProvider(providerName)
-                    if providerInstance and hasattr(providerInstance, 'setFunctionExecutor'):
-                        providerInstance.setFunctionExecutor(executor)
+                self._setExecutorOnProviders(assistant.getLLMManager(), executor, provider)
             elif toolsFilter is not None:
                 # No MCP tools but filter is specified - filter base tools only
                 baseToolsManager = assistant.getToolsManager()
                 filteredExecutor = FilteredToolsExecutor(baseToolsManager)
                 filteredExecutor.setAllowedTools(toolsFilter)
 
-                llmManager = assistant.getLLMManager()
-                for providerName in self._getEnabledProviderKeys():
-                    providerInstance = llmManager.getProvider(providerName)
-                    if providerInstance and hasattr(providerInstance, 'setFunctionExecutor'):
-                        providerInstance.setFunctionExecutor(filteredExecutor)
+                self._setExecutorOnProviders(assistant.getLLMManager(), filteredExecutor, provider)
         except Exception as e:  # noqa: BLE001
             error_log("[MCP] Failed to load MCP tools: " + str(e))
 
@@ -2805,9 +2848,8 @@ class ChatController:
 
                 def _after_response() -> None:
                     try:
-                        apiKey = _claude_api_key(configRef)
-                        if apiKey != '':
-                            updater = MemoryAutoUpdater(dbRef, apiKey, _claude_cfg_str(configRef, 'base_url'), _claude_cfg_str(configRef, 'chat_endpoint'))
+                        updater = ChatController._memoryUpdater(dbRef, configRef)
+                        if updater is not None:
                             updater.run(uidRef, sidRef, msgRef, textRef)
                         else:
                             error_log('[ChatController] MemoryAutoUpdater skipped (streaming): no Claude API key in merged config or ANTHROPIC_API_KEY env')

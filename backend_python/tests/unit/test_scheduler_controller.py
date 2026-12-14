@@ -283,19 +283,30 @@ class FakeAssistant2:
 
 
 def _patch_stack(monkeypatch, workflow_repo, graph_runner_cls=None, workflow_runner_cls=None):
+    """The runners come per schedule user (ScheduleTick.runnersPerUser, PHP SchedulerController since the
+    GitHub Copilot work): faked here as one FakeAssistant2-backed pair per user."""
     monkeypatch.setattr(sc_mod, 'WorkflowRepository', lambda db: workflow_repo)
-    monkeypatch.setattr(sc_mod, 'AgentRepository', lambda db: object())
-    monkeypatch.setattr(
-        sc_mod, 'LLMProviderResolver',
-        type('R', (), {'applyDbSettings': staticmethod(lambda db, config: config)}),
-    )
-    monkeypatch.setattr(sc_mod, 'AIPortfolioAssistant', FakeAssistant2)
-    monkeypatch.setattr(sc_mod, 'MCPToolsLoader', lambda db: object())
+    graph_cls = graph_runner_cls or FakeRunner
+    linear_cls = workflow_runner_cls or FakeRunner
+
+    class FakeRunnersPerUser:
+        def __init__(self, db, config):
+            self.built = {}
+            self.assistants = []
+
+        def __call__(self, userId):
+            if userId not in self.built:
+                self.assistants.append(FakeAssistant2())
+                self.built[userId] = (graph_cls(), linear_cls())
+            return self.built[userId]
+
+        def close(self):
+            for a in self.assistants:
+                a.close()
+
+    monkeypatch.setattr(sc_mod.ScheduleTick, 'runnersPerUser', staticmethod(FakeRunnersPerUser))
     # no robot on this FakeDb install: the robot's private-skill check answers none without a query
     monkeypatch.setattr(sc_mod.RobotSkillPolicy, 'privateSkillsForOwner', lambda self, ownerId, workflowId: [])
-    monkeypatch.setattr(sc_mod, 'AgentRunner', lambda *a, **k: object())
-    monkeypatch.setattr(sc_mod, 'GraphWorkflowRunner', graph_runner_cls or FakeRunner)
-    monkeypatch.setattr(sc_mod, 'WorkflowRunner', workflow_runner_cls or FakeRunner)
     # The tick runs only the active schedule-mode workflows (ActiveWorkflowService.scheduleWorkflowIds).
     ids = sorted(workflow_repo.workflows) or [99]
     monkeypatch.setattr(sc_mod, 'ActiveWorkflowService',
@@ -422,4 +433,5 @@ def test_execute_scheduler_sets_assistant_for_cleanup(monkeypatch):
     fake.due = []
 
     c._executeScheduler()
-    assert isinstance(c.assistant, FakeAssistant2)
+    # Python-only cleanup: the per-user runners (their assistants) are kept for run()'s finally.
+    assert callable(c.assistant) and hasattr(c.assistant, 'close')

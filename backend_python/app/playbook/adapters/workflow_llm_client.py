@@ -28,10 +28,12 @@ from app.support.phpcompat import php_array_cast
 
 
 class WorkflowLlmClient:
-    def __init__(self, nodeConfig: dict, config: dict, db):
+    def __init__(self, nodeConfig: dict, config: dict, db, userId: int | None = None):
+        """userId: the run's user: their GitHub Copilot choice decides where the round goes."""
         self.nodeConfig = nodeConfig
         self.config = config
         self.db = db
+        self.userId = userId
 
     def __call__(self, messages: list, toolDefs: list) -> dict:
         from app.agent_team.models.agent import Agent
@@ -40,7 +42,7 @@ class WorkflowLlmClient:
         from app.services.mcp_tools_loader import MCPToolsLoader
         from app.ai_portfolio_assistant import AIPortfolioAssistant
 
-        config = LLMProviderResolver.applyDbSettings(self.db, self.config)
+        config = LLMProviderResolver.applyDbSettings(self.db, self.config, userId=self.userId)
         assistant = AIPortfolioAssistant(config)
         assistant.setDatabase(self.db)
 

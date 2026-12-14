@@ -39,6 +39,7 @@ from app.providers._http import SHARED_SSL_CONTEXT, guzzle_body_summary
 from app.providers.totals import _Totals
 from app.providers.traits.client_side_tools import ClientSideToolsMixin
 from app.providers.traits.provider_request_builder import ProviderRequestBuilderMixin
+from app.services.copilot_access import CopilotAccess
 from app.services.debug_logger import DebugLogger
 from app.support.logger import error_log
 from app.support.phpcompat import php_empty, php_intval, ucfirst
@@ -97,7 +98,9 @@ class CustomProvider(
 
         providerConfig = config.get(f'providers.{providerName}', {})
 
-        self.displayName = providerConfig.get('display_name') if providerConfig.get('display_name') is not None else ucfirst(providerName)
+        self.displayName = (providerConfig.get('display_name') if providerConfig.get('display_name') is not None
+                            else providerConfig.get('name') if providerConfig.get('name') is not None
+                            else ucfirst(providerName))
         self.model = providerConfig.get('model') if providerConfig.get('model') is not None else 'default'
         self.maxTokens = providerConfig.get('max_tokens') if providerConfig.get('max_tokens') is not None else 4096
         self.temperature = providerConfig.get('temperature') if providerConfig.get('temperature') is not None else 0.7
@@ -394,6 +397,8 @@ class CustomProvider(
                 return body
 
         except httpx.HTTPStatusError as e:
+            if self.name == CopilotAccess.PROVIDER:
+                raise self._copilotError(e)
             statusCode = e.response.status_code
 
             if statusCode == 429:
@@ -413,10 +418,33 @@ class CustomProvider(
             raise ProviderException.apiError(self.name, errorDetails, statusCode)
 
         except httpx.RequestError as e:
+            if self.name == CopilotAccess.PROVIDER:
+                raise self._copilotError(e)
             # Guzzle's ConnectException is a GuzzleException too; it carries
             # no HTTP status/response body, so PHP's $e->getCode() would be
             # 0.
             raise ProviderException.apiError(self.name, str(e), 0)
+
+    @staticmethod
+    def _copilotError(e: httpx.HTTPError) -> ProviderException:
+        """The copilot bridge's failures, for the user: bridge down (no answer) or
+        not signed in (401) -> NOT_CONNECTED; any other answer -> the bridge's own
+        error text as is (e.g. `model "x" is not in this Copilot plan`)."""
+        response = e.response if isinstance(e, httpx.HTTPStatusError) else None
+        if response is None or response.status_code == 401:
+            return ProviderException.explained(CopilotAccess.PROVIDER, CopilotAccess.NOT_CONNECTED, 503)
+        status = response.status_code
+        body = _json_decode(response.text)
+        message = None
+        if isinstance(body, dict):
+            err = body.get('error')
+            message = err.get('message') if isinstance(err, dict) else None
+            if message is None:
+                message = body.get('detail')
+        if not isinstance(message, str) or message == '':
+            return ProviderException.apiError(CopilotAccess.PROVIDER,
+                                              str(e) + " | Response: " + guzzle_body_summary(response.text), status)
+        return ProviderException.explained(CopilotAccess.PROVIDER, message, status)
 
     def _handleStreamingResponse(self, response) -> dict:
         """Handle streaming response from API (OpenAI-compatible format)."""

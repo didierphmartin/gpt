@@ -14,6 +14,8 @@ import time
 import httpx
 
 from app.providers._http import SHARED_SSL_CONTEXT
+from app.exceptions import CopilotRefusedException
+from app.services.copilot_access import CopilotAccess
 from app.services.gemini_voice_key import GeminiVoiceKey
 from app.services.usage_logger import UsageLogger
 from app.support.logger import error_log
@@ -227,10 +229,14 @@ class VoiceController:
                 case 'gemini':
                     return self.generateGeminiEphemeralToken(request)
                 case 'grok':
+                    # PHP resolves the grok key per user too (VoiceKeys::resolve), which refuses a Copilot user.
+                    CopilotAccess.refuseIfChosen(self.db, self.config, CopilotAccess.userId(userId), CopilotAccess.NO_VOICE)
                     return self.generateGrokEphemeralToken(php_strval(userId) if userId is not None else None)
                 case _:
                     return {'success': False, 'error': 'Unknown voice provider', 'status_code': 400}
 
+        except CopilotRefusedException as e:
+            return {'success': False, 'error': str(e), 'code': 'COPILOT_NO_VOICE', 'status_code': 403}
         except Exception as e:  # noqa: BLE001 — PHP catches \Exception here
             error_log(f"❌ [VoiceController] Error generating ephemeral token: {e}")
             return {'success': False, 'error': f'Failed to generate ephemeral token: {e}', 'status_code': 500}
@@ -431,7 +437,14 @@ class VoiceController:
         # Never a key: only whether this user has one (the mic shows only then).
         grok = self.config.get('grok_voice') if isinstance(self.config.get('grok_voice'), dict) else {}
         configs['grok']['available'] = php_trim(php_strval(grok.get('api_key'))) != ''
-        if provider == 'gemini':
-            configs['gemini']['available'] = self.geminiKey(request) != ''
+        try:
+            # A GitHub Copilot user has no live voice (PHP: VoiceKeys::resolve refuses, key set or not).
+            CopilotAccess.refuseIfChosen(self.db, self.config, CopilotAccess.userId(request.get('user_id')),
+                                         CopilotAccess.NO_VOICE)
+            if provider == 'gemini':
+                configs['gemini']['available'] = self.geminiKey(request) != ''
+        except CopilotRefusedException as e:
+            configs[provider]['available'] = False
+            configs[provider]['unavailable_reason'] = str(e)
 
         return {'success': True, 'config': configs[provider], 'status_code': 200}

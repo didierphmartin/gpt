@@ -73,6 +73,7 @@ from app.playbook.playbook_store import PlaybookStore
 from app.ai_portfolio_assistant import AIPortfolioAssistant
 from app.config import PHP_BACKEND
 from app.controllers.chat_attachment_controller import ChatAttachmentController as _ChatAttachmentController
+from app.services.copilot_access import CopilotAccess
 from app.services.llm_provider_resolver import LLMProviderResolver
 from app.services.mcp_tools_loader import MCPToolsLoader
 from app.services.private_skills_refused import PrivateSkillsRefused
@@ -167,18 +168,24 @@ class WorkflowController:
         self.config = config
         self.workflowRepository = WorkflowRepository(db)
 
-        agentRepository = AgentRepository(db)
-
         # DB-overlay first so the assistant registers all providers from
         # system_llm_settings (post-cutover the file no longer has
         # providers) — same sequence as AgentController.__init__.
-        config = LLMProviderResolver.applyDbSettings(db, config)
+        # The user is not known yet: a run calls _followRunUser() with its user.
+        self.assistant = None
+        self._buildRunners(LLMProviderResolver.applyDbSettings(db, config))
+
+    def _buildRunners(self, config: dict) -> None:
+        db = self.db
         self.config = config
+        agentRepository = AgentRepository(db)
         # Python-only: kept as an attribute (rather than a dropped local) so
         # `run`/`runStream` (the entry points that actually drive the
         # runner stack built from it) can close its provider httpx.Client(s)
         # in `finally` — PHP has no equivalent since Guzzle clients die with
-        # the request.
+        # the request. Rebuilt runners close the assistant they replace.
+        if self.assistant is not None:
+            self.assistant.close()
         self.assistant = AIPortfolioAssistant(config)
         self.assistant.setDatabase(db)
 
@@ -201,6 +208,15 @@ class WorkflowController:
             self.graphRepository,
             config,
         )
+
+    def _followRunUser(self, runAs: int) -> None:
+        """The runners follow the run's user (the caller, or the robot for a robot
+        workflow): when that user chose GitHub Copilot they are rebuilt on a
+        config that routes every model call to Copilot. A user on provider keys
+        keeps the runners built in the constructor."""
+        config = CopilotAccess.apply(self.db, self.config, runAs)
+        if config is not self.config:
+            self._buildRunners(config)
 
     _ownershipObj: RobotOwnership | None = None
 
@@ -835,6 +851,7 @@ class WorkflowController:
 
                 # Run the workflow with the appropriate runner: a robot workflow runs (and is recorded) as the robot
                 runAs = self._ownership().runAs(php_intval(userId), workflowId)
+                self._followRunUser(runAs)
                 if isGraphWorkflow:
                     result = self.graphWorkflowRunner.run(workflow, runAs, inputVariables)
                 else:
@@ -998,6 +1015,7 @@ class WorkflowController:
             hasGraphNodes = self.graphRepository.getNodes(workflowId)
             isGraphWorkflow = not php_empty(hasGraphNodes)
 
+            self._followRunUser(self._ownership().runAs(php_intval(userId), workflowId))
             if isGraphWorkflow:
                 validationErrors = self.graphRepository.validateGraph(workflowId)
                 if not php_empty(validationErrors):
@@ -1090,7 +1108,8 @@ class WorkflowController:
                 try:
                     runner = PlaybookNodeRunner(self.config)
                     # Attended: gates go to the person at the editor. A robot workflow's node (workflow_id)
-                    # takes its tools from the robot's MCP servers; the run and its gates stay the caller's.
+                    # takes its tools from the robot's MCP servers and its model calls follow the robot's
+                    # GitHub Copilot choice; the run and its gates stay the caller's.
                     mcpUser = self._ownership().runAs(userId, workflowId) if workflowId > 0 else userId
                     result = runner.run(userId, nodeConfig, prompt, sseCallback, False, mcpUser)
                     transcript = php_strval(result.get('output') if result.get('output') is not None else '')

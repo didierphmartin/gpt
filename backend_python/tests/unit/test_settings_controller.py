@@ -340,8 +340,11 @@ def test_clear_keys_sql_and_message():
     assert c(db).clearKeys(ctx()) == {
         'success': True, 'message': 'Cleared 6 API key(s) and 6 model selection(s)',
         'deleted_count': 6, 'status_code': 200}
-    assert db.calls == [("DELETE FROM user_api_keys WHERE user_id = :user_id", {':user_id': 3}),
-                        ("DELETE FROM user_model_selections WHERE user_id = :user_id", {':user_id': 3})]
+    # The GitHub Copilot choice and its model are not provider keys: they stay.
+    assert db.calls == [("DELETE FROM user_api_keys WHERE user_id = :user_id AND provider <> :copilot",
+                         {':user_id': 3, ':copilot': 'copilot'}),
+                        ("DELETE FROM user_model_selections WHERE user_id = :user_id AND provider <> :copilot",
+                         {':user_id': 3, ':copilot': 'copilot'})]
 
 
 # ─── getProviderSettings (442) ─────────────────────────────────────────────

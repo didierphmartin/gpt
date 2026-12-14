@@ -23,6 +23,7 @@ from app.providers.gemini_provider import GeminiProvider
 from app.providers.grok_provider import GrokProvider
 from app.providers.kimi_provider import KimiProvider
 from app.providers.openai_provider import OpenAIProvider
+from app.services.copilot_access import CopilotAccess
 from app.services.debug_logger import DebugLogger
 from app.services.llm_manager import LLMManager
 from app.services.sse_hub_client import SSEHubClient
@@ -94,11 +95,9 @@ class AIPortfolioAssistant:
         if not self.usageTracker:
             return
 
-        # Get all registered providers and set usage tracker on each
-        providerInfo = self.llmManager.getProviderInfo()
-        for providerName in providerInfo.keys():
-            provider = self.llmManager.getProvider(providerName)
-            if provider and hasattr(provider, 'setUsageTracker'):
+        # Every provider object, routed Copilot copies included, gets the usage tracker
+        for provider in self.llmManager.getProviderInstances():
+            if hasattr(provider, 'setUsageTracker'):
                 provider.setUsageTracker(self.usageTracker)
 
     # The tool list handed to the provider (providers prefer options['tools']
@@ -395,6 +394,12 @@ class AIPortfolioAssistant:
         for name in customProviders.keys():
             fallbackOrder.append(name)
         self.llmManager.setFallbackOrder(fallbackOrder)
+
+        # GitHub Copilot chosen (CopilotAccess.apply): every provider name
+        # resolves to the copilot bridge; no provider key is ever reached.
+        # (Registered as a CustomProvider by the loop above: it has a base_url.)
+        if CopilotAccess.isActive(self.config.toArray()):
+            self.llmManager.routeAllTo(CopilotAccess.PROVIDER)
 
         # Register search functions (don't need database)
         self._registerSearchFunctions()

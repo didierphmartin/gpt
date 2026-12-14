@@ -98,6 +98,7 @@ from app.config import PHP_BACKEND
 from app.exceptions import PricingUnavailableException
 from app.providers._http import SHARED_SSL_CONTEXT, headers_list_to_dict as _headers_list_to_dict
 from app.services.api_key_crypto import ApiKeyCrypto
+from app.services.copilot_access import CopilotAccess
 from app.services.decision_key_resolver import DecisionKeyResolver
 from app.services.decision_routers import DecisionRouters
 from app.services.decision_usage import DecisionUsage
@@ -1089,8 +1090,11 @@ class GraphWorkflowRunner:
         if dispatchTargets != []:
             routingSettings = agent.getSettings() if isinstance(agent.getSettings(), dict) else {}
             saved = php_trim(php_strval(_coalesce(routingSettings.get('routing_mode'), '')))
-            routingMode = saved if saved != '' else _coalesce(
-                DecisionKeyResolver.defaultProvider(self.db, userId), 'llm')
+            # GitHub Copilot chosen: always the model (through Copilot); no
+            # decision provider is consulted and the stored setting is kept,
+            # so switching back to provider keys restores it.
+            routingMode = 'llm' if CopilotAccess.isActive(self.config) else (
+                saved if saved != '' else _coalesce(DecisionKeyResolver.defaultProvider(self.db, userId), 'llm'))
             if routingMode != 'llm':
                 # Same clamp as DispatchController (browser path): [0,1], else the default.
                 floorSetting = _coalesce(routingSettings.get('min_confidence'), routingSettings.get('jev_min_confidence'))
@@ -1310,6 +1314,9 @@ class GraphWorkflowRunner:
         Returns None when pricing is unknown so the UI can show "—" rather than a misleading $0.00."""
         if php_empty(provider):
             return None
+        # The Copilot plan pays: a node run through it costs nothing per token.
+        if provider.lower() == CopilotAccess.PROVIDER:
+            return 0.0
         priceIn, priceOut = self._getProviderPricing(provider)
         if priceIn is None and priceOut is None:
             return None
@@ -2464,6 +2471,16 @@ class GraphWorkflowRunner:
             {'role': 'system', 'content': systemPrompt},
             {'role': 'user', 'content': task},
         ]
+
+        # GitHub Copilot chosen: the bridge with the node's model, never a provider key.
+        if CopilotAccess.isActive(self.config):
+            copilotModel = CopilotAccess.modelFor(self.config, php_strval(provider).lower(), model)
+            if copilotModel is None:
+                error_log(f"[GraphWorkflowRunner] No model is set for provider '{provider}' (GitHub Copilot)")
+                return None
+            return CopilotAccess.httpRequest(self.config, copilotModel, messages, [],
+                                             php_intval(_coalesce(settings.get('max_tokens'), 4096)),
+                                             php_floatval(_coalesce(settings.get('temperature'), 0.7)))
 
         def getProviderConfig(name: str):
             """Merges DB `system_llm_settings` (model/display preferences)

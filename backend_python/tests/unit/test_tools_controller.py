@@ -105,7 +105,7 @@ class FakeMCPToolsLoader:
 
 def patch_common(monkeypatch, assistant_class=None, mcp_loader_factory=None, allowlist=None):
     monkeypatch.setattr('app.controllers.tools_controller.LLMProviderResolver.applyDbSettings',
-                         staticmethod(lambda db, cfg: cfg))
+                         staticmethod(lambda db, cfg, keys=None, userId=None: cfg))
     if assistant_class is not None:
         monkeypatch.setattr('app.controllers.tools_controller.AIPortfolioAssistant', assistant_class)
 

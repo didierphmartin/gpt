@@ -8,6 +8,8 @@ reproduced with the helpers in app.support.phpcompat (`php_empty` for
 """
 from __future__ import annotations
 
+import copy
+
 from app.config_.configuration import Configuration
 from app.exceptions import ProviderException
 from app.support.logger import error_log
@@ -24,18 +26,91 @@ class LLMManager:
         self.providers: dict = {}
         # Provider fallback order
         self.fallbackOrder: list = ['claude', 'openai', 'grok', 'gemini']
+        # When set (GitHub Copilot chosen), every provider name resolves to a
+        # copy of this registered provider and nothing can fall back to another.
+        self.routeTo: str | None = None
+        # One routed copy per provider name, created on first lookup with that
+        # name's model: callers keep per-name state (model, function executor,
+        # SSE client) as with real providers, e.g. a manager agent and the
+        # worker it delegates to. The registered provider itself is only the
+        # template.
+        self.routed: dict = {}
 
     def registerProvider(self, name: str, provider) -> 'LLMManager':
         """Register a provider."""
         self.providers[name] = provider
         return self
 
+    def routeAllTo(self, name: str) -> 'LLMManager':
+        """Route every provider name to the registered provider `name` (GitHub
+        Copilot). The routed call keeps the model the named provider would have
+        used; it never falls back to another provider or a default model."""
+        if name not in self.providers:
+            raise ProviderException(f"Provider '{name}' not found")
+        self.routeTo = name
+        self.routed = {}
+        return self
+
     def getProvider(self, name: str):
         """Get a provider by name."""
+        if self.routeTo is not None:
+            if name not in self.routed:
+                routedCopy = self._clone(self.providers[self.routeTo])
+                model = self._modelOf(name)
+                routedCopy.setModel(model if model is not None else '')
+                self.routed[name] = routedCopy
+            return self.routed[name]
         return self.providers.get(name)
+
+    @staticmethod
+    def _clone(provider):
+        """PHP `clone`: a shallow copy whose array properties are copies (PHP
+        arrays are values), objects (HTTP client, executor) shared."""
+        out = copy.copy(provider)
+        for attr, value in vars(out).items():
+            if isinstance(value, (list, dict)):
+                setattr(out, attr, copy.copy(value))
+        return out
+
+    def getProviderInstances(self) -> list:
+        """Every provider object this manager hands out (registered ones and
+        routed copies), each once: for wiring shared collaborators such as
+        usage tracking."""
+        unique: dict = {}
+        for p in list(self.providers.values()) + list(self.routed.values()):
+            unique[id(p)] = p
+        return list(unique.values())
+
+    def _modelOf(self, name: str) -> str | None:
+        """The model provider `name` would use on its own (None when unknown).
+        The routing target's own model comes from its config only: never a default."""
+        if name in self.providers and name != self.routeTo:
+            model = self.providers[name].getModel()
+        else:
+            model = self.config.get(f"providers.{name}.model")
+        return model if isinstance(model, str) and model != '' else None
+
+    def _resolveRouted(self, providerName: str, options: dict) -> tuple:
+        """The routed copy for a chat call and the model to send: options['model']
+        for this call only, else the copy's model (the named provider's own, or
+        what a caller set after getProvider). No model known: refused, never guessed.
+
+        Returns (provider, name used, model to restore after the call)."""
+        provider = self.getProvider(providerName)
+        current = provider.getModel()
+        model = options.get('model')
+        restore = None
+        if isinstance(model, str) and model != '':
+            restore = current
+            provider.setModel(model)
+        elif current == '':
+            raise ProviderException(f"No model is set for provider '{providerName}'")
+        return provider, self.routeTo, restore
 
     def getDefaultProvider(self):
         """Get the default provider."""
+        if self.routeTo is not None:
+            return self.getProvider(self.routeTo)
         defaultName = self.config.getDefaultProvider()
 
         p = self.providers.get(defaultName)
@@ -52,6 +127,8 @@ class LLMManager:
 
     def getAvailableProviders(self) -> list:
         """Get all available provider names."""
+        if self.routeTo is not None:
+            return [self.routeTo] if self.providers[self.routeTo].isAvailable() else []
         available = []
         for name, provider in self.providers.items():
             if provider.isAvailable():
@@ -60,6 +137,8 @@ class LLMManager:
 
     def isProviderAvailable(self, name: str) -> bool:
         """Check if a provider is available."""
+        if self.routeTo is not None:
+            return self.providers[self.routeTo].isAvailable()
         p = self.providers.get(name)
         return p is not None and p.isAvailable()
 
@@ -238,7 +317,11 @@ class LLMManager:
                 "Missing provider at this point indicates a bug in the caller."
             )
         providerName = options['provider']
-        provider = self.providers.get(providerName)
+        restoreModel = None
+        if self.routeTo is not None:
+            provider, providerName, restoreModel = self._resolveRouted(providerName, options)
+        else:
+            provider = self.providers.get(providerName)
 
         if not provider:
             raise ProviderException(f"Provider '{providerName}' not found")
@@ -250,7 +333,11 @@ class LLMManager:
         normalizedHistory = self.normalizeConversationHistory(conversationHistory)
 
         # No fallback - use the specified provider directly
-        result = provider.chat(message, normalizedHistory, options)
+        try:
+            result = provider.chat(message, normalizedHistory, options)
+        finally:
+            if restoreModel is not None:
+                provider.setModel(restoreModel)
         result['provider_used'] = providerName
         result['fallback_used'] = False
 
@@ -275,7 +362,11 @@ class LLMManager:
                 "Missing provider at this point indicates a bug in the caller."
             )
         providerName = options['provider']
-        provider = self.providers.get(providerName)
+        restoreModel = None
+        if self.routeTo is not None:
+            provider, providerName, restoreModel = self._resolveRouted(providerName, options)
+        else:
+            provider = self.providers.get(providerName)
 
         # Debug: Log provider selection
         error_log("[LLMManager] streamChat - requested provider: " + (options.get('provider') if options.get('provider') is not None else 'not specified'))
@@ -299,17 +390,18 @@ class LLMManager:
                 preview = content[:100]
                 error_log(f"[LLMManager] History[{idx}]: role={entry['role']}, content=\"{preview}...\"")
 
-        # Check if provider supports streaming
-        if not hasattr(provider, 'streamChat'):
-            # Fallback to regular chat
-            result = provider.chat(message, normalizedHistory, options)
-            onChunk(result['text'])
-            result['provider_used'] = providerName
-            result['fallback_used'] = False
-            return result
-
-        # Use the provider's streamChat method
-        result = provider.streamChat(message, onChunk, normalizedHistory, options)
+        try:
+            # Check if provider supports streaming
+            if not hasattr(provider, 'streamChat'):
+                # Fallback to regular chat
+                result = provider.chat(message, normalizedHistory, options)
+                onChunk(result['text'])
+            else:
+                # Use the provider's streamChat method
+                result = provider.streamChat(message, onChunk, normalizedHistory, options)
+        finally:
+            if restoreModel is not None:
+                provider.setModel(restoreModel)
         result['provider_used'] = providerName
         result['fallback_used'] = False
 
@@ -317,6 +409,8 @@ class LLMManager:
 
     def _getProvidersToTry(self, preferred: str | None) -> list:
         """Get providers to try in order."""
+        if self.routeTo is not None:
+            return [self.routeTo]
         providers = []
 
         # Add preferred provider first
@@ -343,7 +437,7 @@ class LLMManager:
     def getProviderInfo(self, provider: str | None = None) -> dict:
         """Get provider information."""
         if provider:
-            p = self.providers.get(provider)
+            p = self.getProvider(provider) if self.routeTo is not None else self.providers.get(provider)
             if not p:
                 return {'error': f"Provider '{provider}' not found"}
 
@@ -355,7 +449,9 @@ class LLMManager:
             }
 
         info = {}
-        for name, p in self.providers.items():
+        listed = ({self.routeTo: self.getProvider(self.routeTo)} if self.routeTo is not None
+                  else self.providers)
+        for name, p in listed.items():
             info[name] = {
                 'name': p.getName(),
                 'model': p.getModel(),

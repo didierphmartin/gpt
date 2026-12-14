@@ -67,6 +67,7 @@ from app.agent_team.services.vector_mcp_store import VectorMcpStore
 from app.agent_team.services.workflow_repository import WorkflowRepository
 from app.config import PHP_BACKEND
 from app.providers._http import SHARED_SSL_CONTEXT
+from app.services.copilot_access import CopilotAccess
 from app.services.mcp_tools_loader import MCPToolsLoader
 from app.support import phpjson
 from app.support.logger import error_log
@@ -126,6 +127,14 @@ class IngestionController:
     # POST /api/v1/workflows/{id}/ingestion/node-code — PHP 44-81
     # ========================================================================
 
+    def _copilotUser(self, userId) -> bool:
+        """Whether userId chose GitHub Copilot: it has no embeddings, so the vector store is refused (NO_EMBEDDINGS)."""
+        return CopilotAccess.isRouted(self.db, self.config, CopilotAccess.userId(userId))
+
+    @staticmethod
+    def _noEmbeddings() -> dict:
+        return {'success': False, 'error': CopilotAccess.NO_EMBEDDINGS, 'code': 'COPILOT_NO_EMBEDDINGS', 'status_code': 403}
+
     def nodeCode(self, request, id: int = 0) -> dict:
         """PHP 44-81. Compile the Python chunk for a SINGLE node (or, when
         `stages` is a non-empty ordered array, the cumulative view through
@@ -174,6 +183,8 @@ class IngestionController:
 
         if not userId:
             return {'success': False, 'error': 'Authentication required', 'status_code': 401}
+        if not php_empty(_nested_get(request, 'body', 'vectorstore')) and self._copilotUser(userId):
+            return self._noEmbeddings()   # the compiled program embeds: Copilot has no embeddings
         if not workflowId:
             return {'success': False, 'error': 'Workflow ID is required', 'status_code': 400}
         if not self.workflowRepository.canUserAccess(userId, workflowId):
@@ -425,6 +436,8 @@ class IngestionController:
 
         if not userId:
             return {'success': False, 'error': 'Authentication required', 'status_code': 401}
+        if self._copilotUser(userId):
+            return self._noEmbeddings()
         if not workflowId:
             return {'success': False, 'error': 'Workflow ID is required', 'status_code': 400}
         if not self.workflowRepository.canUserAccess(userId, workflowId):
@@ -485,7 +498,8 @@ class IngestionController:
                                                 + php_strval(sess.get('message') if sess.get('message') is not None else 'session error'))
                         sessHeaders = sess['headers']
                         vs = VectorMcpStore(
-                            lambda sid, tool, args, _c=httpClient, _h=sessHeaders: self._callMcpTool(_c, php_strval(srv['url']), _h, tool, args))
+                            lambda sid, tool, args, _c=httpClient, _h=sessHeaders: self._callMcpTool(_c, php_strval(srv['url']), _h, tool, args),
+                            self._copilotUser(userId))
                         r = vs.store(serverId, chunks, {
                             'provider': vsProvider,
                             'connection': connection,
@@ -522,6 +536,8 @@ class IngestionController:
 
         if not userId:
             return {'success': False, 'error': 'Authentication required', 'status_code': 401}
+        if self._copilotUser(userId):
+            return self._noEmbeddings()
         if not workflowId:
             return {'success': False, 'error': 'Workflow ID is required', 'status_code': 400}
         if not self.workflowRepository.canUserAccess(userId, workflowId):
@@ -549,7 +565,8 @@ class IngestionController:
 
         with self._newHttpClient() as httpClient:
             vs = VectorMcpStore(
-                lambda sid, tool, args, _c=httpClient: self._callMcpServer(_c, php_strval(srv['url']), srv.get('headers'), tool, args))
+                lambda sid, tool, args, _c=httpClient: self._callMcpServer(_c, php_strval(srv['url']), srv.get('headers'), tool, args),
+                self._copilotUser(userId))
             try:
                 find = vs.find(serverId, query, {
                     'provider': provider,
@@ -628,6 +645,10 @@ class IngestionController:
         loaderCfg = body.get('loader') if isinstance(body.get('loader'), dict) else {}
         hasSplitter = body.get('splitter') is not None
         hasStore = body.get('vectorstore') is not None
+        if hasStore and self._copilotUser(userId):
+            sseEvent({'type': 'error', 'error': CopilotAccess.NO_EMBEDDINGS})
+            sseDone()
+            return
         splitterCfg = body.get('splitter') if isinstance(body.get('splitter'), dict) else {}
         storeCfg = body.get('vectorstore') if isinstance(body.get('vectorstore'), dict) else {}
 
@@ -689,7 +710,8 @@ class IngestionController:
                     return
                 sessHeaders = sess['headers']
                 vs = VectorMcpStore(
-                    lambda sid, tool, args: self._callMcpTool(httpClient, php_strval(srv['url']), sessHeaders, tool, args))
+                    lambda sid, tool, args: self._callMcpTool(httpClient, php_strval(srv['url']), sessHeaders, tool, args),
+                    self._copilotUser(userId))
 
             files = chunks = stored = errors = 0
             for i, desc in enumerate(descs):
@@ -759,6 +781,8 @@ class IngestionController:
         workflowId = php_intval(id)
         if not userId:
             return {'success': False, 'error': 'Authentication required', 'status_code': 401}
+        if _nested_get(request, 'body', 'vectorstore') is not None and self._copilotUser(userId):
+            return self._noEmbeddings()
         if not workflowId or not self.workflowRepository.canUserAccess(userId, workflowId):
             return {'success': False, 'error': 'Workflow not found or access denied', 'status_code': 404}
 
@@ -887,6 +911,10 @@ class IngestionController:
             sseEvent({'type': 'error', 'error': 'Access denied'})
             sseDone()
             return
+        if not php_empty(config.get('has_store')) and self._copilotUser(userId):
+            sseEvent({'type': 'error', 'error': CopilotAccess.NO_EMBEDDINGS})
+            sseDone()
+            return
 
         count = len(descriptors)
         cursorPath = self._runCursorPath(runId)
@@ -913,7 +941,8 @@ class IngestionController:
                     sseDone()
                     return
                 sessHeaders = sess['headers']
-                vs = VectorMcpStore(lambda sid, tool, args: self._callMcpTool(httpClient, url, sessHeaders, tool, args))
+                vs = VectorMcpStore(lambda sid, tool, args: self._callMcpTool(httpClient, url, sessHeaders, tool, args),
+                                    self._copilotUser(userId))
 
             chunkSize = php_intval(config.get('chunk_size'))
             overlap = php_intval(config.get('overlap'))

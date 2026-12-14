@@ -59,6 +59,7 @@ from app.agent_team.services.skill_tool_choice import SkillToolChoice
 from app.providers._http import SHARED_SSL_CONTEXT, headers_list_to_dict as _headers_list_to_dict
 from app.providers.provider_request_factory import ProviderRequestFactory
 from app.services.api_key_crypto import ApiKeyCrypto
+from app.services.copilot_access import CopilotAccess
 from app.support.logger import error_log
 from app.support.phpcompat import php_bool, php_coalesce as _coalesce, php_empty, php_floatval, php_intval
 from app.support.phpjson import dumps, php_json_decode, php_json_encode
@@ -271,9 +272,13 @@ class ParallelAgentExecutor:
         for the chunk, in the chunk's original key order (see module
         docstring for the ordering rule)."""
         prepared: dict = {}
+        refused: dict = {}
         for node_id, state in chunk.items():
             request = self._buildAgentLLMRequestWithTools(state['agent'], state['messages'], state['tools'])
             if not request:
+                continue
+            if 'error' in request:
+                refused[node_id] = {'success': False, 'error': request['error']}
                 continue
 
             # Force the skill call until it has run once. The parallel path
@@ -287,7 +292,7 @@ class ParallelAgentExecutor:
             prepared[node_id] = request
 
         if not prepared:
-            return {}
+            return refused
 
         def _fetch(node_id, request):
             headers = _headers_list_to_dict(request['headers'])
@@ -296,7 +301,8 @@ class ParallelAgentExecutor:
                 resp = self._httpClient.post(request['url'], headers=headers, content=body.encode('utf-8'))
             except httpx.RequestError as e:
                 error_log(f"[ParallelAgentExecutor] Node {node_id} CURL error: {e}")
-                return {'success': False, 'error': f'CURL error: {e}'}
+                return {'success': False, 'error': CopilotAccess.NOT_CONNECTED
+                        if request['provider'] == CopilotAccess.PROVIDER else f'CURL error: {e}'}
 
             http_code = resp.status_code
             response_text = resp.text
@@ -315,6 +321,9 @@ class ParallelAgentExecutor:
                         error_message = err['type'] + ': ' + (err.get('message') if err.get('message') is not None else '')
                     elif isinstance(err, dict) and err.get('status') is not None:
                         error_message = err['status'] + ': ' + (err.get('message') if err.get('message') is not None else '')
+                # Copilot: the bridge down or signed out reads as "not connected" (as CustomProvider says it).
+                if request['provider'] == CopilotAccess.PROVIDER and http_code == 401:
+                    error_message = CopilotAccess.NOT_CONNECTED
                 return {'success': False, 'error': error_message}
 
             parsed = self._parseParallelLLMResponse(response_text, request['provider'])
@@ -330,7 +339,7 @@ class ParallelAgentExecutor:
 
             return {'success': True, 'parsed': parsed}
 
-        responses: dict = {}
+        responses: dict = dict(refused)
         with ThreadPoolExecutor(max_workers=max(1, len(prepared))) as pool:
             futures = {node_id: pool.submit(_fetch, node_id, request) for node_id, request in prepared.items()}
             # Assemble in the chunk's original key order (curl_multi_getcontent
@@ -342,10 +351,26 @@ class ParallelAgentExecutor:
 
     def _buildAgentLLMRequestWithTools(self, agent, messages: list, tools: list) -> dict | None:
         """ParallelAgentExecutor.php 311-343. Supports all providers via
-        ProviderRequestFactory (Phase 2b)."""
+        ProviderRequestFactory (Phase 2b). Returns {'error': message} when the
+        call is refused (Copilot, no model known)."""
         provider = agent.getProvider().lower()
         model = agent.getModel()
         settings = agent.getSettings()
+
+        # GitHub Copilot chosen: every branch goes to the bridge with the
+        # node's model, never to a provider with a key (no fallback).
+        if CopilotAccess.isActive(self.config):
+            model_to_use = CopilotAccess.modelFor(self.config, provider, model)
+            if model_to_use is None:
+                return {'error': f"No model is set for provider '{provider}'"}
+            named = self.config.get(provider)
+            if named is None:
+                named = (self.config.get('providers') or {}).get(provider)
+            named = named if isinstance(named, dict) else {}
+            max_tokens = _coalesce(_idx(settings, 'max_tokens'), named.get('max_tokens'), 4096)
+            temperature = _coalesce(_idx(settings, 'temperature'), named.get('temperature'), 0.7)
+            return CopilotAccess.httpRequest(self.config, model_to_use, messages, tools,
+                                             php_intval(max_tokens), php_floatval(temperature))
 
         provider_config = self._getProviderConfigForParallel(provider)
         if not provider_config or php_empty(provider_config.get('api_key')):

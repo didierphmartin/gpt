@@ -9,18 +9,11 @@ missing file). `close()` releases the assistant's HTTP clients and the connectio
 """
 from __future__ import annotations
 
-from app.agent_team.services.agent_repository import AgentRepository
-from app.agent_team.services.agent_runner import AgentRunner
-from app.agent_team.services.graph_workflow_runner import GraphWorkflowRunner
 from app.agent_team.services.schedule_tick import ScheduleTick
 from app.agent_team.services.scheduled_workflow_service import ScheduledWorkflowService
 from app.agent_team.services.workflow_repository import WorkflowRepository
-from app.agent_team.services.workflow_runner import WorkflowRunner
-from app.ai_portfolio_assistant import AIPortfolioAssistant
 from app.config import ConfigError, load_config
 from app.db import open_primary
-from app.services.mcp_tools_loader import MCPToolsLoader
-from app.support.logger import error_log
 from app.services.robot_skill_policy import RobotSkillPolicy
 from app.services.skill_store import SkillStore
 
@@ -37,26 +30,20 @@ def boot() -> dict:
 
     workflowRepository = WorkflowRepository(db)
     graphRepository = workflowRepository.getGraphRepository()
-    agentRepository = AgentRepository(db)
-    assistant = AIPortfolioAssistant(config)
-    assistant.setDatabase(db)
-    agentRunner = AgentRunner(assistant.getLLMManager(), assistant.getToolsManager(), MCPToolsLoader(db), db, config)
+    # Runners per schedule user (owner or robot), on the config built for that user: their GitHub Copilot
+    # choice decides where the model calls go.
+    runnersFor = ScheduleTick.runnersPerUser(db, config)
 
     def close() -> None:
-        try:
-            assistant.close()
-        except Exception as closeErr:  # noqa: BLE001
-            error_log(f'[scheduler] assistant.close() failed: {closeErr}')
+        runnersFor.close()
         db.close()
 
     return {
         'config': config,
         'pdo': db,
         'schedules': ScheduledWorkflowService(db),
-        'runSchedule': ScheduleTick.workflowRunner(
-            workflowRepository, graphRepository,
-            GraphWorkflowRunner(db, agentRepository, agentRunner, graphRepository, config),
-            WorkflowRunner(db, agentRepository, agentRunner, config),
+        'runSchedule': ScheduleTick.workflowRunnerPerUser(
+            workflowRepository, graphRepository, runnersFor,
             RobotSkillPolicy(db, config, SkillStore.fromEnv(config))),
         'close': close,
     }
