@@ -353,3 +353,43 @@ export function defineCopilotE2E(Gen: any, flag: string, py: string, prefix: str
     }
   });
 }
+
+/** The top-level block of code starting with the line head (a def or a class), up to the next top-level line. */
+export function topLevel(code: string, head: string): string {
+  const from = code.indexOf('\n' + head);
+  if (from < 0) throw new Error(`no top-level ${head}`);
+  const rest = code.slice(from + 1);
+  const m = /\n(?=[^\s#])/g;
+  m.lastIndex = head.length;
+  const hit = m.exec(rest);
+  return (hit ? rest.slice(0, hit.index) : rest) + '\n';
+}
+
+/**
+ * Review M1 (twin of CopilotFactoryProbe::run): runs an emitted model factory (system python3, every client class
+ * recorded by a stand-in), then call with COPILOT_BASE_URL empty and set.
+ */
+export function probeFactory(block: string, call: string): { empty: string; emptyCalls: any[]; set: string; setCalls: any[] } {
+  const probe = "import json, os, sys, types\nCALLS = []\n"
+    + 'class _Rec:\n    def __init__(self, *a, **kw):\n        CALLS.append(kw)\n'
+    + "_m = types.ModuleType('langchain_openai'); _m.ChatOpenAI = _Rec; sys.modules['langchain_openai'] = _m\n"
+    + "LiteLlm = _Rec; ReasoningRoundTripClient = _Rec; AnthropicClient = _Rec\nMODEL_NAME_OVERRIDE = ''\n"
+    + block + '\n'
+    + `def attempt():\n    try:\n        ${call}\n        return 'built'\n    except RuntimeError as e:\n        return 'ERROR ' + str(e)\n`
+    + "os.environ['COPILOT_BASE_URL'] = ''\nprint(attempt())\nprint(json.dumps(CALLS))\n"
+    + "os.environ['COPILOT_BASE_URL'] = 'http://127.0.0.1:9/v1'\nprint(attempt())\nprint(json.dumps(CALLS))\n";
+  const f = path.join(tmpdir(), `copilot_probe_${process.pid}_${randomBytes(4).toString('hex')}.py`);
+  writeFileSync(f, probe);
+  const r = spawnSync('python3', [f], { encoding: 'utf8' });
+  rmSync(f, { force: true });
+  const out = ((r.stdout ?? '') + (r.stderr ?? '')).trim().split('\n');
+  if (r.status !== 0 || out.length !== 4) throw new Error(`probe failed (${r.status}):\n${out.join('\n')}`);
+  return { empty: out[0], emptyCalls: JSON.parse(out[1]), set: out[2], setCalls: JSON.parse(out[3]) };
+}
+
+/** The probe's verdict: empty COPILOT_BASE_URL raises and builds nothing; set, one client is built. */
+export function assertStopsWithoutBaseUrl(r: { empty: string; emptyCalls: any[]; set: string }, label = ''): void {
+  assert.ok(r.empty.startsWith('ERROR GitHub Copilot: COPILOT_BASE_URL is empty'), `${label}: ${r.empty}`);
+  assert.deepEqual(r.emptyCalls, [], `${label}: no client is built without the bridge`);
+  assert.equal(r.set, 'built', label);
+}

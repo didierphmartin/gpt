@@ -2678,6 +2678,10 @@ PY;
 
 def _copilot(model, temperature, max_tokens):
     """GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL)."""
+    if not os.environ.get("COPILOT_BASE_URL"):
+        raise RuntimeError(
+            "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+            "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
     from langchain_openai import ChatOpenAI
     return ChatOpenAI(
         model=model,

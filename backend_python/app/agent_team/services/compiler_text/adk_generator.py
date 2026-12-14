@@ -16,6 +16,10 @@ copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
 withCopilotPlaybookArm__ret = r'''    match p:
         case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            if not os.environ.get("COPILOT_BASE_URL"):
+                raise RuntimeError(
+                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
             from langchain_openai import ChatOpenAI
             return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",
                               temperature=temperature, max_tokens=max_tokens)
@@ -168,6 +172,10 @@ gateAgentBlock__ret = r'''class _Gate(BaseAgent):
 # backend/src/AgentTeam/Services/ADKGenerator.php:851
 modelFactoryBlock__ret = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            if not os.environ.get("COPILOT_BASE_URL"):
+                raise RuntimeError(
+                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
             return LiteLlm(
                 model="openai/" + model,
                 api_base=os.environ["COPILOT_BASE_URL"],

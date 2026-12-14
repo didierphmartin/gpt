@@ -6,7 +6,8 @@ from __future__ import annotations
 import re
 
 from tests.unit.copilot_compile_support import (
-    PLAYBOOK, RELAY, assert_keys_mode_unchanged, compile_files, e2e_answers_through_copilot_base_url,
+    PLAYBOOK, RELAY, assert_keys_mode_unchanged, assert_stops_without_base_url, compile_files, probe_factory,
+    top_level, e2e_answers_through_copilot_base_url,
     e2e_bridge_started_by_the_program, e2e_playbook_answers_through_copilot_base_url, python_files, require_e2e)
 
 TARGET = 'adk'
@@ -31,7 +32,7 @@ def test_copilot_program_starts_bridge_once():
         code = py[starter]
         start = code.index(GUARD)
         assert code.index('load_dotenv(os.path.join(') < start, f'{form}: after the .env is read'
-        assert code.count(GUARD) == 1, f'{form}: one guard'
+        assert code.count('\n' + GUARD) == 1, f'{form}: one bridge-start guard (the model arms have their own)'
         if form != 'a2a':
             assert code.index('def _make_model(') > start, f'{form}: before any model is built'
     a2a = compile_('a2a', 'copilot')
@@ -56,9 +57,11 @@ def test_copilot_model_client():
         py = python_files(compile_(form, 'copilot'))
         code = py[factory or next(iter(py))]
         assert code.count(arm) == 1, form
-        case = code[code.index(arm):code.index(arm) + 400]
+        case = code[code.index(arm):code.index(arm) + 900]
         nxt = case.find('        case ', len(arm))
         case = case[:nxt] if nxt > 0 else case
+        assert 0 < case.index('if not os.environ.get("COPILOT_BASE_URL"):') < case.index('LiteLlm('), \
+            f'{form}: an empty COPILOT_BASE_URL stops it before the client'
         assert 'LiteLlm(' in case, form
         assert 'model="openai/" + model' in case, form
         assert 'api_base=os.environ["COPILOT_BASE_URL"]' in case, form
@@ -74,12 +77,28 @@ def test_playbook_model_client():
     files = compile_files(PLAYBOOK, TARGET, 'single', 'copilot')
     code = files[next(iter(files))]
     arm = code[code.index('def _make_llm('):]
-    arm = arm[arm.index('        case "copilot":\n'):][:500]
+    arm = arm[arm.index('        case "copilot":\n'):][:900]
+    assert 0 < arm.index('if not os.environ.get("COPILOT_BASE_URL"):') < arm.index('ChatOpenAI(')
     assert 'ChatOpenAI(' in arm
     assert 'base_url=os.environ["COPILOT_BASE_URL"]' in arm
     assert 'api_key="copilot"' in arm
     assert 'PLAYBOOKS = ' in code
     assert '"provider": "deepseek"' not in code
+
+
+def test_copilot_client_stops_without_base_url():
+    """Review M1: the emitted _make_model and playbook _make_llm, run with COPILOT_BASE_URL empty, raise and build no
+    client."""
+    for form, factory in (('single', None), ('modular', 'common.py'), ('a2a', 'common.py')):
+        py = python_files(compile_(form, 'copilot'))
+        code = py[factory or next(iter(py))]
+        r = probe_factory(top_level(code, 'def _make_model('), "_make_model('copilot', 'gpt-5')")
+        assert_stops_without_base_url(r, form)
+        assert r['set_calls'][0]['api_base'] == 'http://127.0.0.1:9/v1', form
+    files = compile_files(PLAYBOOK, TARGET, 'single', 'copilot')
+    r = probe_factory(top_level(files[next(iter(files))], 'def _make_llm('), "_make_llm('copilot', 'gpt-5')")
+    assert_stops_without_base_url(r, 'playbook')
+    assert r['set_calls'][0]['base_url'] == 'http://127.0.0.1:9/v1'
 
 
 def test_keys_mode_unchanged():

@@ -13,7 +13,7 @@ import { compile, phpCompile } from './support/memoryFixture';
 import { maskStamps, phpSkipReason } from './support/phpCompiler';
 import {
   FORMS, PHP_FIXTURES, VENV, assertKeysSnapshot, codeMap, compileTarget, count, defineCopilotE2E, playbookWorkflow, python,
-  relay, sameAsPhp, stamp,
+  relay, sameAsPhp, stamp, topLevel, probeFactory, assertStopsWithoutBaseUrl,
 } from './support/copilotCompile';
 
 /** The bridge-start condition and call (the block's behaviour, not its every character). */
@@ -64,8 +64,12 @@ test('testCopilotModelClient', async () => {
   for (const [form, factory] of [['single', null], ['modular', 'common.py'], ['a2a', 'common.py']] as const) {
     const py = python(await build(form, 'copilot'));
     const code = py[factory ?? Object.keys(py)[0]];
-    assert.equal(count(code, '        "copilot":  ("COPILOT_API_KEY",  None),'), 1, form);
-    assert.equal(count(code, 'kwargs = {"model": model, "api_key": "copilot" if p == "copilot" else os.environ.get(env_key)}'), 1, form);
+    // ProviderClients.make(): a dedicated copilot branch ahead of OPENAI_COMPATIBLE, on COPILOT_BASE_URL with the
+    // key "copilot"; an empty base stops the run.
+    const branch = code.indexOf('        if p == "copilot":\n');
+    assert.ok(branch > 0 && branch < code.indexOf('        if p in cls.OPENAI_COMPATIBLE:'), `${form}: ahead of OPENAI_COMPATIBLE`);
+    assert.equal(count(code, 'return ReasoningRoundTripClient(model=model, api_key="copilot", base_url=os.environ["COPILOT_BASE_URL"])'), 1, form);
+    assert.ok(!code.includes('"copilot":  ("COPILOT_API_KEY",  None),'), form);
     assert.equal(count(code, 'base_url = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base_url'), 1, form);
     const all = Object.values(py).join('\n');
     assert.ok(!all.includes('"provider": "claude"'), `${form}: every agent reaches its model through Copilot`);
@@ -82,7 +86,9 @@ test('testPlaybookModelClient', async () => {
   let factory = code.slice(code.indexOf('def _make_llm('));
   factory = factory.slice(0, factory.indexOf('\ndef ', 1));
   assert.equal(count(factory, '        case "copilot":\n'), 1);
-  const arm = factory.substr(factory.indexOf('        case "copilot":\n'), 500);
+  const arm = factory.substr(factory.indexOf('        case "copilot":\n'), 900);
+  assert.ok(arm.indexOf('if not os.environ.get("COPILOT_BASE_URL"):') > 0
+    && arm.indexOf('if not os.environ.get("COPILOT_BASE_URL"):') < arm.indexOf('ChatOpenAI('));
   assert.ok(arm.includes('ChatOpenAI('));
   assert.ok(arm.includes('base_url=os.environ["COPILOT_BASE_URL"]'));
   assert.ok(arm.includes('api_key="copilot"'));
@@ -90,6 +96,22 @@ test('testPlaybookModelClient', async () => {
   assert.ok(!code.includes('"provider": "deepseek"'));
   assert.equal(count(factory, "      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n"), 1);
   assert.equal(count(factory, 'Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot."'), 1);
+});
+
+/** Review M1: the emitted ProviderClients.make() and playbook _make_llm, run with COPILOT_BASE_URL empty, raise and build no client. */
+test('testCopilotClientStopsWithoutBaseUrl', async () => {
+  for (const [form, factory] of [['single', null], ['modular', 'common.py'], ['a2a', 'common.py']] as const) {
+    const py = python(await build(form, 'copilot'));
+    const code = py[factory ?? Object.keys(py)[0]];
+    const r = probeFactory(topLevel(code, 'class ProviderClients'), "ProviderClients.make('copilot', 'gpt-5')");
+    assertStopsWithoutBaseUrl(r, form);
+    assert.deepEqual(r.setCalls, [{ model: 'gpt-5', api_key: 'copilot', base_url: 'http://127.0.0.1:9/v1' }], form);
+  }
+  const pb = await compile(playbookWorkflow(), MAFGenerator, 'single', 'copilot');
+  assert.ok(pb.ok, pb.error);
+  const r = probeFactory(topLevel(pb.result.code, 'def _make_llm('), "_make_llm('copilot', 'gpt-5')");
+  assertStopsWithoutBaseUrl(r, 'playbook');
+  assert.equal(r.setCalls[0].base_url, 'http://127.0.0.1:9/v1');
 });
 
 test('testKeysModeUnchanged', { skip: phpSkipReason() || false }, async () => {

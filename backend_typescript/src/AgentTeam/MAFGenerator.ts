@@ -230,24 +230,25 @@ export class MAFGenerator {
   }
 
   /**
-   * Copilot mode: ProviderClients with a `copilot` entry in OPENAI_COMPATIBLE. make() reads its base URL from
-   * COPILOT_BASE_URL (the <PREFIX>_BASE_URL of its key variable's name) and gives it the key "copilot": the bridge
-   * needs none, the OpenAI client requires one.
+   * Copilot mode: ProviderClients.make() with a dedicated `copilot` branch ahead of OPENAI_COMPATIBLE: the client
+   * on COPILOT_BASE_URL with the key "copilot" (the bridge needs none, the OpenAI client requires one). An empty
+   * COPILOT_BASE_URL stops the run before any client is built: without a base the client would call OpenAI's own
+   * endpoint, and a Copilot program never reaches a provider directly.
    */
   private static withCopilotClient(block: string): string {
-    const edits: Array<[string, string]> = [
-      ['        "glm":      ("GLM_API_KEY",      "https://api.z.ai/api/paas/v4"),\n',
-        '        "glm":      ("GLM_API_KEY",      "https://api.z.ai/api/paas/v4"),\n'
-        + '        # GitHub Copilot: the program\'s copilot_bridge.py, at COPILOT_BASE_URL (set at program start).\n'
-        + '        "copilot":  ("COPILOT_API_KEY",  None),\n'],
-      ['            kwargs = {"model": model, "api_key": os.environ.get(env_key)}\n',
-        '            # GitHub Copilot\'s bridge takes no key; the OpenAI client requires one.\n'
-        + '            kwargs = {"model": model, "api_key": "copilot" if p == "copilot" else os.environ.get(env_key)}\n'],
-    ];
-    for (const [anchor, withText] of edits) {
-      block = MAFGenerator.replaceOnce(block, anchor, withText, 'MAF: the client factory no longer matches: ' + anchor.trim());
-    }
-    return block;
+    const anchor = '        if p in cls.OPENAI_COMPATIBLE:\n';
+    return MAFGenerator.replaceOnce(block, anchor, [
+      '        if p == "copilot":',
+      "            # GitHub Copilot: the program's copilot_bridge.py, at COPILOT_BASE_URL (set at program start).",
+      '            if not os.environ.get("COPILOT_BASE_URL"):',
+      "                # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.",
+      '                raise RuntimeError(',
+      '                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "',
+      '                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")',
+      '            # The bridge takes no key; the OpenAI client requires one.',
+      '            return ReasoningRoundTripClient(model=model, api_key="copilot", base_url=os.environ["COPILOT_BASE_URL"])',
+      '',
+    ].join('\n') + anchor, 'MAF: the client factory no longer matches: ' + anchor.trim());
   }
 
   /**
@@ -263,6 +264,10 @@ export class MAFGenerator {
       ['        case _:\n            raise RuntimeError(\n                f"Unknown provider {provider!r}. Supported:', [
         '        case "copilot":',
         '            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).',
+        '            if not os.environ.get("COPILOT_BASE_URL"):',
+        '                raise RuntimeError(',
+        '                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "',
+        '                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")',
         '            from langchain_openai import ChatOpenAI',
         '            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",',
         '                              temperature=temperature, max_tokens=max_tokens)',

@@ -113,7 +113,9 @@ final class LangGraphCopilotTest extends TestCase
             $code = $py[$factory ?? array_key_first($py)];
             $this->assertStringContainsString("        case \"copilot\":\n            return _copilot(model, temperature, max_tokens)\n", $code, $form);
             $this->assertStringContainsString($client, $code, $form);
-            $fn = substr($code, strpos($code, $client), 600);
+            $fn = substr($code, strpos($code, $client), 1000);
+            $this->assertLessThan(strpos($fn, 'return ChatOpenAI('), strpos($fn, "    if not os.environ.get(\"COPILOT_BASE_URL\"):\n"),
+                "{$form}: an empty COPILOT_BASE_URL stops it before the client");
             $this->assertStringContainsString('return ChatOpenAI(', $fn);
             $this->assertStringContainsString('base_url=os.environ["COPILOT_BASE_URL"],', $fn);
             $this->assertStringContainsString('api_key="copilot",', $fn);
@@ -121,6 +123,20 @@ final class LangGraphCopilotTest extends TestCase
             $all = implode("\n", $py);
             $this->assertStringNotContainsString('"provider": "claude"', $all, "{$form}: every agent reaches its model through Copilot");
             $this->assertStringContainsString('claude-sonnet-4-5', $all, "{$form}: models kept");
+        }
+    }
+
+    /** Review M1: the emitted _copilot, run with COPILOT_BASE_URL empty, raises and builds no client. */
+    public function testCopilotClientStopsWithoutBaseUrl(): void
+    {
+        foreach (['single' => null, 'modular' => 'common.py', 'a2a' => 'agents/2_writer.py'] as $form => $factory) {
+            $py = self::python($this->compile($form, 'copilot'));
+            $code = $py[$factory ?? array_key_first($py)];
+            $r = CopilotFactoryProbe::run(CopilotFactoryProbe::topLevel($code, 'def _copilot('), "_copilot('gpt-5', 0.7, 4096)");
+        $this->assertStringStartsWith('ERROR GitHub Copilot: COPILOT_BASE_URL is empty', $r['empty']);
+        $this->assertSame([], $r['emptyCalls'], 'no client is built without the bridge');
+        $this->assertSame('built', $r['set']);
+            $this->assertSame('http://127.0.0.1:9/v1', $r['setCalls'][0]['base_url'], $form);
         }
     }
 

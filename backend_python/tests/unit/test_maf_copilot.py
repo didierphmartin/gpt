@@ -7,7 +7,8 @@ from __future__ import annotations
 import re
 
 from tests.unit.copilot_compile_support import (
-    FORMS, PLAYBOOK, RELAY, assert_keys_mode_unchanged, assert_keys_snapshot, compile_files,
+    FORMS, PLAYBOOK, RELAY, assert_keys_mode_unchanged, assert_keys_snapshot, assert_stops_without_base_url,
+    compile_files, probe_factory, top_level,
     e2e_answers_through_copilot_base_url, e2e_bridge_started_by_the_program,
     e2e_playbook_answers_through_copilot_base_url, python_files, require_e2e)
 
@@ -31,7 +32,7 @@ def test_copilot_program_starts_bridge_once():
         code = py[starter]
         start = code.index(GUARD)
         assert code.index('load_dotenv(os.path.join(') < start, f'{form}: after the .env is read'
-        assert code.count(GUARD) == 1, f'{form}: one guard'
+        assert code.count('\n' + GUARD) == 1, f'{form}: one bridge-start guard (the model arms have their own)'
         if form != 'a2a':
             assert code.index('class ProviderClients:') > start, f'{form}: before any model is built'
     a2a = compile_('a2a', 'copilot')
@@ -60,8 +61,13 @@ def test_copilot_model_client():
     for form, factory in (('single', None), ('modular', 'common.py'), ('a2a', 'common.py')):
         py = python_files(compile_(form, 'copilot'))
         code = py[factory or next(iter(py))]
-        assert code.count('        "copilot":  ("COPILOT_API_KEY",  None),') == 1, form
-        assert code.count('kwargs = {"model": model, "api_key": "copilot" if p == "copilot" else os.environ.get(env_key)}') == 1, form
+        # ProviderClients.make(): a dedicated copilot branch ahead of OPENAI_COMPATIBLE, on COPILOT_BASE_URL with the
+        # key "copilot"; an empty base stops the run.
+        assert 0 < code.index('        if p == "copilot":\n') < code.index('        if p in cls.OPENAI_COMPATIBLE:'), \
+            f'{form}: ahead of OPENAI_COMPATIBLE'
+        assert code.count('return ReasoningRoundTripClient(model=model, api_key="copilot", '
+                          'base_url=os.environ["COPILOT_BASE_URL"])') == 1, form
+        assert '"copilot":  ("COPILOT_API_KEY",  None),' not in code, form
         assert code.count('base_url = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base_url') == 1, form
         everything = '\n'.join(py.values())
         assert '"provider": "claude"' not in everything, f'{form}: every agent reaches its model through Copilot'
@@ -76,7 +82,8 @@ def test_playbook_model_client():
     factory = code[code.index('def _make_llm('):]
     factory = factory[:factory.index('\ndef ', 1)]
     assert factory.count('        case "copilot":\n') == 1
-    arm = factory[factory.index('        case "copilot":\n'):][:500]
+    arm = factory[factory.index('        case "copilot":\n'):][:900]
+    assert 0 < arm.index('if not os.environ.get("COPILOT_BASE_URL"):') < arm.index('ChatOpenAI(')
     assert 'ChatOpenAI(' in arm
     assert 'base_url=os.environ["COPILOT_BASE_URL"]' in arm
     assert 'api_key="copilot"' in arm
@@ -84,6 +91,21 @@ def test_playbook_model_client():
     assert '"provider": "deepseek"' not in code
     assert factory.count("      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n") == 1
     assert factory.count('Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot."') == 1
+
+
+def test_copilot_client_stops_without_base_url():
+    """Review M1: the emitted ProviderClients.make() and playbook _make_llm, run with COPILOT_BASE_URL empty, raise and
+    build no client."""
+    for form, factory in (('single', None), ('modular', 'common.py'), ('a2a', 'common.py')):
+        py = python_files(compile_(form, 'copilot'))
+        code = py[factory or next(iter(py))]
+        r = probe_factory(top_level(code, 'class ProviderClients'), "ProviderClients.make('copilot', 'gpt-5')")
+        assert_stops_without_base_url(r, form)
+        assert r['set_calls'] == [{'model': 'gpt-5', 'api_key': 'copilot', 'base_url': 'http://127.0.0.1:9/v1'}], form
+    files = compile_files(PLAYBOOK, TARGET, 'single', 'copilot')
+    r = probe_factory(top_level(files[next(iter(files))], 'def _make_llm('), "_make_llm('copilot', 'gpt-5')")
+    assert_stops_without_base_url(r, 'playbook')
+    assert r['set_calls'][0]['base_url'] == 'http://127.0.0.1:9/v1'
 
 
 def test_keys_mode_unchanged():

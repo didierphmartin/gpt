@@ -13,7 +13,7 @@ import { memoryGenerator, phpCompile } from './support/memoryFixture';
 import { fileMap, maskStamps, phpSkipReason } from './support/phpCompiler';
 import {
   FORMS, VENV, bridgeStub, compileLangGraph, count, freePort, python, relay, runProgram, sameAsPhp, startFakeModel, stamp,
-  tmpDir, writeFiles,
+  tmpDir, writeFiles, topLevel, probeFactory, assertStopsWithoutBaseUrl,
 } from './support/copilotCompile';
 
 /** The bridge-start block, verbatim. */
@@ -55,7 +55,10 @@ test('testCopilotModelClient', async () => {
     const code = py[factory ?? Object.keys(py)[0]];
     assert.ok(code.includes('        case "copilot":\n            return _copilot(model, temperature, max_tokens)\n'), form);
     assert.ok(code.includes(client), form);
-    const fn = code.substr(code.indexOf(client), 600);
+    const fn = code.substr(code.indexOf(client), 1000);
+    assert.ok(fn.indexOf('    if not os.environ.get("COPILOT_BASE_URL"):\n') > 0
+      && fn.indexOf('    if not os.environ.get("COPILOT_BASE_URL"):\n') < fn.indexOf('return ChatOpenAI('),
+      `${form}: an empty COPILOT_BASE_URL stops it before the client`);
     assert.ok(fn.includes('return ChatOpenAI('));
     assert.ok(fn.includes('base_url=os.environ["COPILOT_BASE_URL"],'));
     assert.ok(fn.includes('api_key="copilot",'));
@@ -63,6 +66,17 @@ test('testCopilotModelClient', async () => {
     const all = Object.values(py).join('\n');
     assert.ok(!all.includes('"provider": "claude"'), `${form}: every agent reaches its model through Copilot`);
     assert.ok(all.includes('claude-sonnet-4-5'), `${form}: models kept`);
+  }
+});
+
+/** Review M1: the emitted _copilot, run with COPILOT_BASE_URL empty, raises and builds no client. */
+test('testCopilotClientStopsWithoutBaseUrl', async () => {
+  for (const [form, factory] of [['single', null], ['modular', 'common.py'], ['a2a', 'agents/2_writer.py']] as const) {
+    const py = python(await build(form, 'copilot'));
+    const code = py[factory ?? Object.keys(py)[0]];
+    const r = probeFactory(topLevel(code, 'def _copilot('), "_copilot('gpt-5', 0.7, 4096)");
+    assertStopsWithoutBaseUrl(r, form);
+    assert.equal(r.setCalls[0].base_url, 'http://127.0.0.1:9/v1', form);
   }
 });
 

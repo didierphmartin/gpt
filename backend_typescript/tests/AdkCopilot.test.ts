@@ -12,7 +12,7 @@ import { compile, phpCompile } from './support/memoryFixture';
 import { maskStamps, phpSkipReason } from './support/phpCompiler';
 import {
   FORMS, VENV, codeMap, compileTarget, count, defineCopilotE2E, playbookWorkflow, python,
-  relay, sameAsPhp, stamp,
+  relay, sameAsPhp, stamp, topLevel, probeFactory, assertStopsWithoutBaseUrl,
 } from './support/copilotCompile';
 
 /** The bridge-start condition and call (the block's behaviour, not its every character). */
@@ -61,9 +61,12 @@ test('testCopilotModelClient', async () => {
     const py = python(await build(form, 'copilot'));
     const code = py[factory ?? Object.keys(py)[0]];
     assert.equal(count(code, arm), 1, form);
-    let kase = code.substr(code.indexOf(arm), 400);
+    let kase = code.substr(code.indexOf(arm), 900);
     const next = kase.indexOf('        case ', arm.length);
-    kase = kase.slice(0, next > 0 ? next : 400);
+    kase = kase.slice(0, next > 0 ? next : 900);
+    assert.ok(kase.indexOf('if not os.environ.get("COPILOT_BASE_URL"):') > 0
+      && kase.indexOf('if not os.environ.get("COPILOT_BASE_URL"):') < kase.indexOf('LiteLlm('),
+      `${form}: an empty COPILOT_BASE_URL stops it before the client`);
     assert.ok(kase.includes('LiteLlm('), form);
     assert.ok(kase.includes('model="openai/" + model'), form);
     assert.ok(kase.includes('api_base=os.environ["COPILOT_BASE_URL"]'), form);
@@ -80,12 +83,30 @@ test('testPlaybookModelClient', async () => {
   assert.ok(r.ok, r.error);
   const code: string = r.result.code;
   let arm = code.slice(code.indexOf('def _make_llm('));
-  arm = arm.substr(arm.indexOf('        case "copilot":\n'), 500);
+  arm = arm.substr(arm.indexOf('        case "copilot":\n'), 900);
+  assert.ok(arm.indexOf('if not os.environ.get("COPILOT_BASE_URL"):') > 0
+    && arm.indexOf('if not os.environ.get("COPILOT_BASE_URL"):') < arm.indexOf('ChatOpenAI('));
   assert.ok(arm.includes('ChatOpenAI('));
   assert.ok(arm.includes('base_url=os.environ["COPILOT_BASE_URL"]'));
   assert.ok(arm.includes('api_key="copilot"'));
   assert.ok(code.includes('PLAYBOOKS = '));
   assert.ok(!code.includes('"provider": "deepseek"'));
+});
+
+/** Review M1: the emitted _make_model and playbook _make_llm, run with COPILOT_BASE_URL empty, raise and build no client. */
+test('testCopilotClientStopsWithoutBaseUrl', async () => {
+  for (const [form, factory] of [['single', null], ['modular', 'common.py'], ['a2a', 'common.py']] as const) {
+    const py = python(await build(form, 'copilot'));
+    const code = py[factory ?? Object.keys(py)[0]];
+    const r = probeFactory(topLevel(code, 'def _make_model('), "_make_model('copilot', 'gpt-5')");
+    assertStopsWithoutBaseUrl(r, form);
+    assert.equal(r.setCalls[0].api_base, 'http://127.0.0.1:9/v1', form);
+  }
+  const pb = await compile(playbookWorkflow(), ADKGenerator, 'single', 'copilot');
+  assert.ok(pb.ok, pb.error);
+  const r = probeFactory(topLevel(pb.result.code, 'def _make_llm('), "_make_llm('copilot', 'gpt-5')");
+  assertStopsWithoutBaseUrl(r, 'playbook');
+  assert.equal(r.setCalls[0].base_url, 'http://127.0.0.1:9/v1');
 });
 
 test('testKeysModeUnchanged', async () => {

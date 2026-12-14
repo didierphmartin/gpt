@@ -137,11 +137,14 @@ final class MafCopilotTest extends TestCase
         foreach (['single' => null, 'modular' => 'common.py', 'a2a' => 'common.py'] as $form => $factory) {
             $py = self::python($this->compile($form, 'copilot'));
             $code = $py[$factory ?? array_key_first($py)];
-            // ProviderClients.OPENAI_COMPATIBLE: copilot's base URL is COPILOT_BASE_URL (make() derives
-            // <PREFIX>_BASE_URL from the key variable's name), its key the literal "copilot".
-            $this->assertSame(1, substr_count($code, '        "copilot":  ("COPILOT_API_KEY",  None),'), $form);
+            // ProviderClients.make(): a dedicated copilot branch ahead of OPENAI_COMPATIBLE, on COPILOT_BASE_URL with
+            // the key "copilot"; an empty base stops the run.
+            $branch = strpos($code, "        if p == \"copilot\":\n");
+            $this->assertNotFalse($branch, $form);
+            $this->assertLessThan(strpos($code, '        if p in cls.OPENAI_COMPATIBLE:'), $branch, "{$form}: ahead of OPENAI_COMPATIBLE");
             $this->assertSame(1, substr_count($code,
-                'kwargs = {"model": model, "api_key": "copilot" if p == "copilot" else os.environ.get(env_key)}'), $form);
+                'return ReasoningRoundTripClient(model=model, api_key="copilot", base_url=os.environ["COPILOT_BASE_URL"])'), $form);
+            $this->assertStringNotContainsString('"copilot":  ("COPILOT_API_KEY",  None),', $code, $form);
             $this->assertSame(1, substr_count($code,
                 'base_url = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base_url'), $form);
             $all = implode("\n", $py);
@@ -183,7 +186,8 @@ final class MafCopilotTest extends TestCase
         $factory = substr($code, strpos($code, "def _make_llm("));
         $factory = substr($factory, 0, strpos($factory, "\ndef ", 1));
         $this->assertSame(1, substr_count($factory, "        case \"copilot\":\n"));
-        $arm = substr($factory, strpos($factory, "        case \"copilot\":\n"), 500);
+        $arm = substr($factory, strpos($factory, "        case \"copilot\":\n"), 900);
+        $this->assertLessThan(strpos($arm, 'ChatOpenAI('), strpos($arm, 'if not os.environ.get("COPILOT_BASE_URL"):'));
         $this->assertStringContainsString('ChatOpenAI(', $arm);
         $this->assertStringContainsString('base_url=os.environ["COPILOT_BASE_URL"]', $arm);
         $this->assertStringContainsString('api_key="copilot"', $arm);
@@ -192,6 +196,27 @@ final class MafCopilotTest extends TestCase
         // Its docstring and its unknown-provider error name copilot too.
         $this->assertSame(1, substr_count($factory, "      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n"));
         $this->assertSame(1, substr_count($factory, 'Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot."'));
+    }
+
+    /** Review M1: the emitted ProviderClients.make() and playbook _make_llm, run with COPILOT_BASE_URL empty, raise and build no client. */
+    public function testCopilotClientStopsWithoutBaseUrl(): void
+    {
+        foreach (['single' => null, 'modular' => 'common.py', 'a2a' => 'common.py'] as $form => $factory) {
+            $py = self::python($this->compile($form, 'copilot'));
+            $code = $py[$factory ?? array_key_first($py)];
+            $r = CopilotFactoryProbe::run(CopilotFactoryProbe::topLevel($code, 'class ProviderClients'),
+                "ProviderClients.make('copilot', 'gpt-5')");
+        $this->assertStringStartsWith('ERROR GitHub Copilot: COPILOT_BASE_URL is empty', $r['empty']);
+        $this->assertSame([], $r['emptyCalls'], 'no client is built without the bridge');
+        $this->assertSame('built', $r['set']);
+            $this->assertSame([['model' => 'gpt-5', 'api_key' => 'copilot', 'base_url' => 'http://127.0.0.1:9/v1']], $r['setCalls'], $form);
+        }
+        $code = self::playbookGenerator()->generate(74, '3')['code'];
+        $r = CopilotFactoryProbe::run(CopilotFactoryProbe::topLevel($code, 'def _make_llm('), "_make_llm('copilot', 'gpt-5')");
+        $this->assertStringStartsWith('ERROR GitHub Copilot: COPILOT_BASE_URL is empty', $r['empty']);
+        $this->assertSame([], $r['emptyCalls'], 'no client is built without the bridge');
+        $this->assertSame('built', $r['set']);
+        $this->assertSame('http://127.0.0.1:9/v1', $r['setCalls'][0]['base_url']);
     }
 
     public function testKeysModeUnchanged(): void

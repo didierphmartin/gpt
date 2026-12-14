@@ -269,3 +269,42 @@ def e2e_bridge_started_by_the_program(target: str) -> None:
         fake.kill()
         fake.wait()
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def top_level(code: str, head: str) -> str:
+    """The top-level block of code starting with the line head (a def or a class), up to the next top-level line."""
+    start = code.index('\n' + head) + 1
+    rest = code[start:]
+    m = re.compile(r'\n(?=[^\s#])').search(rest, len(head))
+    return (rest[:m.start()] if m else rest) + '\n'
+
+
+def probe_factory(block: str, call: str) -> dict:
+    """Review M1 (twin of CopilotFactoryProbe::run): runs an emitted model factory (system python3, every client class
+    recorded by a stand-in), then call with COPILOT_BASE_URL empty and set."""
+    probe = ("import json, os, sys, types\nCALLS = []\n"
+             "class _Rec:\n    def __init__(self, *a, **kw):\n        CALLS.append(kw)\n"
+             "_m = types.ModuleType('langchain_openai'); _m.ChatOpenAI = _Rec; sys.modules['langchain_openai'] = _m\n"
+             "LiteLlm = _Rec; ReasoningRoundTripClient = _Rec; AnthropicClient = _Rec\nMODEL_NAME_OVERRIDE = ''\n"
+             + block + '\n'
+             + f"def attempt():\n    try:\n        {call}\n        return 'built'\n    except RuntimeError as e:\n"
+               "        return 'ERROR ' + str(e)\n"
+             "os.environ['COPILOT_BASE_URL'] = ''\nprint(attempt())\nprint(json.dumps(CALLS))\n"
+             "os.environ['COPILOT_BASE_URL'] = 'http://127.0.0.1:9/v1'\nprint(attempt())\nprint(json.dumps(CALLS))\n")
+    with tempfile.NamedTemporaryFile('w', suffix='.py', prefix='copilot_probe_', delete=False) as f:
+        f.write(probe)
+    try:
+        r = subprocess.run(['python3', f.name], capture_output=True, text=True)
+    finally:
+        os.unlink(f.name)
+    out = (r.stdout + r.stderr).strip().split('\n')
+    if r.returncode != 0 or len(out) != 4:
+        raise AssertionError(f'probe failed ({r.returncode}):\n' + '\n'.join(out))
+    return {'empty': out[0], 'empty_calls': json.loads(out[1]), 'set': out[2], 'set_calls': json.loads(out[3])}
+
+
+def assert_stops_without_base_url(r: dict, label: str = '') -> None:
+    """Empty COPILOT_BASE_URL raises and builds nothing; set, one client is built."""
+    assert r['empty'].startswith('ERROR GitHub Copilot: COPILOT_BASE_URL is empty'), f"{label}: {r['empty']}"
+    assert r['empty_calls'] == [], f'{label}: no client is built without the bridge'
+    assert r['set'] == 'built', label

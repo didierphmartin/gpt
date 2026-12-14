@@ -133,8 +133,10 @@ final class AdkCopilotTest extends TestCase
             $py = self::python($this->compile($form, 'copilot'));
             $code = $py[$factory ?? array_key_first($py)];
             $this->assertSame(1, substr_count($code, $arm), $form);
-            $case = substr($code, strpos($code, $arm), 400);
-            $case = substr($case, 0, strpos($case, '        case ', strlen($arm)) ?: 400);
+            $case = substr($code, strpos($code, $arm), 900);
+            $case = substr($case, 0, strpos($case, '        case ', strlen($arm)) ?: 900);
+            $this->assertLessThan(strpos($case, 'LiteLlm('), strpos($case, 'if not os.environ.get("COPILOT_BASE_URL"):'),
+                "{$form}: an empty COPILOT_BASE_URL stops it before the client");
             $this->assertStringContainsString('LiteLlm(', $case, $form);
             $this->assertStringContainsString('model="openai/" + model', $case, $form);
             $this->assertStringContainsString('api_base=os.environ["COPILOT_BASE_URL"]', $case, $form);
@@ -175,12 +177,33 @@ final class AdkCopilotTest extends TestCase
     {
         $code = self::playbookGenerator()->generate(74, '3')['code'];
         $arm = substr($code, strpos($code, "def _make_llm("));
-        $arm = substr($arm, strpos($arm, "        case \"copilot\":\n"), 500);
+        $arm = substr($arm, strpos($arm, "        case \"copilot\":\n"), 900);
+        $this->assertLessThan(strpos($arm, 'ChatOpenAI('), strpos($arm, 'if not os.environ.get("COPILOT_BASE_URL"):'));
         $this->assertStringContainsString('ChatOpenAI(', $arm);
         $this->assertStringContainsString('base_url=os.environ["COPILOT_BASE_URL"]', $arm);
         $this->assertStringContainsString('api_key="copilot"', $arm);
         $this->assertStringContainsString('PLAYBOOKS = ', $code);
         $this->assertStringNotContainsString('"provider": "deepseek"', $code);
+    }
+
+    /** Review M1: the emitted _make_model and playbook _make_llm, run with COPILOT_BASE_URL empty, raise and build no client. */
+    public function testCopilotClientStopsWithoutBaseUrl(): void
+    {
+        foreach (['single' => null, 'modular' => 'common.py', 'a2a' => 'common.py'] as $form => $factory) {
+            $py = self::python($this->compile($form, 'copilot'));
+            $code = $py[$factory ?? array_key_first($py)];
+            $r = CopilotFactoryProbe::run(CopilotFactoryProbe::topLevel($code, 'def _make_model('), "_make_model('copilot', 'gpt-5')");
+        $this->assertStringStartsWith('ERROR GitHub Copilot: COPILOT_BASE_URL is empty', $r['empty']);
+        $this->assertSame([], $r['emptyCalls'], 'no client is built without the bridge');
+        $this->assertSame('built', $r['set']);
+            $this->assertSame('http://127.0.0.1:9/v1', $r['setCalls'][0]['api_base'], $form);
+        }
+        $code = self::playbookGenerator()->generate(74, '3')['code'];
+        $r = CopilotFactoryProbe::run(CopilotFactoryProbe::topLevel($code, 'def _make_llm('), "_make_llm('copilot', 'gpt-5')");
+        $this->assertStringStartsWith('ERROR GitHub Copilot: COPILOT_BASE_URL is empty', $r['empty']);
+        $this->assertSame([], $r['emptyCalls'], 'no client is built without the bridge');
+        $this->assertSame('built', $r['set']);
+        $this->assertSame('http://127.0.0.1:9/v1', $r['setCalls'][0]['base_url']);
     }
 
     public function testKeysModeUnchanged(): void
