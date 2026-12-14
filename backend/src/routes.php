@@ -126,6 +126,13 @@ function createRouteDispatcher(): \FastRoute\Dispatcher
         $r->post('/api/v1/settings/provider/active', ['SettingsController', 'setActiveProvider']);
         $r->delete('/api/v1/settings/provider', ['SettingsController', 'deleteProvider']);
         $r->get('/api/v1/settings/phone', ['SettingsController', 'getPhoneStatus']);
+        // Settings → AI models: provider keys or GitHub Copilot, and its sign-in (own settings; never the token)
+        $r->get('/api/v1/settings/copilot', ['SettingsController', 'getCopilot']);
+        $r->post('/api/v1/settings/copilot', ['SettingsController', 'saveCopilot']);
+        $r->post('/api/v1/settings/copilot/connect', ['SettingsController', 'startCopilotConnect']);
+        $r->get('/api/v1/settings/copilot/connect', ['SettingsController', 'copilotConnectStatus']);
+        $r->post('/api/v1/settings/copilot/token', ['SettingsController', 'setCopilotToken']);
+        $r->post('/api/v1/settings/copilot/disconnect', ['SettingsController', 'disconnectCopilot']);
 
         // Decision-model routing (browser run path; keys stay server-side)
         $r->get('/api/v1/dispatch/providers', ['DispatchController', 'providers']);

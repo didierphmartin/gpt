@@ -938,6 +938,10 @@ class AdminController
 
         $keys = [];
         foreach ($rows as $row) {
+            // The user's GitHub Copilot choice is a marker row, not a provider key.
+            if ($row['provider'] === \Quantis\AIPortfolioAssistant\Services\CopilotAccess::PROVIDER) {
+                continue;
+            }
             // the key itself (stored encrypted; keys an admin saved before were in the clear: both reveal)
             $apiKey = ApiKeyCrypto::reveal((string) ($row['api_key'] ?? ''), ApiKeyCrypto::keys($this->config));
             $keys[$row['provider']] = [

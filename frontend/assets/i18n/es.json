@@ -2942,5 +2942,31 @@
     "enabled": "Activado",
     "save": "Guardar",
     "cancel": "Cancelar"
+  },
+  "copilot": {
+    "title": "Modelos de IA",
+    "choiceTitle": "¿Cómo debe SynergyAI acceder a los modelos de IA?",
+    "keys": "Mis propias claves de proveedor",
+    "copilot": "GitHub Copilot",
+    "connect": "Conectar GitHub Copilot",
+    "enterCode": "Introduce el código {code} en {link}",
+    "connected": "Conectado como {login} · {n} modelos",
+    "pasteToken": "O pega un token de granularidad fina con «Copilot Requests»",
+    "signInNote": "El inicio de sesión de Copilot de GitHub",
+    "waiting": "Esperando a GitHub…",
+    "codeExpired": "El código caducó. Vuelve a conectar.",
+    "notConnected": "No conectado",
+    "needsConnect": "Conecta GitHub Copilot: hasta entonces, se rechaza toda llamada a un modelo.",
+    "disconnect": "Desconectar",
+    "showToken": "Mostrar el token",
+    "hideToken": "Ocultar el token",
+    "optional": "(opcional)",
+    "mandatory": "(obligatorio)",
+    "defaultModel": "Modelo de Copilot predeterminado",
+    "modelsAfterConnect": "Conecta GitHub Copilot para ver los modelos de tu plan.",
+    "save": "Guardar",
+    "saved": "Guardado.",
+    "saveFailed": "No se pudo guardar: {error}",
+    "noVoice": "No disponible con GitHub Copilot: Copilot no ofrece voz en directo."
   }
 }

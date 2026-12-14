@@ -10,7 +10,8 @@
     /** What a saved routing_mode selects: the model, or one decision provider (provider null = not listed). */
     function routingChoice(saved, list) {
         const s = String(saved ?? '').trim();
-        if (s === 'llm') return { mode: 'llm' };
+        // model_only (a GitHub Copilot user): every dispatcher routes with its model, whatever it stores.
+        if (s === 'llm' || (list && list.model_only === true)) return { mode: 'llm' };
         const key = s !== '' ? s : (list ? list.default : '');
         if (key === null) return { mode: 'llm' };
         const provider = ((list && list.providers) || []).find((p) => p.key === key) || null;

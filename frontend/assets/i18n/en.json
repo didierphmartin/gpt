@@ -2942,5 +2942,31 @@
     "enabled": "Enabled",
     "save": "Save",
     "cancel": "Cancel"
+  },
+  "copilot": {
+    "title": "AI models",
+    "choiceTitle": "How should SynergyAI reach AI models?",
+    "keys": "My own provider keys",
+    "copilot": "GitHub Copilot",
+    "connect": "Connect GitHub Copilot",
+    "enterCode": "Enter the code {code} at {link}",
+    "connected": "Connected as {login} · {n} models",
+    "pasteToken": "Or paste a fine-grained token with “Copilot Requests”",
+    "signInNote": "GitHub's own Copilot sign-in",
+    "waiting": "Waiting for GitHub…",
+    "codeExpired": "The code expired. Connect again.",
+    "notConnected": "Not connected",
+    "needsConnect": "Connect GitHub Copilot: until then, every model call is refused.",
+    "disconnect": "Disconnect",
+    "showToken": "Show token",
+    "hideToken": "Hide token",
+    "optional": "(optional)",
+    "mandatory": "(mandatory)",
+    "defaultModel": "Default Copilot model",
+    "modelsAfterConnect": "Connect GitHub Copilot to list your plan's models.",
+    "save": "Save",
+    "saved": "Saved.",
+    "saveFailed": "Could not save: {error}",
+    "noVoice": "Not available with GitHub Copilot: Copilot does not offer live voice."
   }
 }

@@ -7,6 +7,7 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 use PDO;
 use Exception;
 use Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Exceptions\PricingUnavailableException;
 use Quantis\AIPortfolioAssistant\Services\DecisionKeyResolver;
 use Quantis\AIPortfolioAssistant\Services\DecisionProviders;
@@ -273,6 +274,10 @@ class SettingsController
         $systemPrompts = [];
         $endpoints = [];
         foreach ($keys as $key) {
+            // The GitHub Copilot choice is a marker row, not a provider key.
+            if ($key['provider'] === CopilotAccess::PROVIDER) {
+                continue;
+            }
             $decrypted = $this->decryptApiKey($key['api_key']);
             $masked = $decrypted ? '****' . substr($decrypted, -4) : null;
 
@@ -304,6 +309,9 @@ class SettingsController
 
         $models = [];
         foreach ($modelRows as $row) {
+            if ($row['provider'] === CopilotAccess::PROVIDER) {
+                continue;   // Settings → AI models shows it (GET /settings/copilot)
+            }
             $models[$row['provider']] = $row['model'];
         }
 
@@ -465,18 +473,7 @@ class SettingsController
                 continue;
             }
 
-            $sql = "INSERT INTO user_model_selections (user_id, provider, model, updated_at)
-                    VALUES (:user_id, :provider, :model, NOW())
-                    ON DUPLICATE KEY UPDATE
-                        model = VALUES(model),
-                        updated_at = NOW()";
-
-            $stmt = $this->db->prepare($sql);
-            $stmt->execute([
-                ':user_id' => $userId,
-                ':provider' => $provider,
-                ':model' => trim($model)
-            ]);
+            $this->saveModelSelection($userId, $provider, trim($model));
 
             $modelCount++;
         }
@@ -553,6 +550,193 @@ class SettingsController
         ];
     }
 
+    /** Upsert the user's model for $provider (user_model_selections). */
+    private function saveModelSelection(int|string $userId, string $provider, string $model): void
+    {
+        $sql = "INSERT INTO user_model_selections (user_id, provider, model, updated_at)
+                VALUES (:user_id, :provider, :model, NOW())
+                ON DUPLICATE KEY UPDATE
+                    model = VALUES(model),
+                    updated_at = NOW()";
+
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute([
+            ':user_id' => $userId,
+            ':provider' => $provider,
+            ':model' => $model
+        ]);
+    }
+
+    // ------------------------------------------------------------------
+    // Settings → AI models: provider keys or GitHub Copilot (own settings only)
+    // ------------------------------------------------------------------
+
+    /** GET /settings/copilot → {chosen, connected, login, models, model_ids, model}. Never a token. */
+    public function getCopilot(array $request): array
+    {
+        $userId = CopilotAccess::userId($request['user_id'] ?? null);
+        if ($userId === null) {
+            return $this->notSignedIn();
+        }
+        [, $health] = $this->copilotBridge('GET', '/health');
+        $connected = is_array($health) && !empty($health['signed_in']);
+        $modelIds = $connected ? (CopilotAccess::models($this->config) ?? []) : [];
+        return [
+            'success' => true,
+            'chosen' => CopilotAccess::isChosen($this->db, $userId),
+            'connected' => $connected,
+            'login' => $connected && is_string($health['login'] ?? null) ? $health['login'] : null,
+            'models' => $connected ? (int) ($health['models'] ?? count($modelIds)) : 0,
+            'model_ids' => $modelIds,
+            'model' => CopilotAccess::selectedModel($this->db, $userId),
+            'status_code' => 200,
+        ];
+    }
+
+    /** POST /settings/copilot {chosen: bool, model?: string}: the user's choice and their default Copilot model. */
+    public function saveCopilot(array $request): array
+    {
+        $userId = CopilotAccess::userId($request['user_id'] ?? null);
+        if ($userId === null) {
+            return $this->notSignedIn();
+        }
+        $body = $request['body'] ?? [];
+        if (!is_bool($body['chosen'] ?? null)) {
+            return ['success' => false, 'error' => 'chosen must be true or false', 'status_code' => 400];
+        }
+        $model = $body['model'] ?? null;
+        if ($model !== null && !is_string($model)) {
+            return ['success' => false, 'error' => 'model must be a string', 'status_code' => 400];
+        }
+        $this->ensureApiKeysTableExists();
+        CopilotAccess::choose($this->db, $userId, $body['chosen'], $this->config);
+        $model = trim((string) $model);
+        if ($model !== '') {
+            $this->ensureUserModelsTableExists();
+            $this->saveModelSelection($userId, CopilotAccess::PROVIDER, $model);
+        }
+        return ['success' => true, 'chosen' => $body['chosen'], 'status_code' => 200];
+    }
+
+    /** POST /settings/copilot/connect: start GitHub's device sign-in → {user_code, verification_uri, expires_in}. */
+    public function startCopilotConnect(array $request): array
+    {
+        if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
+            return $this->notSignedIn();
+        }
+        [$status, $body] = $this->copilotBridge('POST', '/auth/device/start');
+        if ($status !== 200 || !is_array($body) || !is_string($body['user_code'] ?? null)) {
+            return $this->bridgeFailed($status, $body);
+        }
+        return [
+            'success' => true,
+            'user_code' => $body['user_code'],
+            'verification_uri' => (string) ($body['verification_uri'] ?? ''),
+            'expires_in' => (int) ($body['expires_in'] ?? 0),
+            'status_code' => 200,
+        ];
+    }
+
+    /** GET /settings/copilot/connect: the sign-in's state → {state: pending|connected|failed, login?, models?, reason?}. */
+    public function copilotConnectStatus(array $request): array
+    {
+        if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
+            return $this->notSignedIn();
+        }
+        return $this->signInState(...$this->copilotBridge('GET', '/auth/device/status'));
+    }
+
+    /** POST /settings/copilot/token {token}: sign in with a pasted fine-grained token (Copilot Requests). */
+    public function setCopilotToken(array $request): array
+    {
+        if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
+            return $this->notSignedIn();
+        }
+        $token = $request['body']['token'] ?? null;
+        if (!is_string($token) || trim($token) === '') {
+            return ['success' => false, 'error' => 'token is required', 'status_code' => 400];
+        }
+        $out = $this->signInState(...$this->copilotBridge('POST', '/auth/token', ['token' => trim($token)]));
+        if (isset($out['reason'])) {
+            $out['reason'] = str_replace(trim($token), '***', $out['reason']);
+        }
+        return $out;
+    }
+
+    /** POST /settings/copilot/disconnect: sign the bridge out. */
+    public function disconnectCopilot(array $request): array
+    {
+        if (CopilotAccess::userId($request['user_id'] ?? null) === null) {
+            return $this->notSignedIn();
+        }
+        return $this->signInState(...$this->copilotBridge('POST', '/auth/logout'));
+    }
+
+    private function notSignedIn(): array
+    {
+        return ['success' => false, 'error' => 'Authentication required', 'status_code' => 401];
+    }
+
+    /** The bridge's sign-in answer, field by field (never its whole body: no token can pass). */
+    private function signInState(int $status, ?array $body): array
+    {
+        $state = is_array($body) ? ($body['state'] ?? null) : null;
+        if ($status !== 200 || !in_array($state, ['pending', 'connected', 'failed'], true)) {
+            return $this->bridgeFailed($status, $body);
+        }
+        CopilotAccess::forgetModels();
+        $out = ['success' => true, 'state' => $state, 'status_code' => 200];
+        if ($state === 'connected') {
+            $out['login'] = is_string($body['login'] ?? null) ? $body['login'] : null;
+            $out['models'] = (int) ($body['models'] ?? 0);
+        }
+        if (is_string($body['reason'] ?? null)) {
+            $out['reason'] = $body['reason'];
+        }
+        return $out;
+    }
+
+    private function bridgeFailed(int $status, ?array $body): array
+    {
+        $message = $body['error']['message'] ?? $body['detail'] ?? null;
+        return [
+            'success' => false,
+            'error' => is_string($message) && $message !== ''
+                ? $message
+                : 'The GitHub Copilot service is not reachable. Start it, then try again.',
+            'status_code' => 502,
+        ];
+    }
+
+    /**
+     * One call to the copilot bridge's sign-in service.
+     *
+     * @return array{0: int, 1: array|null} HTTP status (0 = unreachable), decoded JSON body
+     */
+    private function copilotBridge(string $method, string $path, ?array $json = null): array
+    {
+        $ch = curl_init(CopilotAccess::bridgeUrl($this->config) . $path);
+        $headers = ['Accept: application/json'];
+        $opts = [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            // device/start waits for GitHub's code; the others answer at once.
+            CURLOPT_TIMEOUT => $path === '/auth/device/start' || $path === '/auth/token' ? 60 : 10,
+            CURLOPT_CUSTOMREQUEST => $method,
+        ];
+        if ($method === 'POST') {
+            $headers[] = 'Content-Type: application/json';
+            $opts[CURLOPT_POSTFIELDS] = json_encode($json ?? new \stdClass());
+        }
+        $opts[CURLOPT_HTTPHEADER] = $headers;
+        curl_setopt_array($ch, $opts);
+        $raw = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        $body = is_string($raw) ? json_decode($raw, true) : null;
+        return [$status, is_array($body) ? $body : null];
+    }
+
     /**
      * Clear all user's custom API keys
      */
@@ -563,14 +747,15 @@ class SettingsController
         $this->ensureApiKeysTableExists();
         $this->ensureUserModelsTableExists();
 
-        $sql = "DELETE FROM user_api_keys WHERE user_id = :user_id";
+        // Provider keys only: the GitHub Copilot choice and its model stay (Settings → AI models).
+        $sql = "DELETE FROM user_api_keys WHERE user_id = :user_id AND provider <> :copilot";
         $stmt = $this->db->prepare($sql);
-        $stmt->execute([':user_id' => $userId]);
+        $stmt->execute([':user_id' => $userId, ':copilot' => CopilotAccess::PROVIDER]);
         $deletedCount = $stmt->rowCount();
 
-        $modelSql = "DELETE FROM user_model_selections WHERE user_id = :user_id";
+        $modelSql = "DELETE FROM user_model_selections WHERE user_id = :user_id AND provider <> :copilot";
         $modelStmt = $this->db->prepare($modelSql);
-        $modelStmt->execute([':user_id' => $userId]);
+        $modelStmt->execute([':user_id' => $userId, ':copilot' => CopilotAccess::PROVIDER]);
         $modelDeletedCount = $modelStmt->rowCount();
 
         return [

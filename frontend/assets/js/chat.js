@@ -1837,7 +1837,18 @@ class ChatApp {
         });
     }
 
+    /**
+     * Why Hume EVI live voice cannot start for this user, or null. GitHub Copilot
+     * has no live voice and a Copilot user never reaches a provider directly
+     * (/providers lists only `copilot` for them).
+     */
+    _eviRefusal() {
+        if (!(this.providers || []).some((p) => p && p.name === 'copilot')) return null;
+        return window.i18n?.t('copilot.noVoice') || 'Not available with GitHub Copilot: Copilot does not offer live voice.';
+    }
+
     addEVIButton() {
+        if (this._eviRefusal()) return;
         const btn = document.createElement('button');
         const style = this.providerStyles.evi;
         const isActive = this.currentProvider === 'evi';
@@ -1872,6 +1883,11 @@ class ChatApp {
         try {
             // Handle EVI
             if (providerName === 'evi') {
+                const refused = this._eviRefusal();
+                if (refused) {
+                    this.addSystemMessage(refused, 'error');
+                    return;
+                }
                 this.currentProvider = 'evi';
                 this.eviManualDisconnect = false; // Clear flag when switching to EVI
                 this.renderProviderButtons();
@@ -9229,6 +9245,11 @@ class ChatApp {
     // ============================================
 
     async connectToEVI() {
+        const refused = this._eviRefusal();
+        if (refused) {
+            this.addSystemMessage(refused, 'error');
+            return;
+        }
         try {
             console.log('🎙️ Connecting to Hume EVI...');
 

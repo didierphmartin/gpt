@@ -12917,6 +12917,17 @@ class WorkflowEditor {
     }
 
     /**
+     * The model to keep when an agent node's provider changes. Switching to
+     * GitHub Copilot drops a model the plan does not list, so the select
+     * pre-selects the plan's model (the user's pick, else the first).
+     */
+    _modelOnProviderChange(provider, current) {
+        if (provider !== 'copilot' || !current) return current;
+        const entry = (this.providers || []).find((p) => p && p.name === provider);
+        return (entry?.supported_models || []).includes(current) ? current : '';
+    }
+
+    /**
      * <option> list for the playbook model select: the provider's models from
      * the shared catalog, plus "(provider default)" and — when the stored
      * model isn't in the catalog (admin-configured) — the stored value itself,
@@ -22159,7 +22170,7 @@ class WorkflowEditor {
         // Provider change → model dropdown follows (keeps the current choice when the new provider lists it).
         document.getElementById('agent-provider-select')?.addEventListener('change', (e) => {
             const modelSel = document.getElementById('agent-model-input');
-            if (modelSel) modelSel.innerHTML = this._playbookModelOptions(e.target.value, modelSel.value);
+            if (modelSel) modelSel.innerHTML = this._playbookModelOptions(e.target.value, this._modelOnProviderChange(e.target.value, modelSel.value));
         });
 
         // Node "Done": apply the form to the node in-memory + close (no per-form DB save;
@@ -23573,7 +23584,7 @@ Based on the analysis...
             const resp = await fetch(`${this.apiBase}/dispatch/providers`, { headers: this.getAuthHeaders(), credentials: 'include' });
             if (resp.ok) {
                 const j = await resp.json();
-                if (j && j.success !== false) list = { default: j.default ?? null, providers: j.providers || [] };
+                if (j && j.success !== false) list = { default: j.default ?? null, providers: j.providers || [], model_only: j.model_only === true };
             }
         } catch (_) { /* unknown */ }
         if (!fresh) this._wfDecisionList = list;

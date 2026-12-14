@@ -64,3 +64,13 @@ test('envPlan writes allowed keys and URLs, drops forbidden ones and every legac
 test('envPlan with an unreadable list writes nothing and drops nothing', () => {
   assert.deepEqual(envPlan([], null), { set: {}, drop: [] });
 });
+
+test('a model_only list (GitHub Copilot user) routes every dispatcher with its model, whatever it stores', () => {
+  const COPILOT = { default: null, providers: [], model_only: true };
+  for (const saved of ['jev', 'acme', '', undefined, 'llm']) {
+    assert.deepEqual(routingChoice(saved, COPILOT), { mode: 'llm' });
+    assert.equal(effectiveKey(saved, COPILOT), null, `${saved} → the model, never /dispatch/route`);
+  }
+  // model_only false (a keys user) changes nothing.
+  assert.equal(effectiveKey('jev', { ...LIST, model_only: false }), 'jev');
+});

@@ -128,6 +128,28 @@
             'keys.endpoint':  'Endpoint (optional)',
             'keys.endpointHint': 'The field under each key is optional: enter your own entry point (for example a gateway serving several providers) to replace the vendor link shown.',
             'keys.badEndpoint': 'An endpoint must start with http:// or https://.',
+            "copilot.choiceTitle": "How should SynergyAI reach AI models?",
+            "copilot.keys": "My own provider keys",
+            "copilot.copilot": "GitHub Copilot",
+            "copilot.connect": "Connect GitHub Copilot",
+            "copilot.enterCode": "Enter the code {code} at {link}",
+            "copilot.connected": "Connected as {login} · {n} models",
+            "copilot.pasteToken": "Or paste a fine-grained token with “Copilot Requests”",
+            "copilot.signInNote": "GitHub's own Copilot sign-in",
+            "copilot.waiting": "Waiting for GitHub…",
+            "copilot.codeExpired": "The code expired. Connect again.",
+            "copilot.notConnected": "Not connected",
+            "copilot.needsConnect": "Connect GitHub Copilot: until then, every model call is refused.",
+            "copilot.disconnect": "Disconnect",
+            "copilot.showToken": "Show token",
+            "copilot.hideToken": "Hide token",
+            "copilot.optional": "(optional)",
+            "copilot.mandatory": "(mandatory)",
+            "copilot.defaultModel": "Default Copilot model",
+            "copilot.modelsAfterConnect": "Connect GitHub Copilot to list your plan's models.",
+            "copilot.save": "Save",
+            "copilot.saved": "Saved.",
+            "copilot.saveFailed": "Could not save: {error}",
             'back':           'Back',
             'close':          'Close',
             'cancel':         'Cancel',
@@ -202,6 +224,28 @@
             'keys.endpoint':  'Point d\'accès (facultatif)',
             'keys.endpointHint': 'Le champ sous chaque clé est facultatif : saisissez votre propre point d\'entrée (par exemple une passerelle desservant plusieurs fournisseurs) pour remplacer le lien du fournisseur affiché.',
             'keys.badEndpoint': 'Un point d\'accès doit commencer par http:// ou https://.',
+            "copilot.choiceTitle": "Comment SynergyAI doit-il accéder aux modèles d'IA ?",
+            "copilot.keys": "Mes propres clés de fournisseur",
+            "copilot.copilot": "GitHub Copilot",
+            "copilot.connect": "Connecter GitHub Copilot",
+            "copilot.enterCode": "Saisissez le code {code} sur {link}",
+            "copilot.connected": "Connecté en tant que {login} · {n} modèles",
+            "copilot.pasteToken": "Ou collez un jeton à granularité fine avec « Copilot Requests »",
+            "copilot.signInNote": "La connexion Copilot de GitHub",
+            "copilot.waiting": "En attente de GitHub…",
+            "copilot.codeExpired": "Le code a expiré. Connectez-vous de nouveau.",
+            "copilot.notConnected": "Non connecté",
+            "copilot.needsConnect": "Connectez GitHub Copilot : d'ici là, chaque appel de modèle est refusé.",
+            "copilot.disconnect": "Déconnecter",
+            "copilot.showToken": "Afficher le jeton",
+            "copilot.hideToken": "Masquer le jeton",
+            "copilot.optional": "(facultatif)",
+            "copilot.mandatory": "(obligatoire)",
+            "copilot.defaultModel": "Modèle Copilot par défaut",
+            "copilot.modelsAfterConnect": "Connectez GitHub Copilot pour lister les modèles de votre forfait.",
+            "copilot.save": "Enregistrer",
+            "copilot.saved": "Enregistré.",
+            "copilot.saveFailed": "Impossible d'enregistrer : {error}",
             'back':           'Retour',
             'close':          'Fermer',
             'cancel':         'Annuler',
@@ -276,6 +320,28 @@
             'keys.endpoint':  'Endpoint (opcional)',
             'keys.endpointHint': 'El campo bajo cada clave es opcional: introduce tu propio punto de entrada (por ejemplo, una pasarela que sirve a varios proveedores) para reemplazar el enlace del proveedor mostrado.',
             'keys.badEndpoint': 'Un endpoint debe empezar por http:// o https://.',
+            "copilot.choiceTitle": "¿Cómo debe SynergyAI acceder a los modelos de IA?",
+            "copilot.keys": "Mis propias claves de proveedor",
+            "copilot.copilot": "GitHub Copilot",
+            "copilot.connect": "Conectar GitHub Copilot",
+            "copilot.enterCode": "Introduce el código {code} en {link}",
+            "copilot.connected": "Conectado como {login} · {n} modelos",
+            "copilot.pasteToken": "O pega un token de granularidad fina con «Copilot Requests»",
+            "copilot.signInNote": "El inicio de sesión de Copilot de GitHub",
+            "copilot.waiting": "Esperando a GitHub…",
+            "copilot.codeExpired": "El código caducó. Vuelve a conectar.",
+            "copilot.notConnected": "No conectado",
+            "copilot.needsConnect": "Conecta GitHub Copilot: hasta entonces, se rechaza toda llamada a un modelo.",
+            "copilot.disconnect": "Desconectar",
+            "copilot.showToken": "Mostrar el token",
+            "copilot.hideToken": "Ocultar el token",
+            "copilot.optional": "(opcional)",
+            "copilot.mandatory": "(obligatorio)",
+            "copilot.defaultModel": "Modelo de Copilot predeterminado",
+            "copilot.modelsAfterConnect": "Conecta GitHub Copilot para ver los modelos de tu plan.",
+            "copilot.save": "Guardar",
+            "copilot.saved": "Guardado.",
+            "copilot.saveFailed": "No se pudo guardar: {error}",
             'back':           'Atrás',
             'close':          'Cerrar',
             'cancel':         'Cancelar',
@@ -511,7 +577,7 @@
         if      (step === 'lang')    card.innerHTML = renderLang();
         else if (step === 'welcome') card.innerHTML = renderWelcome();
         else if (step === 'folder')  card.innerHTML = renderFolder();
-        else if (step === 'keys')    card.innerHTML = renderKeys();
+        else if (step === 'keys')  { card.innerHTML = renderKeys(); mountCopilotChoice(card); }
         else if (step === 'install') card.innerHTML = renderInstall();
 
         const banner = overlay.querySelector('[data-pwa-testbanner]');
@@ -797,6 +863,25 @@
         `;
     }
 
+    // The keys step starts with "How should SynergyAI reach AI models?" (copilot-access.js).
+    // One block for the wizard's life: render() replaces the card, so it is re-mounted each time.
+    let copilotBlock = null;
+    function mountCopilotChoice(card) {
+        const host = card.querySelector('[data-pwa-copilot]');
+        if (!host || typeof window.CopilotAccessBlock !== 'function') return;
+        const showKeys = (copilot) => {
+            card.querySelector('[data-pwa-keyfields]')?.classList.toggle('hidden', copilot);
+        };
+        if (!copilotBlock) {
+            copilotBlock = new window.CopilotAccessBlock({ t, theme: 'dark', onChoice: showKeys });
+            copilotBlock.mount(host);
+            copilotBlock.load();
+        } else {
+            copilotBlock.mount(host);
+        }
+        showKeys(copilotBlock.isCopilot());
+    }
+
     function renderKeys() {
         const rows = KEY_PROVIDERS.map((p) => `
             <div class="mb-3">
@@ -813,10 +898,13 @@
 
         return `
             ${header('keys.title')}
-            <p class="text-sm text-gray-300 mb-2">${esc(t('keys.intro'))}</p>
-            <p class="text-xs text-gray-400 mb-1">${esc(t('keys.where'))}</p>
-            <p class="text-xs text-gray-400 mb-4">${esc(t('keys.endpointHint'))}</p>
-            <div class="max-h-64 overflow-y-auto pr-1 mb-2">${rows}</div>
+            <div class="mb-4" data-pwa-copilot></div>
+            <div data-pwa-keyfields>
+                <p class="text-sm text-gray-300 mb-2">${esc(t('keys.intro'))}</p>
+                <p class="text-xs text-gray-400 mb-1">${esc(t('keys.where'))}</p>
+                <p class="text-xs text-gray-400 mb-4">${esc(t('keys.endpointHint'))}</p>
+                <div class="max-h-64 overflow-y-auto pr-1 mb-2">${rows}</div>
+            </div>
             <p class="text-xs mb-3 min-h-[1em]" data-pwa-keys-msg></p>
             <div class="flex justify-between items-center">
                 <button data-pwa-action="back" data-from="keys"
@@ -1078,6 +1166,18 @@
         if (action === 'save-keys') {
             const msgEl = e.currentTarget?.querySelector('[data-pwa-keys-msg]');
             if (msgEl) msgEl.textContent = '…';
+
+            // GitHub Copilot chosen: save that (and a pasted token); no provider keys.
+            // Back to provider keys after Copilot was saved: un-choose it, then the keys below.
+            if (copilotBlock && (copilotBlock.isCopilot() || copilotBlock.s.chosen)) {
+                const res = await copilotBlock.save();
+                if (!res.ok) { if (msgEl) msgEl.textContent = ''; return; }
+                if (copilotBlock.isCopilot()) {
+                    if (msgEl) msgEl.textContent = t('keys.saved');
+                    setTimeout(() => { wizardState.step = 'install'; render(); }, 400);
+                    return;
+                }
+            }
 
             // Per provider: a key, an entry point, or both. Empty endpoint
             // keeps the row's seeded vendor link.

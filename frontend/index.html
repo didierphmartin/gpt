@@ -53,7 +53,8 @@
     <script src="assets/js/backend-health.js?v=20261103-docker-restart"></script>
     <!-- Install prompt overlay. Self-contained — captures beforeinstallprompt
          and surfaces a styled dialog a few seconds in. -->
-    <script src="assets/js/pwa-install-prompt.js?v=20261212-test-mode-off" defer></script>
+    <script src="assets/js/copilot-access.js?v=20261213-copilot-settings"></script>
+    <script src="assets/js/pwa-install-prompt.js?v=20261213-copilot-settings" defer></script>
     <!-- Settings → Account "App installation" panel: shows install status and
          platform-specific uninstall steps. -->
     <script src="assets/js/pwa-uninstall-info.js?v=20260426-1" defer></script>
@@ -2849,7 +2850,17 @@
 
                 <!-- API Keys Tab Content -->
                 <div id="settings-tab-keys" class="settings-tab-content">
+                    <!-- AI models: provider keys or GitHub Copilot (copilot-access.js, mounted by settings-panel.js) -->
                     <div class="settings-section">
+                        <h3>
+                            <svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path>
+                            </svg>
+                            <span data-i18n="copilot.title">AI models</span>
+                        </h3>
+                        <div id="copilot-access-block"></div>
+                    </div>
+                    <div class="settings-section" id="settings-provider-keys-section">
                         <h3>
                             <svg class="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
@@ -4391,7 +4402,7 @@
     <!-- Local File System bootstrap — exposes window.localFs for skills,
          workflows, artifacts. Must load before settings-panel uses it. -->
     <script src="assets/js/local-fs.js?v=20261211-python-version"></script>
-    <script src="assets/js/settings-panel.js?v=20261211-catalog-auth"></script>
+    <script src="assets/js/settings-panel.js?v=20261213-copilot-settings"></script>
     <script src="assets/js/agent-teams-panel.js?v=20261005-flush-on-clear"></script>
     <!-- Drawflow workflow editor -->
     <script src="https://cdn.jsdelivr.net/npm/drawflow@0.0.60/dist/drawflow.min.js"></script>
@@ -4466,7 +4477,7 @@
     <script src="assets/js/playbooks-library.js?v=20261031-start-connect"></script>
     <script src="assets/js/code-library.js?v=20261029-others"></script>
     <script src="assets/js/hover-peek.js?v=20261006-hover-peek"></script>
-    <script src="assets/js/decision-routing.js?v=20261008-unclear"></script>
+    <script src="assets/js/decision-routing.js?v=20261213-copilot-model-only"></script>
     <script src="assets/js/cron-text.js?v=20261007-cron"></script>
     <script src="assets/js/robot-owner.js?v=20261029-others"></script>
     <script src="assets/js/workflow-package-ui.js?v=20261126-review-fixes"></script>
@@ -4486,14 +4497,14 @@
     <script src="assets/js/run-folder-check.js?v=20261129-run-folder-check"></script>
     <script src="assets/js/workflow-loops.js?v=20261208-loop-progress"></script>
     <script src="assets/js/skill-views.js?v=20261205-node-view"></script>
-    <script src="assets/js/workflow-editor.js?v=20261213-copilot-models"></script>
+    <script src="assets/js/workflow-editor.js?v=20261213-copilot-settings"></script>
     <script src="assets/js/agents-library.js?v=20260903-playbook-agent"></script>
     <script src="assets/js/mcp-tool-tester.js?v=20261105-functions"></script>
     <script src="assets/js/mcp-protocol-validator.js?v=20261105-mcptest"></script>
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261213-copilot-aux"></script>
+    <script src="assets/js/chat.js?v=20261213-copilot-novoice"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');

@@ -37,6 +37,11 @@ class DispatchController
     public function providers(array $request): array
     {
         $userId = $this->userId($request);
+        // A Copilot user's dispatchers route with their own model through Copilot,
+        // whatever routing_mode they store (model_only; GraphWorkflowRunner does the same).
+        if (CopilotAccess::isChosen($this->db, $userId)) {
+            return ['success' => true, 'default' => null, 'providers' => [], 'model_only' => true, 'status_code' => 200];
+        }
         $list = [];
         foreach (DecisionProviders::rows($this->db) as $row) {
             $key = (string) $row['provider_key'];
@@ -63,7 +68,7 @@ class DispatchController
             ];
         }
         return ['success' => true, 'default' => DecisionKeyResolver::defaultProvider($this->db, $userId),
-                'providers' => $list, 'status_code' => 200];
+                'providers' => $list, 'model_only' => false, 'status_code' => 200];
     }
 
     /** GET /dispatch/{key}/status */

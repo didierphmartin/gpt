@@ -154,6 +154,32 @@ class SettingsPanel {
         if (this.isActive && this.usageData) {
             this.renderUsageStats(this.usageData);
         }
+        this.copilotBlock?.render();
+    }
+
+    /**
+     * Settings → AI models: provider keys or GitHub Copilot (copilot-access.js),
+     * with Copilot's sign-in and the default Copilot model. Choosing Copilot
+     * hides the provider-key section; switching back shows it again.
+     */
+    loadCopilotAccess() {
+        const host = document.getElementById('copilot-access-block');
+        if (!host || typeof window.CopilotAccessBlock !== 'function') return;
+        if (!this.copilotBlock) {
+            this.copilotBlock = new window.CopilotAccessBlock({
+                t: (key) => this.t(key),
+                theme: 'light',
+                withModel: true,
+                withSave: true,
+                onChoice: (copilot) => {
+                    document.getElementById('settings-provider-keys-section')?.classList.toggle('hidden', copilot);
+                },
+                // The chat's provider list follows the saved choice (Copilot lists only `copilot`).
+                onSaved: (ok) => { if (ok) window.chatApp?.loadProviders?.(); },
+            });
+            this.copilotBlock.mount(host);
+        }
+        this.copilotBlock.load();
     }
 
     /**
@@ -3726,6 +3752,7 @@ class SettingsPanel {
         // Load data for the currently active tab so stale content isn't shown
         this.loadUsageData();
         this.loadApiKeys();
+        this.loadCopilotAccess();
         if (this.activeTab === 'memory') {
             this.loadMemory();
         } else if (this.activeTab === 'mcp') {
