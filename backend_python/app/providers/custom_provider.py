@@ -573,6 +573,11 @@ class CustomProvider(
             if done:
                 break
 
+        # The copilot bridge always ends a successful stream with [DONE]: EOF without it is a cut connection
+        # (bridge restarted, network drop), never a finished reply.
+        if self.name == CopilotAccess.PROVIDER and not done:
+            raise ProviderException.explained(CopilotAccess.PROVIDER, 'The GitHub Copilot connection ended before the reply finished. Try again.', 502)
+
         if self.logger:
             self.logger.logApiResponse(self.name, 200, 0)
 

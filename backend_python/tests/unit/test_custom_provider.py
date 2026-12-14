@@ -92,6 +92,12 @@ def test_streaming_when_enabled():
     assert ('progress', 'Glm: Thinking...') in rec.events
 
 
+def test_stream_without_done_is_unchanged_for_other_providers():
+    body = b'data: {"id":"c","choices":[{"index":0,"delta":{"content":"cut"},"finish_reason":null}]}\n\n'
+    p = _provider(lambda req: _sse(body), streaming=True); p.setSSEClient(Rec())
+    assert p.streamChat('hello', lambda t: None, [], {'user_id': 3})['text'] == 'cut'
+
+
 def test_tool_loop():
     calls = []
     def handler(req):

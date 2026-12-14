@@ -173,6 +173,10 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
   protected throwsOnStreamError(): boolean {
     return false;
   }
+  /** The error for a stream that ends before `[DONE]`, or null when that is fine (only the copilot bridge). */
+  protected streamCutError(): ProviderError | null {
+    return null;
+  }
   /** The error for a stream `error` frame (when throwsOnStreamError). */
   protected streamError(error: any): ProviderError {
     const msg = error?.message ?? error ?? 'Unknown stream error';
@@ -382,6 +386,7 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
     const toolCalls: Record<string, any> = {};
     const order: string[] = [];
     let finishReason = 'stop';
+    let sawDone = false;
 
     this.sendProgress('Thinking...');
 
@@ -398,7 +403,10 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
         if (line.trim() === '' || line.trim() === '0') continue;
         if (!line.startsWith('data: ')) continue;
         const data = line.slice(6);
-        if (data === '[DONE]') break outer;
+        if (data === '[DONE]') {
+          sawDone = true;
+          break outer;
+        }
         let json: any;
         try {
           json = JSON.parse(data);
@@ -443,6 +451,11 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
         }
       }
       if (this.sse?.isAborted) throw new Error('CLIENT_ABORTED');
+    }
+
+    if (!sawDone) {
+      const cut = this.streamCutError();
+      if (cut) throw cut;
     }
 
     const message: Record<string, any> = { role: 'assistant', content: fullText };

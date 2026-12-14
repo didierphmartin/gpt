@@ -418,6 +418,32 @@ def test_stream_error_frame_is_a_provider_error_with_the_bridges_message(servers
     assert e.value.isExplained()
 
 
+def _content_frame(text):
+    return ('data: {"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"'
+            + text + '"},"finish_reason":null}]}\n\n')
+
+
+def test_copilot_stream_cut_before_done_is_an_error(servers):
+    bridge = FakeServer.fixed(200, _content_frame('Once upon a ') + _content_frame('time, the'))
+    servers.append(bridge)
+    provider = routed_assistant(bridge.url).getLLMManager().getProvider('claude')
+    provider.setSSEClient(_SilentSse())
+    with pytest.raises(ProviderException) as e:
+        provider.streamChat('hi', lambda c: None, [], {'tools': []})
+    assert e.value.getMessage() == 'The GitHub Copilot connection ended before the reply finished. Try again.'
+    assert e.value.getHttpStatusCode() == 502
+    assert e.value.isExplained()
+
+
+def test_copilot_stream_with_done_is_a_reply(servers):
+    bridge = FakeServer.fixed(200, _content_frame('Once upon a time') + 'data: [DONE]\n\n')
+    servers.append(bridge)
+    provider = routed_assistant(bridge.url).getLLMManager().getProvider('claude')
+    provider.setSSEClient(_SilentSse())
+    r = provider.streamChat('hi', lambda c: None, [], {'tools': []})
+    assert r['text'] == 'Once upon a time'
+
+
 class _Executor:
     def executeFunction(self, *args, **kwargs):
         return {}

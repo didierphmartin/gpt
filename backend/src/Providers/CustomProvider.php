@@ -449,6 +449,7 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
         $usageData = null;
         $toolCalls = [];
         $finishReason = 'stop';
+        $sawDone = false;
 
         // "Thinking..." rather than "Streaming response..." — for B3
         // skill turns and large inputs, several seconds can elapse
@@ -476,6 +477,7 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
 
                     // Check for stream end marker
                     if ($data === '[DONE]') {
+                        $sawDone = true;
                         break 2;
                     }
 
@@ -554,6 +556,12 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
                     }
                 }
             }
+        }
+
+        // The copilot bridge always ends a successful stream with [DONE]: EOF without it is a cut connection
+        // (bridge restarted, network drop), never a finished reply.
+        if ($this->name === CopilotAccess::PROVIDER && !$sawDone) {
+            throw ProviderException::explained(CopilotAccess::PROVIDER, 'The GitHub Copilot connection ended before the reply finished. Try again.', 502);
         }
 
         $this->logger?->logApiResponse($this->name, 200, 0);

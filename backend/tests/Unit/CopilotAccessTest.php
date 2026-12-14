@@ -628,6 +628,46 @@ final class CopilotAccessTest extends TestCase
         }
     }
 
+    private function contentFrame(string $text): string
+    {
+        return 'data: ' . json_encode(['id' => 'c', 'object' => 'chat.completion.chunk',
+            'choices' => [['index' => 0, 'delta' => ['content' => $text], 'finish_reason' => null]]]) . "\n\n";
+    }
+
+    /** Acceptance: the bridge restarts mid-reply (EOF, no [DONE]): an error, not a finished reply. */
+    public function testCopilotStreamCutBeforeDoneIsAnError(): void
+    {
+        [$url] = $this->fakeBridge(200, $this->contentFrame('Once upon a ') . $this->contentFrame('time, the'));
+        $provider = $this->routedAssistant($url)->getLLMManager()->getProvider('claude');
+        $provider->setSSEClient($this->createMock(\Quantis\AIPortfolioAssistant\Contracts\StreamingClientInterface::class));
+        try {
+            $provider->streamChat('hi', function () {}, [], ['tools' => []]);
+            $this->fail('expected a ProviderException');
+        } catch (ProviderException $e) {
+            $this->assertSame('The GitHub Copilot connection ended before the reply finished. Try again.', $e->getMessage());
+            $this->assertSame(502, $e->getHttpStatusCode());
+            $this->assertTrue($e->isExplained());
+        }
+    }
+
+    public function testCopilotStreamWithDoneIsAReply(): void
+    {
+        [$url] = $this->fakeBridge(200, $this->contentFrame('Once upon a time') . "data: [DONE]\n\n");
+        $provider = $this->routedAssistant($url)->getLLMManager()->getProvider('claude');
+        $provider->setSSEClient($this->createMock(\Quantis\AIPortfolioAssistant\Contracts\StreamingClientInterface::class));
+        $r = $provider->streamChat('hi', function () {}, [], ['tools' => []]);
+        $this->assertSame('Once upon a time', $r['text']);
+    }
+
+    public function testOtherProvidersStreamWithoutDoneIsUnchanged(): void
+    {
+        [$url] = $this->fakeBridge(200, $this->contentFrame('Once upon a time'));
+        $provider = new CustomProvider(new Configuration(['providers' => ['glm' => ['api_key' => 'K', 'base_url' => $url, 'model' => 'glm-5.2', 'max_tokens' => 100, 'streaming' => true]]]), 'glm');
+        $provider->setSSEClient($this->createMock(\Quantis\AIPortfolioAssistant\Contracts\StreamingClientInterface::class));
+        $r = $provider->streamChat('hi', function () {}, [], ['tools' => []]);
+        $this->assertSame('Once upon a time', $r['text']);
+    }
+
     public function testRoutedChatWithNoKnownModelRefusesRatherThanGuess(): void
     {
         $llm = $this->copilotAssistant()->getLLMManager();

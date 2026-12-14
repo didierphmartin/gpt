@@ -134,6 +134,12 @@ export class CustomProvider extends OpenAICompatibleProvider {
     return this.name === CopilotAccess.PROVIDER;
   }
 
+  /** The copilot bridge always ends a successful stream with [DONE]: EOF without it is a cut connection. */
+  protected streamCutError(): ProviderError | null {
+    if (this.name !== CopilotAccess.PROVIDER) return null;
+    return new ProviderError('The GitHub Copilot connection ended before the reply finished. Try again.', 502, CopilotAccess.PROVIDER);
+  }
+
   /**
    * A `data: {"error": {...}}` frame from the copilot bridge: its message as is (already scrubbed and written for
    * the user, no "Stream error: " prefix), 400 for a request error, else 502. Mirrors CustomProvider::copilotStreamError.

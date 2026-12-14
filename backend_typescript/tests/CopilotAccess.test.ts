@@ -348,6 +348,33 @@ test('a bridge error frame mid-stream is a provider error with the bridge messag
   );
 });
 
+test('a copilot stream cut before [DONE] is an error, with [DONE] a reply', async () => {
+  const frame = (t: string) => `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: t }, finish_reason: null }] })}\n\n`;
+  const sse: any = { send: () => {}, isAborted: false };
+  seed();
+  await CopilotAccess.choose(USER, true);
+  let bridge = await fakeServer(() => ({ status: 200, type: 'text/event-stream', body: frame('Once upon a ') + frame('time, the') }));
+  (config as any).copilot_bridge_url = bridge.url;
+  await assert.rejects(
+    ProviderFactory.create((await UserProviderOverlay.resolveRouted('gemini', USER))!).streamChat({ message: 'hi', conversation_history: [] }, sse),
+    (e: any) => e.message === 'The GitHub Copilot connection ended before the reply finished. Try again.' && e.code === 502 && e.provider === 'copilot',
+  );
+  bridge = await fakeServer(() => ({ status: 200, type: 'text/event-stream', body: frame('Once upon a time') + 'data: [DONE]\n\n' }));
+  (config as any).copilot_bridge_url = bridge.url;
+  const r = await ProviderFactory.create((await UserProviderOverlay.resolveRouted('gemini', USER))!).streamChat({ message: 'hi', conversation_history: [] }, sse);
+  assert.equal(r.text, 'Once upon a time');
+});
+
+test('a non-copilot stream without [DONE] is unchanged', async () => {
+  seed();
+  const impl: any = ProviderFactory.create((await UserProviderOverlay.resolveRouted('glm', USER))!);
+  assert.equal(impl.name, 'glm');
+  const body = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'cut' }, finish_reason: null }] })}\n\n`;
+  const res = await impl.handleStreamingResponse(new Response(body));
+  const r = { text: res.choices[0].message.content };
+  assert.equal(r.text, 'cut');
+});
+
 test('copilot by name without a model is refused; with one it goes verbatim', async () => {
   const bridge = await fakeServer(chatAnswer('ok'));
   (config as any).copilot_bridge_url = bridge.url;
