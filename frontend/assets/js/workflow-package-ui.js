@@ -343,6 +343,15 @@
         const t = (key, params) => editor.t(`workflow.package.${key}`, params);
         const notify = (msg, type) => (editor.showNotification ? editor.showNotification(msg, type) : console.log(msg));
         document.getElementById('workflow-package-modal')?.remove();
+        // A package cannot hold the workflows a Workflow node uses yet (spec 2026-12-12-workflow-node-design): refuse, naming it.
+        const nodes = editor.editor?.drawflow?.drawflow?.Home?.data || {};
+        const wn = Object.values(nodes).find((n) => (n?.data?.type || n?.name) === 'workflow');
+        if (wn) {
+            let bName = wn.data.workflow_name || `#${wn.data.workflow_id || 0}`;
+            try { const b = await editor._wfNodeB?.(wn.data.workflow_id); if (b) bName = b.name; } catch (_) { /* keep the saved name */ }
+            notify(editor.t('workflow.workflowNode.exportRefused', { b: bName, w: wn.data.name || '' }), 'error');
+            return;
+        }
         await askFolderAccess(editor);
         const title = esc(editor.currentWorkflowName || '');
         document.body.insertAdjacentHTML('beforeend', `

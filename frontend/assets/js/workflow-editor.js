@@ -418,11 +418,13 @@ class WorkflowEditor {
                     <div class="workflow-section-header" data-section="logic">
                         <span class="section-toggle">${collapsedSections.logic ? '▶' : '▼'}</span>
                         <span class="section-title">Logic</span>
-                        <span class="section-count">1</span>
+                        <span class="section-count">2</span>
                     </div>
                     <div class="workflow-section-content ${collapsedSections.logic ? 'collapsed' : ''}" data-section="logic">
                         <div class="workflow-agent-card special ingestion-node" draggable="true" data-node-type="code">
                             <div class="agent-icon">⚙️</div><div class="agent-info"><div class="agent-name">Code</div><div class="agent-type">Python run(input, call_tool)</div></div></div>
+                        <div class="workflow-agent-card special ingestion-node" draggable="true" data-node-type="workflow">
+                            <div class="agent-icon">⧉</div><div class="agent-info"><div class="agent-name">${this.escapeHtml(this.t('workflow.workflowNode.paletteName'))}</div><div class="agent-type">${this.escapeHtml(this.t('workflow.workflowNode.paletteDesc'))}</div></div></div>
                     </div>
                 </div>
             </div>
@@ -2911,6 +2913,12 @@ class WorkflowEditor {
                     return;
                 }
 
+                // Workflow nodes: name and the workflow it uses.
+                if (editBtn.dataset.subworkflow === 'true' && nodeId) {
+                    this.showWorkflowNodeModal(nodeId);
+                    return;
+                }
+
                 // Check if this is a realtime agent node
                 if (editBtn.dataset.rtNode === 'true' && nodeId) {
                     this.showRealtimeAgentEditForm(nodeId);
@@ -2980,6 +2988,18 @@ class WorkflowEditor {
                     const nodeId = drawflowNode.id.replace('node-', '');
                     this.showAgentEditForm(this.editor.getNodeFromId(nodeId)?.data?.agent_id || null, nodeId);
                 }
+                return;
+            }
+
+            // Workflow nodes: ↗ Open loads the workflow it uses; a click elsewhere opens its window.
+            const subNode = e.target.closest('.workflow-node.subworkflow-node');
+            if (subNode && !e.target.closest('.node-delete-btn')) {
+                e.stopPropagation();
+                const drawflowNode = subNode.closest('.drawflow-node');
+                const nid = drawflowNode ? drawflowNode.id.replace('node-', '') : null;
+                const wfId = nid ? this.editor.getNodeFromId(nid)?.data?.workflow_id : null;
+                if (e.target.closest('[data-wf-open]') && wfId) this.loadWorkflow(parseInt(wfId, 10));
+                else if (nid) this.showWorkflowNodeModal(nid);
                 return;
             }
 
@@ -10023,6 +10043,13 @@ class WorkflowEditor {
                 this.addCodeNode(x, y, row ? window.CodeComponents.linkedNodeConfig(row) : null);
                 break;
             }
+            case 'workflow': {
+                // A Workflow node uses another workflow (spec 2026-12-12-workflow-node-design): pick it at once.
+                const wid = this.addWorkflowNode(x, y, { name: this.t('workflow.workflowNode.paletteName'), workflow_id: null });
+                this._workflowDirty = true;
+                this.showWorkflowNodeModal(String(wid));
+                break;
+            }
             case 'realtime-start':
                 this.addRealtimeStartNode(x, y);
                 break;
@@ -10271,6 +10298,129 @@ class WorkflowEditor {
         root.querySelector('.code-badges').innerHTML = this._codeBadgesHtml(d);
         root.querySelector('.node-config-display').textContent = window.CodeNode.exitsLabel(d.exits || ['next']);
         this._updateExitTags();
+    }
+
+    /**
+     * A Workflow node: workflow B used as one step of this one, by reference (spec 2026-12-12-workflow-node-design).
+     * The canvas shows the node only; a run expands it (WorkflowNode.expand) into B's nodes.
+     */
+    addWorkflowNode(x, y, config = {}) {
+        const name = String(config.name || this.t('workflow.workflowNode.paletteName'));
+        const html = `
+            <div class="workflow-node subworkflow-node configurable">
+                <div class="node-header">
+                    <span class="node-icon">⧉</span>
+                    <span class="node-title">${this.escapeHtml(name)}</span>
+                    <button class="node-delete-btn" title="Delete node">×</button>
+                </div>
+                <div class="node-body" style="display:flex;align-items:center;gap:6px;">
+                    <small class="node-config-display wf-node-uses" style="font-size:14px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></small>
+                    <span class="wf-node-open" data-wf-open="true" style="font-size:14px;color:#2563eb;cursor:pointer;white-space:nowrap;"></span>
+                    <button class="node-edit-btn" data-subworkflow="true" title="Edit">✏️</button>
+                </div>
+                <div class="wf-node-warning" style="display:none;padding:0 8px 6px;font-size:14px;font-weight:700;color:#b91c1c;max-width:260px;"></div>
+            </div>`;
+        const id = this.editor.addNode('workflow', 1, 1, x, y, 'workflow', {
+            ...config, type: 'workflow', node_type: 'workflow', name,
+            workflow_id: config.workflow_id ? Number(config.workflow_id) : null,
+        }, html);
+        this.hideHelpOverlay();
+        this._refreshWorkflowNode(String(id));
+        return id;
+    }
+
+    /** B as a Workflow node reads it: {id, name, user_id, orchestration, nodes (interpreter shape)}, or null when it is gone. Cached until another workflow loads. */
+    _wfNodeB(id) {
+        const wid = Number(id || 0);
+        if (!wid) return Promise.resolve(null);
+        this._wfNodeBCache = this._wfNodeBCache || new Map();
+        if (!this._wfNodeBCache.has(wid)) {
+            this._wfNodeBCache.set(wid, (async () => {
+                const r = await fetch(`${this.apiBase}/workflows/${wid}`, { headers: this.getAuthHeaders(), cache: 'no-store' });
+                if (!r.ok) {
+                    if (r.status === 404 || r.status === 403) return null;
+                    this._wfNodeBCache.delete(wid);   // a passing failure is not "gone": read it again next time
+                    throw new Error(`HTTP ${r.status}`);
+                }
+                const d = (await r.json())?.data;
+                if (!d) return null;
+                return { id: Number(d.id), name: String(d.name || ''), user_id: d.user_id, orchestration: d.orchestration || 'workflow',
+                    nodes: window.WorkflowNode.toNodes(d.graph || {}) };
+            })());
+        }
+        return this._wfNodeBCache.get(wid);
+    }
+
+    /** This workflow as a Workflow node's host: the owner check needs its user (unknown for a workflow never saved). */
+    _wfNodeHost() {
+        return { id: this.currentWorkflowId, name: this.currentWorkflowName || '', user_id: this.currentWorkflowUserId ?? null };
+    }
+
+    async _refreshWorkflowNode(nodeId) {
+        const d = this.editor.getNodeFromId(nodeId)?.data || {};
+        const root = document.querySelector(`#node-${nodeId} .subworkflow-node`);
+        if (!root) return;
+        const t = (k, p) => this.t(`workflow.workflowNode.${k}`, p);
+        root.querySelector('.node-title').textContent = d.name || t('paletteName');
+        const uses = root.querySelector('.wf-node-uses'), open = root.querySelector('.wf-node-open'), warn = root.querySelector('.wf-node-warning');
+        const show = (text) => { warn.textContent = text || ''; warn.style.display = text ? '' : 'none'; };
+        open.textContent = '';
+        if (!d.workflow_id) { uses.textContent = t('none'); show(t('pick')); return; }
+        let b;
+        try { b = await this._wfNodeB(d.workflow_id); } catch (_) { uses.textContent = `#${d.workflow_id}`; show(''); return; }
+        uses.textContent = `${t('uses')} ${b ? b.name : '#' + d.workflow_id}`;
+        uses.title = uses.textContent;
+        if (b) open.textContent = `↗ ${t('open')}`;
+        const w = window.WorkflowNode.warning(b, this._wfNodeHost());
+        show(w ? t(`warn.${w.key}`, { ...w.vars, kind: w.vars.kind ? t(`kinds.${w.vars.kind}`) : '' }) : '');
+    }
+
+    /** The Workflow node's window: its name and the workflow it uses (the user's workflows, this one excluded). */
+    async showWorkflowNodeModal(nodeId) {
+        const t = (k, p) => this.t(`workflow.workflowNode.${k}`, p);
+        const d = this.editor.getNodeFromId(nodeId)?.data || {};
+        if (!Array.isArray(this.workflows) || !this.workflows.length) { try { await this.loadWorkflowsList(); } catch (_) { /* list stays empty */ } }
+        const list = (this.workflows || []).filter((w) => String(w.id) !== String(this.currentWorkflowId))
+            .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+        const overlay = document.createElement('div');
+        overlay.className = 'storage-config-overlay';
+        overlay.innerHTML = `
+            <div class="storage-config-modal" style="width:min(520px,95vw);">
+                <div class="storage-config-header"><h3>⧉ ${this.escapeHtml(t('pickTitle'))}</h3>
+                    <button class="storage-config-close" data-act="close">×</button></div>
+                <div class="storage-config-body"><div class="storage-config-grid">
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${this.escapeHtml(t('name'))} <span style="color:#dc2626;">*</span></label><input data-f="name" type="text" maxlength="80" style="font-size:14px;"></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${this.escapeHtml(t('workflow'))} <span style="color:#dc2626;">*</span></label><select data-f="wf" style="font-size:14px;"></select></div>
+                    <p style="grid-column:1/-1;margin:0;font-size:14px;color:#475569;">${this.escapeHtml(t('byReference'))}</p>
+                </div></div>
+                <div data-f="result" style="font-size:14px;font-weight:700;margin:0;padding:0 16px;color:#b91c1c;"></div>
+                <div class="storage-config-footer">
+                    <button class="storage-config-btn cancel" data-act="close">${this.escapeHtml(this.t('common.cancel'))}</button>
+                    <button class="storage-config-btn save" data-act="save">${this.escapeHtml(t('save'))}</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const f = (k) => overlay.querySelector(`[data-f="${k}"]`);
+        f('name').value = d.name || t('paletteName');
+        const sel = f('wf');
+        sel.add(new Option(t('choose'), '', false, !d.workflow_id));
+        for (const w of list) sel.add(new Option(w.name || `#${w.id}`, String(w.id), false, String(w.id) === String(d.workflow_id)));
+        if (d.workflow_id && !list.some((w) => String(w.id) === String(d.workflow_id))) {
+            sel.add(new Option(`#${d.workflow_id}`, String(d.workflow_id), true, true));   // gone or not listed: keep the link
+        }
+        const close = () => overlay.remove();
+        overlay.querySelectorAll('[data-act="close"]').forEach((b) => { b.onclick = close; });
+        overlay.querySelector('[data-act="save"]').onclick = () => {
+            const name = f('name').value.trim(), wf = Number(sel.value || 0);
+            if (!name || !wf) { f('result').textContent = t('required'); return; }
+            const picked = list.find((w) => Number(w.id) === wf);
+            const kept = this.editor.getNodeFromId(nodeId)?.data || {};
+            this.editor.updateNodeDataFromId(nodeId, { ...kept, type: 'workflow', node_type: 'workflow', name, workflow_id: wf,
+                ...(picked ? { workflow_name: picked.name } : {}) });
+            this._workflowDirty = true;
+            close();
+            this._refreshWorkflowNode(nodeId);
+        };
     }
 
     /**
@@ -14417,6 +14567,8 @@ class WorkflowEditor {
             this.currentWorkflowName = workflowData.name;
             this.currentWorkflowDescription = workflowData.description || '';
             this.currentWorkflowIsRobot = !!workflowData.is_robot;
+            this.currentWorkflowUserId = workflowData.user_id ?? null;   // a Workflow node's B must have the same owner
+            this._wfNodeBCache = null;                                    // B may have changed since it was read
             this._applyRobotLock(!!workflowData.locked);
             // A workflow an automation manages says so: edits here are lost when it is regenerated.
             this._renderAutomationBanner(workflowData.automation_id);
@@ -14676,6 +14828,16 @@ class WorkflowEditor {
                         const y = node.position?.y || node.pos_y || 100;
                         const dbNodeId = node.db_id || node.id;
                         const drawflowId = this.addCodeNode(x, y, node.config || {});
+                        idMap[node.id] = String(drawflowId);
+                        if (dbNodeId) this.dbNodeToDrawflowMap[dbNodeId] = String(drawflowId);
+                        return;
+                    }
+                    case 'workflow': {
+                        // A Workflow node keeps its own look (B's name, Open, warnings); a run expands it.
+                        const x = node.position?.x || node.pos_x || 100;
+                        const y = node.position?.y || node.pos_y || 100;
+                        const dbNodeId = node.db_id || node.id;
+                        const drawflowId = this.addWorkflowNode(x, y, { ...(node.config || {}), db_node_id: dbNodeId });
                         idMap[node.id] = String(drawflowId);
                         if (dbNodeId) this.dbNodeToDrawflowMap[dbNodeId] = String(drawflowId);
                         return;
@@ -18633,6 +18795,8 @@ class WorkflowEditor {
         if (t === 'output' || (n.class || '').includes('output-node')) return 'output';
         if (t === 'playbook') return 'playbook';
         if (t === 'code') return 'code';
+        if (t === 'workflow') return 'workflow';
+        if (t === 'passthrough') return 'passthrough';
         return 'agent';
     }
 
@@ -20284,6 +20448,7 @@ class WorkflowEditor {
         this.currentWorkflowId = null;
         this._renderAutomationBanner(null);
         this.currentWorkflowIsRobot = false;
+        this.currentWorkflowUserId = null;
         this._applyRobotLock(false);
         this.currentWorkflowName = '';
         this.currentWorkflowDescription = '';

@@ -2925,6 +2925,34 @@
           }
         }
       }
+    },
+    "workflowNode": {
+      "paletteName": "Workflow",
+      "paletteDesc": "Uses another workflow",
+      "uses": "uses:",
+      "open": "Open",
+      "none": "No workflow chosen",
+      "pick": "Choose the workflow this node uses (✏️).",
+      "pickTitle": "Workflow node",
+      "name": "Node name",
+      "workflow": "Workflow it uses",
+      "byReference": "The node uses that workflow as it is when this one runs: later changes to it apply here too.",
+      "choose": "— Choose a workflow —",
+      "required": "Give the node a name and choose a workflow.",
+      "save": "Save",
+      "warn": {
+        "missing": "The workflow it used no longer exists.",
+        "outputs": "That workflow must have exactly one Output node (it has {{n}}).",
+        "kind": "That workflow is {{kind}} and cannot be used as a step.",
+        "startOption": "That workflow starts on a Start option and cannot be used as a step.",
+        "owner": "That workflow belongs to another owner."
+      },
+      "kinds": {
+        "swarm": "a swarm",
+        "realtime": "a voice (realtime) workflow",
+        "ingestion": "an ingestion workflow"
+      },
+      "exportRefused": "This workflow uses workflow \"{{b}}\" (node \"{{w}}\"). Workflow packages cannot contain Workflow nodes yet."
     }
   },
   "robot": {

@@ -2925,6 +2925,34 @@
           }
         }
       }
+    },
+    "workflowNode": {
+      "paletteName": "Flux de travail",
+      "paletteDesc": "Utilise un autre flux de travail",
+      "uses": "utilise :",
+      "open": "Ouvrir",
+      "none": "Aucun flux choisi",
+      "pick": "Choisissez le flux de travail que ce nœud utilise (✏️).",
+      "pickTitle": "Nœud flux de travail",
+      "name": "Nom du nœud",
+      "workflow": "Flux de travail utilisé",
+      "byReference": "Le nœud utilise ce flux tel qu'il est au moment où celui-ci s'exécute : ses modifications ultérieures s'appliquent aussi ici.",
+      "choose": "— Choisissez un flux de travail —",
+      "required": "Donnez un nom au nœud et choisissez un flux de travail.",
+      "save": "Enregistrer",
+      "warn": {
+        "missing": "Le flux de travail qu'il utilisait n'existe plus.",
+        "outputs": "Ce flux de travail doit avoir exactement un nœud Output (il en a {{n}}).",
+        "kind": "Ce flux de travail est {{kind}} et ne peut pas servir d'étape.",
+        "startOption": "Ce flux de travail démarre sur une option de Start et ne peut pas servir d'étape.",
+        "owner": "Ce flux de travail appartient à un autre propriétaire."
+      },
+      "kinds": {
+        "swarm": "un essaim",
+        "realtime": "un flux vocal (temps réel)",
+        "ingestion": "un flux d'ingestion"
+      },
+      "exportRefused": "Ce flux de travail utilise le flux \"{{b}}\" (nœud \"{{w}}\"). Les paquets de flux de travail ne peuvent pas encore contenir de nœuds flux de travail."
     }
   },
   "robot": {

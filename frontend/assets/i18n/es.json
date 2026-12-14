@@ -2925,6 +2925,34 @@
           }
         }
       }
+    },
+    "workflowNode": {
+      "paletteName": "Flujo de trabajo",
+      "paletteDesc": "Usa otro flujo de trabajo",
+      "uses": "usa:",
+      "open": "Abrir",
+      "none": "Ningún flujo elegido",
+      "pick": "Elige el flujo de trabajo que usa este nodo (✏️).",
+      "pickTitle": "Nodo de flujo de trabajo",
+      "name": "Nombre del nodo",
+      "workflow": "Flujo de trabajo que usa",
+      "byReference": "El nodo usa ese flujo tal como está cuando este se ejecuta: sus cambios posteriores también se aplican aquí.",
+      "choose": "— Elige un flujo de trabajo —",
+      "required": "Pon un nombre al nodo y elige un flujo de trabajo.",
+      "save": "Guardar",
+      "warn": {
+        "missing": "El flujo de trabajo que usaba ya no existe.",
+        "outputs": "Ese flujo de trabajo debe tener exactamente un nodo Output (tiene {{n}}).",
+        "kind": "Ese flujo de trabajo es {{kind}} y no puede usarse como paso.",
+        "startOption": "Ese flujo de trabajo empieza con una opción de Start y no puede usarse como paso.",
+        "owner": "Ese flujo de trabajo pertenece a otro propietario."
+      },
+      "kinds": {
+        "swarm": "un enjambre",
+        "realtime": "un flujo de voz (tiempo real)",
+        "ingestion": "un flujo de ingesta"
+      },
+      "exportRefused": "Este flujo de trabajo usa el flujo \"{{b}}\" (nodo \"{{w}}\"). Los paquetes de flujos de trabajo aún no pueden contener nodos de flujo de trabajo."
     }
   },
   "robot": {
