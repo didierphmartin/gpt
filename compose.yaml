@@ -249,6 +249,9 @@ services:
       CTX_DB_PASS: ${MYSQL_PASSWORD:-gpt}
     volumes:
       - ./backend_typescript:/app
+      # The compilers copy copilot_bridge.py and code_node_harness.py from
+      # <repo>/frontend/assets/py, which resolves to /frontend/assets/py here.
+      - ./frontend/assets/py:/frontend/assets/py:ro
       - gpt-secrets:/run/gpt
     ports:
       - "127.0.0.1:3001:3001"
@@ -290,6 +293,9 @@ services:
       CTX_DB_PASS: ${MYSQL_PASSWORD:-gpt}
     volumes:
       - ./backend_python:/app
+      # The compilers copy copilot_bridge.py and code_node_harness.py from
+      # <repo>/frontend/assets/py, which resolves to /frontend/assets/py here.
+      - ./frontend/assets/py:/frontend/assets/py:ro
       - gpt-secrets:/run/gpt
     ports:
       - "127.0.0.1:3002:3002"
