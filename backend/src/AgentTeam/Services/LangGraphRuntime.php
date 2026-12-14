@@ -2619,8 +2619,77 @@ PY;
      * provider rules (DeepSeek V4 thinking, Kimi K2 temperature, GLM reasoning) live in
      * the functions that apply them. Callers look _make_llm up as a module global, so a
      * probe that patches common._make_llm still reaches every node.
+     *
+     * $copilot (CopilotCompile: the user reaches the models through GitHub Copilot) adds the `copilot` arm and
+     * _copilot(): a ChatOpenAI on the bridge the program started (COPILOT_BASE_URL, copilotBridgeStart()).
+     * Without it the block is the keys block, byte for byte.
      */
-    public static function llmFactoryBlock(): string
+    public static function llmFactoryBlock(bool $copilot = false): string
+    {
+        return $copilot ? self::withCopilotArm(self::keysLlmFactoryBlock()) : self::keysLlmFactoryBlock();
+    }
+
+    /**
+     * The program-start lines that give COPILOT_BASE_URL a value: a bridge started here, on a free local port, unless
+     * the environment already names one (an A2A agent server spawned by its launcher inherits the launcher's).
+     * Emitted once per program, after its .env is read (COPILOT_GITHUB_TOKEN) and before any model is built.
+     * $bridgeDir: a Python expression for the folder holding copilot_bridge.py when it is not the running file's own
+     * folder (an A2A agent server, in agents/), else null.
+     */
+    public static function copilotBridgeStart(?string $bridgeDir = null): string
+    {
+        if ($bridgeDir === null) {
+            return <<<'PY'
+if not os.environ.get("COPILOT_BASE_URL"):
+    import copilot_bridge  # GitHub Copilot bridge, copied into this folder
+    os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()
+PY;
+        }
+        return <<<PY
+# Spawned by orchestrator.py, this server inherits its COPILOT_BASE_URL (one bridge per run); started alone
+# (python agents/<file> --port N, for orchestrator.py --no-spawn) it starts its own bridge from the program folder.
+if not os.environ.get("COPILOT_BASE_URL"):
+    sys.path.insert(0, {$bridgeDir})   # copilot_bridge.py is in the program folder
+    import copilot_bridge  # GitHub Copilot bridge, copied into the program folder
+    os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()
+PY;
+    }
+
+    /** The keys block plus the `copilot` arm, its docstring line and _copilot(). */
+    private static function withCopilotArm(string $block): string
+    {
+        $out = str_replace([
+            "      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n",
+            "            return _glm(model, temperature, max_tokens)\n",
+            "Supported: claude, openai, gemini, grok, deepseek, kimi, glm.",
+        ], [
+            "      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n"
+                . "      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n",
+            "            return _glm(model, temperature, max_tokens)\n"
+                . "        case \"copilot\":\n            return _copilot(model, temperature, max_tokens)\n",
+            "Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot.",
+        ], $block, $n);
+        if ($n !== 3) {
+            throw new \LogicException('llmFactoryBlock: the copilot anchors no longer match the block');
+        }
+        return $out . <<<'PY'
+
+
+
+def _copilot(model, temperature, max_tokens):
+    """GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL)."""
+    from langchain_openai import ChatOpenAI
+    return ChatOpenAI(
+        model=model,
+        base_url=os.environ["COPILOT_BASE_URL"],
+        api_key="copilot",   # the bridge needs no key; ChatOpenAI requires one
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+PY;
+    }
+
+    private static function keysLlmFactoryBlock(): string
     {
         return <<<'PY'
 def _make_llm(provider: str, model: str, temperature: float = 0.7, max_tokens: int = 4096, thinking=None):

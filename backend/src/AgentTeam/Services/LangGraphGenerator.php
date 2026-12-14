@@ -392,6 +392,9 @@ class LangGraphGenerator
         $lines[] = '# Provider keys and MCP headers come only from the .env next to this script, never from the';
         $lines[] = '# runner python/.env (load_dotenv never overrides a variable already set).';
         $lines[] = 'load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))';
+        if (CopilotCompile::isCopilot($facts)) {
+            $lines[] = LangGraphRuntime::copilotBridgeStart();   // once per program, before any model is built
+        }
         $lines[] = 'DEBUG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs", "_debug")   # message-history dumps, in this program folder';
         array_push($lines, ...self::mlflowTracingLines($facts));
         $lines[] = 'DEBUG_STEM = Path(__file__).stem   # names this script\'s outputs/_debug message-history dumps';
@@ -418,7 +421,7 @@ class LangGraphGenerator
         $lines[] = "MODEL_NAME_OVERRIDE = os.environ.get('MODEL_NAME', '').strip()";
         $lines[] = '';
         $lines[] = '';
-        $lines[] = LangGraphRuntime::llmFactoryBlock();
+        $lines[] = LangGraphRuntime::llmFactoryBlock(CopilotCompile::isCopilot($facts));
         $lines[] = '';
 
         // ---------- MCP server registry (baked) ----------
@@ -1759,6 +1762,11 @@ class LangGraphGenerator
         $L[] = '# Keys come only from the .env in this program folder, never from the runner python/.env.';
         $L[] = '_HERE = os.path.dirname(os.path.abspath(__file__))';
         $L[] = 'load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)';
+        if (CopilotCompile::isCopilot($facts)) {
+            // The launcher's bridge serves the whole run: AgentSupervisor spawns the agent servers with this
+            // process's environment, COPILOT_BASE_URL included (api.py imports this module, so it starts it too).
+            $L[] = LangGraphRuntime::copilotBridgeStart();
+        }
         $L[] = 'PACKAGE_DIR = _HERE   # this program\'s folder: a relative Start document path resolves here';
         $L[] = '';
         $L[] = 'import httpx';
@@ -2305,6 +2313,9 @@ PY;
         $L[] = '# This file lives in <root>/agents/; keys come only from the program folder .env (<root>/.env).';
         $L[] = '_HERE = os.path.dirname(os.path.abspath(__file__))';
         $L[] = 'load_dotenv(os.path.join(os.path.dirname(_HERE), ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)';
+        if (CopilotCompile::isCopilot($facts)) {
+            $L[] = LangGraphRuntime::copilotBridgeStart('os.path.dirname(_HERE)');
+        }
         $L[] = 'DEBUG_DIR = os.path.join(os.path.dirname(_HERE), "outputs", "_debug")   # message-history dumps, in the program folder';
         array_push($L, ...self::mlflowTracingLines($facts));
         $L[] = 'DEBUG_STEM = os.path.basename(os.path.dirname(_HERE))   # the package folder names this node\'s outputs/_debug dumps';
@@ -2334,7 +2345,7 @@ PY;
         $L[] = '# script carries, duplicated here so this agent can be copied to another host';
         $L[] = '# alone.';
         $L[] = $sep; $L[] = '# LLM FACTORY'; $L[] = '# Provider/model -> LangChain chat model (same rules as the single-file script).'; $L[] = $sep;
-        $L[] = LangGraphRuntime::llmFactoryBlock();
+        $L[] = LangGraphRuntime::llmFactoryBlock(CopilotCompile::isCopilot($facts));
         $L[] = '';
         $L[] = $sep; $L[] = '# MCP SERVER REGISTRY + TOOL CATALOG (this node only)'; $L[] = $sep;
         $L[] = 'MCP_SERVERS = ' . PythonEmitHelpers::jsonToPython($servers, true);
@@ -3649,6 +3660,10 @@ TXT;
         $L[] = '# (a test, a REPL) still finds the provider keys.';
         $L[] = '_HERE = os.path.dirname(os.path.abspath(__file__))';
         $L[] = 'load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)';
+        if (CopilotCompile::isCopilot($facts)) {
+            // common.py is imported once per process (workflow.py, api.py, every agent module): one bridge.
+            $L[] = LangGraphRuntime::copilotBridgeStart();
+        }
         $L[] = 'DEBUG_DIR = os.path.join(_HERE, "outputs", "_debug")   # message-history dumps, in this program folder';
         array_push($L, ...self::mlflowTracingLines($facts));
         $L[] = 'DEBUG_STEM = os.path.basename(_HERE)   # the package folder names the agents\' outputs/_debug dumps';
@@ -3672,7 +3687,7 @@ TXT;
         $L[] = '# Provider/model -> LangChain chat model. Every node calls this with its';
         $L[] = '# own baked settings, so one workflow can mix providers.';
         $L[] = $sep;
-        $L[] = LangGraphRuntime::llmFactoryBlock();
+        $L[] = LangGraphRuntime::llmFactoryBlock(CopilotCompile::isCopilot($facts));
         $L[] = '';
         $L[] = $sep;
         $L[] = '# MCP SERVER REGISTRY + TOOL CATALOG (every tool this workflow uses)';
