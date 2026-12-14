@@ -57,8 +57,12 @@ const chat = (over = {}) => (node, c) => {
 async function run(opts, setup = () => {}) {
     const WN = (await import('node:module')).createRequire(import.meta.url)('../assets/js/workflow-node.js');
     const r = makeRunner({ ...opts, bRows: opts.bRows ? opts.bRows(WN) : [bRow(WN, translator)] });
-    const nodes = A();
-    r.ed.editor = { drawflow: { drawflow: { Home: { data: nodes } } }, getNodeFromId: (id) => nodes[id] };
+    const nodes = opts.a ? opts.a() : A();
+    // Drawflow's getNodeFromId throws for an id that is not on the canvas (as 0.0.60 does).
+    r.ed.editor = { drawflow: { drawflow: { Home: { data: nodes } } }, getNodeFromId: (id) => {
+        if (!nodes[id]) throw new TypeError("Cannot read properties of undefined (reading 'data')");
+        return nodes[id];
+    } };
     setup(r.ed);
     r.res = await r.ed.executeWorkflowInBrowser('the prompt', { conversation: true });
     return r;
@@ -134,4 +138,62 @@ test('B ends on an unwired exit without reaching its Output: the run fails with 
     });
     assert.equal(r.res.success, false);
     assert.equal(r.res.output, 'Workflow "B" ended at "Shout" without reaching its Output');
+});
+
+test('a loop inside B runs in the editor, bounded by B\'s own Max loop runs', async () => {
+    const r = await run({
+        chat: chat({ Proc: () => ok('again') }),
+        code: () => ({ ok: true, route: 'item', output_text: 'one more', stdout: '', tool_calls: [] }),
+        bRows: (WN) => [{ id: 9, name: 'B', user_id: 7, orchestration: 'workflow', nodes: WN.toNodes({
+            nodes: [{ id: '10', type: 'start', config: { type: 'start' } },
+                { id: '11', type: 'code', config: { type: 'code', name: 'Enum', code: 'x', exits: ['item', 'end'], max_loop_runs: 2 } },
+                { id: '12', type: 'agent', config: { type: 'agent', agent_name: 'Proc', provider: 'openai' } },
+                { id: '13', type: 'output', config: { type: 'output' } }],
+            edges: [{ id: '1', from: '10', to: '11' }, { id: '2', from: '11', to: '12', from_port: 'output_1' },
+                { id: '3', from: '12', to: '11' }, { id: '4', from: '11', to: '13', from_port: 'output_2' }] }) }],
+    });
+    assert.equal(r.calls.filter(([, k, c]) => k === 'chat' && c !== 'the prompt' && r.calls).filter(([id]) => id !== '2').length, 2);
+    assert.equal(r.res.success, false);
+    assert.match(r.res.output, /Workflow "B" failed at "Enum"/);
+});
+
+// A = Start(1) -> Router(2, dispatcher) -> {X(5), Use B(3)}; Use B -> Output(4), X -> Output(4)
+const routed = () => ({
+    1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: conn(2) } },
+    2: { id: 2, name: 'agent', data: { agent_name: 'Router', agent_type: 'dispatcher', provider: 'openai' }, inputs: ins(1), outputs: { output_1: conn(5, 3) } },
+    5: { id: 5, name: 'agent', data: { agent_name: 'X', provider: 'openai' }, inputs: ins(2), outputs: { output_1: conn(4) } },
+    3: { id: 3, name: 'workflow', data: { type: 'workflow', name: 'Use B', workflow_id: 9 }, inputs: ins(2), outputs: { output_1: conn(4) } },
+    4: { id: 4, name: 'output', data: { type: 'output' }, inputs: ins(5, 3), outputs: {} },
+});
+
+test('a dispatcher in A can choose the Workflow node (as on the server)', async () => {
+    let offered = null;
+    const r = await run({ a: routed, chat: (node, c, opts) => {
+        if (node.data.agent_name === 'Router') {
+            offered = Array.from(opts.dispatchTargets || [], (t) => ({ id: String(t.id), name: t.name }));
+            return { success: true, output: 'to B', route: { id: '500000000', notes: '' } };
+        }
+        return chat()(node, c);
+    } });
+    assert.deepEqual(offered, [{ id: '5', name: 'X' }, { id: '500000000', name: 'Use B' }]);
+    assert.ok(!r.calls.some(([id]) => id === '5'));
+    assert.ok(r.calls.some(([id]) => id === '500000001'));
+});
+
+// A = Start(1) -> Use B(3) -> C(6) -> Output(4)
+const withC = () => ({
+    1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: conn(3) } },
+    3: { id: 3, name: 'workflow', data: { type: 'workflow', name: 'Use B', workflow_id: 9 }, inputs: ins(1), outputs: { output_1: conn(6) } },
+    6: { id: 6, name: 'agent', data: { agent_name: 'C', provider: 'openai' }, inputs: ins(3), outputs: { output_1: conn(4) } },
+    4: { id: 4, name: 'output', data: { type: 'output' }, inputs: ins(6), outputs: {} },
+});
+
+test('debug mode: the node after a Workflow node runs again, since B always runs', async () => {
+    const r = await run({ a: withC, chat: chat() }, (ed) => {
+        ed.debugMode = true;
+        ed._wfLoadLastRun = async () => ({ output: 'kept', config_hash: 'same' });
+        ed._wfKeptSettingsStale = () => null;   // C's settings did not change: only B did
+        ed._wfKeepLastRun = async () => {};
+    });
+    assert.ok(r.calls.some(([id]) => id === '6'), 'C ran');
 });

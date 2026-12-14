@@ -18331,7 +18331,8 @@ class WorkflowEditor {
     /** Dispatcher targets: downstream agent and code nodes as [{id, name}] (edge order) -- compiled menus list both. */
     _wfDispatchTargets(nodeId, nodes) {
         return this._wfDownstreamIds(nodeId, nodes)
-            .filter(id => ['agent', 'code'].includes(this._wfNodeKind(id, nodes)))
+            // A Workflow node is a branch too (on the canvas; in a run, its entry), as on the server (DispatchRouting::targets).
+            .filter(id => { const k = this._wfNodeKind(id, nodes); return ['agent', 'code', 'workflow'].includes(k) || (k === 'passthrough' && nodes[id]?.data?.role === 'entry'); })
             .map(id => ({ id, name: nodes[id]?.data?.agent_name || nodes[id]?.data?.name || `Agent ${id}` }));
     }
 
@@ -18715,7 +18716,9 @@ class WorkflowEditor {
 
     /** Max loop runs of a node (data.max_loop_runs): how many passes a loop it heads may make; the default when unset. */
     _nodeLoopRuns(id) {
-        const n = Math.trunc(Number(this.editor?.getNodeFromId?.(id)?.data?.max_loop_runs));
+        // A node of a used workflow is not on the canvas: its Max loop runs is in the run's own graph.
+        const d = window.WorkflowNode?.isExpanded(id) ? this._wfRunNodes?.[id]?.data : this.editor?.getNodeFromId?.(id)?.data;
+        const n = Math.trunc(Number(d?.max_loop_runs));
         return n >= 1 ? n : (window.WorkflowLoops?.DEFAULT_MAX_RUNS ?? 200);
     }
 
@@ -19868,6 +19871,8 @@ class WorkflowEditor {
                     } else if (this._wfNodeKind(id, nodes) === 'passthrough') {
                         this._wfRunPassthrough(id, nodes);
                         passRan.add(String(id));
+                        // B always runs: what comes after its exit must not reuse an output built from an older B (debug mode).
+                        this._wfRanThisRun.add(String(id));
                         succeeded = true;
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
