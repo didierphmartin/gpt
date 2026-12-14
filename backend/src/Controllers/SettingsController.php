@@ -586,8 +586,9 @@ class SettingsController
             // Not offered here: no bridge call; `chosen` lets a user switched before switch back.
             return ['success' => true, 'available' => false, 'chosen' => $chosen, 'status_code' => 200];
         }
-        // The bridge's account is shown to the user who chose Copilot only.
-        [, $health] = $chosen ? $this->copilotBridge('GET', '/health') : [0, null];
+        // Asked whatever the choice (Copilot is offered only to one person's install): someone choosing Copilot
+        // must see the sign-in and the plan's models before the first Save.
+        [, $health] = $this->copilotBridge('GET', '/health');
         $connected = is_array($health) && !empty($health['signed_in']);
         $modelIds = $connected ? (CopilotAccess::models($this->config) ?? []) : [];
         return [

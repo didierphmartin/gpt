@@ -91,11 +91,10 @@ test('the choice round trip', async () => {
   assert.equal(out.success, true);
   assert.equal(out.available, true);
   assert.equal(out.chosen, false);
-  // A keys user is not shown the bridge's account: /health is asked for Copilot users only.
-  assert.equal(out.connected, false);
-  assert.equal(out.login, null);
-  assert.deepEqual(out.model_ids, []);
-  assert.deepEqual(sent(b), []);
+  // Not chosen yet, the sign-in and the plan's models are shown: the first Save needs a model.
+  assert.equal(out.connected, true);
+  assert.equal(out.login, 'jdoe');
+  assert.deepEqual(out.model_ids, ['auto', 'gpt-5.2']);
 
   const saved = await c.saveCopilot(ctx(USER, { chosen: true, model: 'gpt-5.2' }));
   assert.equal(saved.success, true, String(saved.error ?? ''));

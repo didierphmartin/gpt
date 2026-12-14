@@ -509,8 +509,9 @@ class SettingsController:
         if not CopilotAccess.isAvailable(self.config):
             # Not offered here: no bridge call; `chosen` lets a user switched before switch back.
             return {'success': True, 'available': False, 'chosen': chosen, 'status_code': 200}
-        # The bridge's account is shown to the user who chose Copilot only.
-        health = self._copilotBridge('GET', '/health')[1] if chosen else None
+        # Asked whatever the choice (Copilot is offered only to one person's install): someone choosing Copilot
+        # must see the sign-in and the plan's models before the first Save.
+        health = self._copilotBridge('GET', '/health')[1]
         connected = isinstance(health, dict) and not php_empty(health.get('signed_in'))
         modelIds = (CopilotAccess.models(self.config) or []) if connected else []
         return {

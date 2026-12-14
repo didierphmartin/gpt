@@ -144,11 +144,10 @@ PHP;
         $this->assertTrue($out['success']);
         $this->assertTrue($out['available']);
         $this->assertFalse($out['chosen']);
-        // A keys user is not shown the bridge's account: /health is asked for Copilot users only.
-        $this->assertFalse($out['connected']);
-        $this->assertNull($out['login']);
-        $this->assertSame([], $out['model_ids']);
-        $this->assertSame([], self::requests($log));
+        // Not chosen yet, the sign-in and the plan's models are shown: the first Save needs a model.
+        $this->assertTrue($out['connected']);
+        $this->assertSame('jdoe', $out['login']);
+        $this->assertSame(['auto', 'gpt-5.2'], $out['model_ids']);
 
         $saved = $c->saveCopilot(['user_id' => self::USER, 'body' => ['chosen' => true, 'model' => 'gpt-5.2']]);
         $this->assertTrue($saved['success'], (string) ($saved['error'] ?? ''));

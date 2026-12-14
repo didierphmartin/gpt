@@ -115,11 +115,10 @@ def test_choice_round_trip(db, bridges):
     assert out['success'] is True
     assert out['available'] is True
     assert out['chosen'] is False
-    # A keys user is not shown the bridge's account: /health is asked for Copilot users only.
-    assert out['connected'] is False
-    assert out['login'] is None
-    assert out['model_ids'] == []
-    assert b.sent == []
+    # Not chosen yet, the sign-in and the plan's models are shown: the first Save needs a model.
+    assert out['connected'] is True
+    assert out['login'] == 'jdoe'
+    assert out['model_ids'] == ['auto', 'gpt-5.2']
 
     saved = c.saveCopilot({'user_id': USER, 'body': {'chosen': True, 'model': 'gpt-5.2'}})
     assert saved['success'] is True, saved.get('error')
