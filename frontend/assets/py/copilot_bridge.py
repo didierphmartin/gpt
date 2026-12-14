@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -202,6 +203,17 @@ class Bridge:
             held, self._sessions = self._sessions, []
         for h in held:
             await _quiet_close(h.session)
+
+    async def set_backend(self, backend: Backend) -> None:
+        """Serve new sessions from ``backend`` (a new sign-in): sessions opened on the old one are closed, then it."""
+        old, self.backend = self.backend, backend
+        await self.close_all()
+        close = getattr(old, "close", None)
+        if old is not backend and close is not None:
+            try:
+                await close()
+            except Exception:  # noqa: BLE001 - the old sign-in is dropped anyway
+                pass
 
     def _claim(self, model: str, messages: list[dict]) -> tuple[_Held, dict] | None:
         """The idle session this request continues, removed from the pool, with what to play; else None."""
@@ -533,6 +545,281 @@ class SdkBackend:
             await client.stop()
 
 
+# --- Sign-in (the app's own service only: mounted with --auth) ------------------------------------------------------
+
+_TOKEN_RE = re.compile(r"\b(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+_DEVICE_TOKEN_RE = re.compile(r"\bgh[ou]_[A-Za-z0-9]{20,}")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_CODE_RE = re.compile(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b")
+_URL_RE = re.compile(r"https://\S+/login/device\S*")
+_EXPIRES_RE = re.compile(r"expires? in (\d+) ?(second|minute)", re.IGNORECASE)
+_CLI_NOISE = ("Failed to open browser", "Failed to copy to clipboard", "Waiting for authorization")
+CLASSIC_TOKEN_REASON = "A classic token (ghp_...) is ignored by Copilot: use a fine-grained token with Copilot Requests."
+
+
+def scrub_tokens(text: str) -> str:
+    """``text`` with every GitHub token value replaced by ``***``."""
+    return _TOKEN_RE.sub("***", text)
+
+
+class AuthManager:
+    """Signs the bridge in to Copilot: GitHub's own ``copilot login --device-code`` (COPILOT_HOME = the state folder),
+    or a pasted fine-grained token, stored in ``bridge-token`` (0600) in the state folder.
+
+    A successful sign-in builds a new backend with the token and hands it to ``on_backend`` (set by ``create_app``,
+    which swaps it into the bridge). ``spawn(argv, env)`` and ``make_backend(state_dir, token)`` are seams for tests.
+    Token values are never logged or returned, except by ``token()``."""
+
+    TOKEN_FILE = "bridge-token"
+    START_SECONDS = 60      # how long the CLI may take to print its code
+    EXPIRES_IN = 900        # GitHub's device-code lifetime when the CLI does not say
+    SKIP_DIRS = {"work", "session-state", "pkg", "logs"}
+    MAX_SCAN_BYTES = 256 * 1024
+
+    def __init__(self, state_dir: str, *, cli: str | None = None, make_backend: Any = None, spawn: Any = None):
+        self.state_dir = os.path.abspath(os.path.expanduser(state_dir))
+        self.cli = cli or os.environ.get("COPILOT_CLI") or "copilot"
+        self._make_backend = make_backend or SdkBackend
+        self._spawn = spawn or self._spawn_process
+        self.on_backend: Any = None   # async (backend) -> None
+        self.backend: Any = None      # the backend in use, for status when no sign-in has run
+        self._proc: Any = None
+        self._task: asyncio.Task | None = None
+        self._result: dict | None = None
+        self._device_path: str | None = None
+        self._token = self._stored_token()
+
+    # -- stored tokens --
+
+    def _pasted_path(self) -> str:
+        return os.path.join(self.state_dir, self.TOKEN_FILE)
+
+    def _stored_token(self) -> str | None:
+        try:
+            with open(self._pasted_path(), encoding="utf-8") as f:
+                pasted = f.read().strip()
+            if pasted:
+                return pasted
+        except OSError:
+            pass
+        return self._find_device_token()
+
+    def _find_device_token(self) -> str | None:
+        """The token ``copilot login`` wrote: the newest file under the state folder holding a gho_/ghu_ value."""
+        found: list[tuple[float, str, str]] = []
+        for root, dirs, files in os.walk(self.state_dir):
+            dirs[:] = [d for d in dirs if d not in self.SKIP_DIRS]
+            for name in files:
+                path = os.path.join(root, name)
+                if path == self._pasted_path():
+                    continue
+                try:
+                    if os.path.getsize(path) > self.MAX_SCAN_BYTES:
+                        continue
+                    with open(path, encoding="utf-8", errors="ignore") as f:
+                        m = _DEVICE_TOKEN_RE.search(f.read())
+                    if m:
+                        found.append((os.path.getmtime(path), path, m.group(0)))
+                except OSError:
+                    continue
+        if not found:
+            self._device_path = None
+            return None
+        _, self._device_path, token = max(found)
+        return token
+
+    def token(self) -> str | None:
+        return self._token
+
+    def scrub(self, text: str) -> str:
+        text = scrub_tokens(text)
+        return text.replace(self._token, "***") if self._token else text
+
+    # -- device login --
+
+    async def _spawn_process(self, argv: list[str], env: dict) -> Any:
+        return await asyncio.create_subprocess_exec(*argv, env=env, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT)
+
+    async def _stop_login(self) -> None:
+        proc, task, self._proc, self._task = self._proc, self._task, None, None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except (ProcessLookupError, OSError):
+                pass
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - a cancelled login
+                pass
+
+    async def device_start(self) -> dict:
+        """Start ``copilot login --device-code``; returns the code and link it prints. Raises ``BridgeError``."""
+        await self._stop_login()
+        self._result = None
+        os.makedirs(self.state_dir, exist_ok=True)
+        env = {**os.environ, "COPILOT_HOME": self.state_dir}
+        try:
+            proc = await self._spawn([self.cli, "login", "--device-code"], env)
+        except OSError as exc:
+            raise BridgeError(502, f"The Copilot CLI could not be started ({self.cli}): {exc.strerror or exc}. "
+                                   "Install @github/copilot or set COPILOT_CLI.") from exc
+        self._proc = proc
+        lines: list[str] = []
+        code = url = None
+        expires_in = self.EXPIRES_IN
+        try:
+            async with asyncio.timeout(self.START_SECONDS):
+                while code is None or url is None:
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        break
+                    line = _ANSI_RE.sub("", raw.decode("utf-8", "replace")).strip()
+                    lines.append(line)
+                    url = url or (_URL_RE.search(line) or [None])[0]
+                    if "code" in line.lower():
+                        code = code or (_CODE_RE.search(line) or [None, None])[1]
+                    m = _EXPIRES_RE.search(line)
+                    if m:
+                        expires_in = int(m.group(1)) * (60 if m.group(2).lower() == "minute" else 1)
+        except TimeoutError:
+            pass
+        if code is None or url is None:
+            await self._stop_login()
+            raise BridgeError(502, self.scrub("Copilot sign-in did not start: " + (_reason(lines) or "no code shown")))
+        self._task = asyncio.create_task(self._finish_login(proc, lines))
+        return {"user_code": code, "verification_uri": url, "expires_in": expires_in}
+
+    async def _finish_login(self, proc: Any, lines: list[str]) -> None:
+        try:
+            while True:
+                raw = await proc.stdout.readline()
+                if not raw:
+                    break
+                lines.append(_ANSI_RE.sub("", raw.decode("utf-8", "replace")).strip())
+            rc = await proc.wait()
+            if rc != 0:
+                self._result = {"state": "failed", "reason": self.scrub(_reason(lines) or f"copilot login exited {rc}")}
+                return
+            token = self._find_device_token()
+            self._result = await self._connect(token)
+            if self._result["state"] == "connected":
+                try:
+                    os.remove(self._pasted_path())  # the newest sign-in wins
+                except OSError:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - reported through device_status
+            self._result = {"state": "failed", "reason": self.scrub(str(exc) or type(exc).__name__)}
+
+    async def device_status(self) -> dict:
+        if self._task is not None and not self._task.done():
+            return {"state": "pending"}
+        if self._result is not None:
+            return dict(self._result)
+        if self.backend is not None:
+            status = await self.backend.status()
+            if status.get("signed_in"):
+                return {"state": "connected", "login": status.get("login"), "models": status.get("models", 0)}
+        return {"state": "failed", "reason": "Not signed in to GitHub Copilot."}
+
+    # -- pasted token, logout --
+
+    async def set_token(self, token: str) -> dict:
+        token = (token or "").strip()
+        if token.startswith("ghp_"):
+            return {"state": "failed", "reason": CLASSIC_TOKEN_REASON}
+        if not token:
+            return {"state": "failed", "reason": "No token given."}
+        await self._stop_login()
+        result = await self._connect(token)
+        if result["state"] == "connected":
+            os.makedirs(self.state_dir, exist_ok=True)
+            fd = os.open(self._pasted_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(token)
+            os.chmod(self._pasted_path(), 0o600)
+        self._result = result
+        return result
+
+    async def _connect(self, token: str | None) -> dict:
+        """Build a backend signed in with ``token`` (None: the CLI login in the state folder), check it lists models,
+        then swap it in. Returns the status shape."""
+        backend = self._make_backend(self.state_dir, token)
+        try:
+            models = await backend.models()
+            login = (await backend.status()).get("login")
+        except Exception as exc:  # noqa: BLE001 - a rejected sign-in
+            await _close_backend(backend)
+            reason = str(exc) or type(exc).__name__
+            if token:
+                reason = reason.replace(token, "***")
+            return {"state": "failed", "reason": self.scrub(reason)}
+        self._token = token
+        await self._use(backend)
+        return {"state": "connected", "login": login, "models": len(models)}
+
+    async def _use(self, backend: Any) -> None:
+        old, self.backend = self.backend, backend
+        if self.on_backend is not None:
+            await self.on_backend(backend)
+        elif old is not None and old is not backend:
+            await _close_backend(old)
+
+    async def logout(self) -> None:
+        """Forget every stored sign-in and serve a signed-out backend."""
+        await self._stop_login()
+        proc = None
+        try:  # GitHub's CLI forgets its own login; best effort, the stored files are removed below anyway
+            proc = await self._spawn([self.cli, "logout"], {**os.environ, "COPILOT_HOME": self.state_dir})
+            async with asyncio.timeout(15):
+                while await proc.stdout.readline():
+                    pass
+                await proc.wait()
+        except Exception:  # noqa: BLE001
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+        try:
+            os.remove(self._pasted_path())
+        except OSError:
+            pass
+        if self._find_device_token() and self._device_path:  # the CLI left its token behind
+            try:
+                os.remove(self._device_path)
+            except OSError:
+                pass
+        self._token, self._device_path = None, None
+        self._result = {"state": "failed", "reason": "Signed out."}
+        await self._use(self._make_backend(self.state_dir, None))
+
+    async def close(self) -> None:
+        await self._stop_login()
+
+
+def _reason(lines: list[str]) -> str:
+    """The CLI's last meaningful output line."""
+    for line in reversed(lines):
+        if line and not line.startswith(_CLI_NOISE):
+            return line
+    return ""
+
+
+async def _close_backend(backend: Any) -> None:
+    close = getattr(backend, "close", None)
+    if close is not None:
+        try:
+            await close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 # --- HTTP surface ---------------------------------------------------------------------------------------------------
 
 SWEEP_SECONDS = 60
@@ -595,8 +882,10 @@ async def _sweep_forever(bridge: Bridge) -> None:
             pass
 
 
-def create_app(bridge: Bridge, backend: Backend, auth: Optional[Any] = None) -> "FastAPI":
-    """The bridge's FastAPI app: ``/v1/models``, ``/v1/chat/completions``, ``/health``."""
+def create_app(bridge: Bridge, backend: Backend, auth: Optional[AuthManager] = None) -> "FastAPI":
+    """The bridge's FastAPI app: ``/v1/models``, ``/v1/chat/completions``, ``/health``; with ``auth`` also the
+    sign-in routes under ``/auth`` (the app's own service only, never compiled packages). A sign-in swaps the backend
+    in place: ``app.state.backend`` is always the one in use."""
     from contextlib import asynccontextmanager
 
     from fastapi import FastAPI, Request
@@ -609,30 +898,29 @@ def create_app(bridge: Bridge, backend: Backend, auth: Optional[Any] = None) -> 
             yield
         finally:
             sweeper.cancel()
+            if auth is not None:
+                await auth.close()
             await bridge.close_all()
-            close = getattr(backend, "close", None)
-            if close is not None:
-                try:
-                    await close()
-                except Exception:  # noqa: BLE001
-                    pass
+            await _close_backend(app.state.backend)
 
     app = FastAPI(title="Copilot bridge", lifespan=lifespan)
     app.state.bridge, app.state.backend, app.state.auth = bridge, backend, auth
 
-    scrub = getattr(backend, "scrub", None) or (lambda text: text)
+    def scrub(text: str) -> str:
+        text = (getattr(app.state.backend, "scrub", None) or (lambda t: t))(text)
+        return auth.scrub(text) if auth is not None else text
 
     def error(status: int, message: str) -> JSONResponse:
         return JSONResponse(_error_body(status, scrub(message)), status_code=status)
 
     @app.get("/health")
     async def health() -> dict:
-        return await backend.status()
+        return await app.state.backend.status()
 
     @app.get("/v1/models")
     async def models():
         try:
-            ids = await backend.models()
+            ids = await app.state.backend.models()
         except Exception as exc:  # noqa: BLE001
             return error(502, str(exc) or type(exc).__name__)
         return {"object": "list", "data": [{"id": i, "object": "model", "owned_by": "github-copilot"} for i in ids]}
@@ -646,7 +934,7 @@ def create_app(bridge: Bridge, backend: Backend, auth: Optional[Any] = None) -> 
             return error(400, "the request body must be a JSON object")
         body = _apply_tool_choice(body)
         try:
-            await _check_model(backend, body.get("model"))
+            await _check_model(app.state.backend, body.get("model"))
             if not body.get("stream"):
                 return JSONResponse(await bridge.complete(body))
             chunks = bridge.run(body)
@@ -663,7 +951,57 @@ def create_app(bridge: Bridge, backend: Backend, auth: Optional[Any] = None) -> 
     # Set here, not as ``request: Request``: postponed annotations would be looked up in the module's globals.
     chat_completions.__annotations__ = {"request": Request}
     app.post("/v1/chat/completions")(chat_completions)
+
+    if auth is not None:
+        _mount_auth(app, auth, bridge, error, Request)
     return app
+
+
+def _mount_auth(app: "FastAPI", auth: AuthManager, bridge: Bridge, error: Any, request_type: Any) -> None:
+    """The sign-in routes. Only ``GET /auth/token`` ever returns the token (PHP's key sync)."""
+    async def use_backend(new: Backend) -> None:
+        app.state.backend = new
+        await bridge.set_backend(new)
+
+    auth.on_backend = use_backend
+    if auth.backend is None:
+        auth.backend = app.state.backend
+
+    @app.post("/auth/device/start")
+    async def device_start():
+        try:
+            return await auth.device_start()
+        except BridgeError as exc:
+            return error(exc.status, exc.message)
+
+    @app.get("/auth/device/status")
+    async def device_status():
+        try:
+            return await auth.device_status()
+        except Exception as exc:  # noqa: BLE001
+            return error(502, str(exc) or type(exc).__name__)
+
+    async def set_token(request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        token = body.get("token") if isinstance(body, dict) else None
+        if not token or not isinstance(token, str):
+            return error(400, "token is required")
+        return await auth.set_token(token)
+
+    set_token.__annotations__ = {"request": request_type}
+    app.post("/auth/token")(set_token)
+
+    @app.post("/auth/logout")
+    async def logout():
+        await auth.logout()
+        return {"state": "failed", "reason": "Signed out."}
+
+    @app.get("/auth/token")
+    async def get_token():
+        return {"token": auth.token()}
 
 
 def _wait_for_health(url: str, timeout: float) -> None:
@@ -717,8 +1055,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.state:
         ap.error("--serve needs --state DIR")
     import uvicorn
-    backend = SdkBackend(args.state, os.environ.get("COPILOT_GITHUB_TOKEN") or None)
-    uvicorn.run(create_app(Bridge(backend), backend, auth=None), host=args.host, port=args.port, log_level="info")
+    auth = AuthManager(args.state) if args.auth else None
+    token = os.environ.get("COPILOT_GITHUB_TOKEN") or (auth.token() if auth else None)
+    backend = SdkBackend(args.state, token)
+    uvicorn.run(create_app(Bridge(backend), backend, auth=auth), host=args.host, port=args.port, log_level="info")
     return 0
 
 
