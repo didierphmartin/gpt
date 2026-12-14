@@ -22,16 +22,75 @@ class MemoryExtractor
     private const API_VERSION = '2023-06-01';
     private const MAX_TOKENS = 512;
 
+    public const FORMAT_ANTHROPIC = 'anthropic';
+    /** OpenAI chat completions, no key: the GitHub Copilot bridge (it holds the sign-in). */
+    public const FORMAT_OPENAI = 'openai';
+
     private string $apiKey;
     private string $endpoint;
+    private string $format;
     private Client $http;
 
-    /** $baseUrl / $chatEndpoint: the resolved Claude config (a gateway when configured). */
-    public function __construct(string $apiKey, string $baseUrl = '', string $chatEndpoint = '')
+    /**
+     * $baseUrl / $chatEndpoint: the resolved Claude config (a gateway when configured),
+     * or with FORMAT_OPENAI the Copilot bridge's /v1 URL (no key).
+     */
+    public function __construct(string $apiKey, string $baseUrl = '', string $chatEndpoint = '', string $format = self::FORMAT_ANTHROPIC)
     {
         $this->apiKey = $apiKey;
-        $this->endpoint = rtrim($baseUrl ?: self::DEFAULT_BASE_URL, '/') . ($chatEndpoint ?: '/v1/messages');
+        $this->format = $format;
+        $this->endpoint = $format === self::FORMAT_OPENAI
+            ? rtrim($baseUrl, '/') . ($chatEndpoint ?: '/chat/completions')
+            : rtrim($baseUrl ?: self::DEFAULT_BASE_URL, '/') . ($chatEndpoint ?: '/v1/messages');
         $this->http = new Client(['timeout' => 30]);
+    }
+
+    /** Whether calls can be made: a Claude key, or the keyless Copilot bridge. */
+    private function usable(): bool
+    {
+        return $this->format === self::FORMAT_OPENAI || $this->apiKey !== '';
+    }
+
+    /**
+     * One non-streaming call; returns the reply text ('' when none).
+     * $model is sent verbatim.
+     *
+     * @throws GuzzleException
+     */
+    private function send(string $model, int $maxTokens, string $system, string $userContent): string
+    {
+        if ($this->format === self::FORMAT_OPENAI) {
+            $response = $this->http->post($this->endpoint, [
+                'headers' => ['content-type' => 'application/json'],
+                'json' => [
+                    'model' => $model,
+                    'max_tokens' => $maxTokens,
+                    'messages' => [
+                        ['role' => 'system', 'content' => $system],
+                        ['role' => 'user', 'content' => $userContent],
+                    ],
+                ],
+            ]);
+            $body = json_decode((string) $response->getBody(), true);
+            return (string) ($body['choices'][0]['message']['content'] ?? '');
+        }
+        $response = $this->http->post($this->endpoint, [
+            'headers' => [
+                'x-api-key' => $this->apiKey,
+                'anthropic-version' => self::API_VERSION,
+                'content-type' => 'application/json',
+            ],
+            'json' => [
+                'model' => $model,
+                'max_tokens' => $maxTokens,
+                'system' => $system,
+                'messages' => [
+                    ['role' => 'user', 'content' => $userContent],
+                ],
+            ],
+        ]);
+        $body = json_decode((string) $response->getBody(), true);
+        return (string) ($body['content'][0]['text'] ?? '');
     }
 
     /**
@@ -44,7 +103,7 @@ class MemoryExtractor
         string $lastUserMsg,
         string $lastAssistantMsg
     ): ?array {
-        if ($this->apiKey === '') {
+        if (!$this->usable()) {
             return null;
         }
 
@@ -52,28 +111,12 @@ class MemoryExtractor
         $userContent = $this->buildUserContent($currentMemory, $currentUser, $lastUserMsg, $lastAssistantMsg);
 
         try {
-            $response = $this->http->post($this->endpoint, [
-                'headers' => [
-                    'x-api-key' => $this->apiKey,
-                    'anthropic-version' => self::API_VERSION,
-                    'content-type' => 'application/json',
-                ],
-                'json' => [
-                    'model' => $model,
-                    'max_tokens' => self::MAX_TOKENS,
-                    'system' => $system,
-                    'messages' => [
-                        ['role' => 'user', 'content' => $userContent],
-                    ],
-                ],
-            ]);
+            $text = $this->send($model, self::MAX_TOKENS, $system, $userContent);
         } catch (GuzzleException $e) {
             error_log('[MemoryExtractor] API call failed: ' . $e->getMessage());
             return null;
         }
 
-        $body = json_decode((string) $response->getBody(), true);
-        $text = $body['content'][0]['text'] ?? '';
         if ($text === '') {
             return null;
         }
@@ -94,7 +137,7 @@ class MemoryExtractor
      */
     public function filterDuplicates(string $model, string $currentContent, array $additions): array
     {
-        if ($this->apiKey === '' || empty($additions) || trim($currentContent) === '') {
+        if (!$this->usable() || empty($additions) || trim($currentContent) === '') {
             return $additions;
         }
 
@@ -112,28 +155,13 @@ class MemoryExtractor
         $userContent = "EXISTING MEMORY:\n{$currentContent}\n\nCANDIDATES:\n" . implode("\n", $candidateLines);
 
         try {
-            $response = $this->http->post($this->endpoint, [
-                'headers' => [
-                    'x-api-key' => $this->apiKey,
-                    'anthropic-version' => self::API_VERSION,
-                    'content-type' => 'application/json',
-                ],
-                'json' => [
-                    'model' => $model,
-                    'max_tokens' => 128,
-                    'system' => $system,
-                    'messages' => [
-                        ['role' => 'user', 'content' => $userContent],
-                    ],
-                ],
-            ]);
+            $text = $this->send($model, 128, $system, $userContent);
         } catch (GuzzleException $e) {
             error_log('[MemoryExtractor] filterDuplicates call failed: ' . $e->getMessage());
             return $additions;
         }
 
-        $body = json_decode((string) $response->getBody(), true);
-        $text = trim((string) ($body['content'][0]['text'] ?? ''));
+        $text = trim($text);
         if ($text === '') {
             return $additions;
         }
@@ -170,7 +198,7 @@ class MemoryExtractor
      */
     public function compact(string $model, string $content, int $budget, array $mustKeep = []): ?string
     {
-        if ($this->apiKey === '' || $content === '') {
+        if (!$this->usable() || $content === '') {
             return null;
         }
 
@@ -182,28 +210,13 @@ class MemoryExtractor
         $userContent = "REQUIRED (keep verbatim):\n{$requiredBlock}\n\nEXISTING (may be trimmed):\n{$content}";
 
         try {
-            $response = $this->http->post($this->endpoint, [
-                'headers' => [
-                    'x-api-key' => $this->apiKey,
-                    'anthropic-version' => self::API_VERSION,
-                    'content-type' => 'application/json',
-                ],
-                'json' => [
-                    'model' => $model,
-                    'max_tokens' => (int) ceil($budget / 2),
-                    'system' => $system,
-                    'messages' => [
-                        ['role' => 'user', 'content' => $userContent],
-                    ],
-                ],
-            ]);
+            $text = $this->send($model, (int) ceil($budget / 2), $system, $userContent);
         } catch (GuzzleException $e) {
             error_log('[MemoryExtractor] compact call failed: ' . $e->getMessage());
             return null;
         }
 
-        $body = json_decode((string) $response->getBody(), true);
-        $text = trim((string) ($body['content'][0]['text'] ?? ''));
+        $text = trim($text);
         if ($text === '') {
             return null;
         }

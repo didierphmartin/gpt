@@ -22,12 +22,15 @@ class MemoryAutoUpdater
     private string $apiKey;
     private string $baseUrl;
     private string $chatEndpoint;
+    private string $format;
     private UserMemoryRepository $memoryRepo;
     private UserMemoryEventsRepository $eventsRepo;
     private UserMemorySettingsRepository $settingsRepo;
 
-    public function __construct(PDO $db, string $apiKey, string $baseUrl = '', string $chatEndpoint = '')
+    /** $format: MemoryExtractor::FORMAT_OPENAI for the GitHub Copilot bridge (no key; $baseUrl = the bridge's /v1). */
+    public function __construct(PDO $db, string $apiKey, string $baseUrl = '', string $chatEndpoint = '', string $format = MemoryExtractor::FORMAT_ANTHROPIC)
     {
+        $this->format = $format;
         $this->db = $db;
         $this->apiKey = $apiKey;
         $this->baseUrl = $baseUrl;
@@ -43,7 +46,7 @@ class MemoryAutoUpdater
      */
     public function run(int $userId, string $sessionId, string $lastUserMsg, string $lastAssistantMsg): ?array
     {
-        if ($userId <= 0 || $this->apiKey === '') {
+        if ($userId <= 0 || ($this->apiKey === '' && $this->format !== MemoryExtractor::FORMAT_OPENAI)) {
             return null;
         }
         if (mb_strlen(trim($lastUserMsg)) < self::MIN_USER_MSG_CHARS) {
@@ -54,12 +57,17 @@ class MemoryAutoUpdater
         if (!$settings['enabled']) {
             return null;
         }
+        if (trim((string) $settings['model']) === '') {
+            // Never a guessed model (GitHub Copilot sends it verbatim).
+            error_log("[MemoryAutoUpdater] skipped for user {$userId}: no memory model set");
+            return null;
+        }
 
         $current = $this->memoryRepo->getBoth($userId);
         $currentMemory = $current[UserMemoryRepository::SCOPE_MEMORY];
         $currentUser = $current[UserMemoryRepository::SCOPE_USER];
 
-        $extractor = new MemoryExtractor($this->apiKey, $this->baseUrl, $this->chatEndpoint);
+        $extractor = $this->extractor();
         $result = $extractor->extract(
             $settings['model'],
             $currentMemory,
@@ -115,6 +123,12 @@ class MemoryAutoUpdater
             'reason' => $result['reason'],
             'written' => $written,
         ];
+    }
+
+    /** The extractor this updater calls (Claude with the key, or the keyless Copilot bridge). */
+    public function extractor(): MemoryExtractor
+    {
+        return new MemoryExtractor($this->apiKey, $this->baseUrl, $this->chatEndpoint, $this->format);
     }
 
     private function applyScope(

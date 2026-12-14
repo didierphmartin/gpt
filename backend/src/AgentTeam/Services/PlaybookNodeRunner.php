@@ -51,7 +51,8 @@ final class PlaybookNodeRunner
 
     /**
      * @param bool $unattended no human present: any gate ends the run as handed_off
-     * @param ?int $mcpUserId whose MCP servers the tools come from (a robot workflow's: the robot); default $userId
+     * @param ?int $mcpUserId the run's user (a robot workflow's: the robot); default $userId. The tools come from
+     *                        their MCP servers and the model calls follow their GitHub Copilot choice
      * @return array{output:string, run_id:int, status:string, gate:?string}
      */
     public function run(int $userId, array $nodeConfig, string $requestText, \Closure $emit, bool $unattended = false, ?int $mcpUserId = null): array
@@ -129,7 +130,7 @@ final class PlaybookNodeRunner
         // already return real closures and pass through unchanged.)
         $llm = $this->llmFactory !== null
             ? ($this->llmFactory)($nodeConfig)
-            : \Closure::fromCallable(new WorkflowLlmClient($nodeConfig, $this->config, $pdo, $userId));
+            : \Closure::fromCallable(new WorkflowLlmClient($nodeConfig, $this->config, $pdo, $mcpUser));
 
         $interpreter = new PlaybookInterpreter($space, $state, $transcript, $llm, 40, $emit);
 

@@ -90,15 +90,21 @@ class ChatController
     }
 
     /**
-     * The Claude key the post-turn memory extraction calls Anthropic with; ''
-     * (skipped) for a GitHub Copilot user, who never reaches a provider directly.
+     * The post-turn memory updater for this config: Claude with its key, or
+     * for a GitHub Copilot user the Copilot bridge (no key, the memory model
+     * sent verbatim), never a provider directly. Null when there is no way.
      */
-    private static function memoryExtractionKey(array $config): string
+    private static function memoryUpdater(PDO $db, array $config): ?\AgentTeam\Services\MemoryAutoUpdater
     {
         if (CopilotAccess::isActive($config)) {
-            return '';
+            return new \AgentTeam\Services\MemoryAutoUpdater($db, '', (string) $config['providers'][CopilotAccess::PROVIDER]['base_url'],
+                '/chat/completions', \AgentTeam\Services\MemoryExtractor::FORMAT_OPENAI);
         }
-        return (string) ($config['claude']['api_key'] ?? getenv('ANTHROPIC_API_KEY') ?: '');
+        $apiKey = (string) ($config['claude']['api_key'] ?? getenv('ANTHROPIC_API_KEY') ?: '');
+        if ($apiKey === '') {
+            return null;
+        }
+        return new \AgentTeam\Services\MemoryAutoUpdater($db, $apiKey, (string) ($config['claude']['base_url'] ?? ''), (string) ($config['claude']['chat_endpoint'] ?? ''));
     }
 
     /**
@@ -2273,9 +2279,8 @@ class ChatController
                     // longer has it — reading from $this->config here
                     // gave an empty key and silently disabled memory
                     // auto-extraction. Use the merged $config instead.
-                    $apiKey = self::memoryExtractionKey($config);
-                    if ($apiKey !== '') {
-                        $updater = new \AgentTeam\Services\MemoryAutoUpdater($this->db, $apiKey, (string) ($config['claude']['base_url'] ?? ''), (string) ($config['claude']['chat_endpoint'] ?? ''));
+                    $updater = self::memoryUpdater($this->db, $config);
+                    if ($updater !== null) {
                         $updater->run((int) $userId, $sessionId, (string) $message, (string) $response['text']);
                     } else {
                         error_log('[ChatController] MemoryAutoUpdater skipped: no Claude API key in merged config or ANTHROPIC_API_KEY env');
@@ -2799,9 +2804,8 @@ class ChatController
                         @fastcgi_finish_request();
                     }
                     try {
-                        $apiKey = self::memoryExtractionKey($configRef);
-                        if ($apiKey !== '') {
-                            $updater = new \AgentTeam\Services\MemoryAutoUpdater($dbRef, $apiKey, (string) ($configRef['claude']['base_url'] ?? ''), (string) ($configRef['claude']['chat_endpoint'] ?? ''));
+                        $updater = self::memoryUpdater($dbRef, $configRef);
+                        if ($updater !== null) {
                             $updater->run($uidRef, $sidRef, $msgRef, $textRef);
                         } else {
                             error_log('[ChatController] MemoryAutoUpdater skipped (streaming): no Claude API key in merged config or ANTHROPIC_API_KEY env');

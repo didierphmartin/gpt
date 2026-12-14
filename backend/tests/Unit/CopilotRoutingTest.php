@@ -93,7 +93,7 @@ final class CopilotRoutingTest extends TestCase
         mkdir($dir);
         $log = $dir . '/requests.log';
         file_put_contents($dir . '/router.php', '<?php file_put_contents(' . var_export($log, true)
-            . ', json_encode(["path" => $_SERVER["REQUEST_URI"], "auth" => $_SERVER["HTTP_AUTHORIZATION"] ?? null,'
+            . ', json_encode(["path" => $_SERVER["REQUEST_URI"], "auth" => $_SERVER["HTTP_AUTHORIZATION"] ?? null, "x_api_key" => $_SERVER["HTTP_X_API_KEY"] ?? null,'
             . ' "body" => json_decode(file_get_contents("php://input"), true)]) . "\n", FILE_APPEND);'
             . ' http_response_code(' . $status . '); header("Content-Type: application/json"); echo ' . var_export($body, true) . ';');
         $hostPort = $this->freePort();
@@ -474,14 +474,58 @@ final class CopilotRoutingTest extends TestCase
         $this->assertFalse(CopilotAccess::isActive($m->invoke($c, $this->config('http://bridge:8792'), 'demo-user')));
     }
 
-    public function testMemoryExtractionIsSkippedUnderCopilot(): void
+    public function testMemoryExtractionGoesThroughCopilot(): void
     {
-        $m = new \ReflectionMethod(ChatController::class, 'memoryExtractionKey');
+        $reply = json_encode(['id' => 'x', 'object' => 'chat.completion', 'choices' => [['index' => 0, 'message' => [
+            'role' => 'assistant',
+            'content' => '{"memory_additions":["Works on SynergyAI"],"user_additions":[],"reason":"project"}',
+        ], 'finish_reason' => 'stop']]]);
+        [$bridge, $bridgeLog] = $this->server(200, $reply);
+        [$anthropic, $anthropicLog] = $this->server(200, '{"content":[{"text":"{}"}]}');
+        $m = new \ReflectionMethod(ChatController::class, 'memoryUpdater');
         $m->setAccessible(true);
-        $keys = $this->config('http://bridge:8792');
-        $this->assertSame('sk-ant-real', $m->invoke(null, $keys));
-        $this->assertSame('', $m->invoke(null, CopilotAccess::apply($this->copilotDb(), $keys, self::USER)),
-            'no Claude call with the admin key for a Copilot user');
+        $db = $this->copilotDb();
+        $keys = $this->config($bridge, $anthropic);
+
+        $updater = $m->invoke(null, $db, CopilotAccess::apply($db, $keys, self::USER));
+        $out = $updater->extractor()->extract('claude-haiku-4-5-20251001', '', '', 'I work on SynergyAI every day.', 'Noted.');
+
+        $this->assertSame(['Works on SynergyAI'], $out['memory_additions']);
+        $sent = self::requests($bridgeLog);
+        $this->assertCount(1, $sent);
+        $this->assertSame('/v1/chat/completions', $sent[0]['path']);
+        $this->assertSame('claude-haiku-4-5-20251001', $sent[0]['body']['model'], 'the memory model verbatim');
+        $this->assertNull($sent[0]['auth']);
+        $this->assertNull($sent[0]['x_api_key']);
+        $this->assertSame([], self::requests($anthropicLog), 'nothing reaches Anthropic');
+
+        // A keys user keeps Claude with its key.
+        $updater = $m->invoke(null, $db, $keys);
+        $updater->extractor()->extract('claude-haiku-4-5-20251001', '', '', 'I work on SynergyAI every day.', 'Noted.');
+        $this->assertSame('sk-ant-real', self::requests($anthropicLog)[0]['x_api_key']);
+        $this->assertSame('/v1/messages', self::requests($anthropicLog)[0]['path']);
+    }
+
+    public function testMemoryUpdateWithoutAModelIsSkipped(): void
+    {
+        // The settings row (MySQL DDL in the repository, so a fake PDO): enabled, no model.
+        $db = Mockery::mock(PDO::class);
+        $db->shouldReceive('exec')->andReturn(0);
+        $stmt = Mockery::mock(\PDOStatement::class);
+        $stmt->shouldReceive('execute')->andReturn(true);
+        $stmt->shouldReceive('fetch')->andReturn(['auto_update_enabled' => 1, 'auto_update_model' => '']);
+        $db->shouldReceive('prepare')->andReturn($stmt);
+        $updater = new class ($db, '', 'http://127.0.0.1:9/v1', '/chat/completions', \AgentTeam\Services\MemoryExtractor::FORMAT_OPENAI)
+            extends \AgentTeam\Services\MemoryAutoUpdater {
+            public bool $extracted = false;
+            public function extractor(): \AgentTeam\Services\MemoryExtractor
+            {
+                $this->extracted = true;
+                return parent::extractor();
+            }
+        };
+        $this->assertNull($updater->run(self::USER, 's', 'I work on SynergyAI every day.', 'Noted.'));
+        $this->assertFalse($updater->extracted, 'no call with a guessed model');
     }
 
     public function testRequestedCopilotProviderGetsTheExecutor(): void
@@ -553,6 +597,40 @@ final class CopilotRoutingTest extends TestCase
         $out = $client([['role' => 'user', 'content' => 'go']], []);
         $this->assertSame('done', $out['text']);
         $this->assertSame([], self::requests($providerLog));
+        $this->assertSame('claude-opus-6', self::requests($bridgeLog)[0]['body']['model']);
+    }
+
+    public function testPlaybookNodeModelCallsFollowTheRunUser(): void
+    {
+        [$bridge, $bridgeLog] = $this->server(200, self::OK);
+        [$provider, $providerLog] = $this->server(200, self::OK);
+        $robot = 99;
+        $pdo = $this->db();
+        CopilotAccess::choose($pdo, $robot, true, []);   // the robot chose Copilot, the caller did not
+        foreach ([
+            "CREATE TABLE playbook_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INT, playbook_title TEXT, document TEXT, status TEXT DEFAULT 'pending', requester TEXT, variables TEXT, pending_gate TEXT, current_leg INT DEFAULT 0, coverage TEXT, created_at TEXT, updated_at TEXT, resolved_at TEXT)",
+            "CREATE TABLE playbook_run_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INT, direction TEXT, audience TEXT, text TEXT, sensitive INT DEFAULT 0, created_at TEXT)",
+            "CREATE TABLE playbook_run_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INT, author TEXT DEFAULT 'agent', text TEXT, created_at TEXT)",
+            "CREATE TABLE playbook_run_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INT, leg INT DEFAULT 0, seq INT, action_name TEXT, tool TEXT, args TEXT, outcome TEXT, result_summary TEXT, returned_ids TEXT, sensitive INT DEFAULT 0, duration_ms INT, created_at TEXT)",
+            "CREATE TABLE playbook_run_gates (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INT, leg INT DEFAULT 0, kind TEXT, args TEXT, asked_of TEXT, opened_at TEXT, closed_at TEXT, decision TEXT, actor TEXT)",
+        ] as $sql) {
+            $pdo->exec($sql);
+        }
+        $runner = new \AgentTeam\Services\PlaybookNodeRunner(
+            config: $this->config($bridge, $provider) + ['workflow_runs_dir' => sys_get_temp_dir()],
+            mcpFactory: fn(PDO $p, int $u) => new \Quantis\AIPortfolioAssistant\Tests\Unit\Playbook\FakeMcpExecutor(),
+            bridgeFactory: fn(\Closure $emit) => new \Quantis\AIPortfolioAssistant\Tests\Unit\Playbook\FakeNodeRunnerBridge($emit),
+            pdoFactory: fn() => $pdo,
+        );
+        $playbook = ['title' => 'T', 'trigger' => ['kind' => 'request', 'description' => 't'],
+            'instructions' => '#Resolve Request.', 'actions_used' => ['#Resolve Request'], 'policy' => ['writes_enabled' => true]];
+
+        // The caller (keys) runs the robot's workflow node: the model calls follow the robot.
+        $runner->run(self::USER, ['playbook' => $playbook, 'agent_provider' => 'claude', 'model' => 'claude-opus-6'],
+            'Please help.', fn(array $e) => null, false, $robot);
+
+        $this->assertSame([], self::requests($providerLog), 'no provider call');
+        $this->assertNotSame([], self::requests($bridgeLog));
         $this->assertSame('claude-opus-6', self::requests($bridgeLog)[0]['body']['model']);
     }
 }

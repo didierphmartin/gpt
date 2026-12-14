@@ -1325,7 +1325,8 @@ class WorkflowController
                 try {
                     $runner = $this->playbookNodeRunner();
                     // Attended: gates go to the person at the editor. A robot workflow's node (workflow_id)
-                    // takes its tools from the robot's MCP servers; the run and its gates stay the caller's.
+                    // takes its tools from the robot's MCP servers and its model calls follow the robot's
+                    // GitHub Copilot choice; the run and its gates stay the caller's.
                     $mcpUser = $workflowId > 0 ? $this->ownership()->runAs($userId, $workflowId) : $userId;
                     $result = $runner->run($userId, $nodeConfig, $prompt, $sseCallback, false, $mcpUser);
                     $transcript = (string) ($result['output'] ?? '');
