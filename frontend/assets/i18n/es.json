@@ -57,6 +57,22 @@
       "argsHint": "Un valor puede contener marcadores {name}, rellenados con la entrada del paso.",
       "noArgs": "Sin argumentos.",
       "argsMissing": "Argumentos obligatorios vacíos: {{names}}"
+    },
+    "link": {
+      "title": "Enlace",
+      "tag": "Qué se mueve",
+      "tagFile": "Archivo",
+      "tagData": "Datos",
+      "tagTrigger": "Disparador",
+      "transport": "Transporte",
+      "transportHint": "MFT, Kafka, SFTP…",
+      "detail": "Detalle",
+      "note": "Nota",
+      "save": "Guardar",
+      "edit": "Editar este enlace"
+    },
+    "warn": {
+      "noFiles": "El código de este paso no devuelve archivos, pero el enlace transporta un archivo"
     }
   },
   "heal": {
@@ -2219,8 +2235,8 @@
     },
     "disabledDropped": "Algunos nodos tenían “Desactivar ejecución”, que ya no existe, así que ahora se ejecutan: {{names}}. Para omitir un nodo al depurar, activa el modo de depuración (Configuración del workflow): un nodo con una salida conservada se reutiliza.",
     "nodeView": {
-        "empty": "Aún no hay resultado: ejecute este nodo.",
-        "bad": "El resultado de este nodo no se puede mostrar."
+      "empty": "Aún no hay resultado: ejecute este nodo.",
+      "bad": "El resultado de este nodo no se puede mostrar."
     },
     "loop": {
       "maxRunsLabel": "Máximo de vueltas del bucle",

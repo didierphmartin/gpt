@@ -155,7 +155,7 @@ class WorkflowEditor {
         const drawflowRedraw = this.editor.updateConnectionNodes.bind(this.editor);
         this.editor.updateConnectionNodes = (id) => { drawflowRedraw(id); this._wfDrawLoops(); };
         this.editor.on('connectionRemoved', () => this._wfDrawLoops());
-        this.editor.on('nodeRemoved', () => this._wfDrawLoops());
+        this.editor.on('nodeRemoved', () => { this._wfDrawLoops(); this._wfPruneLinkMeta(); });
 
         console.log('[WorkflowEditor] Drawflow editor mode:', this.editor.editor_mode);
 
@@ -2751,12 +2751,14 @@ class WorkflowEditor {
             this.refreshOutputNodeVariant();
             this.refreshStartNodeVariant();
             this._updateForkBadges();
+            this._wfLinkCreated(connection);
             this._scheduleStructureSave();
         });
 
         // Connection removed — graph changed, refresh the Output node variant.
         this.editor.on('connectionRemoved', (connection) => {
             console.log('[WorkflowEditor] Connection removed:', connection);
+            this._wfPruneLinkMeta();
             this.refreshOutputNodeVariant();
             this.refreshStartNodeVariant();
             this._updateForkBadges();
@@ -10441,6 +10443,184 @@ class WorkflowEditor {
         show(w ? t(`warn.${w.key}`, { ...w.vars, kind: w.vars.kind ? t(`kinds.${w.vars.kind}`) : '' }) : '');
     }
 
+    // ---- Digital Twin link labels: what moves over a link (tag, transport, detail, note) ----
+
+    /** A link's Map key, by the end names (never ids): TwinStep.linkKey over nodeKeyName. `as` swaps one node's data. */
+    _wfLinkKey(all, fromId, fromPort, toId, toPort, as = null) {
+        const nm = (id) => window.TwinStep.nodeKeyName(as && String(as.id) === String(id) ? as.data : all[id]?.data);
+        return window.TwinStep.linkKey(nm(fromId), fromPort, nm(toId), toPort);
+    }
+
+    /** The links on the canvas: [{fromId, fromPort, toId, toPort}]. */
+    _wfLiveLinks() {
+        const all = this.editor?.drawflow?.drawflow?.Home?.data || {};
+        const out = [];
+        for (const [fromId, n] of Object.entries(all)) {
+            for (const [fromPort, o] of Object.entries(n.outputs || {})) {
+                for (const c of o.connections || []) out.push({ fromId, fromPort, toId: String(c.node), toPort: c.output });
+            }
+        }
+        return out;
+    }
+
+    /** A new link in a twin starts as a plain data link. */
+    _wfLinkCreated(connection) {
+        if (!this._twinMode) return;
+        if (!this._wfLinkMeta) this._wfLinkMeta = new Map();
+        const all = this.editor.drawflow.drawflow.Home.data;
+        this._wfLinkMeta.set(this._wfLinkKey(all, connection.output_id, connection.output_class, connection.input_id, connection.input_class),
+            window.TwinStep.defaultMeta());
+        this._updateLinkLabels();
+    }
+
+    /** Drop the entries of links that are gone (a link deleted, or a node with its links). */
+    _wfPruneLinkMeta() {
+        if (!this._twinMode || !this._wfLinkMeta?.size) { this._updateLinkLabels(); return; }
+        const all = this.editor.drawflow.drawflow.Home.data;
+        const live = new Set(this._wfLiveLinks().map((l) => this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort)));
+        for (const k of [...this._wfLinkMeta.keys()]) if (!live.has(k)) this._wfLinkMeta.delete(k);
+        this._updateLinkLabels();
+    }
+
+    /** A step was renamed (oldData is its data before): its links' entries move to the new keys. */
+    _wfRekeyLinkMeta(nodeId, oldData) {
+        if (!this._twinMode || !this._wfLinkMeta) return;
+        const all = this.editor.drawflow.drawflow.Home.data;
+        const as = { id: nodeId, data: oldData };
+        for (const l of this._wfLiveLinks()) {
+            if (String(l.fromId) !== String(nodeId) && String(l.toId) !== String(nodeId)) continue;
+            const before = this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort, as);
+            if (!this._wfLinkMeta.has(before)) continue;
+            const meta = this._wfLinkMeta.get(before);
+            this._wfLinkMeta.delete(before);
+            this._wfLinkMeta.set(this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort), meta);
+        }
+        this._updateLinkLabels();
+    }
+
+    /**
+     * The label on every twin link: a solid-bordered pill (SVG, inside the link's own <svg>, so pan and zoom carry it)
+     * at the path's middle, like the exit tags; one MutationObserver on the paths' "d" moves them when a node is
+     * dragged (rAF-throttled). A click opens the link form. A bold warning sign when the tag does not fit the step.
+     */
+    _updateLinkLabels() {
+        if (!this.container || !window.TwinStep) return;
+        const live = new Set();
+        if (this._twinMode) {
+            if (!this._linkLabelObserver) {
+                let queued = false;
+                this._linkLabelObserver = new MutationObserver(() => {
+                    if (queued) return;
+                    queued = true;
+                    requestAnimationFrame(() => { queued = false; this._updateLinkLabels(); });
+                });
+                this._linkLabelObserver.observe(this.container, { subtree: true, attributes: true, attributeFilter: ['d'] });
+            }
+            const all = this.editor.drawflow.drawflow.Home.data;
+            const NS = 'http://www.w3.org/2000/svg';
+            for (const l of this._wfLiveLinks()) {
+                if (!all[l.fromId] || !all[l.toId]) continue;
+                const key = this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort);
+                const meta = this._wfLinkMeta?.get(key);
+                const svg = this.container.querySelector(`svg.connection.node_out_node-${l.fromId}.node_in_node-${l.toId}.${l.fromPort}.${l.toPort}`);
+                const path = svg?.querySelector('path.main-path');
+                if (!meta || !path) continue;
+                let g = svg.querySelector('g.wf-link-label');
+                if (!g) {
+                    g = document.createElementNS(NS, 'g');
+                    g.setAttribute('class', 'wf-link-label');
+                    g.appendChild(document.createElementNS(NS, 'rect'));
+                    const text = document.createElementNS(NS, 'text');
+                    text.setAttribute('text-anchor', 'middle');
+                    g.appendChild(text);
+                    g.appendChild(document.createElementNS(NS, 'title'));
+                    // mousedown must not start a drag of the canvas or select the link; the click opens the form
+                    g.addEventListener('mousedown', (ev) => ev.stopPropagation());
+                    g.addEventListener('click', (ev) => { ev.stopPropagation(); this.showLinkForm(g.dataset.key); });
+                    svg.appendChild(g);
+                }
+                g.dataset.key = key;
+                const warnKey = window.TwinStep.tagMismatch(all[l.fromId].data, meta.tag);
+                const warn = warnKey ? this.t(warnKey) : '';
+                const text = g.querySelector('text');
+                const label = window.TwinStep.labelText(meta);
+                const sig = label + '\u0000' + warn;
+                if (g.dataset.sig !== sig) {
+                    g.dataset.sig = sig;
+                    text.textContent = label;
+                    if (warn) {
+                        const w = document.createElementNS(NS, 'tspan');
+                        w.setAttribute('class', 'wf-link-warn');
+                        w.textContent = ' ⚠';
+                        text.appendChild(w);
+                    }
+                    g.querySelector('title').textContent = warn || this.t('twin.link.edit');
+                }
+                const p = path.getPointAtLength(path.getTotalLength() / 2);
+                text.setAttribute('x', String(p.x));
+                text.setAttribute('y', String(p.y + 5));
+                const rect = g.querySelector('rect');
+                try {
+                    const b = text.getBBox();
+                    rect.setAttribute('x', String(b.x - 8)); rect.setAttribute('y', String(b.y - 3));
+                    rect.setAttribute('width', String(b.width + 16)); rect.setAttribute('height', String(b.height + 6));
+                    rect.setAttribute('rx', String((b.height + 6) / 2));
+                } catch (_) { /* not laid out yet: the next pass sizes it */ }
+                live.add(g);
+            }
+        }
+        for (const g of this.container.querySelectorAll('g.wf-link-label')) if (!live.has(g)) g.remove();
+    }
+
+    /** The link form: tag (mandatory), transport, detail, note (optional), one Save. */
+    showLinkForm(key) {
+        const t = (k, p) => this.t(`twin.link.${k}`, p);
+        const meta = this._wfLinkMeta?.get(key);
+        if (!meta) return;
+        const esc = (x) => this.escapeHtml(x);
+        const opt = (x) => `<span style="font-weight:400;color:#475569;">(${esc(this.t('twin.step.optional'))})</span>`;
+        const overlay = document.createElement('div');
+        overlay.className = 'storage-config-overlay';
+        overlay.innerHTML = `
+            <div class="storage-config-modal" style="width:min(520px,95vw);">
+                <div class="storage-config-header"><h3>${esc(t('title'))}</h3>
+                    <button class="storage-config-close" data-act="close">×</button></div>
+                <div class="storage-config-body"><div class="storage-config-grid">
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('tag'))} <span style="color:#dc2626;">*</span> (${esc(this.t('twin.step.mandatory'))})</label>
+                        <select data-f="tag" style="font-size:14px;">
+                            <option value="file">${esc(t('tagFile'))}</option><option value="data">${esc(t('tagData'))}</option><option value="trigger">${esc(t('tagTrigger'))}</option></select></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('transport'))} ${opt()}</label>
+                        <input data-f="transport" type="text" list="wf-link-transports" placeholder="${esc(t('transportHint'))}" style="font-size:14px;">
+                        <datalist id="wf-link-transports"><option value="MFT"><option value="Kafka"><option value="SFTP"><option value="S3"><option value="HTTP"><option value="RabbitMQ"><option value="Azure Service Bus"></datalist></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('detail'))} ${opt()}</label><input data-f="detail" type="text" style="font-size:14px;"></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('note'))} ${opt()}</label><input data-f="note" type="text" style="font-size:14px;"></div>
+                </div></div>
+                <div class="storage-config-footer">
+                    <button class="storage-config-btn cancel" data-act="close">${esc(this.t('common.cancel'))}</button>
+                    <button class="storage-config-btn save" data-act="save">${esc(t('save'))}</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const f = (k) => overlay.querySelector(`[data-f="${k}"]`);
+        f('tag').value = meta.tag || 'data';
+        f('transport').value = meta.transport?.name || '';
+        f('detail').value = meta.detail || '';
+        f('note').value = meta.transport?.note || '';
+        const close = () => overlay.remove();
+        overlay.querySelectorAll('[data-act="close"]').forEach((b) => { b.onclick = close; });
+        overlay.querySelector('[data-act="save"]').onclick = () => {
+            const cur = this._wfLinkMeta.get(key) || meta;
+            this._wfLinkMeta.set(key, {
+                ...cur, tag: f('tag').value, detail: f('detail').value.trim(),
+                transport: { ...(cur.transport || {}), name: f('transport').value.trim(), note: f('note').value.trim(), driver: cur.transport?.driver ?? null },
+            });
+            this._workflowDirty = true;
+            this._scheduleStructureSave?.();
+            this._updateLinkLabels();
+            close();
+        };
+    }
+
     /** The names of this canvas's Step nodes, one node left out (the one being edited). */
     _stepNames(exceptId = null) {
         const all = this.editor.export().drawflow.Home.data;
@@ -10836,6 +11016,7 @@ class WorkflowEditor {
             });
             this._workflowDirty = true;
             this.updateStepNodeDisplay(nodeId);
+            if (cur.name !== f('name').value.trim()) this._wfRekeyLinkMeta(nodeId, cur);
             return true;
         };
 
@@ -10851,9 +11032,9 @@ class WorkflowEditor {
                 const cur = this.editor.getNodeFromId(nodeId)?.data || {};
                 this.showCodeNodeModal(nodeId, {
                     data: { name: f('name').value.trim() || cur.name, code: run.code, exits: run.exits, mcp_servers: run.mcp_servers,
-                        timeout_s: run.timeout_s, args: run.args, reuse: cur.reuse, run_again: cur.run_again },
+                        timeout_s: run.timeout_s, args: run.args },
                     onApply: (cfg) => {
-                        run = { kind: 'code', code: cfg.code, ...(cfg.exits.length ? { exits: cfg.exits } : {}), mcp_servers: cfg.mcp_servers,
+                        run = { kind: 'code', code: cfg.code, mcp_servers: cfg.mcp_servers,
                             timeout_s: cfg.timeout_s, ...(cfg.args && Object.keys(cfg.args).length ? { args: cfg.args } : {}) };
                         renderRun();
                     },
@@ -10986,14 +11167,14 @@ class WorkflowEditor {
                     ${pane('settings', `<div class="storage-config-grid">
                         <div class="storage-config-folder full"><label>Name</label><input data-f="name" type="text"></div>
                         <div data-f="descwrap" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('codeLibrary.description'))}</label><input data-f="description" type="text"></div>
-                        <div class="storage-config-folder"><label>Exits (comma-separated, in connector order)</label><input data-f="exits" type="text" placeholder="None: the output goes to the next node"></div>
+                        <div class="storage-config-folder" ${attached ? 'style="display:none;"' : ''}><label>Exits (comma-separated, in connector order)</label><input data-f="exits" type="text" placeholder="None: the output goes to the next node"></div>
                         <div class="storage-config-folder"><label>Timeout (seconds)</label><input data-f="timeout" type="number" min="1" max="300"></div>
-                        ${node ? `<div class="storage-config-folder"><label>${this.escapeHtml(this.t('workflow.loop.maxRunsLabel'))}</label><input data-f="max_loop_runs" type="number" min="1" step="1">
+                        ${node && !attached ? `<div class="storage-config-folder"><label>${this.escapeHtml(this.t('workflow.loop.maxRunsLabel'))}</label><input data-f="max_loop_runs" type="number" min="1" step="1">
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.loop.maxRunsHelp', { n: window.WorkflowLoops?.DEFAULT_MAX_RUNS ?? 200 }))}</small></div>` : ''}
-                        ${node && this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                        ${node && !attached && this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                             <input data-f="run_again" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.runAgainLabel'))}</label>
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.runAgainHelp'))}</small></div>` : ''}
-                        ${node && !this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                        ${node && !attached && !this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                             <input data-f="reuse" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.reuseLabel'))}</label>
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.reuseHelp'))}</small></div>` : ''}
                         <div data-f="connect" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('workflow.connect.title'))}</label>
@@ -14651,7 +14832,9 @@ class WorkflowEditor {
                 : Object.entries(node.outputs || {}).flatMap(([port, out]) =>
                     (out.connections || []).map((c) => ({ to: String(c.node), from_port: port, to_port: c.output })));
             for (const e of nodeEdges) {
-                edges.push({ from: id, to: e.to, from_port: e.from_port, to_port: e.to_port });
+                edges.push({ from: id, to: e.to, from_port: e.from_port, to_port: e.to_port,
+                    // A twin's link carries what moves over it, kept by the end names (see _wfLinkKey).
+                    ...(this._twinMode ? { meta: this._wfLinkMeta?.get(this._wfLinkKey(data, id, e.from_port, e.to, e.to_port)) ?? null } : {}) });
             }
         });
 
@@ -15542,6 +15725,13 @@ class WorkflowEditor {
                 this.editor.addConnection(fromId, toId, outputPort, inputPort);
             }
         });
+        // A twin's link meta, by the end names: over the defaults the connections above just got.
+        if (this._twinMode) {
+            const all = this.editor.drawflow.drawflow.Home.data;
+            const loaded = window.TwinStep.remapMeta(edges, (id) => window.TwinStep.nodeKeyName(all[idMap[id] || id]?.data));
+            this._wfLinkMeta = new Map([...(this._wfLinkMeta || []), ...loaded]);
+            this._updateLinkLabels();
+        }
 
         // Render any existing documents attached to nodes
         this.renderAllNodeDocuments(nodes, idMap);
@@ -21112,6 +21302,7 @@ class WorkflowEditor {
 
         if (this._twinMode) { this._twinMode = false; this.renderAgentsPanel(); }   // a cleared canvas is a plain workflow
         this.editor.clear();
+        this._wfLinkMeta = new Map();
         // Leaving the workflow ends presence; the reload after a Save of the same
         // workflow (keepSession) keeps the socket, so peers don't see a leave/join.
         if (!keepSession) window.WorkflowCollab?.closed(this);

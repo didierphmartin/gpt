@@ -57,6 +57,22 @@
       "argsHint": "A value may hold {name} placeholders, filled from the step’s input.",
       "noArgs": "No arguments.",
       "argsMissing": "Required arguments left empty: {{names}}"
+    },
+    "link": {
+      "title": "Link",
+      "tag": "What moves",
+      "tagFile": "File",
+      "tagData": "Data",
+      "tagTrigger": "Trigger",
+      "transport": "Transport",
+      "transportHint": "MFT, Kafka, SFTP…",
+      "detail": "Detail",
+      "note": "Note",
+      "save": "Save",
+      "edit": "Edit this link"
+    },
+    "warn": {
+      "noFiles": "This step's code does not return files, but the link carries a file"
     }
   },
   "heal": {
@@ -2219,8 +2235,8 @@
     },
     "disabledDropped": "Some nodes had “Disable execution” set, which no longer exists, so they now run: {{names}}. To skip a node while debugging, turn on Debug mode (Workflow Settings): a node whose output is kept is reused.",
     "nodeView": {
-        "empty": "No result yet: run this node.",
-        "bad": "This node's result cannot be shown."
+      "empty": "No result yet: run this node.",
+      "bad": "This node's result cannot be shown."
     },
     "loop": {
       "maxRunsLabel": "Max loop runs",

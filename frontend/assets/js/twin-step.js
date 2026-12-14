@@ -29,7 +29,8 @@
         switch (run.kind) {
             case 'code': {
                 const { kind, ...rest } = run;
-                return { ...data, ...rest, type: 'code', exits: rest.exits || ['done'] };
+                // A Step has one output port: one exit, whatever run.exits says.
+                return { ...data, ...rest, type: 'code', exits: ['done'] };
             }
             case 'component':
                 return { ...data, type: 'code', code_component_id: run.code_component_id, args: run.args };
@@ -65,7 +66,7 @@
     function tagMismatch(parentData, tag) {
         if (tag !== 'file' || !isActive(parentData)) return null;
         const run = parentData.run;
-        if (run.kind === 'tool') return null;
+        if (run.kind === 'tool' || run.kind === 'component') return null;   // code unknown at edit time / a call
         if (!/['"]files['"]/.test(run.code || '')) return 'twin.warn.noFiles';
         return null;
     }
@@ -81,11 +82,38 @@
         return String(doc || '').split(/\r?\n/)
             .map(l => l.trim()
                 .replace(/^(#{1,6}\s+|>\s*|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)/, '')
-                .replace(/(\*\*|__|\*|_|`)/g, '')
+                .replace(/(\*\*|__)(.+?)\1/g, '$2')
+                .replace(/(\*)(\S.*?\S|\S)\1/g, '$2')
+                .replace(/(^|\W)_(\S.*?\S|\S)_(?!\w)/g, '$1$2')
+                .replace(/`/g, '')
                 .trim())
             .filter(Boolean)
             .slice(0, n);
     }
 
-    return { lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
+    // The name a node has in a link key: a step its name, Start 'start', Output 'output:<name>' (or 'output').
+    function nodeKeyName(data) {
+        if (!data) return '';
+        if (data.type === 'start') return 'start';
+        if (data.type === 'output') return data.name ? 'output:' + data.name : 'output';
+        return String(data.name || '');
+    }
+
+    function defaultMeta() {
+        return { tag: 'data', detail: '', transport: { name: '', note: '', driver: null } };
+    }
+
+    // The link meta of loaded edges ({from, to, from_port, to_port, meta}) as a Map keyed by name, never by id.
+    function remapMeta(edges, nameOfId) {
+        const out = new Map();
+        for (const e of edges || []) {
+            if (!e || !e.meta) continue;
+            const a = nameOfId(e.from), b = nameOfId(e.to);
+            if (!a || !b) continue;
+            out.set(linkKey(a, e.from_port || 'output_1', b, e.to_port || 'input_1'), e.meta);
+        }
+        return out;
+    }
+
+    return { nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
 });

@@ -57,6 +57,22 @@
       "argsHint": "Une valeur peut contenir des repères {name}, remplis depuis l’entrée de l’étape.",
       "noArgs": "Aucun argument.",
       "argsMissing": "Arguments obligatoires vides : {{names}}"
+    },
+    "link": {
+      "title": "Lien",
+      "tag": "Ce qui circule",
+      "tagFile": "Fichier",
+      "tagData": "Données",
+      "tagTrigger": "Déclencheur",
+      "transport": "Transport",
+      "transportHint": "MFT, Kafka, SFTP…",
+      "detail": "Détail",
+      "note": "Note",
+      "save": "Enregistrer",
+      "edit": "Modifier ce lien"
+    },
+    "warn": {
+      "noFiles": "Le code de cette étape ne renvoie pas de fichiers, mais le lien transporte un fichier"
     }
   },
   "heal": {
@@ -2219,8 +2235,8 @@
     },
     "disabledDropped": "Certains nœuds avaient « Désactiver l'exécution », qui n'existe plus ; ils s'exécutent donc maintenant : {{names}}. Pour ignorer un nœud pendant le débogage, activez le mode débogage (Paramètres du workflow) : un nœud dont la sortie est conservée est réutilisé.",
     "nodeView": {
-        "empty": "Pas encore de résultat : lancez ce nœud.",
-        "bad": "Le résultat de ce nœud ne peut pas être affiché."
+      "empty": "Pas encore de résultat : lancez ce nœud.",
+      "bad": "Le résultat de ce nœud ne peut pas être affiché."
     },
     "loop": {
       "maxRunsLabel": "Nombre max. de tours de boucle",

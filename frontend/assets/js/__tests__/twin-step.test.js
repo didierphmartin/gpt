@@ -6,9 +6,10 @@ const p = T.lower({ type: 'step', name: 'A', doc: 'x', run: null });
 assert.strictEqual(p.type, 'twin-pause');
 assert.strictEqual(p.doc, 'x');
 assert.deepStrictEqual(T.lower({ type: 'agent', a: 1 }), { type: 'agent', a: 1 });
+// a Step has one output port: a code step always exits 'done', whatever run.exits says
 assert.deepStrictEqual(
     T.lower({ type: 'step', name: 'C', run: { kind: 'code', code: 'x', exits: ['a', 'b'] } }),
-    { type: 'code', name: 'C', code: 'x', exits: ['a', 'b'], run: { kind: 'code', code: 'x', exits: ['a', 'b'] } });
+    { type: 'code', name: 'C', code: 'x', exits: ['done'], run: { kind: 'code', code: 'x', exits: ['a', 'b'] } });
 assert.deepStrictEqual(T.lower({ type: 'step', run: { kind: 'code', code: 'x' } }).exits, ['done']);
 assert.ok(!('kind' in T.lower({ type: 'step', run: { kind: 'code', code: 'x' } })));
 const comp = T.lower({ type: 'step', name: 'K', run: { kind: 'component', code_component_id: 7, args: { a: 1 } } });
@@ -51,6 +52,8 @@ assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'code', code: 'ret
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'code', code: 'return {"files":[]}' } }, 'file'), null);
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'tool', server: 's', tool: 't' } }, 'file'), null);
 assert.strictEqual(T.tagMismatch({ type: 'step', run: null }, 'file'), null);
+// a component's code is unknown at edit time: no warning
+assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'component', code_component_id: 3 } }, 'file'), null);
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'code', code: '' } }, 'data'), null);
 
 // uniqueName
@@ -65,4 +68,36 @@ assert.deepStrictEqual(T.previewLines('# Title\n\nSome **bold** text\n- item one
 assert.deepStrictEqual(T.previewLines('1. first\n- [ ] task\n`code`', 5), ['first', 'task', 'code']);
 assert.deepStrictEqual(T.previewLines(''), []);
 assert.deepStrictEqual(T.previewLines(null), []);
+// previewLines keeps identifiers and arithmetic, strips paired emphasis only
+assert.deepStrictEqual(T.previewLines('call_tool'), ['call_tool']);
+assert.deepStrictEqual(T.previewLines('2*3'), ['2*3']);
+assert.deepStrictEqual(T.previewLines('snake_case_name here'), ['snake_case_name here']);
+assert.deepStrictEqual(T.previewLines('**bold**'), ['bold']);
+assert.deepStrictEqual(T.previewLines('__bold__ and _it_ and *it*'), ['bold and it and it']);
+
+// nodeKeyName: the name a node has in a link key
+assert.strictEqual(T.nodeKeyName({ type: 'step', name: 'Load' }), 'Load');
+assert.strictEqual(T.nodeKeyName({ type: 'start' }), 'start');
+assert.strictEqual(T.nodeKeyName({ type: 'output', name: 'Report' }), 'output:Report');
+assert.strictEqual(T.nodeKeyName({ type: 'output' }), 'output');
+assert.strictEqual(T.nodeKeyName(null), '');
+
+// defaultMeta
+assert.deepStrictEqual(T.defaultMeta(), { tag: 'data', detail: '', transport: { name: '', note: '', driver: null } });
+assert.notStrictEqual(T.defaultMeta(), T.defaultMeta());
+
+// remapMeta: keys come from names, not ids, so a reload under new ids gives the same keys
+const meta = { tag: 'file', detail: 'a.csv', transport: { name: 'MFT', note: '', driver: null } };
+const names1 = { 7: 'start', 9: 'Load', 8: 'output:R' };
+const names2 = { 12: 'start', 15: 'Load', 13: 'output:R' };
+const m1 = T.remapMeta([
+    { from: 7, to: 9, from_port: 'output_1', to_port: 'input_1', meta },
+    { from: 9, to: 8, from_port: 'output_1', to_port: 'input_1', meta: null },
+], (id) => names1[id]);
+const m2 = T.remapMeta([{ from: 12, to: 15, from_port: 'output_1', to_port: 'input_1', meta }], (id) => names2[id]);
+assert.deepStrictEqual([...m1.keys()], ['start|output_1|Load|input_1']);
+assert.deepStrictEqual([...m1.keys()], [...m2.keys()]);
+assert.deepStrictEqual(m1.get('start|output_1|Load|input_1'), meta);
+assert.strictEqual(T.remapMeta([{ from: 1, to: 2, meta }], () => '').size, 0);
+assert.strictEqual(T.remapMeta(null, () => 'x').size, 0);
 console.log('twin-step: ok');

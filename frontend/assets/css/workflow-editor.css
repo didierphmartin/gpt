@@ -3509,3 +3509,9 @@ body.collab-guest #workflows-list { display: none !important; }
    The choice is made in the node's form; the editor sets each class only in its own mode. */
 .workflow-node.node-reuse-on { outline: 1px dashed #3b82f6; outline-offset: 2px; }
 .workflow-node.node-run-again-on { outline: 1px dashed #f97316; outline-offset: 2px; }
+
+/* Twin link label: a solid-bordered pill on the link (workflow-editor.js _updateLinkLabels). */
+svg.connection g.wf-link-label { pointer-events: all; cursor: pointer; }
+svg.connection g.wf-link-label rect { fill: #ffffff; stroke: #1d4ed8; stroke-width: 1.5px; }
+svg.connection g.wf-link-label text { font-size: 14px; font-weight: 500; fill: #1e293b; user-select: none; }
+svg.connection g.wf-link-label tspan.wf-link-warn { font-weight: 700; fill: #b45309; }
