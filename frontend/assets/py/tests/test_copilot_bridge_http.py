@@ -36,6 +36,7 @@ class FakeSession:
         return self._play()
 
     async def close(self):
+        await asyncio.sleep(0)  # a real close awaits RPCs (abort, disconnect): it must survive cancellation
         self.closed = True
 
 
@@ -191,6 +192,7 @@ def test_client_disconnect_closes_session():
                  "query_string": b"", "root_path": "", "headers": [(b"content-type", b"application/json")],
                  "client": ("127.0.0.1", 5000), "server": ("127.0.0.1", 8792)}
         await asyncio.wait_for(app(scope, receive, send), timeout=5)
+        await asyncio.gather(*cb._closing)  # a close interrupted by the cancellation finishes in the background
         return sent
 
     sent = asyncio.run(drive())
@@ -369,3 +371,70 @@ def test_sdk_session_aborted_idle_is_failed():
         return await events_of(cb._SdkSession(sdk, [], lambda **kw: kw).send("hi"))
 
     assert asyncio.run(go()) == [cb.Failed("Copilot aborted the turn")]
+
+
+class TokenErrors(FakeBackend):
+    """An SdkBackend-like backend whose errors carry its token."""
+    token = "gho_secret"
+
+    def scrub(self, text):
+        return text.replace(self.token, "***")
+
+    async def models(self):
+        raise RuntimeError("401 for token gho_secret")
+
+
+def test_models_error_never_contains_token():
+    r = client_for(TokenErrors()).get("/v1/models")
+    assert r.status_code == 502 and "gho_secret" not in r.text and "***" in r.text
+
+
+def test_chat_errors_never_contain_token():
+    class OpenFails(TokenErrors):
+        async def models(self):
+            return ["gpt-5"]
+
+        async def open(self, model, system, tools):
+            raise RuntimeError("bad credentials gho_secret")
+
+    for stream in (False, True):
+        r = client_for(OpenFails()).post("/v1/chat/completions",
+                                         json={"model": "gpt-5", "messages": [USER], "stream": stream})
+        assert r.status_code == 502 and "gho_secret" not in r.text
+
+    class MidStream(TokenErrors):
+        async def models(self):
+            return ["gpt-5"]
+
+    backend = MidStream([[cb.Delta("Hel"), cb.Failed("token gho_secret expired")]])
+    r = client_for(backend).post("/v1/chat/completions", json={"model": "gpt-5", "messages": [USER], "stream": True})
+    assert "gho_secret" not in r.text and "expired" in r.text
+
+
+def test_sdk_session_turn_has_a_safety_ceiling(monkeypatch):
+    sdk = FakeSdkSession([ev("assistant.message_delta", delta_content="Hel")])  # then nothing, ever
+    monkeypatch.setattr(cb._SdkSession, "TURN_SECONDS", 0.05)
+
+    async def go():
+        return await asyncio.wait_for(events_of(cb._SdkSession(sdk, [], lambda **kw: kw).send("hi")), timeout=2)
+
+    assert asyncio.run(go()) == [cb.Delta("Hel"), cb.Failed("Copilot did not answer within 0.05 s")]
+
+
+def test_sdk_session_close_deletes_even_if_disconnect_fails():
+    class BadDisconnect(FakeSdkSession):
+        async def disconnect(self):
+            raise RuntimeError("connection lost")
+
+    deleted = []
+
+    async def delete():
+        deleted.append(True)
+
+    async def go():
+        s = cb._SdkSession(BadDisconnect(), [], lambda **kw: kw, delete=delete)
+        with pytest.raises(RuntimeError):
+            await s.close()
+
+    asyncio.run(go())
+    assert deleted == [True]

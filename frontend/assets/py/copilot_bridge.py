@@ -67,7 +67,8 @@ class LiveSession(Protocol):
 
 
 class Backend(Protocol):
-    """Opens sessions. ``tools`` are ``{"name", "description", "parameters"}`` dicts, declared without handlers."""
+    """Opens sessions. ``tools`` are ``{"name", "description", "parameters"}`` dicts, declared without handlers.
+    A backend holding a secret may also offer ``scrub(text) -> str``; the HTTP layer passes every error through it."""
 
     async def open(self, model: str, system: str, tools: list[dict]) -> LiveSession: ...
 
@@ -320,11 +321,23 @@ class Bridge:
         return out
 
 
-async def _quiet_close(session: LiveSession) -> None:
+_closing: set[asyncio.Task] = set()  # closes still running after their caller was cancelled
+
+
+async def _close_ignoring_errors(session: LiveSession) -> None:
     try:
         await session.close()
     except Exception:  # noqa: BLE001 - a session that will not close is dropped anyway
         pass
+
+
+async def _quiet_close(session: LiveSession) -> None:
+    """Close ``session`` even when the caller is being cancelled (a client that disconnected): the close runs in its
+    own task, shielded, and finishes in the background if the caller's wait is cancelled."""
+    task = asyncio.ensure_future(_close_ignoring_errors(session))
+    _closing.add(task)
+    task.add_done_callback(_closing.discard)
+    await asyncio.shield(task)
 
 
 # --- The real backend: GitHub Copilot through microsoft-copilot-sdk ------------------------------------------------
@@ -345,6 +358,8 @@ class _SdkSession:
     their type name, so this class needs no SDK import (``pending_request`` builds the SDK's
     ``HandlePendingToolCallRequest``). ``delete``, when given, removes the session's state from disk on close: the
     bridge never resumes a closed session (it seeds a new one), so keeping it would only fill the state folder."""
+
+    TURN_SECONDS = 600  # safety ceiling for one turn (a dead runtime sends nothing); not the batch-end rule
 
     def __init__(self, session: Any, tool_names: list[str], pending_request: Any, delete: Any = None):
         self._session = session
@@ -372,8 +387,13 @@ class _SdkSession:
         listed: list[str] | None = None        # tool_call_ids the assistant message asked for
         requested: dict[str, ToolRequest] = {}  # tool_call_id -> its pending request
         reply, prompt_tokens, completion_tokens = "", None, None
+        deadline = time.monotonic() + self.TURN_SECONDS
         while True:
-            event = await self._queue.get()
+            try:
+                event = await asyncio.wait_for(self._queue.get(), max(deadline - time.monotonic(), 0))
+            except TimeoutError:
+                yield Failed(f"Copilot did not answer within {self.TURN_SECONDS:g} s")
+                return
             if getattr(event, "agent_id", None):  # a sub-agent's event, not this conversation's
                 continue
             kind, data = getattr(event.type, "value", event.type), event.data
@@ -417,9 +437,11 @@ class _SdkSession:
                 await self._session.abort()
             except Exception:  # noqa: BLE001 - disconnecting below ends it anyway
                 pass
-        await self._session.disconnect()
-        if self._delete is not None:
-            await self._delete()
+        try:
+            await self._session.disconnect()
+        finally:
+            if self._delete is not None:
+                await self._delete()
 
 
 def _arguments_dict(arguments: Any) -> dict:
@@ -499,9 +521,10 @@ class SdkBackend:
             return {"signed_in": signed_in, "login": auth.login if signed_in else None,
                     "models": len(await self.models()) if signed_in else 0}
         except Exception as exc:  # noqa: BLE001 - health reports, never raises
-            return {"signed_in": False, "login": None, "models": 0, "error": self._scrub(str(exc) or type(exc).__name__)}
+            return {"signed_in": False, "login": None, "models": 0, "error": self.scrub(str(exc) or type(exc).__name__)}
 
-    def _scrub(self, text: str) -> str:
+    def scrub(self, text: str) -> str:
+        """``text`` without the sign-in token (every error the HTTP layer returns passes through here)."""
         return text.replace(self._token, "***") if self._token else text
 
     async def close(self) -> None:
@@ -547,7 +570,8 @@ def _sse(data: Any) -> str:
     return "data: " + (data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)) + "\n\n"
 
 
-async def _stream(first: dict, chunks: AsyncIterator[dict], include_usage: bool) -> AsyncIterator[str]:
+async def _stream(first: dict, chunks: AsyncIterator[dict], include_usage: bool,
+                  scrub: Any = lambda text: text) -> AsyncIterator[str]:
     try:
         yield _sse(first)
         async for chunk in chunks:
@@ -557,7 +581,7 @@ async def _stream(first: dict, chunks: AsyncIterator[dict], include_usage: bool)
                 yield _sse({k: chunk[k] for k in ("id", "object", "created", "model")} | {"choices": [], "usage": usage})
         yield _sse("[DONE]")
     except BridgeError as exc:
-        yield _sse(_error_body(exc.status, exc.message))
+        yield _sse(_error_body(exc.status, scrub(exc.message)))
     finally:
         await chunks.aclose()
 
@@ -596,8 +620,10 @@ def create_app(bridge: Bridge, backend: Backend, auth: Optional[Any] = None) -> 
     app = FastAPI(title="Copilot bridge", lifespan=lifespan)
     app.state.bridge, app.state.backend, app.state.auth = bridge, backend, auth
 
+    scrub = getattr(backend, "scrub", None) or (lambda text: text)
+
     def error(status: int, message: str) -> JSONResponse:
-        return JSONResponse(_error_body(status, message), status_code=status)
+        return JSONResponse(_error_body(status, scrub(message)), status_code=status)
 
     @app.get("/health")
     async def health() -> dict:
@@ -631,7 +657,7 @@ def create_app(bridge: Bridge, backend: Backend, auth: Optional[Any] = None) -> 
         except BridgeError as exc:
             return error(exc.status, exc.message)
         include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
-        return StreamingResponse(_stream(first, chunks, include_usage), media_type="text/event-stream",
+        return StreamingResponse(_stream(first, chunks, include_usage, scrub), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
 
     # Set here, not as ``request: Request``: postponed annotations would be looked up in the module's globals.
