@@ -48,10 +48,11 @@ function targetClass(target: Target): any {
 
 /**
  * One target's generation of a fixture in one code structure, as WorkflowController calls it (php_compile.php's
- * fixture_target_compile): {ok, result} or {ok: false, error}.
+ * fixture_target_compile): {ok, result} or {ok: false, error}. llmAccess: 'keys' (default) | 'copilot' (withLlmAccess()).
  */
-export async function fixtureTargetCompile(name: string, target: Target, mode: Mode): Promise<{ ok: boolean; result?: any; error?: string }> {
+export async function fixtureTargetCompile(name: string, target: Target, mode: Mode, llmAccess: string = 'keys'): Promise<{ ok: boolean; result?: any; error?: string }> {
   const { gen, fx, cleanup } = fixtureGenerator(name, target);
+  if (llmAccess !== 'keys') gen.withLlmAccess(llmAccess);
   const wid = Number(fx.workflow.id);
   const uid = fx.user_id !== undefined && fx.user_id !== null ? String(fx.user_id) : null;
   try {
@@ -70,7 +71,7 @@ export async function fixtureTargetCompile(name: string, target: Target, mode: M
 }
 
 /** Installs the fixture's database (replacing the previous one) and returns its generator; cleanup() removes the skills folder. */
-export function fixtureGenerator(name: string, target: Target = 'langgraph'): { gen: any; fx: any; cleanup: () => void } {
+export function fixtureGenerator(name: string, target: Target = 'langgraph'): { gen: any; fx: any; cleanup: () => void; sqlite: any } {
   const fx = loadFixture(name);
   const sqlite = installSqliteDb();
   for (const s of [...JSON.parse(readFileSync(path.join(FIXTURES, 'schema.json'), 'utf8')), ...(fx.sql ?? [])]) {
@@ -109,6 +110,7 @@ export function fixtureGenerator(name: string, target: Target = 'langgraph'): { 
   return {
     gen,
     fx,
+    sqlite,
     cleanup: () => {
       rmSync(root, { recursive: true, force: true });
       if (docRoot !== null) rmSync(docRoot, { recursive: true, force: true });

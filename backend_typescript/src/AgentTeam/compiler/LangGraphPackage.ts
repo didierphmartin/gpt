@@ -5,6 +5,7 @@ import {
   array_unique, basename, copy, entries, explode, has, implode, isEmptyArr, is_array, keysOf, mb_check_encoding_utf8,
   pathExtension, preg_replace, preg_split, sortStrings, strtolower, strtoupper, strval, trim, truthy, values, empty,
 } from './php';
+import { CopilotCompile } from './CopilotCompile';
 import { EnvVars, PackageDocs } from './PackageDocs';
 import { PythonEmitHelpers } from './PythonEmitHelpers';
 import { PythonRequirements } from './PythonRequirements';
@@ -508,6 +509,9 @@ export class LangGraphPackage {
     }
     req.push(...LangGraphPackage.skillRequirementNames(skillFiles));
     req.push(...PythonRequirements.documentNames(at(facts, 'startDocuments') ?? []));
+    if (CopilotCompile.isCopilot(facts)) {
+      req.push(...CopilotCompile.REQUIREMENTS);
+    }
     return req;
   }
 
@@ -531,12 +535,16 @@ export class LangGraphPackage {
 
   private static docFiles(facts: any, layout: string, skillFiles: Array<{ rel: string; bytes: Buffer }>, folder: string,
     entry: string): PackageFile[] {
-    return [
+    const out: PackageFile[] = [
       { path: 'requirements.txt', code: PythonRequirements.txt(LangGraphPackage.requirementNames(facts, layout, skillFiles)) },
       { path: '.env.example', code: PackageDocs.envExample(strval(facts['wfName']), LangGraphPackage.envVariables(facts),
         LangGraphPackage.optionalEnv(facts, layout)) },
       { path: 'README.md', code: LangGraphPackage.readme(facts, layout, folder, entry) },
     ];
+    if (CopilotCompile.isCopilot(facts)) {
+      out.push(CopilotCompile.bridgeFile());   // the program starts it to reach the models (GitHub Copilot)
+    }
+    return out;
   }
 
   /** The environment the program reads that .env must provide (PackageDocs' vars). */
@@ -556,7 +564,8 @@ export class LangGraphPackage {
       }
     }
     // Every LangGraph program reads MODEL_NAME: its model factory is in the script, common.py or each agent server.
-    return { keys, decision, mcp: at(facts, 'serverSlugs') ?? [], model: 'One model for every node, instead of each node\'s own' };
+    return { keys, decision, mcp: at(facts, 'serverSlugs') ?? [], model: 'One model for every node, instead of each node\'s own',
+      copilot: CopilotCompile.isCopilot(facts) };
   }
 
   /** The optional variables a layout program reads, as .env.example lists them: [what it does, KEY=example]. */

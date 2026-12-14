@@ -14,8 +14,17 @@ import { WorkflowController } from '../src/Controllers/WorkflowController';
 import { WorkflowView } from '../src/AgentTeam/compiler/WorkflowView';
 import { StartOptionGraph } from '../src/AgentTeam/StartOptionGraph';
 
-function controllerFor(fixture: string, access = true): { c: WorkflowController; cleanup: () => void } {
-  const { cleanup: dropSkills } = fixtureGenerator(fixture); // installs the fixture's database
+/** The tables CopilotCompile.mode() reads (the workflow's owner, the robot, the Copilot choice), user 3's workflow 44. */
+const COPILOT_MODE_TABLES = [
+  'CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER)',
+  'INSERT INTO agent_workflows VALUES (44, 3)',
+  'CREATE TABLE user_api_keys (user_id INTEGER, provider TEXT, api_key TEXT, enabled INTEGER)',
+];
+
+function controllerFor(fixture: string, access = true, copilot = false): { c: WorkflowController; cleanup: () => void } {
+  const { cleanup: dropSkills, sqlite } = fixtureGenerator(fixture); // installs the fixture's database
+  for (const s of COPILOT_MODE_TABLES) sqlite.exec(s);
+  if (copilot) sqlite.exec("INSERT INTO user_api_keys VALUES (3, 'copilot', '', 1)");   // user 3 chose GitHub Copilot
   const fx = loadFixture(fixture);
   // The controller reads skills from the default root (~/Documents/synergyAI/skills): point HOME at a
   // temporary one holding the fixture's skills, never the developer's own.
@@ -151,5 +160,32 @@ test('auth, id and access errors; a generator refusal is a 500 with its message'
     assert.deepEqual(await denied.c.generatePython(ctx({})), { success: false, error: 'Workflow not found or access denied', status_code: 404 });
   } finally {
     denied.cleanup();
+  }
+});
+
+// Copilot (WorkflowController.php: llm_access in the JSON, X-LLM-Access on the raw download, from CopilotCompile::mode)
+test("llm_access and X-LLM-Access follow the compiling user's choice", async () => {
+  const prev = process.env.COPILOT_DEV_SHARED_SIGNIN;
+  process.env.COPILOT_DEV_SHARED_SIGNIN = '1';   // Copilot offered on this install, whatever the edition
+  try {
+    for (const chosen of [false, true]) {
+      const want = chosen ? 'copilot' : 'keys';
+      const { c, cleanup } = controllerFor('dispatcher_demo', true, chosen);
+      try {
+        const r: any = await c.generatePython(ctx({}));
+        assert.equal(r.data.llm_access, want);
+        assert.equal(r.data.package_files.some((f: any) => f.path === 'copilot_bridge.py'), chosen);
+        const m: any = await c.generatePython(ctx({ modular: '1' }));
+        assert.equal(m.data.llm_access, want);
+        assert.equal(m.data.files.some((f: any) => f.path === 'copilot_bridge.py'), chosen);
+        const d: any = await c.generatePython(ctx({ download: '1' }));
+        assert.equal(d.headers['X-LLM-Access'], want);
+      } finally {
+        cleanup();
+      }
+    }
+  } finally {
+    if (prev === undefined) delete process.env.COPILOT_DEV_SHARED_SIGNIN;
+    else process.env.COPILOT_DEV_SHARED_SIGNIN = prev;
   }
 });

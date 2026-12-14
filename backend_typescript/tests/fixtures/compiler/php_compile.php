@@ -8,6 +8,7 @@
  *                                               -> one target's (langgraph|adk|maf|nooa) result in one mode
  *                                                  (single|modular|a2a), as WorkflowController generates it
  *   php php_compile.php targets <fixture.json>   -> {target: {mode: that result}} for every target and mode
+ *   (target / targets take an optional last argument, the LLM access: keys (default) | copilot -- withLlmAccess())
  *   php php_compile.php facts <fixture.json>     -> analyzeForEmit()'s facts (the workflow object as its fields)
  *   php php_compile.php call                     -> stdin {"class", "method", "args": [...]}: a static method's
  *                                                   return value (private ones too); an argument
@@ -144,9 +145,12 @@ const TARGET_CLASSES = [
  * One target's generation of a fixture in one code structure, as WorkflowController calls it: LangGraph's
  * generate() with {a2a} / {modular} / {}, the other targets' generateA2A() / generatePackage() / generate().
  */
-function fixture_target_compile(array $fx, string $target, string $mode): array
+function fixture_target_compile(array $fx, string $target, string $mode, string $llmAccess = 'keys'): array
 {
     $gen = fixture_generator($fx, TARGET_CLASSES[$target]);
+    if ($llmAccess !== 'keys') {
+        $gen->withLlmAccess($llmAccess);
+    }
     $wid = (int) $fx['workflow']['id'];
     $uid = isset($fx['user_id']) ? (string) $fx['user_id'] : null;
     try {
@@ -195,14 +199,14 @@ try {
             out(['ok' => true, 'result' => $result]);
             break;
         case 'target':   // target <fixture.json> <langgraph|adk|maf|nooa> <single|modular|a2a>
-            out(fixture_target_compile(fixture_load($argv[2]), $argv[3], $argv[4]));
+            out(fixture_target_compile(fixture_load($argv[2]), $argv[3], $argv[4], $argv[5] ?? 'keys'));
             break;
         case 'targets':   // targets <fixture.json> -> {target: {mode: {ok, result} | {ok: false, error}}}
             $fx = fixture_load($argv[2]);
             $all = [];
             foreach (array_keys(TARGET_CLASSES) as $t) {
                 foreach (['single', 'modular', 'a2a'] as $m) {
-                    $all[$t][$m] = fixture_target_compile($fx, $t, $m);
+                    $all[$t][$m] = fixture_target_compile($fx, $t, $m, $argv[3] ?? 'keys');
                 }
             }
             out($all);

@@ -1,3 +1,4 @@
+import { CopilotCompile } from '../AgentTeam/compiler/CopilotCompile';
 import fs from 'fs';
 import { isDuplicateKey } from '../Support/DbErrors';
 import path from 'path';
@@ -278,7 +279,12 @@ export class WorkflowController {
       const a2a = (q.a2a ?? '0') === '1';
       // A2A wins if both are set: the two are mutually exclusive in the editor's form.
       const modular = !a2a && (q.modular ?? '0') === '1';
+      // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
+      const llmAccess = await CopilotCompile.mode(workflowId, phpIntval(userId));
+      gen.withLlmAccess(llmAccess);
       const result: any = await gen.generate(workflowId, String(userId), { a2a, modular });
+      // The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
+      result.llm_access = llmAccess;
       if (zip) {
         return WorkflowController.langGraphZipResponse(result, a2a ? 'a2a' : modular ? 'modular' : 'single');
       }
@@ -294,6 +300,7 @@ export class WorkflowController {
           headers: {
             'Content-Type': 'text/x-python; charset=utf-8',
             'Content-Disposition': 'attachment; filename="' + result.filename + '"',
+            'X-LLM-Access': result.llm_access,
           },
           status_code: 200,
         };
@@ -395,9 +402,14 @@ export class WorkflowController {
         await this.compileSkillsRoot(workflowId),
         new StartDocumentStore(await this.getUserStorageFolder(userId), null, WorkflowController.NODE_DOCS_LOCAL_ROOT),
       );
+      // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
+      const llmAccess = await CopilotCompile.mode(workflowId, phpIntval(userId));
+      gen.withLlmAccess(llmAccess);
       const result: any = mode === 'a2a' ? await gen.generateA2A(workflowId, String(userId))
         : mode === 'modular' ? await gen.generatePackage(workflowId, String(userId))
         : await gen.generate(workflowId, String(userId));
+      // The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
+      result.llm_access = llmAccess;
       if (zip) {
         return WorkflowController.langGraphZipResponse(result, `${target}_${mode}`);
       }
@@ -408,6 +420,7 @@ export class WorkflowController {
           headers: {
             'Content-Type': 'text/x-python; charset=utf-8',
             'Content-Disposition': 'attachment; filename="' + result.filename + '"',
+            'X-LLM-Access': result.llm_access,
           },
           status_code: 200,
         };

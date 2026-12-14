@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { count, empty, entries, has, is_array, isEmptyArr, preg_replace, strtolower, strval, values } from './php';
 import { CompiledA2AEmit } from './CompiledA2AEmit';
+import { CopilotCompile } from './CopilotCompile';
 import { LangGraphPackage, SkillsRoot } from './LangGraphPackage';
 import { EnvVars, PackageDocs } from './PackageDocs';
 import { PlaybookEmit } from './PlaybookEmit';
@@ -82,12 +83,16 @@ export class CompiledPackage
 
     private static docFiles(analyzed: any, target: CompiledTarget, layout: string, skillFiles: any[], folder: string,
         entry: string): any[] {
-        return [
+        const out: any[] = [
             { path: 'requirements.txt', code: PythonRequirements.txt(CompiledPackage.requirementNames(analyzed, target, layout, skillFiles)) },
             { path: '.env.example', code: PackageDocs.envExample(strval(analyzed['workflow']['name']), CompiledPackage.envVariables(analyzed),
                 CompiledPackage.optionalEnv(analyzed, layout)) },
             { path: 'README.md', code: CompiledPackage.readme(analyzed, target, layout, folder, entry) },
         ];
+        if (CopilotCompile.isCopilot(analyzed)) {
+            out.push(CopilotCompile.bridgeFile());   // the program starts it to reach the models (GitHub Copilot)
+        }
+        return out;
     }
 
     /** code/<file> of a code node, as files() writes it. */
@@ -125,6 +130,9 @@ export class CompiledPackage
         req.push(...PlaybookEmit.requirementNames(analyzed));
         req.push(...LangGraphPackage.skillRequirementNames(skillFiles));
         req.push(...PythonRequirements.documentNames(analyzed['startDocuments'] ?? []));
+        if (CopilotCompile.isCopilot(analyzed)) {
+            req.push(...CopilotCompile.REQUIREMENTS);
+        }
         return req;
     }
 
@@ -151,7 +159,8 @@ export class CompiledPackage
         }
         // Only a playbook node reads MODEL_NAME (PlaybookEmit.supportBlock(), emitted with the playbook nodes).
         return { keys, decision, mcp: analyzed['serverSlugs'] ?? [],
-            model: !empty(analyzed['playbooks'] ?? null) ? 'One model for every playbook node, instead of each node\'s own' : null };
+            model: !empty(analyzed['playbooks'] ?? null) ? 'One model for every playbook node, instead of each node\'s own' : null,
+            copilot: CopilotCompile.isCopilot(analyzed) };
     }
 
     /** The optional variables a layout program reads, as .env.example lists them: [what it does, KEY=example]. */

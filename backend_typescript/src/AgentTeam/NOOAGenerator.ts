@@ -12,6 +12,7 @@ import { CompiledA2AEmit } from './compiler/CompiledA2AEmit';
 import { CompiledArchitectureDoc } from './compiler/CompiledArchitectureDoc';
 import { CompiledPackage, CompiledTarget } from './compiler/CompiledPackage';
 import { PlaybookEmit } from './compiler/PlaybookEmit';
+import { CopilotCompile } from './compiler/CopilotCompile';
 import { RunServerEmitter } from './compiler/RunServerEmitter';
 import { LangGraphPackage, StartDocumentReader, SkillsRoot } from './compiler/LangGraphPackage';
 
@@ -694,6 +695,23 @@ export class NOOAGenerator {
     private readonly startDocuments: StartDocumentReader = null,        // the package copies the Start's documents from here
   ) {}
 
+  /** Keys or GitHub Copilot (CopilotCompile): 'keys' (the default) or 'copilot', set before generate*(). */
+  private llmAccess: string = 'keys';
+
+  /**
+   * How the compiled program reaches the models (PHP trait CompiledLlmAccess): 'keys' (the providers' API keys,
+   * the default) or 'copilot' (CopilotCompile.mode(): the user whose keys the compile writes chose GitHub Copilot).
+   */
+  withLlmAccess(mode: string): this {
+    this.llmAccess = mode;
+    return this;
+  }
+
+  /** The analysis in this compile's mode: CopilotCompile.apply() in Copilot mode, else unchanged. */
+  private withLlmAccessApplied(analyzed: any): any {
+    return this.llmAccess === CopilotCompile.MODE ? CopilotCompile.apply(analyzed) : analyzed;
+  }
+
   async generate(workflowId: number, userId: string | null = null): Promise<any> {
     const analyzed = await this.analyzeWorkflow(workflowId, userId);
     const filename = NOOAGenerator.filename(analyzed);
@@ -768,8 +786,8 @@ export class NOOAGenerator {
     }
 
     // Code nodes, MCP server slugs (headers), decision routing, the Start's mode: CompiledRuntimeEmit's rules.
-    return CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, db, this.agentRepo,
-      await this.graphRepo.getGraph(workflowId), workflowId, userId);
+    return this.withLlmAccessApplied(await CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, db, this.agentRepo,
+      await this.graphRepo.getGraph(workflowId), workflowId, userId));
   }
 
   /**
@@ -793,8 +811,118 @@ export class NOOAGenerator {
     const runNodes = array_map(() => NOOAGenerator.A2A_RUN_NODE, CompiledA2AEmit.layout(analyzed));
     const files = await CompiledPackage.files(analyzed, skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles,
       NOOAGenerator.TARGET, 'a2a');
-    return CompiledArchitectureDoc.attach(CompiledA2AEmit.package(analyzed, NOOAGenerator.packageFiles(analyzed), runNodes, files,
-      preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_nooa_a2a', 'NVIDIA NOOA'), analyzed, 'nooa', 'a2a');
+    const pkg: any = CompiledA2AEmit.package(analyzed, NOOAGenerator.packageFiles(analyzed), runNodes, files,
+      preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_nooa_a2a', 'NVIDIA NOOA');
+    if (CopilotCompile.isCopilot(analyzed)) {
+      // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
+      // agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
+      // its own start (kept as the fallback for a server started alone). PHP ['code' => ...] + $f: code first.
+      pkg['files'] = values(pkg['files']).map((f: any) => {
+        if (f['path'] !== 'orchestrator.py') return f;
+        const { code, ...rest } = f;
+        return { code: NOOAGenerator.withCopilotBridgeStart(code, 'the A2A orchestrator'), ...rest };
+      });
+    }
+    return CompiledArchitectureDoc.attach(pkg, analyzed, 'nooa', 'a2a');
+  }
+
+  /** str_replace of every anchor occurrence, after checking it occurs exactly once (else Error naming the site). */
+  private static replaceOnce(text: string, anchor: string, withText: string, error: string): string {
+    const parts = text.split(anchor);
+    if (parts.length - 1 !== 1) {
+      throw new Error(error);
+    }
+    return parts.join(withText);
+  }
+
+  /**
+   * Copilot mode: code with the lines that give COPILOT_BASE_URL a value inserted right after its .env is read
+   * (COPILOT_GITHUB_TOKEN), before nooa is imported and any model client is built: copilot_bridge.py, in the
+   * program folder, read by path and started on a free local port -- unless the environment already names one
+   * (an A2A agent server spawned by its launcher inherits the launcher's). Every name it binds is deleted again:
+   * NOOA's common.py exports its _ names too (`from common import *`).
+   */
+  private static withCopilotBridgeStart(code: string, where: string): string {
+    const anchor = 'load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env\n';
+    return NOOAGenerator.replaceOnce(code, anchor, anchor + [
+      'if not os.environ.get("COPILOT_BASE_URL"):',
+      '    # GitHub Copilot: every model client goes through copilot_bridge.py, in this program folder, started once per run.',
+      '    import importlib.util as _importlib_util',
+      '    _copilot_spec = _importlib_util.spec_from_file_location("copilot_bridge", os.path.join(_HERE, "copilot_bridge.py"))',
+      '    _copilot_bridge = sys.modules["copilot_bridge"] = _importlib_util.module_from_spec(_copilot_spec)',
+      '    _copilot_spec.loader.exec_module(_copilot_bridge)',
+      '    os.environ["COPILOT_BASE_URL"] = _copilot_bridge.start_background()',
+      '    del _importlib_util, _copilot_spec, _copilot_bridge',
+      '',
+    ].join('\n'), `NOOA: the load_dotenv line of ${where} no longer matches`);
+  }
+
+  /**
+   * Copilot mode: make_llm() with a `copilot` entry in OPENAI_COMPATIBLE. Its base URL is COPILOT_BASE_URL (the
+   * <PREFIX>_BASE_URL of its key variable's name), its key "copilot" (the bridge needs none, the client requires
+   * one). An empty COPILOT_BASE_URL stops the run: without a base the client would call OpenAI's own endpoint,
+   * and a Copilot program never reaches a provider directly.
+   */
+  private static withCopilotClient(block: string): string {
+    const edits: Array<[string, string]> = [
+      ['    "glm":      ("GLM_API_KEY",      "https://api.z.ai/api/paas/v4"),\n',
+        '    "glm":      ("GLM_API_KEY",      "https://api.z.ai/api/paas/v4"),\n'
+        + '    # GitHub Copilot: the program\'s copilot_bridge.py, at COPILOT_BASE_URL (set at program start).\n'
+        + '    "copilot":  ("COPILOT_API_KEY",  None),\n'],
+      ['        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base\n'
+        + '        if base:\n'
+        + '            return get_llm_client("openai/" + str(model), api_base=base,\n'
+        + '                                  api_key=os.environ.get(env_key), **kwargs)\n', [
+        '        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base',
+        '        if p == "copilot" and not base:',
+        '            # Without a base the client would call OpenAI\'s own endpoint: a Copilot program never does.',
+        '            raise RuntimeError(',
+        '                "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "',
+        '                "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")',
+        '        if base:',
+        '            # GitHub Copilot\'s bridge takes no key; the OpenAI-compatible client requires one.',
+        '            return get_llm_client("openai/" + str(model), api_base=base,',
+        '                                  api_key="copilot" if p == "copilot" else os.environ.get(env_key), **kwargs)',
+        '',
+      ].join('\n')],
+    ];
+    for (const [anchor, withText] of edits) {
+      block = NOOAGenerator.replaceOnce(block, anchor, withText, 'NOOA: make_llm no longer matches: ' + anchor.split('\n')[0].trim());
+    }
+    return block;
+  }
+
+  /**
+   * Copilot mode: the playbook interpreter's model factory (_make_llm, in NOOA's copy of PlaybookEmit's support
+   * block) with its `copilot` arm -- a ChatOpenAI on the bridge, never without its base URL -- in its docstring
+   * and its error text too.
+   */
+  private static withCopilotPlaybookArm(support: string): string {
+    const edits: Array<[string, string]> = [
+      ['      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n',
+        '      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n'
+        + "      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n"],
+      ['        case _:\n            raise RuntimeError(\n                f"Unknown provider {provider!r}. Supported:', [
+        '        case "copilot":',
+        '            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).',
+        '            if not os.environ.get("COPILOT_BASE_URL"):',
+        '                raise RuntimeError(',
+        '                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "',
+        '                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")',
+        '            from langchain_openai import ChatOpenAI',
+        '            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",',
+        '                              temperature=temperature, max_tokens=max_tokens)',
+        '        case _:',
+        '            raise RuntimeError(',
+        '                f"Unknown provider {provider!r}. Supported:',
+      ].join('\n')],
+      ['Supported: claude, openai, gemini, grok, deepseek, kimi, glm."', 'Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot."'],
+    ];
+    for (const [anchor, withText] of edits) {
+      support = NOOAGenerator.replaceOnce(support, anchor, withText,
+        'NOOA: the playbook model factory no longer matches: ' + anchor.split('\n')[0].trim());
+    }
+    return support;
   }
 
   /**
@@ -842,7 +970,8 @@ export class NOOAGenerator {
     const hasMenus = count(GraphAnalyzer.dispatchMenus(analyzed)['menus']) !== 0;
 
     const parts: string[] = [];
-    parts.push(NOOAGenerator.headerBlock(analyzed, hasMcp));
+    const copilot = CopilotCompile.isCopilot(analyzed);
+    parts.push(copilot ? NOOAGenerator.withCopilotBridgeStart(NOOAGenerator.headerBlock(analyzed, hasMcp), 'the program header') : NOOAGenerator.headerBlock(analyzed, hasMcp));
     parts.push(B('PROVIDER CLIENT FACTORY',
       'make_llm() builds the NOOA UnifiedLLM client (litellm routing) for',
       'each agent node. Every provider-specific detail lives here:',
@@ -850,7 +979,7 @@ export class NOOAGenerator {
       '(kimi/deepseek/glm sampling rules). The node form Thinking',
       'attribute is honored here. To support a new provider: add it to',
       'OPENAI_COMPATIBLE (or a dedicated branch in make_llm).'));
-    parts.push(NOOAGenerator.llmFactoryBlock());
+    parts.push(copilot ? NOOAGenerator.withCopilotClient(NOOAGenerator.llmFactoryBlock()) : NOOAGenerator.llmFactoryBlock());
     if (hasMcp || !empty(analyzed['code'] ?? null) || !empty(analyzed['playbooks'] ?? null) || !empty(analyzed['package'] ?? null)) {
       parts.push(B('MCP CLIENT',
         'HTTP JSON-RPC client for the code nodes, playbook #Actions and the',
@@ -915,7 +1044,8 @@ export class NOOAGenerator {
         'a stub per unbound one. The node output is that transcript.'));
       // NOOA emits its own MCP client (mcpBlock), but not the shared
       // _call_mcp_tool the interpreter's bound actions call -- so ask for it.
-      parts.push(PlaybookEmit.supportBlock(false));   // _call_mcp_tool: the MCP client above
+      const support = PlaybookEmit.supportBlock(false);   // _call_mcp_tool: the MCP client above
+      parts.push(copilot ? NOOAGenerator.withCopilotPlaybookArm(support) : support);
       parts.push(PlaybookEmit.runtimeBlock());
       parts.push(!empty(analyzed['split'] ?? null)
         ? 'PLAYBOOKS = {}   # node id -> playbook, filled by workflow.py from agents/'

@@ -11,6 +11,7 @@ import { WorkflowView } from './compiler/WorkflowView';
 import { GraphAnalyzer } from './compiler/GraphAnalyzer';
 import { PythonEmitHelpers } from './compiler/PythonEmitHelpers';
 import { LangGraphRuntime } from './compiler/LangGraphRuntime';
+import { CopilotCompile } from './compiler/CopilotCompile';
 import { CompiledRuntimeEmit } from './compiler/CompiledRuntimeEmit';
 import { LangGraphPackage, SkillsRoot } from './compiler/LangGraphPackage';
 import { LangGraphArchitectureDoc } from './compiler/LangGraphArchitectureDoc';
@@ -70,6 +71,8 @@ export class LangGraphGenerator {
   private skillsRoot: SkillsRoot;
   /** The requesting user's document storage: the only place a Start document is copied from (none: no copy). */
   private startDocuments: any;
+  /** Keys or GitHub Copilot (CopilotCompile): 'keys' (the default) or 'copilot', set before generate(). */
+  private llmAccess: string = 'keys';
 
   constructor(
     workflowRepo: LangGraphRepositories['workflowRepo'],
@@ -83,6 +86,20 @@ export class LangGraphGenerator {
     this.agentRepo = agentRepo;
     this.skillsRoot = skillsRoot ?? LangGraphPackage.defaultSkillsRoot();
     this.startDocuments = startDocuments;
+  }
+
+  /**
+   * How the compiled program reaches the models (PHP trait CompiledLlmAccess): 'keys' (the providers' API keys,
+   * the default) or 'copilot' (CopilotCompile.mode(): the user whose keys the compile writes chose GitHub Copilot).
+   */
+  withLlmAccess(mode: string): this {
+    this.llmAccess = mode;
+    return this;
+  }
+
+  /** The analysis in this compile's mode: CopilotCompile.apply() in Copilot mode, else unchanged. */
+  private withLlmAccessApplied(analyzed: any): any {
+    return this.llmAccess === CopilotCompile.MODE ? CopilotCompile.apply(analyzed) : analyzed;
   }
 
   // ---------- helpers (same as Python generator) ----------
@@ -297,6 +314,9 @@ export class LangGraphGenerator {
         lines.push('# Provider keys and MCP headers come only from the .env next to this script, never from the');
         lines.push('# runner python/.env (load_dotenv never overrides a variable already set).');
         lines.push('load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))');
+        if (CopilotCompile.isCopilot(facts)) {
+            lines.push(LangGraphRuntime.copilotBridgeStart());   // once per program, before any model is built
+        }
         lines.push('DEBUG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs", "_debug")   # message-history dumps, in this program folder');
         lines.push('DEBUG_STEM = Path(__file__).stem   # names this script\'s outputs/_debug message-history dumps');
         lines.push('from typing import Annotated, Awaitable, Callable, Literal, TypedDict');
@@ -322,7 +342,7 @@ export class LangGraphGenerator {
         lines.push('MODEL_NAME_OVERRIDE = os.environ.get(\'MODEL_NAME\', \'\').strip()');
         lines.push('');
         lines.push('');
-        lines.push(LangGraphRuntime.llmFactoryBlock());
+        lines.push(LangGraphRuntime.llmFactoryBlock(CopilotCompile.isCopilot(facts)));
         lines.push('');
 
         // ---------- MCP server registry (baked) ----------
@@ -1199,13 +1219,13 @@ export class LangGraphGenerator {
         // The plan the program's Flow runs on (readiness, loops, skips): only the nodes a Start reaches.
         const flowPlan = GraphAnalyzer.flowPlan(gdata, graph['edges'] ?? []);
         const startOptionLabel = startTrigger !== null ? strval(startTrigger['label'] ?? 'Start option') : null;
-        return {
+        return this.withLlmAccessApplied({
             workflow, workflowId, userId, wfName, safeName, gdata, byId, order, edges,
             startPrompt, startDocuments, providerDefaults, serverRegistry, toolCatalog, availableById,
             dispatchTargets, routedBy, agentData, playbookData, publishedPlaybooks, publishedSkipped, codeData, codeSlugs, serverSlugs, usedCatalog, usedServers, missing, edgeList,
             orchestration, defaultCron, defaultWatch, startMode, triggerNodeId, workExit, startOptionLabel,
             flowPlan,
-        };
+        });
     }
 
     /** A saved agent as PHP's Agent::toArray() reads (the TypeScript Agent record, or an array already). */
@@ -1573,6 +1593,11 @@ export class LangGraphGenerator {
         L.push('# Keys come only from the .env in this program folder, never from the runner python/.env.');
         L.push('_HERE = os.path.dirname(os.path.abspath(__file__))');
         L.push('load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)');
+        if (CopilotCompile.isCopilot(facts)) {
+            // The launcher's bridge serves the whole run: AgentSupervisor spawns the agent servers with this
+            // process's environment, COPILOT_BASE_URL included (api.py imports this module, so it starts it too).
+            L.push(LangGraphRuntime.copilotBridgeStart());
+        }
         L.push('PACKAGE_DIR = _HERE   # this program\'s folder: a relative Start document path resolves here');
         L.push('');
         L.push('import httpx');
@@ -2110,6 +2135,9 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         L.push('# This file lives in <root>/agents/; keys come only from the program folder .env (<root>/.env).');
         L.push('_HERE = os.path.dirname(os.path.abspath(__file__))');
         L.push('load_dotenv(os.path.join(os.path.dirname(_HERE), ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)');
+        if (CopilotCompile.isCopilot(facts)) {
+            L.push(LangGraphRuntime.copilotBridgeStart('os.path.dirname(_HERE)'));
+        }
         L.push('DEBUG_DIR = os.path.join(os.path.dirname(_HERE), "outputs", "_debug")   # message-history dumps, in the program folder');
         L.push('DEBUG_STEM = os.path.basename(os.path.dirname(_HERE))   # the package folder names this node\'s outputs/_debug dumps');
         L.push('');
@@ -2138,7 +2166,7 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         L.push('# script carries, duplicated here so this agent can be copied to another host');
         L.push('# alone.');
         L.push(sep); L.push('# LLM FACTORY'); L.push('# Provider/model -> LangChain chat model (same rules as the single-file script).'); L.push(sep);
-        L.push(LangGraphRuntime.llmFactoryBlock());
+        L.push(LangGraphRuntime.llmFactoryBlock(CopilotCompile.isCopilot(facts)));
         L.push('');
         L.push(sep); L.push('# MCP SERVER REGISTRY + TOOL CATALOG (this node only)'); L.push(sep);
         L.push('MCP_SERVERS = ' + PythonEmitHelpers.jsonToPython(servers, true));
@@ -3407,6 +3435,10 @@ once instead of copied per node.`;
         L.push('# (a test, a REPL) still finds the provider keys.');
         L.push('_HERE = os.path.dirname(os.path.abspath(__file__))');
         L.push('load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)');
+        if (CopilotCompile.isCopilot(facts)) {
+            // common.py is imported once per process (workflow.py, api.py, every agent module): one bridge.
+            L.push(LangGraphRuntime.copilotBridgeStart());
+        }
         L.push('DEBUG_DIR = os.path.join(_HERE, "outputs", "_debug")   # message-history dumps, in this program folder');
         L.push('DEBUG_STEM = os.path.basename(_HERE)   # the package folder names the agents\' outputs/_debug dumps');
         L.push('PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))   # the package folder: code/, skills/, outputs/, start_documents/');
@@ -3429,7 +3461,7 @@ once instead of copied per node.`;
         L.push('# Provider/model -> LangChain chat model. Every node calls this with its');
         L.push('# own baked settings, so one workflow can mix providers.');
         L.push(sep);
-        L.push(LangGraphRuntime.llmFactoryBlock());
+        L.push(LangGraphRuntime.llmFactoryBlock(CopilotCompile.isCopilot(facts)));
         L.push('');
         L.push(sep);
         L.push('# MCP SERVER REGISTRY + TOOL CATALOG (every tool this workflow uses)');

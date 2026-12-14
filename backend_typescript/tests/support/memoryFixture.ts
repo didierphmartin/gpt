@@ -75,9 +75,13 @@ export function memoryGenerator(fxIn: any, Gen: any): { gen: any; fx: any; clean
   return { gen, fx, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-/** One target's generation of the fixture in one code structure (generate / generatePackage / generateA2A). */
-export async function compile(fxIn: any, Gen: any, mode: Mode): Promise<CompileResult> {
+/**
+ * One target's generation of the fixture in one code structure (generate / generatePackage / generateA2A).
+ * llmAccess: null (the generator's default), 'keys' or 'copilot' (withLlmAccess()).
+ */
+export async function compile(fxIn: any, Gen: any, mode: Mode, llmAccess: string | null = null): Promise<CompileResult> {
   const { gen, fx, cleanup } = memoryGenerator(fxIn, Gen);
+  if (llmAccess !== null) gen.withLlmAccess(llmAccess);
   const wid = Number(fx.workflow.id);
   const uid = fx.user_id !== undefined && fx.user_id !== null ? String(fx.user_id) : null;
   try {
@@ -91,14 +95,14 @@ export async function compile(fxIn: any, Gen: any, mode: Mode): Promise<CompileR
 }
 
 /** backend/'s generator of `target` (adk, maf, nooa, langgraph) on the same fixture (php_compile.php target). */
-export function phpCompile(fx: any, target: string, mode: Mode): CompileResult {
+export function phpCompile(fx: any, target: string, mode: Mode, llmAccess: string = 'keys'): CompileResult {
   const bin = phpBin();
   if (bin === null) throw new Error(phpSkipReason());
   const dir = mkdtempSync(path.join(tmpdir(), 'mem_fixture_'));
   const file = path.join(dir, 'fixture.json');
   writeFileSync(file, JSON.stringify(fx));
   try {
-    const r = spawnSync(bin, [path.join(FIXTURES, 'php_compile.php'), 'target', file, target, mode], {
+    const r = spawnSync(bin, [path.join(FIXTURES, 'php_compile.php'), 'target', file, target, mode, llmAccess], {
       encoding: 'utf8', maxBuffer: 512 * 1024 * 1024,
       env: { ...process.env, XDEBUG_MODE: 'off', TZ: process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone },
     });

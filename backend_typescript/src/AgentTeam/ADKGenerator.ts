@@ -16,6 +16,7 @@ import { RunServerEmitter } from './compiler/RunServerEmitter';
 import { LangGraphPackage, SkillsRoot } from './compiler/LangGraphPackage';
 import { LangGraphRuntime } from './compiler/LangGraphRuntime';
 import { ADKPackage } from './compiler/ADKPackage';
+import { CopilotCompile } from './compiler/CopilotCompile';
 
 /** What the generator reads a workflow, its graph and its agents through (WorkflowRepository, WorkflowGraphRepository, AgentRepository). */
 export interface ADKRepositories {
@@ -85,6 +86,23 @@ export class ADKGenerator {
     private readonly startDocuments: any = null,         // the package copies the Start's documents from here
   ) {}
 
+  /** Keys or GitHub Copilot (CopilotCompile): 'keys' (the default) or 'copilot', set before generate*(). */
+  private llmAccess: string = 'keys';
+
+  /**
+   * How the compiled program reaches the models (PHP trait CompiledLlmAccess): 'keys' (the providers' API keys,
+   * the default) or 'copilot' (CopilotCompile.mode(): the user whose keys the compile writes chose GitHub Copilot).
+   */
+  withLlmAccess(mode: string): this {
+    this.llmAccess = mode;
+    return this;
+  }
+
+  /** The analysis in this compile's mode: CopilotCompile.apply() in Copilot mode, else unchanged. */
+  private withLlmAccessApplied(analyzed: any): any {
+    return this.llmAccess === CopilotCompile.MODE ? CopilotCompile.apply(analyzed) : analyzed;
+  }
+
   /** Generate a Google ADK Python script for the given workflow: {filename, code, architecture}. */
   async generate(workflowId: number, userId: string | null = null): Promise<any> {
     const analyzed = await this.analyzeWorkflow(workflowId, userId);
@@ -153,8 +171,8 @@ export class ADKGenerator {
       playbooks[strval(pid)] = PlaybookEmit.nodeData(pnode, await analyzer.availableToolsById(userId), defaults, userId);
     }
 
-    return CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, db, this.agentRepo,
-      await this.graphRepo.getGraph(workflowId), workflowId, userId);
+    return this.withLlmAccessApplied(await CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, db, this.agentRepo,
+      await this.graphRepo.getGraph(workflowId), workflowId, userId));
   }
 
   /**
@@ -190,7 +208,7 @@ export class ADKGenerator {
       'attribute governs reasoning mode; hard API constraints only',
       '(kimi sampling, deepseek-v4 thinking rules) are applied here.',
       'To support a new provider: add a branch in _make_model.'));
-    add('common', ADKGenerator.modelFactoryBlock());
+    add('common', ADKGenerator.modelFactoryBlock(CopilotCompile.isCopilot(analyzed)));
 
     add('common', ADKGenerator.banner('MCP SERVER REGISTRY',
       'Baked at generation time from the workflow editor config.',
@@ -269,7 +287,8 @@ export class ADKGenerator {
         'a stub per unbound one. The node output is that transcript.'));
       // ADK already emits its own mcpClientBlock() above, so the
       // interpreter's _call_mcp_tool is already defined -- do not re-emit it.
-      add('common', PlaybookEmit.supportBlock(false));
+      const support = PlaybookEmit.supportBlock(false);
+      add('common', CopilotCompile.isCopilot(analyzed) ? ADKGenerator.withCopilotPlaybookArm(support) : support);
       add('common', PlaybookEmit.runtimeBlock());
       add('common', PlaybookEmit.metadataBlock(analyzed['playbooks']));
       add('common', ADKGenerator.playbookAgentBlock());
@@ -349,8 +368,65 @@ export class ADKGenerator {
     analyzed['package'] = true;
     const runNodes = oarr(keysOf(CompiledA2AEmit.layout(analyzed)).map((k) => [k, ADKGenerator.A2A_RUN_NODE] as [string, string]));
     const files = await ADKPackage.files(analyzed, skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles, 'a2a');
-    return CompiledArchitectureDoc.attach(CompiledA2AEmit.package(analyzed, ADKGenerator.packageFiles(analyzed), runNodes, files,
-      preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_adk_a2a', 'Google ADK'), analyzed, 'adk', 'a2a');
+    const pkg: any = CompiledA2AEmit.package(analyzed, ADKGenerator.packageFiles(analyzed), runNodes, files,
+      preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_adk_a2a', 'Google ADK');
+    if (CopilotCompile.isCopilot(analyzed)) {
+      // PHP ['code' => ...] + $f: code first, then the entry's other keys.
+      pkg['files'] = values(pkg['files']).map((f: any) => {
+        if (f['path'] !== 'orchestrator.py') return f;
+        const { code, ...rest } = f;
+        return { code: ADKGenerator.withCopilotLauncher(code), ...rest };
+      });
+    }
+    return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'a2a');
+  }
+
+  /**
+   * Copilot mode, A2A: the launcher (orchestrator.py; api.py imports it) starts the bridge once, right after its
+   * .env is read. AgentSupervisor spawns the agent servers with this process's environment, COPILOT_BASE_URL
+   * included, so their common.py skips its own start.
+   */
+  private static withCopilotLauncher(code: string): string {
+    const anchor = 'load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env\n';
+    if (code.split(anchor).length - 1 !== 1) {
+      throw new Error('ADK A2A: the orchestrator\'s load_dotenv line no longer matches');
+    }
+    return code.split(anchor).join(anchor + ADKGenerator.copilotBridgeStart() + '\n');
+  }
+
+  /**
+   * Copilot mode: the lines that give COPILOT_BASE_URL a value -- copilot_bridge.py (in the program folder, read
+   * by path) started on a free local port, unless the environment already names one (an A2A agent server spawned
+   * by its launcher inherits the launcher's). Emitted after the .env is read, before any model is built.
+   */
+  private static copilotBridgeStart(): string {
+    return [
+      'if not os.environ.get("COPILOT_BASE_URL"):',
+      '    # GitHub Copilot: every model call goes through copilot_bridge.py, in this program folder, started once per run.',
+      '    import importlib.util',
+      '    _copilot_spec = importlib.util.spec_from_file_location("copilot_bridge", os.path.join(_HERE, "copilot_bridge.py"))',
+      '    copilot_bridge = sys.modules["copilot_bridge"] = importlib.util.module_from_spec(_copilot_spec)',
+      '    _copilot_spec.loader.exec_module(copilot_bridge)',
+      '    os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()',
+    ].join('\n');
+  }
+
+  /** The playbook interpreter's model factory (_make_llm) with its `copilot` arm: a ChatOpenAI on the bridge. */
+  private static withCopilotPlaybookArm(support: string): string {
+    const anchor = '    match p:\n        case "claude":\n';
+    if (support.split(anchor).length - 1 !== 1) {
+      throw new Error('ADK: the playbook model factory\'s anchor no longer matches');
+    }
+    return support.split(anchor).join([
+      '    match p:',
+      '        case "copilot":',
+      '            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).',
+      '            from langchain_openai import ChatOpenAI',
+      '            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",',
+      '                              temperature=temperature, max_tokens=max_tokens)',
+      '        case "claude":',
+      '',
+    ].join('\n'));
   }
 
   /** An A2A server's run_node: runs this server's node (NODE["id"]) with the runtime in common.py and workflow.py. */
@@ -463,6 +539,8 @@ async def run_node(request_text: str, trace) -> dict:
 
   /** Emit the file header: module docstring + all top-level imports. */
   private static headerBlock(analyzed: any): string {
+    // Copilot mode: the bridge starts here, once per process, after the .env (COPILOT_GITHUB_TOKEN) is read.
+    const copilot = CopilotCompile.isCopilot(analyzed) ? '\n' + ADKGenerator.copilotBridgeStart() : '';
     const esc = (s: string): string => str_replace(['"""', '\\'], ["'''", '\\\\'], s);
     const name = esc(strval(analyzed['workflow']['name']));
     const docBody = esc(PythonEmitHelpers.workflowDocBlock({
@@ -495,7 +573,7 @@ from dotenv import load_dotenv
 # Provider keys and MCP headers come only from the .env in this program's folder, never from the
 # runner's python/.env. load_dotenv never overrides a variable already set in the environment.
 _HERE = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env
+load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env${copilot}
 PACKAGE_DIR = _HERE   # this program's folder: code/, skills/, start_documents/ and outputs/ are relative to it
 
 from google.adk.agents import LlmAgent, SequentialAgent, ParallelAgent, BaseAgent
@@ -712,7 +790,33 @@ def _agent_instruction(prompt: str, parent_keys: list):
    * unknown providers default to "<provider>/" as a passthrough prefix.
    * If the model string already contains "/" it is used as-is (no prefix).
    */
-  private static modelFactoryBlock(): string {
+  private static modelFactoryBlock(copilot: boolean = false): string {
+    if (!copilot) {
+      return ADKGenerator.keysModelFactoryBlock();
+    }
+    // Copilot mode (CopilotCompile): every node's provider is `copilot`, its model kept.
+    const anchor = '        case _:\n';
+    const block = ADKGenerator.keysModelFactoryBlock();
+    if (block.split(anchor).length - 1 !== 1) {
+      throw new Error('ADK: the model factory\'s fallback arm no longer matches');
+    }
+    return block.split(anchor).join([
+      '        case "copilot":',
+      '            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).',
+      '            return LiteLlm(',
+      '                model="openai/" + model,',
+      '                api_base=os.environ["COPILOT_BASE_URL"],',
+      '                api_key="copilot",   # the bridge needs no key; litellm requires one',
+      '                # The bridge ignores sampling settings; without this litellm refuses, before any call, a form value',
+      "                # its own table says the model's vendor API would reject (gpt-5: temperature only 1).",
+      '                drop_params=True,',
+      '            )',
+      '        case _:',
+      '',
+    ].join('\n'));
+  }
+
+  private static keysModelFactoryBlock(): string {
     return String.raw`def _make_model(provider: str, model: str, thinking: str | None = None):
     """Resolve a (provider, model) pair to an ADK model.
 

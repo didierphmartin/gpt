@@ -32,6 +32,7 @@ const SPECS: Record<string, string> = {
   'langchain-openai': 'langchain-openai>=0.2.0',
   'langgraph': 'langgraph>=0.2.50',
   'mcp': 'mcp<2',   // nooa 0.0.8 targets the mcp 1.x SDK API (mcp 2.0 changed the client yield shape)
+  'microsoft-copilot-sdk': 'microsoft-copilot-sdk==2.0.12',   // the copilot bridge's SDK, as docker/copilot pins it
   'nooa[mcp]': 'nooa[mcp]==0.0.8',   // 0.0.13 aborts an A2A agent that answers in plain text (CodeAct wants return_result)
   'pydantic': 'pydantic>=2.8.0',
   'python-dotenv': 'python-dotenv>=1.0.0',

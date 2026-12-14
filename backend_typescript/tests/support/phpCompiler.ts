@@ -51,8 +51,8 @@ export function phpCompile(fixture: string): { ok: boolean; result?: any; error?
 }
 
 /** Every target's (langgraph, adk, maf, nooa) PHP generation of a fixture in every mode: {target: {mode: {ok, result} | {ok: false, error}}}. */
-export function phpTargets(fixture: string): any {
-  return run(['targets', fixturePath(fixture)]);
+export function phpTargets(fixture: string, llmAccess: string = 'keys'): any {
+  return run(['targets', fixturePath(fixture), llmAccess]);
 }
 
 /** PHP's analyzeForEmit() facts for a fixture, workflow as a WorkflowView (as the TypeScript generator holds it). */

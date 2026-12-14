@@ -1,3 +1,4 @@
+import { CopilotCompile } from './CopilotCompile';
 import { count, entries, keysOf, strtolower, strtoupper, strval, trim, preg_replace } from './php';
 
 /**
@@ -9,9 +10,10 @@ import { count, entries, keysOf, strtolower, strtoupper, strval, trim, preg_repl
  * Ported from backend/src/AgentTeam/Services/PackageDocs.php.
  *
  * EnvVars, the environment a program reads: keys KEY => providers, decision KEY => URL_KEY, mcp url => slug,
- * model: what MODEL_NAME does, or null when the program does not read it.
+ * model: what MODEL_NAME does, or null when the program does not read it, copilot: true when the program reaches
+ * its models through GitHub Copilot (CopilotCompile), absent or false else.
  */
-export type EnvVars = { keys: Map<string, string[]>; decision: Map<string, string>; mcp: any; model: string | null };
+export type EnvVars = { keys: Map<string, string[]>; decision: Map<string, string>; mcp: any; model: string | null; copilot?: boolean };
 
 export class PackageDocs {
   /** Where the editor keeps skills: a single file reads them from there (SYNERGYAI_SKILLS_DIR overrides). */
@@ -24,7 +26,12 @@ export class PackageDocs {
     L.push('# The program reads .env from its own folder only, never from the runner .env.');
     L.push('# A variable already set in the environment is never overridden.');
     L.push('');
-    if (vars.keys.size) {
+    if (vars.copilot) {
+      L.push('# GitHub Copilot: every model call goes through copilot_bridge.py, which the program starts itself.');
+      L.push('# A GitHub token with Copilot access (GitHub Copilot\'s own sign-in, or a fine-grained token with');
+      L.push('# "Copilot Requests"; a classic ghp_ token is ignored). Not set: the GitHub login of this machine (gh).');
+      L.push('# ' + CopilotCompile.TOKEN_ENV + '=');
+    } else if (vars.keys.size) {
       L.push('# API keys of the LLM providers this workflow uses');
       for (const [k, provs] of vars.keys) {
         L.push('# ' + provs.join(', '));
@@ -70,12 +77,16 @@ export class PackageDocs {
    * install the packages and fill in .env. intro: the opening paragraph, one line per entry.
    */
   static head(name: string, intro: string[], folder: string, vars: EnvVars): string[] {
-    const L: string[] = [`# ${name}`, '', ...intro, ''];
+    const L: string[] = [`# ${name}`, '', ...(vars.copilot ? PackageDocs.reachingTheModels() : []), ...intro, ''];
     L.push('## Requirements');
     L.push('');
-    L.push('- Python 3.10 or newer (the code uses `match` statements). Check with `python3 --version`');
+    L.push(vars.copilot
+      ? '- Python 3.11 or newer (`copilot_bridge.py` needs it). Check with `python3 --version`'
+      : '- Python 3.10 or newer (the code uses `match` statements). Check with `python3 --version`');
     L.push('  (Windows: `py --version`).');
-    if (vars.keys.size) {
+    if (vars.copilot) {
+      L.push('- A GitHub account with a Copilot plan (see **Reaching the models** above).');
+    } else if (vars.keys.size) {
       L.push('- An API key for each LLM provider the workflow uses: '
         + [...vars.keys].map(([k, p]) => p.join(', ') + ` (\`${k}\`)`).join(', ') + '.');
     }
@@ -128,7 +139,10 @@ export class PackageDocs {
     L.push('(Windows: `copy .env.example .env`.) Then edit `.env`: remove the `# ` in front of each variable you');
     L.push('set, and write its value after the `=`.');
     L.push('');
-    if (vars.keys.size) {
+    if (vars.copilot) {
+      L.push('- `' + CopilotCompile.TOKEN_ENV + '` -- the GitHub token the models are reached with; leave it out to use');
+      L.push('  the GitHub login of this machine (see **Reaching the models** above).');
+    } else if (vars.keys.size) {
       for (const [k, provs] of vars.keys) L.push(`- \`${k}\` -- required: the API key for ` + provs.join(', ') + '.');
     } else {
       L.push('- No API key: no node of this workflow calls an LLM provider.');
@@ -151,6 +165,32 @@ export class PackageDocs {
     L.push('');
     L.push(...PackageDocs.mcpServers(vars.mcp));
     return L;
+  }
+
+  /**
+   * "Reaching the models", the first section of a Copilot-mode README (essential setup first): how the program
+   * reaches the models and signs in. Never a token: only where one goes.
+   */
+  private static reachingTheModels(): string[] {
+    const t = CopilotCompile.TOKEN_ENV;
+    return [
+      '## Reaching the models',
+      '',
+      'This program reaches its models through GitHub Copilot: each node uses its own model from your Copilot',
+      'plan, with no provider API key. It starts `' + CopilotCompile.BRIDGE_FILE + '` (in this folder) by itself, on a free',
+      'local port, and stops it when it exits.',
+      '',
+      'It signs in to GitHub with, in this order:',
+      '',
+      `1. \`${t}\` in this folder's \`.env\`: a GitHub token with Copilot access -- GitHub Copilot's own`,
+      '   sign-in, or a fine-grained personal access token with the "Copilot Requests" permission',
+      '   (github.com > Settings > Developer settings > Personal access tokens).',
+      '   A classic token (`ghp_...`) is ignored.',
+      '2. Else the GitHub account signed in on this machine with the GitHub CLI (`gh auth login`).',
+      '',
+      'The bridge keeps its state in `.copilot/` in this folder.',
+      '',
+    ];
   }
 
   /**

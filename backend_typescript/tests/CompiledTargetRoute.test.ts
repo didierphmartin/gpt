@@ -27,8 +27,17 @@ const NO_PY = (() => {
   }
 })();
 
-function controllerFor(fixture: string, access = true): { c: any; cleanup: () => void } {
-  const { cleanup: dropSkills } = fixtureGenerator(fixture); // installs the fixture's database
+/** The tables CopilotCompile.mode() reads (the workflow's owner, the robot, the Copilot choice), user 3's workflow 44. */
+const COPILOT_MODE_TABLES = [
+  'CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER)',
+  'INSERT INTO agent_workflows VALUES (44, 3)',
+  'CREATE TABLE user_api_keys (user_id INTEGER, provider TEXT, api_key TEXT, enabled INTEGER)',
+];
+
+function controllerFor(fixture: string, access = true, copilot = false): { c: any; cleanup: () => void } {
+  const { cleanup: dropSkills, sqlite } = fixtureGenerator(fixture); // installs the fixture's database
+  for (const s of COPILOT_MODE_TABLES) sqlite.exec(s);
+  if (copilot) sqlite.exec("INSERT INTO user_api_keys VALUES (3, 'copilot', '', 1)");   // user 3 chose GitHub Copilot
   const fx = loadFixture(fixture);
   // The controller reads skills from the default root (~/Documents/synergyAI/skills): point HOME at a
   // temporary one holding the fixture's skills, never the developer's own.
@@ -87,7 +96,7 @@ for (const [target, method] of TARGETS) {
       const r: any = await c[method](ctx({}));
       assert.equal(r.status_code, 200);
       assert.equal(r.success, true);
-      assert.deepEqual(Object.keys(r.data), ['filename', 'code', 'package_files', 'architecture']);
+      assert.deepEqual(Object.keys(r.data), ['filename', 'code', 'package_files', 'architecture', 'llm_access']);
       assert.equal(r.data.filename, `dispatcher_demo_${target}.py`);
       assert.ok(r.data.architecture.length > 0);
       const d: any = await c[method](ctx({ download: '1' }));
@@ -104,7 +113,7 @@ for (const [target, method] of TARGETS) {
     try {
       const m: any = await c[method](ctx({ modular: '1', download: '1' }));
       assert.equal(m.status_code, 200);
-      assert.deepEqual(Object.keys(m.data), ['root', 'files', 'architecture']);
+      assert.deepEqual(Object.keys(m.data), ['root', 'files', 'architecture', 'llm_access']);
       assert.equal(m.data.root, `dispatcher_demo_${target}`);
       assert.ok(m.data.files.some((f: any) => f.path === 'workflow.py'));
       const p: any = await c[method](ctx({ package: '1' }));
@@ -126,7 +135,7 @@ for (const [target, method] of TARGETS) {
       for (const [mode, q] of [['single', {}], ['modular', { modular: '1' }], ['a2a', { a2a: '1' }]] as const) {
         const r: any = await c[method](ctx(q));
         const want = php[target][mode].result;
-        assert.deepEqual(Object.keys(r.data), Object.keys(want), `${mode} keys`);
+        assert.deepEqual(Object.keys(r.data), [...Object.keys(want), 'llm_access'], `${mode} keys`);   // + the controller's llm_access
         if (mode === 'single') assert.equal(r.data.filename, want.filename);
         else assert.deepEqual(r.data.files.map((f: any) => f.path), want.files.map((f: any) => f.path), `${mode} files`);
       }
@@ -183,6 +192,35 @@ for (const [target, method] of TARGETS) {
       assert.deepEqual(await denied.c[method](ctx({})), { success: false, error: 'Workflow not found or access denied', status_code: 404 });
     } finally {
       denied.cleanup();
+    }
+  });
+}
+
+// Copilot (WorkflowController.php: llm_access in the JSON, X-LLM-Access on the raw download, from CopilotCompile::mode)
+for (const [target, method] of TARGETS) {
+  test(`${target}: llm_access and X-LLM-Access follow the compiling user's choice`, async () => {
+    const prev = process.env.COPILOT_DEV_SHARED_SIGNIN;
+    process.env.COPILOT_DEV_SHARED_SIGNIN = '1';   // Copilot offered on this install, whatever the edition
+    try {
+      for (const chosen of [false, true]) {
+        const want = chosen ? 'copilot' : 'keys';
+        const { c, cleanup } = controllerFor('dispatcher_demo', true, chosen);
+        try {
+          const r: any = await c[method](ctx({}));
+          assert.equal(r.data.llm_access, want);
+          assert.equal(r.data.package_files.some((f: any) => f.path === 'copilot_bridge.py'), chosen);
+          const m: any = await c[method](ctx({ modular: '1' }));
+          assert.equal(m.data.llm_access, want);
+          assert.equal(m.data.files.some((f: any) => f.path === 'copilot_bridge.py'), chosen);
+          const d: any = await c[method](ctx({ download: '1' }));
+          assert.equal(d.headers['X-LLM-Access'], want);
+        } finally {
+          cleanup();
+        }
+      }
+    } finally {
+      if (prev === undefined) delete process.env.COPILOT_DEV_SHARED_SIGNIN;
+      else process.env.COPILOT_DEV_SHARED_SIGNIN = prev;
     }
   });
 }
