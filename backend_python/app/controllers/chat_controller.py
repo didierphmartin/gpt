@@ -121,6 +121,15 @@ class ChatController:
         model = input_.get(field)
         return model.strip() if isinstance(model, str) and model.strip() != '' else None
 
+    NO_PROVIDER_MESSAGE = ('No AI model is set up yet. In Settings, under LLMs and Decision API Keys, '
+                           'add a provider key or choose GitHub Copilot.')
+
+    def _savedCopilotModel(self, provider, userId) -> str | None:
+        """Provider 'copilot' named without a model: the user's model from Settings (None for any other provider)."""
+        if provider == CopilotAccess.PROVIDER and is_numeric(userId):
+            return CopilotAccess.selectedModel(self.db, php_intval(userId))
+        return None
+
     @staticmethod
     def humanizeProviderError(raw: str) -> str:
         """Convert raw provider exception messages into something the user
@@ -1837,7 +1846,7 @@ class ChatController:
 
         # Then apply user's custom API keys (user keys override everything)
         config = self._applyUserApiKeys(config, userId, provider)
-        config = CopilotAccess.withRequestModel(config, provider, requestModel)
+        config = CopilotAccess.withRequestModel(config, provider, requestModel if requestModel is not None else self._savedCopilotModel(provider, userId))
         assistant = AIPortfolioAssistant(config)
 
         # Initialize usage logger
@@ -2137,6 +2146,8 @@ class ChatController:
             if toolsFilter is not None:
                 options['tools_filter'] = toolsFilter
 
+            if php_empty(options.get('provider')):
+                raise ProviderException.explained('', self.NO_PROVIDER_MESSAGE, 400)
             response = assistant.streamChat(message, sessionId, userId, conversationHistory, options)
 
             # Calculate response time
@@ -2658,7 +2669,7 @@ class ChatController:
 
         # Then apply user's custom API keys (user keys override everything)
         config = self._applyUserApiKeys(config, userId, provider)
-        config = CopilotAccess.withRequestModel(config, provider, requestModel)
+        config = CopilotAccess.withRequestModel(config, provider, requestModel if requestModel is not None else self._savedCopilotModel(provider, userId))
 
         # Per-node overrides from the workflow agent form win over the provider-config
         # defaults. Write into the provider's config block at its actual location — root
@@ -2803,6 +2814,8 @@ class ChatController:
             if toolsFilter is not None:
                 options['tools_filter'] = toolsFilter
 
+            if php_empty(options.get('provider')):
+                raise ProviderException.explained('', self.NO_PROVIDER_MESSAGE, 400)
             response = assistant.chat(message, userId, conversationHistory, options)
 
             responseTimeMs = int((time.time() - startTime) * 1000)

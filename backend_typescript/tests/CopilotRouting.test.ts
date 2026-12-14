@@ -335,3 +335,30 @@ test('a playbook node\'s model calls follow the run\'s user', async () => {
   assert.deepEqual(provider.requests, [], 'no provider call');
   assert.equal(bridge.requests[0].body.model, 'claude-opus-6');
 });
+
+test('a Copilot chat without a model uses the saved model', async () => {
+  await copilotDb();
+  d.exec(`INSERT INTO user_model_selections VALUES (${USER}, 'copilot', 'gpt-5-mini', NULL)`);
+  const c: any = new ChatController();
+  assert.equal(await c.savedCopilotModel('copilot', USER), 'gpt-5-mini');
+  assert.equal(await c.savedCopilotModel('claude', USER), null, 'other providers keep their own model');
+  assert.equal(await c.savedCopilotModel('copilot', OTHER), null, 'no saved model: still refused later, never guessed');
+});
+
+test('node outputs name copilot as the provider', async () => {
+  const runner: any = new GraphWorkflowRunner({ workflow_runs_dir: os.tmpdir() });
+  runner.copilot = true;
+  assert.equal(runner.answeredBy({ type: 'agent', provider: 'claude' }).provider, 'copilot');
+  assert.equal('provider' in runner.answeredBy({ type: 'start' }), false);
+  const keys: any = new GraphWorkflowRunner({ workflow_runs_dir: os.tmpdir() });
+  assert.equal(keys.answeredBy({ type: 'agent', provider: 'claude' }).provider, 'claude', 'keys runs unchanged');
+});
+
+test('a chat without a provider gets an explained error, sent once', async () => {
+  const fs = await import('fs');
+  const src = fs.readFileSync(new URL('../src/Controllers/ChatController.ts', import.meta.url), 'utf8');
+  assert.equal((src.match(/if \(!provider\) throw new Error\(ChatController\.NO_PROVIDER_MESSAGE\)/g) ?? []).length, 2, 'streaming and non-streaming chat');
+  assert.ok(ChatController.NO_PROVIDER_MESSAGE.includes('choose GitHub Copilot'));
+  assert.ok(!ChatController.NO_PROVIDER_MESSAGE.includes('.env'));
+  assert.equal((src.match(/sse\.send\('error'/g) ?? []).length, 1, 'one error event per failed chat');
+});

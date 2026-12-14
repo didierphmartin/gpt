@@ -442,7 +442,7 @@ export class GraphWorkflowRunner {
         );
         queue = [];
         for (const nodeId of Object.keys(parallelResults).map(Number)) {
-          this.nodeOutputs[nodeId] = parallelResults[nodeId];
+          this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]);
           executedNodes.push(nodeId);
           const agentNextIds = this.getNextNodeIds(nodeId, edges);
           for (const nextId of agentNextIds) {
@@ -479,7 +479,7 @@ export class GraphWorkflowRunner {
 
         this.emitNodeEvent('node_start', node, { input: nodeInput });
 
-        const output = await this.executeNode(node, userId, userPrompt, edges, executedNodes);
+        const output = this.answeredBy(await this.executeNode(node, userId, userPrompt, edges, executedNodes));
 
         this.nodeOutputs[currentNodeId] = output;
         executedNodes.push(currentNodeId);
@@ -564,7 +564,7 @@ export class GraphWorkflowRunner {
             executedNodes
           );
           for (const nodeId of Object.keys(parallelResults).map(Number)) {
-            this.nodeOutputs[nodeId] = parallelResults[nodeId];
+            this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]);
             executedNodes.push(nodeId);
             const agentNextIds = this.getNextNodeIds(nodeId, edges);
             for (const nextId of agentNextIds) {
@@ -2295,6 +2295,12 @@ export class GraphWorkflowRunner {
     }
     this.pricingCache[key] = pair;
     return pair;
+  }
+
+  /** A node output with the provider that answered: GitHub Copilot when it is chosen, whatever the node stores. */
+  private answeredBy<T extends Record<string, any>>(output: T): T {
+    if (output && output.provider != null && this.copilot) return { ...output, provider: CopilotAccess.PROVIDER };
+    return output;
   }
 
   /** { billing: 'copilot_plan' } when the Copilot plan pays this run's calls, else nothing (keys runs unchanged). */

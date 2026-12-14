@@ -227,7 +227,7 @@ class AIPortfolioAssistant:
 
             return response
         except Exception as e:
-            sseClient.sendError(str(e))
+            # The caller (ChatController) sends the one error event, worded for the user.
             raise
 
     def chatWithConversation(

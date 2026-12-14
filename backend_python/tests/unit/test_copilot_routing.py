@@ -609,3 +609,32 @@ def test_playbook_node_model_calls_follow_the_run_user(servers, tmp_path):
     assert provider.requests == [], 'no provider call'
     assert bridge.requests != []
     assert bridge.requests[0]['body']['model'] == 'claude-opus-6'
+
+
+def test_copilot_chat_without_a_model_uses_the_saved_model():
+    db = copilot_db('CREATE TABLE user_model_selections (user_id INTEGER, provider TEXT, model TEXT)')
+    db.execute(f"INSERT INTO user_model_selections VALUES ({USER}, 'copilot', 'gpt-5-mini')")
+    c = ChatController(db, make_config('http://bridge:8792'))
+    assert c._savedCopilotModel('copilot', str(USER)) == 'gpt-5-mini'
+    assert c._savedCopilotModel('claude', str(USER)) is None, 'other providers keep their own model'
+    assert c._savedCopilotModel('copilot', str(OTHER)) is None, 'no saved model: still refused later, never guessed'
+
+
+def test_node_outputs_name_copilot_as_the_provider():
+    config = CopilotAccess.apply(copilot_db(), make_config('http://127.0.0.1:9'), USER)
+    runner = dispatcher_runner(SpyDb(), config, ModelRoutes('Sales'))
+    assert runner._answeredBy({'type': 'agent', 'provider': 'claude'})['provider'] == 'copilot'
+    assert 'provider' not in runner._answeredBy({'type': 'start'})
+    keys = dispatcher_runner(SpyDb(), make_config('http://127.0.0.1:9'), ModelRoutes('Sales'))
+    assert keys._answeredBy({'type': 'agent', 'provider': 'claude'})['provider'] == 'claude', 'keys runs unchanged'
+
+
+def test_chat_without_a_provider_gets_an_explained_error():
+    import inspect
+    from app import ai_portfolio_assistant
+    from app.controllers import chat_controller
+    src = inspect.getsource(chat_controller)
+    assert src.count("raise ProviderException.explained('', self.NO_PROVIDER_MESSAGE, 400)") == 2, 'streaming and non-streaming chat'
+    assert 'choose GitHub Copilot' in ChatController.NO_PROVIDER_MESSAGE
+    assert '.env' not in ChatController.NO_PROVIDER_MESSAGE
+    assert 'sendError(' not in inspect.getsource(ai_portfolio_assistant), 'one error event per failed chat'

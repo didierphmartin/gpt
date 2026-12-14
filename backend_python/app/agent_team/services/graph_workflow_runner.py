@@ -479,7 +479,7 @@ class GraphWorkflowRunner:
                         f"output length: {outputLen}"
                     )
 
-                    self.nodeOutputs[nodeId] = result
+                    self.nodeOutputs[nodeId] = result = self._answeredBy(result)
                     executedNodes.append(nodeId)
 
                     agentNextIds = self._getNextNodeIds(nodeId, edges)
@@ -541,7 +541,7 @@ class GraphWorkflowRunner:
                 # Ensure DB connection is alive after potentially long LLM call
                 self._ensureDbConnection()
 
-                self.nodeOutputs[currentNodeId] = output
+                self.nodeOutputs[currentNodeId] = output = self._answeredBy(output)
                 executedNodes.append(currentNodeId)
 
                 usage = output.get('usage')
@@ -619,7 +619,7 @@ class GraphWorkflowRunner:
                     )
 
                     for nodeId, result in parallelResults.items():
-                        self.nodeOutputs[nodeId] = result
+                        self.nodeOutputs[nodeId] = result = self._answeredBy(result)
                         executedNodes.append(nodeId)
 
                         agentNextIds = self._getNextNodeIds(nodeId, edges)
@@ -1314,6 +1314,12 @@ class GraphWorkflowRunner:
         if d == '' or isinstance((clientSkills or {}).get(d), dict):
             return
         raise RuntimeError(f'Skill "{d}" can only run from the editor or in a compiled program: this run has no browser to run it.')
+
+    def _answeredBy(self, output: dict) -> dict:
+        """A node output with the provider that answered: GitHub Copilot when it is chosen, whatever the node stores."""
+        if isinstance(output, dict) and output.get('provider') is not None and self._copilotActive():
+            return {**output, 'provider': CopilotAccess.PROVIDER}
+        return output
 
     def _copilotActive(self) -> bool:
         """Whether this run's model calls go through GitHub Copilot (the config the runner was built on)."""

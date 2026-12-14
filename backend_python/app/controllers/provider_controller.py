@@ -79,7 +79,7 @@ class ProviderController:
                     mcpAllowlist = PackageResolver(self.db).allowedMcpServers(
                         php_intval(userIdForPackage) if is_numeric(userIdForPackage) else None
                     )
-                    mcpLoader.loadToolsForUser(None, mcpAllowlist)
+                    mcpLoader.loadToolsForUser(str(php_intval(userIdForPackage)) if is_numeric(userIdForPackage) else None, mcpAllowlist)
                     if mcpLoader.hasTools():
                         mcpTools = mcpLoader.getTools()
                         for toolName in mcpTools:

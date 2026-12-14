@@ -155,6 +155,9 @@ function uniqidMore(prefix: string): string {
 
 /** Mirrors src/Controllers/ChatController.php (the /chat streaming + non-streaming path). */
 export class ChatController {
+  /** A chat with no provider: none is offered (no provider key, Copilot not chosen) or the caller named none. */
+  static readonly NO_PROVIDER_MESSAGE = 'No AI model is set up yet. In Settings, under LLMs and Decision API Keys, add a provider key or choose GitHub Copilot.';
+
   private static readonly PROVIDER_REQUIRED =
     "This method requires $options['provider']. Silent fallback to a default provider has been removed.";
 
@@ -572,6 +575,12 @@ export class ChatController {
     return { opts, plan };
   }
 
+  /** Provider 'copilot' named without a model: the user's model from Settings (null for any other provider). */
+  private async savedCopilotModel(provider: string | null, userId: number | null): Promise<string | null> {
+    return provider === CopilotAccess.PROVIDER && userId !== null && Number.isFinite(Number(userId))
+      ? CopilotAccess.selectedModel(Number(userId)) : null;
+  }
+
   private async handleStreamingChat(req: Request, res: Response, input: ChatInput, opts: ChatOptions, plan: SkillPlan, userId: number | null): Promise<{ result: ChatResult; sessionId: string } | null> {
     const sse = new SSEStream(res);
     sse.start();
@@ -586,7 +595,9 @@ export class ChatController {
       const tools = await this.loadToolSet(userId, { sessionSearch: true, toolsFilter: input.toolsFilter, mcpUserId: input.mcpUserId ?? null });
       const executor = ChatController.executorFor(tools, plan.serverTools, input.toolsFilter);
       // PHP's streaming path never applies the max_tokens / temperature overrides.
-      const resolved = await this.resolveProvider(provider, userId, executor, undefined, CopilotAccess.withRequestModel(provider, input.requestModel));
+      if (!provider) throw new Error(ChatController.NO_PROVIDER_MESSAGE);
+      const resolved = await this.resolveProvider(provider, userId, executor, undefined,
+        CopilotAccess.withRequestModel(provider, input.requestModel) ?? (await this.savedCopilotModel(provider, userId)));
       if (!resolved) throw new Error(`Provider '${provider}' not found`);
       const result: ChatResult = await resolved.impl.streamChat(opts, sse);
       const responseTimeMs = Date.now() - started;
@@ -662,8 +673,9 @@ export class ChatController {
       });
       const code = e instanceof CopilotChoiceUnknownError ? CopilotChoiceUnknownError.STATUS : this.providerErrorStatus(raw) ?? 500;
       try {
-        sse.send('error', { error: true, message: raw, code });
-        sse.send('error', { message: this.humanizeProviderError(raw) });
+        // One error event, worded for the user (PHP: the assistant no longer sends its raw message first);
+        // it keeps the status code the raw event used to carry.
+        sse.send('error', { error: true, code, message: this.humanizeProviderError(raw) });
       } catch {
         /* connection gone */
       }
@@ -678,8 +690,9 @@ export class ChatController {
     try {
       const tools = await this.loadToolSet(userId, { sessionSearch: true, toolsFilter: input.toolsFilter, mcpUserId: input.mcpUserId ?? null });
       const executor = ChatController.executorFor(tools, plan.serverTools, input.toolsFilter);
+      if (!provider) throw new Error(ChatController.NO_PROVIDER_MESSAGE);
       const resolved = await this.resolveProvider(provider, userId, executor, { max_tokens: input.maxTokens, temperature: input.temperature },
-        CopilotAccess.withRequestModel(provider, input.requestModel));
+        CopilotAccess.withRequestModel(provider, input.requestModel) ?? (await this.savedCopilotModel(provider, userId)));
       if (!resolved) throw new Error(`Provider '${provider}' not found`);
       started = Date.now();
       const result = await resolved.impl.chat(opts);

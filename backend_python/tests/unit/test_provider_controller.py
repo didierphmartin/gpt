@@ -94,7 +94,7 @@ def test_package_allowlist_filters_and_mcp_tools_are_appended(quiet, monkeypatch
     monkeypatch.setattr('app.controllers.provider_controller.MCPToolsLoader', ML)
     r = ProviderController(Db(), CFG).list(ctx())
     assert [p['name'] for p in r['providers']] == ['kimi']
-    assert ML.seen == (None, ['S'])
+    assert ML.seen == ('3', ['S']), 'the user own MCP servers are counted'
     assert r['functions'][-5:] == ['mcp_a', 'mcp_b', 'delegate_to_agent', 'list_available_agents', 'run_agents_parallel']
     assert ML.closed == [True]                                        # Minor #3: mcpLoader.close() was called
 

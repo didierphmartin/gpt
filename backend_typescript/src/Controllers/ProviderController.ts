@@ -86,7 +86,7 @@ export class ProviderController {
       try {
         const mcpAllowlist = await new PackageResolver().allowedMcpServers(userIdForPackage);
         const mcp = new MCPToolsLoader();
-        await mcp.loadToolsForUser(null, mcpAllowlist);
+        await mcp.loadToolsForUser(userIdForPackage !== null ? String(userIdForPackage) : null, mcpAllowlist);
         for (const name of mcp.getTools().keys()) functions.push(name);
       } catch (e: any) {
         console.error('ProviderController: Failed to load MCP tools: ' + (e?.message ?? e));
