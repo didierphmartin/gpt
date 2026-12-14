@@ -718,7 +718,8 @@ class SettingsController
             return ['success' => false, 'error' => 'The GitHub Copilot service is not reachable. Start it, then try again.', 'status_code' => 502];
         }
         $token = $body['token'] ?? null;
-        return ['success' => true, 'token' => is_string($token) && $token !== '' ? $token : null, 'status_code' => 200];
+        return ['success' => true, 'token' => is_string($token) && $token !== '' ? $token : null, 'status_code' => 200,
+            'http_headers' => ['Cache-Control' => 'no-store']];
     }
 
     private function notAvailable(): array
@@ -775,7 +776,7 @@ class SettingsController
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 3,
             // device/start waits for GitHub's code; the others answer at once.
-            CURLOPT_TIMEOUT => $path === '/auth/device/start' || $path === '/auth/token' ? 60 : 10,
+            CURLOPT_TIMEOUT => $path === '/auth/device/start' || ($method === 'POST' && $path === '/auth/token') ? 60 : 10,
             CURLOPT_CUSTOMREQUEST => $method,
         ];
         if ($method === 'POST') {

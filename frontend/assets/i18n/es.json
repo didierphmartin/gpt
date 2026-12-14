@@ -2029,6 +2029,7 @@
       "saveFirst": "Guarda el workflow antes de generar el código Python.",
       "generateFailed": "Falló la generación del código",
       "copilotNoToken": "Este programa iniciará sesión en GitHub Copilot con la cuenta de GitHub de este equipo. Para darle su propio inicio de sesión, pegue un token en Ajustes → Modelos de IA.",
+      "copilotTokenUnread": "No se pudo leer el inicio de sesión de GitHub Copilot, así que este programa conserva el que se le dio antes (sin él, usa la cuenta de GitHub de este equipo). Revise GitHub Copilot en Ajustes → Modelos de IA y vuelva a compilar.",
       "viewJson": "{ } Ver JSON",
       "viewJsonTitle": "Ver la carga JSON que este workflow envía al backend al guardar",
       "runnerDownStep1": "1. Pegue esto en una terminal:",

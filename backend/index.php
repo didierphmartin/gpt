@@ -201,10 +201,16 @@ switch ($routeInfo[0]) {
             // Standard JSON response
             http_response_code($statusCode);
             header('Content-Type: application/json');
+            // Extra HTTP headers a controller asks for (e.g. Cache-Control: no-store on a secret); `http_headers`,
+            // not `headers`: some JSON bodies carry a `headers` field of their own (MCP server headers).
+            foreach (($result['http_headers'] ?? []) as $name => $value) {
+                header($name . ': ' . $value);
+            }
 
             // Remove internal fields before sending response
             unset($result['status_code']);
             unset($result['content_type']);
+            unset($result['http_headers']);
 
             echo json_encode($result);
 

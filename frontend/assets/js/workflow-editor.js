@@ -4083,6 +4083,7 @@ class WorkflowEditor {
 
                 // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
                 await this._syncRunnerEnv('python/scripts', data?.llm_access);
+                if (data?.llm_access === 'copilot') await this._writeCopilotBridge(data.package_files);
 
                 const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
                 console.log(`[WorkflowEditor] Saved generated Python to ${rootName}/python/scripts/${filename}`);
@@ -4116,6 +4117,7 @@ class WorkflowEditor {
      * already in a shared .env are kept. The token is written to the file only: never shown or logged.
      */
     async _syncRunnerEnv(folder = 'python/scripts', llmAccess = null) {
+        this._compileNotice = null;
         try {
             if (!window.localFs || !window.localFs.isSupported || !window.localFs.isSupported()) return;
             const pyDir = await window.localFs.resolvePath(folder, { create: false });
@@ -4123,9 +4125,17 @@ class WorkflowEditor {
             const keys = {};
             let plan = { set: {}, drop: [] };
             if (llmAccess === 'copilot') {
-                const token = await this._copilotPackageToken();
-                if (token) keys.COPILOT_GITHUB_TOKEN = token;
-                else this.showNotification(this.t('workflow.output.copilotNoToken'), 'warning');
+                const signIn = await this._copilotPackageToken();
+                if (signIn.token) {
+                    keys.COPILOT_GITHUB_TOKEN = signIn.token;
+                } else if (signIn.none) {
+                    // No sign-in to hand out: an older token line would keep the old account, so it goes.
+                    plan.drop = ['COPILOT_GITHUB_TOKEN'];
+                    this._compileNotice = this.t('workflow.output.copilotNoToken');
+                } else {
+                    // Not readable now (refused, service down): a token line already there stays.
+                    this._compileNotice = this.t('workflow.output.copilotTokenUnread');
+                }
             } else {
                 // Reuse the existing admin LLM-settings endpoint (system_llm_settings,
                 // returns the raw api_key per provider) — no dedicated endpoint.
@@ -4198,19 +4208,46 @@ class WorkflowEditor {
     }
 
     /**
-     * The GitHub Copilot sign-in a compiled Copilot program signs in with (GET /settings/copilot/package-token),
-     * or null (not signed in, a device login whose token the bridge cannot hand out, the service down). Kept in
+     * The GitHub Copilot sign-in a compiled Copilot program signs in with (GET /settings/copilot/package-token):
+     * {token} when the bridge hands one out; {none: true} when it answers it has none (not signed in, a device
+     * login whose token file was not found); {} when it could not be asked (refused, service down). Kept in
      * memory only for the .env write.
      */
     async _copilotPackageToken() {
         try {
             const resp = await fetch(`${this.apiBase}/settings/copilot/package-token`, { headers: this.getAuthHeaders() });
-            if (!resp.ok) return null;
+            if (!resp.ok) return {};
             const token = (await resp.json())?.token;
-            return typeof token === 'string' && token.trim() ? token.trim() : null;
+            return typeof token === 'string' && token.trim() ? { token: token.trim() } : { none: true };
         } catch (_) {
-            return null;
+            return {};
         }
+    }
+
+    /**
+     * A single-file Copilot compile: copilot_bridge.py (from the compile's files) beside the script, which
+     * starts it to reach the models. Packages already carry it among their files (_writeManifest).
+     */
+    async _writeCopilotBridge(files, folder = 'python/scripts') {
+        const bridge = (files || []).find((f) => f?.path === 'copilot_bridge.py');
+        if (!bridge) throw new Error('The GitHub Copilot compile has no copilot_bridge.py');
+        const dir = await window.localFs.resolvePath(folder, { create: true });
+        if (!dir) throw new Error(`Could not resolve synergyAI/${folder}.`);
+        const w = await (await dir.getFileHandle('copilot_bridge.py', { create: true })).createWritable();
+        await w.write(bridge.code);
+        await w.close();
+    }
+
+    /**
+     * The Copilot sign-in notice the last key sync left (null when none), as a bold block for the view the
+     * compile opens next (the generated code, the run output, the run overlay); taken once.
+     */
+    _takeCompileNotice() {
+        const msg = this._compileNotice;
+        this._compileNotice = null;
+        if (!msg) return '';
+        return `<div class="compile-notice" role="alert" style="margin:0 0 10px;padding:10px 12px;border-left:4px solid #f59e0b;`
+            + `background:#fef3c7;color:#92400e;border-radius:6px;font-size:14px;font-weight:700;">${this.escapeHtml(msg)}</div>`;
     }
 
     /**
@@ -4256,6 +4293,7 @@ class WorkflowEditor {
 
             // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
             await this._syncRunnerEnv('python/scripts', files.llmAccess);
+            if (files.llmAccess === 'copilot') await this._writeCopilotBridge(files);
 
             const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
             console.log(`[WorkflowEditor] Saved generated ADK Python to ${rootName}/python/scripts/${filename}`);
@@ -4747,6 +4785,11 @@ class WorkflowEditor {
                     await w.write(code);
                     await w.close();
                     await this._syncRunnerEnv('python/scripts', llmAccess);
+                    // The raw download is the script alone: a Copilot program also needs copilot_bridge.py beside it.
+                    if (llmAccess === 'copilot') {
+                        const target = endpoint === 'generate-python' ? 'langgraph' : endpoint.replace(/^generate-/, '');
+                        await this._writeCopilotBridge(await this._singleFiles(target));
+                    }
                     console.log(`[WorkflowEditor] Run: regenerated python/scripts/${filename}`);
                 }
             }
@@ -4917,6 +4960,7 @@ class WorkflowEditor {
 
             // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
             await this._syncRunnerEnv('python/scripts', files.llmAccess);
+            if (files.llmAccess === 'copilot') await this._writeCopilotBridge(files);
 
             const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
             console.log(`[WorkflowEditor] Saved generated MAF Python to ${rootName}/python/scripts/${filename}`);
@@ -5135,6 +5179,7 @@ class WorkflowEditor {
 
             // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
             await this._syncRunnerEnv('python/scripts', files.llmAccess);
+            if (files.llmAccess === 'copilot') await this._writeCopilotBridge(files);
 
             const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
             console.log(`[WorkflowEditor] Saved generated NOOA Python to ${rootName}/python/scripts/${filename}`);
@@ -5785,6 +5830,8 @@ class WorkflowEditor {
             }
             this._pbOverlayOpen(dfId, this.currentWorkflowName || 'Workflow', [], null,
                 { session: true, mode: convMode, replay: this._compiledSession.transcript || null });
+            const notice = this._takeCompileNotice();
+            if (notice) this._pbAppend(notice);
             return;
         }
     }
@@ -6415,6 +6462,7 @@ class WorkflowEditor {
                     <h3 class="text-lg font-semibold text-gray-900">${this._isIngestionWorkflow() ? 'Generated ingestion script (standalone Python)'
                         : `Generated ${({ langgraph: 'LangGraph', adk: 'Google ADK', maf: 'Microsoft Agent Framework', nooa: 'NVIDIA OO Agents' })[target] || 'LangGraph'} code`}</h3>
                 </div>
+                ${this._takeCompileNotice()}
                 ${files ? `<div class="flex items-center gap-2 mb-2">
                     <label class="text-xs text-gray-500">File</label>
                     <select class="code-file-select text-xs border border-gray-300 rounded px-2 py-1 font-mono">
@@ -6545,6 +6593,8 @@ class WorkflowEditor {
             if (!(await this._compiledListen(base, {}))) { this._hideCompiledScrim(); return; }
             this._hideCompiledScrim();
             this._openCompiledLive(base);
+            const notice = this._takeCompileNotice();
+            if (notice) this._pbAppend(notice);
         } catch (e) {
             this._hideCompiledScrim();
             alert(`Could not start the workflow server: ${e?.message || e}`);
@@ -6883,6 +6933,7 @@ class WorkflowEditor {
                     <h3 class="text-lg font-semibold text-gray-900">Run output — <span class="font-mono text-sm">${this.escapeHtml(filename)}</span></h3>
                     <button class="run-close-btn text-xs px-3 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded">Close</button>
                 </div>
+                ${this._takeCompileNotice()}
                 <div class="run-diag hidden mb-3 rounded-md border-l-4 border-amber-500 bg-amber-50 p-3 text-sm text-amber-900"></div>
                 <pre class="bg-gray-900 text-gray-100 text-xs rounded p-3 overflow-auto flex-1 whitespace-pre-wrap"></pre>
             </div>

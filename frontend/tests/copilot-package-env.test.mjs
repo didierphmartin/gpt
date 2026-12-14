@@ -10,7 +10,7 @@ import vm from 'node:vm';
 
 const src = readFileSync(fileURLToPath(new URL('../assets/js/workflow-editor.js', import.meta.url)), 'utf8');
 const method = (name) => {
-  const m = src.match(new RegExp(`\\n    (?:async )?${name}\\([^)]*\\) \\{[\\s\\S]*?\\n    \\}\\n`));
+  const m = src.match(new RegExp(`\\n    (?:async )?${name}\\([^\\n]*\\) \\{[\\s\\S]*?\\n    \\}\\n`));
   assert.ok(m, `method ${name} not found`);
   return m[0].trim();
 };
@@ -18,7 +18,7 @@ const TOKEN = 'gho_PACKAGETOKENSECRET';
 
 /** An editor with only the key sync, over a fake folder (one .env) and a fake backend. */
 function editor({ env, tokenAnswer = { success: true, token: TOKEN }, tokenStatus = 200 }) {
-  const files = { '.env': env };
+  const files = env == null ? {} : { '.env': env };
   const fetched = [];
   const printed = [];
   const notices = [];
@@ -53,7 +53,8 @@ function editor({ env, tokenAnswer = { success: true, token: TOKEN }, tokenStatu
     },
     console: { log: out, warn: out, error: out, info: out, debug: out },
   });
-  vm.runInContext(`this.o = {${method('_syncRunnerEnv')}, ${method('_copilotPackageToken')}};`, ctx);
+  vm.runInContext(`this.o = {${['_syncRunnerEnv', '_copilotPackageToken', '_takeCompileNotice', '_writeCopilotBridge',
+    '_generateAndWriteScript', 'generateMafScript'].map(method).join(', ')}};`, ctx);
   Object.assign(ctx.o, {
     apiBase: '/api',
     currentWorkflowIsRobot: false,
@@ -61,8 +62,9 @@ function editor({ env, tokenAnswer = { success: true, token: TOKEN }, tokenStatu
     _decisionList: async () => [],
     t: (k) => k,
     showNotification: (msg, type) => notices.push([msg, type]),
+    escapeHtml: (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'),
   });
-  return { o: ctx.o, files, fetched, printed, notices };
+  return { o: ctx.o, ctx, files, fetched, printed, notices, backend };
 }
 
 const SHARED = ['# shared by every compiled program', 'OPENAI_API_KEY=sk-old', 'JEV_API_KEY=jev-old', 'MY_SETTING=1', 'MCP_HEADERS_OUTLOOK={"old":1}', ''].join('\n');
@@ -98,14 +100,89 @@ test('a second compile replaces the token line instead of adding one', async () 
   assert.deepEqual(tokenLines, [`COPILOT_GITHUB_TOKEN=${TOKEN}`]);
 });
 
-test('no token: nothing written for it, the user is told once (bold warning), MCP headers still written', async () => {
-  for (const [answer, status] of [[{ success: true, token: null }, 200], [{ success: false, error: 'x' }, 403], [{ success: false }, 502]]) {
-    const e = editor({ env: SHARED, tokenAnswer: answer, tokenStatus: status });
+test('no token (200, null): an older token line goes, MCP headers still written, the user is told', async () => {
+  const e = editor({ env: `${SHARED}COPILOT_GITHUB_TOKEN=gho_OLD\n`, tokenAnswer: { success: true, token: null } });
+  await e.o._syncRunnerEnv('python/scripts', 'copilot');
+  assert.ok(!/COPILOT_GITHUB_TOKEN=/.test(e.files['.env']), 'the program then signs in with the machine login, as the notice says');
+  assert.ok(e.files['.env'].includes('MCP_HEADERS_OUTLOOK={"X-Outlook-Account":"k1"}'));
+  assert.ok(e.files['.env'].includes('OPENAI_API_KEY=sk-old'), 'shared provider keys stay');
+  assert.equal(e.o._compileNotice, 'workflow.output.copilotNoToken');
+  assert.deepEqual(e.notices, [], 'no corner toast');
+});
+
+test('token not readable (403/502): a token line already there stays, and the user is told so', async () => {
+  for (const [answer, status] of [[{ success: false, error: 'x' }, 403], [{ success: false }, 502]]) {
+    const e = editor({ env: `${SHARED}COPILOT_GITHUB_TOKEN=gho_OLD\n`, tokenAnswer: answer, tokenStatus: status });
     await e.o._syncRunnerEnv('python/scripts', 'copilot');
-    assert.ok(!/COPILOT_GITHUB_TOKEN=/.test(e.files['.env']));
+    assert.ok(e.files['.env'].includes('COPILOT_GITHUB_TOKEN=gho_OLD'));
     assert.ok(e.files['.env'].includes('MCP_HEADERS_OUTLOOK={"X-Outlook-Account":"k1"}'));
-    assert.deepEqual(e.notices, [['workflow.output.copilotNoToken', 'warning']]);
+    assert.equal(e.o._compileNotice, 'workflow.output.copilotTokenUnread');
   }
+});
+
+test('the notice is a bold >=14px block for the next view, taken once; a token clears it', async () => {
+  const e = editor({ env: SHARED, tokenAnswer: { success: true, token: null } });
+  await e.o._syncRunnerEnv('python/scripts', 'copilot');
+  const html = e.o._takeCompileNotice();
+  assert.match(html, /font-weight:700/);
+  assert.match(html, /font-size:14px/);
+  assert.match(html, /workflow\.output\.copilotNoToken/);
+  assert.equal(e.o._takeCompileNotice(), '');
+  e.backend['/api/settings/copilot/package-token'] = { status: 200, body: { success: true, token: TOKEN } };
+  e.o._compileNotice = 'stale';
+  await e.o._syncRunnerEnv('python/scripts', 'copilot');
+  assert.equal(e.o._takeCompileNotice(), '');
+});
+
+test('the views a compile opens show the notice: code view, run output, run overlays', () => {
+  for (const name of ['_showLangGraphCodeModal', '_openRunOutputModal', '_runCompiled', '_runListening']) {
+    assert.match(method(name), /this\._takeCompileNotice\(\)/, name);
+  }
+});
+
+const BRIDGE = { path: 'copilot_bridge.py', code: '# the bridge\n' };
+
+test('Generate (single file, MAF): a Copilot compile writes copilot_bridge.py beside the script', async () => {
+  for (const llmAccess of ['copilot', 'keys']) {
+    const e = editor({ env: SHARED });
+    const files = [{ path: 'wf_maf.py', code: 'print(1)\n' }, { path: 'README.md', code: '#' }, ...(llmAccess === 'copilot' ? [BRIDGE] : [])];
+    files.llmAccess = llmAccess;
+    let shown = null;
+    Object.assign(e.o, {
+      currentWorkflowId: 64,
+      _showGeneratingOverlay: () => ({ close() {} }),
+      _persistIfDirty: async () => {},
+      _ensureRunnerReady: async () => true,
+      _singleFiles: async () => files,
+      _showLangGraphCodeModal: (p) => { shown = p; },
+    });
+    e.ctx.window.localFs.getRootHandle = async () => ({ name: 'synergyAI' });
+    e.ctx.alert = (m) => assert.fail(String(m));
+    await e.o.generateMafScript();
+    assert.equal(e.files['wf_maf.py'], 'print(1)\n');
+    assert.equal(e.files['copilot_bridge.py'], llmAccess === 'copilot' ? '# the bridge\n' : undefined, llmAccess);
+    assert.ok(shown);
+  }
+});
+
+test('Run (single file): the raw download says Copilot, so the bridge is fetched and written too', async () => {
+  const e = editor({ env: SHARED });
+  const asked = [];
+  e.ctx.fetch = async (url) => {
+    if (url.includes('download=1')) {
+      return { ok: true, text: async () => 'print(2)\n',
+        headers: { get: (h) => ({ 'content-disposition': 'attachment; filename="wf.py"', 'x-llm-access': 'copilot' })[h.toLowerCase()] ?? null } };
+    }
+    const r = e.backend[url];
+    return { ok: r.status === 200, status: r.status, json: async () => r.body };
+  };
+  Object.assign(e.o, { currentWorkflowId: 64, _singleFiles: async (t) => { asked.push(t); return [{ path: 'wf.py', code: 'print(2)\n' }, BRIDGE]; } });
+  e.ctx.alert = (m) => assert.fail(String(m));
+  assert.equal(await e.o._generateAndWriteScript('generate-nooa', 'workflow_nooa.py'), 'wf.py');
+  assert.equal(e.files['wf.py'], 'print(2)\n');
+  assert.equal(e.files['copilot_bridge.py'], '# the bridge\n');
+  assert.deepEqual(asked, ['nooa']);
+  assert.ok(e.files['.env'].includes(`COPILOT_GITHUB_TOKEN=${TOKEN}`));
 });
 
 test('a keys package is unchanged: provider and router keys, no Copilot token', async () => {
@@ -118,12 +195,14 @@ test('a keys package is unchanged: provider and router keys, no Copilot token', 
   assert.ok(!/COPILOT_GITHUB_TOKEN/.test(e.files['.env']));
 });
 
-test('the no-token notice names no .env and exists in en/es/fr', () => {
+test('the notices name no .env and exist in en/es/fr', () => {
   for (const lang of ['en', 'es', 'fr']) {
     const j = JSON.parse(readFileSync(fileURLToPath(new URL(`../assets/i18n/${lang}.json`, import.meta.url)), 'utf8'));
-    const msg = j.workflow.output.copilotNoToken;
-    assert.equal(typeof msg, 'string', lang);
-    assert.ok(!/\.env/.test(msg), lang);
+    for (const key of ['copilotNoToken', 'copilotTokenUnread']) {
+      const msg = j.workflow.output[key];
+      assert.equal(typeof msg, 'string', `${lang} ${key}`);
+      assert.ok(!/\.env/.test(msg), `${lang} ${key}`);
+    }
   }
 });
 

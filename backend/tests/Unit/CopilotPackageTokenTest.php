@@ -130,7 +130,8 @@ PHP);
         $out = $c->copilotPackageToken(['user_id' => self::USER]);
         $this->assertTrue($out['success']);
         $this->assertSame(self::TOKEN, $out['token']);
-        $this->assertSame(['success', 'token', 'status_code'], array_keys($out), 'never the bridge body');
+        $this->assertSame(['success', 'token', 'status_code', 'http_headers'], array_keys($out), 'never the bridge body');
+        $this->assertSame(['Cache-Control' => 'no-store'], $out['http_headers'], 'no copy of the token in any cache');
         $this->assertSame(['GET /auth/token'], self::requests($log));
 
         // Chosen, but this install does not offer Copilot: behaves as keys.
