@@ -36,5 +36,6 @@ a2a-sdk[http-server]>=1.1,<2
 # copilot bridge (copilot_bridge.py beside it), which imports the Copilot SDK
 # (needs Python 3.11+) and certifi (python.org macOS builds have no CA roots).
 # fastapi/uvicorn for the bridge are already above. Pinned as docker/copilot pins it.
-microsoft-copilot-sdk==2.0.12
+# A runner on Python < 3.11 installs without the SDK; Copilot programs then need Python 3.11+.
+microsoft-copilot-sdk==2.0.12; python_version >= "3.11"
 certifi
