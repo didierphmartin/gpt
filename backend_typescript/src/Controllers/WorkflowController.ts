@@ -1,3 +1,4 @@
+import { CopilotChoiceUnknownError } from '../Services/CopilotChoiceUnknownError';
 import { CopilotCompile } from '../AgentTeam/compiler/CopilotCompile';
 import fs from 'fs';
 import { isDuplicateKey } from '../Support/DbErrors';
@@ -308,6 +309,7 @@ export class WorkflowController {
 
       return { success: true, data: result, status_code: 200 };
     } catch (e: any) {
+      if (e instanceof CopilotChoiceUnknownError) return e.response();
       console.error('[WorkflowController] generatePython failed: ' + (e?.message ?? e));
       return { success: false, error: e?.message ?? '', status_code: 500 };
     }
@@ -427,6 +429,7 @@ export class WorkflowController {
       }
       return { success: true, data: result, status_code: 200 };
     } catch (e: any) {
+      if (e instanceof CopilotChoiceUnknownError) return e.response();
       console.error(`[WorkflowController] generate-${target} (${mode}) failed: ` + (e?.message ?? e));
       return { success: false, error: e?.message ?? '', status_code: 500 };
     }
@@ -1113,6 +1116,7 @@ export class WorkflowController {
       result.status_code = result.success ? 200 : 500;
       return result as ControllerResult;
     } catch (e: any) {
+      if (e instanceof CopilotChoiceUnknownError) return e.response();
       return { success: false, error: e?.message ?? '', status_code: 500 };
     }
   }
@@ -1238,7 +1242,8 @@ export class WorkflowController {
         });
       }
     } catch (e: any) {
-      sseCallback({ type: 'error', error: e?.message ?? 'Unknown error' });
+      if (e instanceof CopilotChoiceUnknownError) sseCallback({ type: 'error', error: e.message, code: CopilotChoiceUnknownError.CODE });
+      else sseCallback({ type: 'error', error: e?.message ?? 'Unknown error' });
     }
 
     done();

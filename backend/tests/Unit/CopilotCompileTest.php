@@ -174,9 +174,20 @@ final class CopilotCompileTest extends TestCase
 
     public function testModeFollowsTheRobotForARobotWorkflow(): void
     {
+        // Individual edition: the robot has no choice of its own, it follows the person (CopilotAccess::isChosen).
         $cfg = ['edition' => 'individual'];
-        $this->assertSame('copilot', CopilotCompile::mode($this->modeDb([9]), $cfg, 2, 7));
-        $this->assertSame('keys', CopilotCompile::mode($this->modeDb([7]), $cfg, 2, 7));
+        $this->assertSame('copilot', CopilotCompile::mode($this->modeDb([7]), $cfg, 2, 7));
+        $this->assertSame('keys', CopilotCompile::mode($this->modeDb([]), $cfg, 2, 7));
+        $this->assertSame('keys', CopilotCompile::mode($this->modeDb([9]), $cfg, 2, 7));
+        // Elsewhere (developer opt-in) the robot's own row decides.
+        $prev = getenv('COPILOT_DEV_SHARED_SIGNIN');
+        putenv('COPILOT_DEV_SHARED_SIGNIN=1');
+        try {
+            $this->assertSame('copilot', CopilotCompile::mode($this->modeDb([9]), ['edition' => 'corporate'], 2, 7));
+            $this->assertSame('keys', CopilotCompile::mode($this->modeDb([7]), ['edition' => 'corporate'], 2, 7));
+        } finally {
+            putenv($prev === false ? 'COPILOT_DEV_SHARED_SIGNIN' : "COPILOT_DEV_SHARED_SIGNIN={$prev}");
+        }
     }
 
     public function testModeIsKeysWhereCopilotIsNotOffered(): void

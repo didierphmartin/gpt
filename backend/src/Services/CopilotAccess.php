@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Quantis\AIPortfolioAssistant\Services;
 
 use PDO;
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException;
 use Quantis\AIPortfolioAssistant\Providers\CustomProvider;
 use Throwable;
@@ -44,55 +45,71 @@ final class CopilotAccess
      */
     public static function isAvailable(array $config): bool
     {
-        if (Edition::isIndividual($config) || ($config['copilot_dev_shared_signin'] ?? false) === true) {
+        if (Edition::isIndividual(self::withEdition($config)) || ($config['copilot_dev_shared_signin'] ?? false) === true) {
             return true;
         }
         return getenv('COPILOT_DEV_SHARED_SIGNIN') === '1';
     }
 
-    /** Whether $userId's calls go through Copilot: chosen, on an install that offers it. */
-    public static function isRouted(PDO $db, array $config, ?int $userId): bool
+    /**
+     * $config with `edition` from GPT_EDITION when it has none: a config stripped of its edition must not
+     * read as "not individual" (that would send a Copilot user to provider keys).
+     */
+    private static function withEdition(array $config): array
     {
-        return self::isAvailable($config) && self::isChosen($db, $userId);
+        if (!array_key_exists('edition', $config)) {
+            $config['edition'] = (string) ($_ENV['GPT_EDITION'] ?? (getenv('GPT_EDITION') ?: ''));
+        }
+        return $config;
     }
 
-    /** Whether $userId chose GitHub Copilot (an enabled 'copilot' row). */
-    public static function isChosen(PDO $db, ?int $userId): bool
+    /**
+     * Whether $userId's calls go through Copilot: chosen, on an install that offers it.
+     *
+     * @throws CopilotChoiceUnknownException the choice could not be read (never "keys" by default)
+     */
+    public static function isRouted(PDO $db, array $config, ?int $userId): bool
+    {
+        return self::isAvailable($config) && self::isChosen($db, $userId, $config);
+    }
+
+    /**
+     * Whether $userId chose GitHub Copilot (an enabled 'copilot' row). On the individual edition (one person
+     * per install) the robot has no choice of its own: it follows the person, read here, so a robot created
+     * after the choice is routed too.
+     *
+     * @throws CopilotChoiceUnknownException the database could not answer: fail closed, never keys
+     */
+    public static function isChosen(PDO $db, ?int $userId, array $config = []): bool
     {
         if ($userId === null) {
             return false;
         }
         try {
-            $stmt = $db->prepare("SELECT 1 FROM user_api_keys WHERE user_id = ? AND provider = ? AND enabled = 1 LIMIT 1");
-            $stmt->execute([$userId, self::PROVIDER]);
+            if (Edition::isIndividual(self::withEdition($config)) && $userId === RobotAccount::id($db)) {
+                $stmt = $db->prepare("SELECT 1 FROM user_api_keys WHERE provider = ? AND enabled = 1 AND user_id <> ? LIMIT 1");
+                $stmt->execute([self::PROVIDER, $userId]);
+            } else {
+                $stmt = $db->prepare("SELECT 1 FROM user_api_keys WHERE user_id = ? AND provider = ? AND enabled = 1 LIMIT 1");
+                $stmt->execute([$userId, self::PROVIDER]);
+            }
             return $stmt->fetchColumn() !== false;
         } catch (Throwable $e) {
             error_log('[CopilotAccess] isChosen failed: ' . $e->getMessage());
-            return false;
+            throw new CopilotChoiceUnknownException($e);
         }
     }
 
     /**
-     * Turn the choice on or off for $userId. On the individual edition (one
-     * person per install) the robot account follows, so scheduled and robot
-     * runs go through the same Copilot; never on any other edition.
+     * Turn the choice on or off for $userId: that user's row only. The robot follows the person on the
+     * individual edition when the choice is read (isChosen), never by a copied row.
      */
-    public static function choose(PDO $db, int $userId, bool $on, array $config): void
+    public static function choose(PDO $db, int $userId, bool $on): void
     {
-        $users = [$userId];
-        if (Edition::isIndividual($config)) {
-            $robot = RobotAccount::id($db);
-            if ($robot !== null && $robot !== $userId) {
-                $users[] = $robot;
-            }
-        }
-        $delete = $db->prepare("DELETE FROM user_api_keys WHERE user_id = ? AND provider = ?");
-        $insert = $db->prepare("INSERT INTO user_api_keys (user_id, provider, api_key, enabled) VALUES (?, ?, '', 1)");
-        foreach ($users as $id) {
-            $delete->execute([$id, self::PROVIDER]);
-            if ($on) {
-                $insert->execute([$id, self::PROVIDER]);
-            }
+        $db->prepare("DELETE FROM user_api_keys WHERE user_id = ? AND provider = ?")->execute([$userId, self::PROVIDER]);
+        if ($on) {
+            $db->prepare("INSERT INTO user_api_keys (user_id, provider, api_key, enabled) VALUES (?, ?, '', 1)")
+                ->execute([$userId, self::PROVIDER]);
         }
     }
 

@@ -7,15 +7,19 @@ back to a provider key.
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
 from app.ai_portfolio_assistant import AIPortfolioAssistant
 from app.config_.configuration import Configuration
-from app.exceptions import ProviderException
+from app.agent_team.services.copilot_compile import CopilotCompile
+from app.exceptions import CopilotChoiceUnknownException, ProviderException
 from app.providers.custom_provider import CustomProvider
 from app.services.copilot_access import CopilotAccess
 from app.services.llm_provider_resolver import LLMProviderResolver
+from app.services.robot_account import RobotAccount
+from tests.unit.playbook.conftest import sqlite_db
 from tests.unit.copilot_support import ROBOT, USER, FakeServer, closed_port_url, copilot_db
 
 OK_HELLO = '{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}'
@@ -62,7 +66,7 @@ def test_not_chosen_leaves_config_alone():
 
 def test_chosen_adds_copilot_provider_and_access():
     db = copilot_db()
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     assert CopilotAccess.isChosen(db, USER) is True
     config = base_config()
     out = CopilotAccess.apply(db, config, USER)
@@ -91,7 +95,7 @@ def test_apply_db_settings_calls_apply_last():
     db = copilot_db()
     # No system_llm_settings table (and no SHOW TABLES on sqlite): the resolver logs and keeps the input;
     # the Copilot choice is still applied.
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     out = LLMProviderResolver.applyDbSettings(db, base_config(), userId=USER)
     assert out['llm_access'] == 'copilot'
     assert 'copilot' in out['providers']
@@ -107,43 +111,160 @@ def test_bridge_url_prefers_config_then_env_then_default(monkeypatch):
     assert CopilotAccess.bridgeUrl({}) == 'http://127.0.0.1:8792'
 
 
-def test_choose_writes_only_that_user_outside_individual():
+def test_choose_writes_only_that_users_row():
+    for _edition in ('', 'individual', 'corporate'):
+        db = copilot_db()
+        CopilotAccess.choose(db, USER, True)
+        assert rows(db, USER) == [{'provider': 'copilot', 'api_key': '', 'enabled': 1}]
+        assert rows(db, ROBOT) == []
+        # Choosing again is harmless; switching off removes the row.
+        CopilotAccess.choose(db, USER, True)
+        CopilotAccess.choose(db, USER, False)
+        assert rows(db, USER) == []
+
+
+def db_without_robot():
+    """The person but no robot yet, and what RobotAccount.ensure() writes."""
+    return sqlite_db(
+        'CREATE TABLE user_api_keys (user_id INTEGER NOT NULL, provider TEXT NOT NULL, api_key TEXT NOT NULL,'
+        ' enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, provider))',
+        'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, first_name TEXT, last_name TEXT,'
+        ' password TEXT, provider TEXT, role TEXT, kind TEXT, email_verified INTEGER)',
+        'CREATE TABLE packages (role TEXT, name TEXT, builtin INTEGER, capabilities TEXT)',
+        f"INSERT INTO users (id, email, kind) VALUES ({USER}, 'me@x', 'user')")
+
+
+def test_robot_created_after_the_choice_follows_the_person_on_individual(monkeypatch):
+    monkeypatch.delenv('COPILOT_DEV_SHARED_SIGNIN')
+    individual = {'edition': 'individual'}
+    db = db_without_robot()
+    CopilotAccess.choose(db, USER, True)
+    robot = RobotAccount.ensure(db)
+
+    assert CopilotAccess.isRouted(db, individual, robot) is True
+    assert rows(db, robot) == [], 'derived, never copied'
+    assert CopilotAccess.apply(db, individual, robot).get('llm_access') == 'copilot'
+
+    CopilotAccess.choose(db, USER, False)
+    assert CopilotAccess.isRouted(db, individual, robot) is False
+
+
+def test_robot_never_derives_outside_individual():
+    db = db_without_robot()
+    CopilotAccess.choose(db, USER, True)
+    robot = RobotAccount.ensure(db)
+    # Developer opt-in (fixture): Copilot is offered, but the robot has no choice of its own.
+    for config in ({'edition': ''}, {'edition': 'corporate'}):
+        assert CopilotAccess.isRouted(db, config, robot) is False
+    assert CopilotAccess.isRouted(db, {'edition': 'corporate'}, USER) is True
+
+
+class FailingDb:
+    """Reads of the Copilot choice (user_api_keys) fail; workflow 5 is the person's; every call is counted."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def fetch_one(self, sql, params=None):
+        self.calls += 1
+        if 'user_api_keys' in sql:
+            raise ConnectionError('(2003, "Can\'t connect to MySQL server")')
+        if 'agent_workflows' in sql:
+            return {'user_id': USER}
+        return None
+
+    def fetch_all(self, sql, params=None):
+        self.calls += 1
+        if 'user_api_keys' in sql:
+            raise ConnectionError('(2003, "Can\'t connect to MySQL server")')
+        return []
+
+
+def assert_choice_unknown(call):
+    with pytest.raises(CopilotChoiceUnknownException) as info:
+        call()
+    e = info.value
+    assert str(e) == "Couldn't read your AI-model choice (GitHub Copilot or provider keys). Try again in a moment."
+    assert e.response() == {'success': False, 'error': str(e), 'code': 'COPILOT_CHOICE_UNKNOWN', 'status_code': 503}
+
+
+def test_unreadable_choice_fails_closed(monkeypatch):
+    monkeypatch.delenv('COPILOT_DEV_SHARED_SIGNIN')
+    db = FailingDb()
+    individual = {'edition': 'individual', **base_config()}
+    assert_choice_unknown(lambda: CopilotAccess.isRouted(db, individual, USER))
+    assert_choice_unknown(lambda: CopilotAccess.apply(db, individual, USER))
+    assert_choice_unknown(lambda: CopilotAccess.refuseIfChosen(db, individual, USER, CopilotAccess.NO_VOICE))
+    assert_choice_unknown(lambda: CopilotCompile.mode(db, individual, 5, USER))
+    # A guest has no choice to read.
+    assert CopilotAccess.apply(db, individual, None) == individual
+
+
+def test_unreadable_choice_never_touches_the_db_where_copilot_is_not_offered(monkeypatch):
+    monkeypatch.delenv('COPILOT_DEV_SHARED_SIGNIN')
+    db = FailingDb()
+    for edition in ('', 'corporate'):
+        config = {'edition': edition, **base_config()}
+        assert CopilotAccess.apply(db, config, USER) == config
+        assert CopilotAccess.isRouted(db, config, USER) is False
+        CopilotAccess.refuseIfChosen(db, config, USER, CopilotAccess.NO_VOICE)
+        assert CopilotCompile.mode(db, config, 5, USER) == 'keys'
+    assert db.calls == 0
+
+
+def test_config_without_edition_reads_gpt_edition_from_the_environment(monkeypatch):
+    monkeypatch.delenv('COPILOT_DEV_SHARED_SIGNIN')
     db = copilot_db()
-    CopilotAccess.choose(db, USER, True, {'edition': ''})
-    assert rows(db, USER) == [{'provider': 'copilot', 'api_key': '', 'enabled': 1}]
-    assert rows(db, ROBOT) == []
+    CopilotAccess.choose(db, USER, True)
+    config = base_config()   # no 'edition' key
+    monkeypatch.delenv('GPT_EDITION', raising=False)
+    assert CopilotAccess.isRouted(db, config, USER) is False
+    monkeypatch.setenv('GPT_EDITION', 'individual')
+    assert CopilotAccess.isRouted(db, config, USER) is True
+    assert CopilotAccess.apply(db, config, USER)['llm_access'] == 'copilot'
+    # An explicit edition still wins.
+    assert CopilotAccess.isRouted(db, {'edition': '', **config}, USER) is False
 
+
+def test_chat_with_an_unreadable_choice_is_503_and_builds_no_provider(monkeypatch):
+    monkeypatch.delenv('COPILOT_DEV_SHARED_SIGNIN')
+    import app.controllers.chat_controller as chat_module
+    from app.controllers.chat_controller import ChatController
+    from app.support.http import controller_error_response
+    built = []
+    monkeypatch.setattr(chat_module, 'AIPortfolioAssistant', lambda *a, **k: built.append(a))
     db = copilot_db()
-    CopilotAccess.choose(db, USER, True, {'edition': 'individual'})
-    assert CopilotAccess.isChosen(db, USER) is True
-    assert CopilotAccess.isChosen(db, ROBOT) is True
+    real = db.fetch_one
 
-    # Choosing again is harmless; switching off removes both rows.
-    CopilotAccess.choose(db, USER, True, {'edition': 'individual'})
-    CopilotAccess.choose(db, USER, False, {'edition': 'individual'})
-    assert rows(db, USER) == []
-    assert rows(db, ROBOT) == []
-
-
-def test_choose_off_outside_individual_leaves_robot_alone():
-    db = copilot_db()
-    CopilotAccess.choose(db, USER, True, {'edition': 'individual'})
-    CopilotAccess.choose(db, USER, False, {'edition': 'corporate'})
-    assert CopilotAccess.isChosen(db, USER) is False
-    assert CopilotAccess.isChosen(db, ROBOT) is True
+    def fetch_one(sql, params=None):
+        if 'user_api_keys' in sql and 'copilot' in (params or []):
+            raise ConnectionError('(2003, "Can\'t connect to MySQL server")')
+        return real(sql, params)
+    db.fetch_one = fetch_one
+    config = {'edition': 'individual', 'copilot_bridge_url': closed_port_url(),
+              'claude': {'api_key': 'sk-ant-x', 'model': 'claude-sonnet-5.5', 'base_url': closed_port_url()}}
+    controller = ChatController(db, config)
+    with pytest.raises(CopilotChoiceUnknownException) as info:
+        controller.chat({'user_id': str(USER), 'body': {'message': 'hi', 'provider': 'claude', 'stream': False},
+                         'headers': {}, 'auth_type': 'jwt'})
+    assert built == [], 'no provider built'
+    resp = controller_error_response(info.value)
+    assert resp.status_code == 503
+    assert json.loads(resp.body) == {'success': False, 'code': 'COPILOT_CHOICE_UNKNOWN',
+                                     'error': CopilotChoiceUnknownException.MESSAGE}
 
 
 def test_choose_keeps_the_users_other_keys():
     db = copilot_db()
     db.execute("INSERT INTO user_api_keys (user_id, provider, api_key) VALUES (?, 'claude', 'sk-x')", [USER])
-    CopilotAccess.choose(db, USER, True, {})
-    CopilotAccess.choose(db, USER, False, {})
+    CopilotAccess.choose(db, USER, True)
+    CopilotAccess.choose(db, USER, False)
     assert rows(db, USER) == [{'provider': 'claude', 'api_key': 'sk-x', 'enabled': 1}]
 
 
 def copilot_assistant(config=None) -> AIPortfolioAssistant:
     db = copilot_db()
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     return AIPortfolioAssistant(CopilotAccess.apply(db, config if config is not None else base_config(), USER))
 
 
@@ -190,7 +311,7 @@ def test_no_routing_without_copilot():
 
 def test_bridge_down_gives_not_connected_message():
     db = copilot_db()
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     config = CopilotAccess.apply(db, {'copilot_bridge_url': closed_port_url()}, USER)
     provider = CustomProvider(Configuration(config), 'copilot')
     provider.setModel('claude-sonnet-5.5')
@@ -342,7 +463,7 @@ def test_user_id_is_a_positive_int_or_none():
 
 def test_with_request_model_does_not_change_its_input():
     db = copilot_db()
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     config = CopilotAccess.apply(db, base_config(), USER)
     before = copy.deepcopy(config)
     out = CopilotAccess.withRequestModel(config, 'copilot', ' gpt-5.2 ')

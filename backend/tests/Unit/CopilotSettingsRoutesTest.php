@@ -229,7 +229,7 @@ PHP;
     public function testBridgeDownSaysSo(): void
     {
         $c = $this->settings('http://' . $this->freePort());
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
 
         $out = $c->getCopilot(['user_id' => self::USER]);
         $this->assertTrue($out['success'], 'the choice still reads');
@@ -278,7 +278,7 @@ PHP;
     public function testCopilotMarkerIsNotAProviderKey(): void
     {
         $c = $this->settings('http://127.0.0.1:9');
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
 
         $keys = $c->getKeys(['user_id' => self::USER]);
         $this->assertArrayNotHasKey('copilot', $keys['keys']);
@@ -303,7 +303,7 @@ PHP;
         $this->assertSame(['jev'], array_column($before['providers'], 'key'));
         $this->assertFalse($before['model_only']);
 
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
         $out = $dispatch->providers(['user_id' => self::USER]);
         $this->assertTrue($out['success']);
         $this->assertSame([], $out['providers']);
@@ -345,7 +345,7 @@ PHP;
         $this->assertFalse(CopilotAccess::isChosen($this->db, self::USER));
 
         // Someone switched before (or a stray row): GET says so, switching back is always allowed.
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
         $out = $c->getCopilot($u);
         $this->assertTrue($out['chosen']);
         $this->assertFalse($out['available']);
@@ -358,7 +358,7 @@ PHP;
     /** @dataProvider editionsWithoutCopilot */
     public function testChosenRowDoesNotRouteWhenNotAvailable(array $config): void
     {
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
         $this->assertSame($config, CopilotAccess::apply($this->db, $config, self::USER), 'behaves as keys');
         $this->assertFalse(CopilotAccess::isRouted($this->db, $config, self::USER));
 

@@ -214,6 +214,14 @@ switch ($routeInfo[0]) {
 
             echo json_encode($result);
 
+        } catch (\Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException $e) {
+            // The user's GitHub Copilot choice could not be read: refused (503), never sent with provider keys.
+            error_log("[Backend] Copilot choice unknown: " . ($e->getPrevious()?->getMessage() ?? ''));
+            $result = $e->response();
+            header('Content-Type: application/json');
+            http_response_code($result['status_code']);
+            unset($result['status_code']);
+            echo json_encode($result);
         } catch (Throwable $e) {
             error_log("[Backend] Controller error: " . $e->getMessage() . "\n" . $e->getTraceAsString());
             header('Content-Type: application/json');

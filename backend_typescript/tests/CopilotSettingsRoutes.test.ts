@@ -280,7 +280,7 @@ for (const [name, edition] of [['hosted', ''], ['corporate', 'corporate']]) {
     assert.equal(await CopilotAccess.isChosen(USER), false);
 
     // Someone switched before (or a stray row): GET says so, switching back is always allowed.
-    await CopilotAccess.choose(USER, true, { edition });
+    await CopilotAccess.choose(USER, true);
     out = await c.getCopilot(ctx(USER));
     assert.equal(out.chosen, true);
     assert.equal(out.available, false);
@@ -291,7 +291,7 @@ for (const [name, edition] of [['hosted', ''], ['corporate', 'corporate']]) {
   });
 
   test(`a chosen row does not route when not available: ${name}`, async () => {
-    await CopilotAccess.choose(USER, true, { edition });
+    await CopilotAccess.choose(USER, true);
     (config as any).edition = edition;
     assert.equal(await CopilotAccess.route(USER, 'claude', null, 'x', { edition }), null, 'behaves as keys');
     assert.equal(await CopilotAccess.isRouted(USER, { edition }), false);

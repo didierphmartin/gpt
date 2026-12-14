@@ -59,7 +59,7 @@ final class CopilotProvidersTest extends TestCase
             price_input_per_1m REAL NULL, price_output_per_1m REAL NULL)");
         $db->exec("INSERT INTO system_llm_settings VALUES ('claude', 'Anthropic Claude', 'claude-sonnet-5.5', '[\"claude-sonnet-5.5\"]', 8192, 'anthropic', 1, 1, 3, 15)");
         $db->exec("CREATE TABLE user_model_selections (user_id INTEGER, provider TEXT, model TEXT, updated_at TEXT)");
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
         return $db;
     }
 

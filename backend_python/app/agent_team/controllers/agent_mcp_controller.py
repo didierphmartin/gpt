@@ -23,6 +23,7 @@ answered with HTTP 200, per `backend/index.php:149`'s `$result['status_code']
 """
 from __future__ import annotations
 
+from app.exceptions import CopilotChoiceUnknownException
 from app.agent_team.models.agent import Agent
 from app.agent_team.services.agent_repository import AgentRepository
 from app.agent_team.services.agent_runner import AgentRunner
@@ -135,6 +136,8 @@ class AgentMCPController:
 
                 return self._jsonRpcSuccess(id_, result)
 
+            except CopilotChoiceUnknownException as e:
+                return self._jsonRpcError(id_, -32603, str(e), {'code': CopilotChoiceUnknownException.CODE})
             except _InvalidArgument as e:
                 return self._jsonRpcError(id_, -32601, str(e))
             except Exception as e:  # noqa: BLE001 -- mirrors PHP `catch (\Exception $e)`

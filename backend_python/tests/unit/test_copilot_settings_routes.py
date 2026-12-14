@@ -205,7 +205,7 @@ def test_pasted_token_is_masked_in_the_reason(db):
 
 def test_bridge_down_says_so(db):
     c = settings(db, closed_port_url())
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
 
     out = c.getCopilot({'user_id': USER})
     assert out['success'] is True, 'the choice still reads'
@@ -250,7 +250,7 @@ def test_routes_require_signed_in_user(db):
 
 def test_copilot_marker_is_not_a_provider_key(db):
     c = settings(db, 'http://127.0.0.1:9')
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
 
     keys = c.getKeys({'user_id': USER})
     assert 'copilot' not in keys['keys']
@@ -274,7 +274,7 @@ def test_copilot_user_gets_no_decision_providers(db):
     assert [p['key'] for p in before['providers']] == ['jev']
     assert before['model_only'] is False
 
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     out = dispatch.providers({'user_id': USER})
     assert out['success'] is True
     assert out['providers'] == []
@@ -313,7 +313,7 @@ def test_copilot_is_not_available_on_shared_editions(db, bridges, config):
     assert CopilotAccess.isChosen(db, USER) is False
 
     # Someone switched before (or a stray row): GET says so, switching back is always allowed.
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     out = c.getCopilot(u)
     assert out['chosen'] is True
     assert out['available'] is False
@@ -325,7 +325,7 @@ def test_copilot_is_not_available_on_shared_editions(db, bridges, config):
 
 @EDITIONS_WITHOUT_COPILOT
 def test_chosen_row_does_not_route_when_not_available(db, config):
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     assert CopilotAccess.apply(db, config, USER) == config, 'behaves as keys'
     assert CopilotAccess.isRouted(db, config, USER) is False
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AgentTeam\Controllers;
 
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use AgentTeam\Models\Agent;
 use AgentTeam\Services\AgentRepository;
 use AgentTeam\Services\AgentRunner;
@@ -119,6 +120,8 @@ class AgentMCPController
 
             return $this->jsonRpcSuccess($id, $result);
 
+        } catch (CopilotChoiceUnknownException $e) {
+            return $this->jsonRpcError($id, -32603, $e->getMessage(), ['code' => CopilotChoiceUnknownException::CODE]);
         } catch (\InvalidArgumentException $e) {
             return $this->jsonRpcError($id, -32601, $e->getMessage());
         } catch (\Exception $e) {

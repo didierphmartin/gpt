@@ -165,11 +165,20 @@ test('the mode follows the caller for their own workflow', async () => {
 });
 
 test('the mode follows the robot for a robot workflow', async () => {
+  // Individual edition: the robot has no choice of its own, it follows the person (CopilotAccess.isChosen).
   const cfg = { edition: 'individual' };
-  modeDb([9]);
-  assert.equal(await CopilotCompile.mode(2, 7, cfg), 'copilot');
   modeDb([7]);
+  assert.equal(await CopilotCompile.mode(2, 7, cfg), 'copilot');
+  modeDb([]);
   assert.equal(await CopilotCompile.mode(2, 7, cfg), 'keys');
+  modeDb([9]);
+  assert.equal(await CopilotCompile.mode(2, 7, cfg), 'keys');
+  // Elsewhere (developer opt-in) the robot's own row decides.
+  const dev = { edition: 'corporate', copilot_dev_shared_signin: true };
+  modeDb([9]);
+  assert.equal(await CopilotCompile.mode(2, 7, dev), 'copilot');
+  modeDb([7]);
+  assert.equal(await CopilotCompile.mode(2, 7, dev), 'keys');
 });
 
 test('the mode is keys where Copilot is not offered', async () => {

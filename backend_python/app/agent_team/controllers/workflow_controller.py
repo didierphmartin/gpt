@@ -48,6 +48,7 @@ import zipfile
 
 import pymysql
 
+from app.exceptions import CopilotChoiceUnknownException
 from app.agent_team.models.workflow import Workflow
 from app.agent_team.services.active_workflow_service import ActiveWorkflowService
 from app.agent_team.services.adk_generator import ADKGenerator
@@ -472,6 +473,8 @@ class WorkflowController:
                 }
 
             return {'success': True, 'data': result, 'status_code': 200}
+        except CopilotChoiceUnknownException as e:
+            return e.response()
         except Exception as e:  # noqa: BLE001 -- mirrors the PHP catch (Throwable)
             error_log(f'[WorkflowController] generatePython failed: {e}')
             return {'success': False, 'error': str(e), 'status_code': 500}
@@ -590,6 +593,8 @@ class WorkflowController:
                     'status_code': 200,
                 }
             return {'success': True, 'data': result, 'status_code': 200}
+        except CopilotChoiceUnknownException as e:
+            return e.response()
         except Exception as e:  # noqa: BLE001 -- mirrors the PHP catch (Throwable)
             error_log(f'[WorkflowController] generate-{target} ({mode}) failed: {e}')
             return {'success': False, 'error': str(e), 'status_code': 500}
@@ -874,6 +879,8 @@ class WorkflowController:
                 result['status_code'] = 200 if result.get('success') else 500
 
                 return result
+            except CopilotChoiceUnknownException as e:
+                return e.response()
             except Exception as e:  # noqa: BLE001 -- mirrors PHP `catch (\Exception $e)`
                 return {'success': False, 'error': str(e), 'status_code': 500}
         finally:
@@ -1054,6 +1061,8 @@ class WorkflowController:
                     'node_outputs': result.get('node_outputs') if result.get('node_outputs') is not None else {},
                 })
 
+        except CopilotChoiceUnknownException as e:
+            sseCallback({'type': 'error', 'error': str(e), 'code': CopilotChoiceUnknownException.CODE})
         except Exception as e:  # noqa: BLE001 -- mirrors PHP `catch (\Throwable $e)`
             sseCallback({'type': 'error', 'error': str(e)})
 

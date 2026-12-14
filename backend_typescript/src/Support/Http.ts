@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { CopilotChoiceUnknownError } from '../Services/CopilotChoiceUnknownError';
 
 /** Request context handed to controllers — mirrors the PHP `$request` array. */
 export interface Ctx {
@@ -46,6 +47,13 @@ export function handle(fn: (ctx: Ctx) => Promise<ControllerResult> | ControllerR
       for (const [name, value] of Object.entries((http_headers ?? {}) as Record<string, string>)) res.setHeader(name, value);
       res.json(body);
     } catch (e: any) {
+      if (e instanceof CopilotChoiceUnknownError) {
+        // The user's GitHub Copilot choice could not be read: refused (503), never sent with provider keys.
+        console.error('[controller error] Copilot choice unknown: ' + ((e.cause as any)?.message ?? ''));
+        const { status_code, ...body } = e.response();
+        res.status(status_code).json(body);
+        return;
+      }
       console.error('[controller error]', e);
       res.status(500).json({ success: false, error: e?.message ?? 'Internal error' });
     }

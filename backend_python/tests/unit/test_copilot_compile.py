@@ -161,10 +161,16 @@ def test_mode_follows_the_caller_for_their_own_workflow():
     assert CopilotCompile.mode(mode_db([9]), cfg, 1, 7) == 'keys'
 
 
-def test_mode_follows_the_robot_for_a_robot_workflow():
+def test_mode_follows_the_robot_for_a_robot_workflow(monkeypatch):
+    # Individual edition: the robot has no choice of its own, it follows the person (CopilotAccess.isChosen).
     cfg = {'edition': 'individual'}
-    assert CopilotCompile.mode(mode_db([9]), cfg, 2, 7) == 'copilot'
-    assert CopilotCompile.mode(mode_db([7]), cfg, 2, 7) == 'keys'
+    assert CopilotCompile.mode(mode_db([7]), cfg, 2, 7) == 'copilot'
+    assert CopilotCompile.mode(mode_db([]), cfg, 2, 7) == 'keys'
+    assert CopilotCompile.mode(mode_db([9]), cfg, 2, 7) == 'keys'
+    # Elsewhere (developer opt-in) the robot's own row decides.
+    monkeypatch.setenv('COPILOT_DEV_SHARED_SIGNIN', '1')
+    assert CopilotCompile.mode(mode_db([9]), {'edition': 'corporate'}, 2, 7) == 'copilot'
+    assert CopilotCompile.mode(mode_db([7]), {'edition': 'corporate'}, 2, 7) == 'keys'
 
 
 def test_mode_is_keys_where_copilot_is_not_offered(monkeypatch):

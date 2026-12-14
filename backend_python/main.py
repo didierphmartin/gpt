@@ -16,7 +16,7 @@ from app.config import load_config
 from app.db import open_primary
 from app.middleware.processor import MiddlewareProcessor
 from app.routes import CONTROLLERS, ROUTES
-from app.support.http import build_ctx, json_response, render
+from app.support.http import build_ctx, controller_error_response, json_response, render
 from app.support.logger import error_log, get_logger
 from app.support.phpcompat import is_numeric, php_intval
 from app.support.router import Dispatcher
@@ -118,7 +118,7 @@ def create_app(config: dict | None = None, *, controllers: dict | None = None, r
                 error_log(f'[Backend] Controller error: {e}\n{traceback.format_exc()}')
                 if sse.started:
                     return None
-                return with_cors(json_response(500, {'success': False, 'error': str(e)}))
+                return with_cors(controller_error_response(e))
         finally:
             if sse.started and not sse.ended:
                 sse.end()

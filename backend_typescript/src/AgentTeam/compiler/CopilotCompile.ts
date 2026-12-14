@@ -41,7 +41,8 @@ export class CopilotCompile {
   /**
    * The mode a compile of workflowId by callerId runs in: the mode of the user whose keys the package gets
    * (the robot for a robot-owned workflow, else the caller), 'copilot' when that user's calls go through
-   * Copilot on this install, else 'keys'.
+   * Copilot on this install, else 'keys'. Where Copilot is not offered: 'keys' without a database read.
+   * @throws CopilotChoiceUnknownError the choice could not be read: never compiled with keys by default
    */
   static async mode(workflowId: number, callerId: number, cfg?: CopilotConfig): Promise<string> {
     // Loaded here, not at the top: the emitters import this file and need no database or app config.
@@ -49,8 +50,17 @@ export class CopilotCompile {
     const { db } = await import('../../db/pools');
     const { CopilotAccess } = await import('../../Services/CopilotAccess');
     const { RobotAccount } = await import('../../Services/RobotAccount');
-    const row = (await sql<any>`SELECT user_id FROM agent_workflows WHERE id = ${workflowId}`.execute(db)).rows[0];
-    const robot = await RobotAccount.id();
+    if (!(cfg === undefined ? CopilotAccess.isAvailable() : CopilotAccess.isAvailable(cfg))) return 'keys';
+    let row: any;
+    let robot: number | null;
+    try {
+      row = (await sql<any>`SELECT user_id FROM agent_workflows WHERE id = ${workflowId}`.execute(db)).rows[0];
+      robot = await RobotAccount.id();
+    } catch (e: any) {
+      const { CopilotChoiceUnknownError } = await import('../../Services/CopilotAccess');
+      console.error('[CopilotCompile] mode: the workflow owner could not be read: ' + (e?.message ?? e));
+      throw new CopilotChoiceUnknownError(e);
+    }
     const user = row !== undefined && robot !== null && Math.trunc(Number(row.user_id)) === robot ? robot : callerId;
     return (await (cfg === undefined ? CopilotAccess.isRouted(user) : CopilotAccess.isRouted(user, cfg))) ? CopilotCompile.MODE : 'keys';
   }

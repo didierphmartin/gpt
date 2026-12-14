@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Quantis\AIPortfolioAssistant\Controllers;
 
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException;
 use PDO;
 use Quantis\AIPortfolioAssistant\Services\VoiceKeys;
@@ -311,6 +312,8 @@ class VoiceController
 
         } catch (CopilotRefusedException $e) {
             return ['success' => false, 'error' => $e->getMessage(), 'code' => 'COPILOT_NO_VOICE', 'status_code' => 403];
+        } catch (CopilotChoiceUnknownException $e) {
+            return $e->response();
         } catch (\Exception $e) {
             error_log("❌ [VoiceController] Error generating ephemeral token: " . $e->getMessage());
             return [

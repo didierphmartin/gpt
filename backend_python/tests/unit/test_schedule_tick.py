@@ -172,3 +172,31 @@ def test_mark_completed_leaves_an_event_row_without_a_next_run(ew):
     drain_svc(ew).markCompleted(id)
     row = ew.fetch_one(f'SELECT status, next_run, last_run FROM scheduled_workflows WHERE id = {id}')
     assert [row['status'], row['next_run'], row['last_run']] == ['pending', None, '2026-10-15 10:00:00']
+
+
+def test_unreadable_copilot_choice_records_the_run_failed(env):
+    """A run whose user's GitHub Copilot choice cannot be read is recorded failed with the message, never run with keys."""
+    from app.exceptions import CopilotChoiceUnknownException
+    _db, svc = env
+
+    class ChoiceUnreadableDb:
+        def fetch_one(self, sql, params=None):
+            if 'user_api_keys' in sql:
+                raise ConnectionError('(2003, "Can\'t connect to MySQL server")')
+            return None
+
+        def fetch_all(self, sql, params=None):
+            return []
+
+    runners_for = ScheduleTick.runnersPerUser(ChoiceUnreadableDb(), {'edition': 'individual'})
+    built = []
+
+    def runner(s):
+        runners_for(int(s['user_id']))
+        built.append(True)
+        return {'success': True}
+    r = ScheduleTick(svc, runner).run()
+    assert built == []
+    assert r['executed'] == []
+    assert r['failed'][0]['error'] == CopilotChoiceUnknownException.MESSAGE
+    assert svc.findById(1)['error_message'] == CopilotChoiceUnknownException.MESSAGE

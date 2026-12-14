@@ -26,6 +26,7 @@ import sqlite3
 
 import pymysql
 
+from app.exceptions import CopilotChoiceUnknownException
 from app.agent_team.models.agent import Agent
 from app.agent_team.services.agent_repository import AgentRepository
 from app.agent_team.services.agent_runner import AgentRunner
@@ -785,6 +786,13 @@ class AgentController:
             # so grabbing the object here (after validation, instead of before
             # it like PHP) is behaviorally identical and lets every validation
             # failure above return a plain JSON error response.
+            # The runner follows the user (GitHub Copilot or provider keys) before the stream starts, so a
+            # choice that cannot be read is a plain 503, never a run with provider keys.
+            try:
+                self._followUser(userId)
+            except CopilotChoiceUnknownException as e:
+                return e.response()
+
             sse = request['sse']
 
             # Create SSE callback for streaming events — bare `data:` frame, no
@@ -795,7 +803,6 @@ class AgentController:
 
             # Create stream context for agent activity events
             streamContext = StreamContext(sseCallback, userId)
-            self._followUser(userId)
             self.runner.setStreamContext(streamContext)
 
             # Execute with streaming (pass tools filter via context)

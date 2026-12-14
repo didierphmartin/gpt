@@ -84,3 +84,15 @@ def _raw(content, status: int, headers: dict) -> Response:
     if isinstance(content, str):
         content = content.encode('utf-8')
     return Response(content=content, status_code=status, headers=headers, media_type=None)
+
+
+def controller_error_response(e: Exception) -> PhpJSONResponse:
+    """The response for an exception a controller let through (index.php's catch): a user's GitHub Copilot
+    choice that could not be read is a 503 with its message and code (never a run with provider keys);
+    anything else a 500 with the exception's message."""
+    from app.exceptions import CopilotChoiceUnknownException
+    if isinstance(e, CopilotChoiceUnknownException):
+        body = e.response()
+        status = body.pop('status_code')
+        return json_response(status, body)
+    return json_response(500, {'success': False, 'error': str(e)})

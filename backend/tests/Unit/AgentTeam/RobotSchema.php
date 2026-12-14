@@ -26,6 +26,9 @@ final class RobotSchema
         EventWorkerSchema::create($db, fn() => '2026-10-26 09:00:00');
         $db->exec("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, password TEXT,
             first_name TEXT, last_name TEXT, role TEXT, provider TEXT, kind TEXT NOT NULL DEFAULT 'person', email_verified INTEGER DEFAULT 0)");
+        // The GitHub Copilot choice is read on the individual edition (production has the table; a failed read is refused).
+        $db->exec("CREATE TABLE user_api_keys (user_id INTEGER NOT NULL, provider TEXT NOT NULL, api_key TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, provider))");
         $db->exec('CREATE TABLE packages (role TEXT PRIMARY KEY, name TEXT, builtin INTEGER, capabilities TEXT, updated_at TEXT)');
         $db->exec("INSERT INTO packages (role, name, builtin, capabilities) VALUES ('user', 'User', 1, '{}'), ('admin', 'Admin', 1, '{}'), ('ops', 'Ops', 0, '{\"use_robot\": true}')");
         $db->exec("INSERT INTO users (id, email, role) VALUES (1, 'u@x.test', 'user'), (2, 'o@x.test', 'ops'), (3, 'a@x.test', 'admin')");

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AgentTeam\Services;
 
 use PDO;
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException;
 use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\RobotAccount;
@@ -39,14 +40,24 @@ final class CopilotCompile
     /**
      * The mode a compile of $workflowId by $callerId runs in: the mode of the user whose keys the package gets
      * (the robot for a robot-owned workflow, else the caller), 'copilot' when that user's calls go through
-     * Copilot on this install, else 'keys'.
+     * Copilot on this install, else 'keys'. Where Copilot is not offered: 'keys' without a database read.
+     *
+     * @throws CopilotChoiceUnknownException the choice could not be read: never compiled with keys by default
      */
     public static function mode(PDO $db, array $config, int $workflowId, int $callerId): string
     {
-        $st = $db->prepare('SELECT user_id FROM agent_workflows WHERE id = ?');
-        $st->execute([$workflowId]);
-        $owner = $st->fetchColumn();
-        $robot = RobotAccount::id($db);
+        if (!CopilotAccess::isAvailable($config)) {
+            return 'keys';
+        }
+        try {
+            $st = $db->prepare('SELECT user_id FROM agent_workflows WHERE id = ?');
+            $st->execute([$workflowId]);
+            $owner = $st->fetchColumn();
+            $robot = RobotAccount::id($db);
+        } catch (\PDOException $e) {
+            error_log('[CopilotCompile] mode: the workflow owner could not be read: ' . $e->getMessage());
+            throw new CopilotChoiceUnknownException($e);
+        }
         $user = $owner !== false && $robot !== null && (int) $owner === $robot ? $robot : $callerId;
         return CopilotAccess::isRouted($db, $config, $user) ? self::MODE : 'keys';
     }

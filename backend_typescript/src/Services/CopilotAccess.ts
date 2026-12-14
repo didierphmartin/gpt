@@ -4,6 +4,9 @@ import { config } from '../config/env';
 import { ProviderConfig } from '../Contracts/types';
 import { Edition, EditionConfig } from './Edition';
 import { RobotAccount } from './RobotAccount';
+import { CopilotChoiceUnknownError } from './CopilotChoiceUnknownError';
+
+export { CopilotChoiceUnknownError };
 
 /** The part of the config the Copilot choice reads (PHP $config keys of the same names). */
 export type CopilotConfig = EditionConfig & {
@@ -54,42 +57,54 @@ export class CopilotAccess {
    * GitHub account.
    */
   static isAvailable(cfg: CopilotConfig = config): boolean {
-    if (Edition.isIndividual(cfg) || cfg.copilot_dev_shared_signin === true) return true;
+    if (Edition.isIndividual(CopilotAccess.withEdition(cfg)) || cfg.copilot_dev_shared_signin === true) return true;
     return process.env.COPILOT_DEV_SHARED_SIGNIN === '1';
   }
 
-  /** Whether userId's calls go through Copilot: chosen, on an install that offers it. */
-  static async isRouted(userId: number | null, cfg: CopilotConfig = config): Promise<boolean> {
-    return CopilotAccess.isAvailable(cfg) && (await CopilotAccess.isChosen(userId));
+  /**
+   * cfg with `edition` from GPT_EDITION when it has none: a config stripped of its edition must not read as
+   * "not individual" (that would send a Copilot user to provider keys). PHP withEdition.
+   */
+  private static withEdition(cfg: CopilotConfig): CopilotConfig {
+    if (Object.prototype.hasOwnProperty.call(cfg, 'edition')) return cfg;
+    return { ...cfg, edition: process.env.GPT_EDITION ?? '' };
   }
 
-  /** Whether userId chose GitHub Copilot (an enabled 'copilot' row). */
-  static async isChosen(userId: number | null): Promise<boolean> {
+  /**
+   * Whether userId's calls go through Copilot: chosen, on an install that offers it.
+   * @throws CopilotChoiceUnknownError the choice could not be read (never "keys" by default)
+   */
+  static async isRouted(userId: number | null, cfg: CopilotConfig = config): Promise<boolean> {
+    return CopilotAccess.isAvailable(cfg) && (await CopilotAccess.isChosen(userId, cfg));
+  }
+
+  /**
+   * Whether userId chose GitHub Copilot (an enabled 'copilot' row). On the individual edition (one person per
+   * install) the robot has no choice of its own: it follows the person, read here, so a robot created after
+   * the choice is routed too.
+   * @throws CopilotChoiceUnknownError the database could not answer: fail closed, never keys
+   */
+  static async isChosen(userId: number | null, cfg: CopilotConfig = config): Promise<boolean> {
     if (userId === null) return false;
     try {
-      const rows = (await sql<any>`SELECT 1 AS one FROM user_api_keys WHERE user_id = ${userId} AND provider = ${CopilotAccess.PROVIDER} AND enabled = 1 LIMIT 1`.execute(db)).rows;
+      const rows = Edition.isIndividual(CopilotAccess.withEdition(cfg)) && userId === (await RobotAccount.id())
+        ? (await sql<any>`SELECT 1 AS one FROM user_api_keys WHERE provider = ${CopilotAccess.PROVIDER} AND enabled = 1 AND user_id <> ${userId} LIMIT 1`.execute(db)).rows
+        : (await sql<any>`SELECT 1 AS one FROM user_api_keys WHERE user_id = ${userId} AND provider = ${CopilotAccess.PROVIDER} AND enabled = 1 LIMIT 1`.execute(db)).rows;
       return rows.length > 0;
     } catch (e: any) {
       console.error('[CopilotAccess] isChosen failed: ' + (e?.message ?? e));
-      return false;
+      throw new CopilotChoiceUnknownError(e);
     }
   }
 
   /**
-   * Turn the choice on or off for userId. On the individual edition (one person per install) the robot
-   * account follows, so scheduled and robot runs go through the same Copilot; never on any other edition.
+   * Turn the choice on or off for userId: that user's row only. The robot follows the person on the individual
+   * edition when the choice is read (isChosen), never by a copied row.
    */
-  static async choose(userId: number, on: boolean, cfg: CopilotConfig = config): Promise<void> {
-    const users = [userId];
-    if (Edition.isIndividual(cfg)) {
-      const robot = await RobotAccount.id();
-      if (robot !== null && robot !== userId) users.push(robot);
-    }
-    for (const id of users) {
-      await sql`DELETE FROM user_api_keys WHERE user_id = ${id} AND provider = ${CopilotAccess.PROVIDER}`.execute(db);
-      if (on) {
-        await sql`INSERT INTO user_api_keys (user_id, provider, api_key, enabled) VALUES (${id}, ${CopilotAccess.PROVIDER}, '', 1)`.execute(db);
-      }
+  static async choose(userId: number, on: boolean): Promise<void> {
+    await sql`DELETE FROM user_api_keys WHERE user_id = ${userId} AND provider = ${CopilotAccess.PROVIDER}`.execute(db);
+    if (on) {
+      await sql`INSERT INTO user_api_keys (user_id, provider, api_key, enabled) VALUES (${userId}, ${CopilotAccess.PROVIDER}, '', 1)`.execute(db);
     }
   }
 

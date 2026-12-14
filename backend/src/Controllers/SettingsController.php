@@ -581,7 +581,7 @@ class SettingsController
         if ($userId === null) {
             return $this->notSignedIn();
         }
-        $chosen = CopilotAccess::isChosen($this->db, $userId);
+        $chosen = CopilotAccess::isChosen($this->db, $userId, $this->config);
         if (!CopilotAccess::isAvailable($this->config)) {
             // Not offered here: no bridge call; `chosen` lets a user switched before switch back.
             return ['success' => true, 'available' => false, 'chosen' => $chosen, 'status_code' => 200];
@@ -623,7 +623,7 @@ class SettingsController
             return $this->notAvailable();
         }
         $this->ensureApiKeysTableExists();
-        CopilotAccess::choose($this->db, $userId, $body['chosen'], $this->config);
+        CopilotAccess::choose($this->db, $userId, $body["chosen"]);
         $model = trim((string) $model);
         if ($model !== '') {
             $this->ensureUserModelsTableExists();

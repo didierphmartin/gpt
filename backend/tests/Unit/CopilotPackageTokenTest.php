@@ -126,7 +126,7 @@ PHP);
         }
 
         // The Copilot user gets the token, and only the token.
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
         $out = $c->copilotPackageToken(['user_id' => self::USER]);
         $this->assertTrue($out['success']);
         $this->assertSame(self::TOKEN, $out['token']);
@@ -153,7 +153,7 @@ PHP);
     public function testNoTokenIsNull(): void
     {
         [$url] = $this->bridge(null);
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
         $out = $this->settings($url)->copilotPackageToken(['user_id' => self::USER]);
         $this->assertTrue($out['success']);
         $this->assertNull($out['token'], 'not signed in, or a device login whose token file was not found');
@@ -161,7 +161,7 @@ PHP);
 
     public function testBridgeFailureNeverRelaysItsBody(): void
     {
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
         [$url] = $this->bridge(self::TOKEN, 500);
         $failed = $this->settings($url)->copilotPackageToken(['user_id' => self::USER]);
         $down = $this->settings('http://' . $this->freePort())->copilotPackageToken(['user_id' => self::USER]);
@@ -175,7 +175,7 @@ PHP);
     /** error_log (where DebugLogger writes without a file) never sees the token, on success or failure. */
     public function testPackageTokenNotLogged(): void
     {
-        CopilotAccess::choose($this->db, self::USER, true, []);
+        CopilotAccess::choose($this->db, self::USER, true);
         [$url] = $this->bridge(self::TOKEN);
         $ok = $this->settings($url, ['edition' => 'individual', 'debug' => true])->copilotPackageToken(['user_id' => self::USER]);
         $this->assertSame(self::TOKEN, $ok['token']);

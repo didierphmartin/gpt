@@ -1,8 +1,12 @@
 import { test, beforeEach, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { installCopilotDb, COPILOT_SCHEMA, CopilotSqlite } from './support/copilotDb';
+import { installCopilotDb, COPILOT_SCHEMA, CopilotSqlite, queries } from './support/copilotDb';
+import { installFakeDb } from './support/fakeDb';
 import { fakeServer, fixed, closedPortUrl, closeAll, chatAnswer } from './support/fakeHttp';
-import { CopilotAccess, CopilotNoModelError } from '../src/Services/CopilotAccess';
+import { CopilotAccess, CopilotNoModelError, CopilotChoiceUnknownError } from '../src/Services/CopilotAccess';
+import { RobotAccount } from '../src/Services/RobotAccount';
+import { CopilotCompile } from '../src/AgentTeam/compiler/CopilotCompile';
+import { handle } from '../src/Support/Http';
 import { UserProviderOverlay } from '../src/Services/UserProviderOverlay';
 import { ProviderFactory } from '../src/Providers/ProviderFactory';
 import { CustomProvider } from '../src/Providers/CustomProvider';
@@ -103,28 +107,125 @@ test('bridgeUrl prefers config, then env, then the default', () => {
   }
 });
 
-test('choose writes only that user outside individual; the robot follows in individual', async () => {
-  await CopilotAccess.choose(USER, true, { edition: '' });
-  assert.deepEqual(rows(USER), [{ provider: 'copilot', api_key: '', enabled: 1 }]);
-  assert.deepEqual(rows(ROBOT), []);
-
-  d.exec('DELETE FROM user_api_keys');
-  await CopilotAccess.choose(USER, true, { edition: 'individual' });
-  assert.equal(await CopilotAccess.isChosen(USER), true);
-  assert.equal(await CopilotAccess.isChosen(ROBOT), true);
-
-  // Choosing again is harmless; switching off removes both rows.
-  await CopilotAccess.choose(USER, true, { edition: 'individual' });
-  await CopilotAccess.choose(USER, false, { edition: 'individual' });
-  assert.deepEqual(rows(USER), []);
-  assert.deepEqual(rows(ROBOT), []);
+test('choose writes only that user\'s row', async () => {
+  for (const edition of ['', 'individual', 'corporate']) {
+    d.exec('DELETE FROM user_api_keys');
+    (config as any).edition = edition;
+    await CopilotAccess.choose(USER, true);
+    assert.deepEqual(rows(USER), [{ provider: 'copilot', api_key: '', enabled: 1 }], edition);
+    assert.deepEqual(rows(ROBOT), [], edition);
+    // Choosing again is harmless; switching off removes the row.
+    await CopilotAccess.choose(USER, true);
+    await CopilotAccess.choose(USER, false);
+    assert.deepEqual(rows(USER), [], edition);
+  }
 });
 
-test('choose off outside individual leaves the robot alone', async () => {
-  await CopilotAccess.choose(USER, true, { edition: 'individual' });
-  await CopilotAccess.choose(USER, false, { edition: 'corporate' });
-  assert.equal(await CopilotAccess.isChosen(USER), false);
-  assert.equal(await CopilotAccess.isChosen(ROBOT), true);
+/** The person but no robot yet, and what RobotAccount.ensure() writes. */
+function dbWithoutRobot(): void {
+  d = installCopilotDb(`
+    CREATE TABLE user_api_keys (user_id INTEGER NOT NULL, provider TEXT NOT NULL, api_key TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, provider));
+    CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, first_name TEXT, last_name TEXT,
+      password TEXT, provider TEXT, role TEXT, kind TEXT, email_verified INTEGER);
+    CREATE TABLE packages (role TEXT, name TEXT, builtin INTEGER, capabilities TEXT);
+    INSERT INTO users (id, email, kind) VALUES (${USER}, 'me@x', 'user');`);
+}
+
+test('a robot created after the choice follows the person on the individual edition', async () => {
+  (config as any).copilot_dev_shared_signin = false;
+  const individual = { edition: 'individual' };
+  dbWithoutRobot();
+  await CopilotAccess.choose(USER, true);
+  const robot = await RobotAccount.ensure();
+
+  assert.equal(await CopilotAccess.isRouted(robot, individual), true);
+  assert.deepEqual(rows(robot), [], 'derived, never copied');
+  assert.equal((await CopilotAccess.route(robot, 'claude', null, 'claude-opus-6', individual))?.provider_key, 'copilot');
+
+  await CopilotAccess.choose(USER, false);
+  assert.equal(await CopilotAccess.isRouted(robot, individual), false);
+});
+
+test('the robot never derives outside the individual edition', async () => {
+  dbWithoutRobot();
+  await CopilotAccess.choose(USER, true);
+  const robot = await RobotAccount.ensure();
+  // Developer opt-in: Copilot is offered, but the robot has no choice of its own.
+  for (const edition of ['', 'corporate']) {
+    assert.equal(await CopilotAccess.isRouted(robot, { edition, copilot_dev_shared_signin: true }), false, edition);
+  }
+  assert.equal(await CopilotAccess.isRouted(USER, { edition: 'corporate', copilot_dev_shared_signin: true }), true);
+});
+
+/** Every read of the Copilot choice (user_api_keys) fails; other queries answer nothing. */
+function failingDb(): void {
+  installFakeDb((text) => {
+    if (/user_api_keys/.test(text)) throw new Error('connect ECONNREFUSED 127.0.0.1:3306');
+    return [];
+  });
+}
+
+async function assertChoiceUnknown(call: () => Promise<unknown>): Promise<void> {
+  await assert.rejects(call, (e: any) => {
+    assert.ok(e instanceof CopilotChoiceUnknownError);
+    assert.equal(e.message, "Couldn't read your AI-model choice (GitHub Copilot or provider keys). Try again in a moment.");
+    assert.deepEqual(e.response(), { success: false, error: e.message, code: 'COPILOT_CHOICE_UNKNOWN', status_code: 503 });
+    return true;
+  });
+}
+
+test('an unreadable choice fails closed', async () => {
+  (config as any).copilot_dev_shared_signin = false;
+  const individual = { edition: 'individual' };
+  failingDb();
+  await assertChoiceUnknown(() => CopilotAccess.isRouted(USER, individual));
+  await assertChoiceUnknown(() => CopilotAccess.route(USER, 'claude', null, 'x', individual));
+  await assertChoiceUnknown(() => CopilotAccess.refuseIfChosen(USER, CopilotAccess.NO_VOICE, individual));
+  await assertChoiceUnknown(() => CopilotCompile.mode(5, USER, individual));
+  (config as any).edition = 'individual';
+  await assertChoiceUnknown(() => UserProviderOverlay.resolveRouted('copilot', USER, 'x'));
+  // A guest has no choice to read.
+  assert.equal(await CopilotAccess.route(null, 'claude', null, 'x', individual), null);
+});
+
+test('where Copilot is not offered the choice is never read', async () => {
+  (config as any).copilot_dev_shared_signin = false;
+  failingDb();
+  for (const edition of ['', 'corporate']) {
+    assert.equal(await CopilotAccess.route(USER, 'claude', null, 'x', { edition }), null);
+    assert.equal(await CopilotAccess.isRouted(USER, { edition }), false);
+    await CopilotAccess.refuseIfChosen(USER, CopilotAccess.NO_VOICE, { edition });
+    assert.equal(await CopilotCompile.mode(5, USER, { edition }), 'keys');
+  }
+  assert.deepEqual(queries, []);
+});
+
+test('a config without edition reads GPT_EDITION from the environment', async () => {
+  (config as any).copilot_dev_shared_signin = false;
+  await CopilotAccess.choose(USER, true);
+  const prev = process.env.GPT_EDITION;
+  try {
+    delete process.env.GPT_EDITION;
+    assert.equal(await CopilotAccess.isRouted(USER, {}), false);
+    process.env.GPT_EDITION = 'individual';
+    assert.equal(await CopilotAccess.isRouted(USER, {}), true);
+    // An explicit edition still wins.
+    assert.equal(await CopilotAccess.isRouted(USER, { edition: '' }), false);
+  } finally {
+    if (prev === undefined) delete process.env.GPT_EDITION;
+    else process.env.GPT_EDITION = prev;
+  }
+});
+
+test('Http.handle answers an unreadable choice with a 503 and the message', async () => {
+  let status = 0;
+  let body: any = null;
+  const res: any = { status(c: number) { status = c; return res; }, json(b: any) { body = b; return res; }, setHeader() {} };
+  const req: any = { method: 'GET', path: '/', headers: {}, query: {}, body: {}, params: {}, socket: {} };
+  await handle(async () => { throw new CopilotChoiceUnknownError(new Error('db gone')); })(req, res);
+  assert.equal(status, 503);
+  assert.deepEqual(body, { success: false, error: CopilotChoiceUnknownError.MESSAGE, code: 'COPILOT_CHOICE_UNKNOWN' });
 });
 
 test('choose keeps the user\'s other keys', async () => {

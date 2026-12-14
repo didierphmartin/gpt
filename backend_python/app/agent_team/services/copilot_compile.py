@@ -13,6 +13,7 @@ import os
 
 from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
 from app.exceptions import CopilotRefusedException
+from app.support.logger import error_log
 from app.support.phpcompat import php_bool, php_empty, php_intval, php_items, php_strval, php_trim
 
 # frontend/assets/py/copilot_bridge.py, the app's bridge.
@@ -40,11 +41,19 @@ class CopilotCompile:
     def mode(cls, db, config: dict, workflowId: int, callerId: int) -> str:
         """The mode a compile of workflowId by callerId runs in: the mode of the user whose keys the package gets
         (the robot for a robot-owned workflow, else the caller), 'copilot' when that user's calls go through
-        Copilot on this install, else 'keys'."""
+        Copilot on this install, else 'keys'. Where Copilot is not offered: 'keys' without a database read.
+        Raises CopilotChoiceUnknownException when the choice could not be read: never compiled with keys by default."""
+        from app.exceptions import CopilotChoiceUnknownException
         from app.services.copilot_access import CopilotAccess
         from app.services.robot_account import RobotAccount
-        row = db.fetch_one('SELECT user_id FROM agent_workflows WHERE id = ?', [workflowId])
-        robot = RobotAccount.id(db)
+        if not CopilotAccess.isAvailable(config):
+            return 'keys'
+        try:
+            row = db.fetch_one('SELECT user_id FROM agent_workflows WHERE id = ?', [workflowId])
+            robot = RobotAccount.id(db)
+        except Exception as e:  # noqa: BLE001 — PHP catches PDOException
+            error_log('[CopilotCompile] mode: the workflow owner could not be read: ' + str(e))
+            raise CopilotChoiceUnknownException(e) from e
         owner = None if row is None else row['user_id']
         user = robot if owner is not None and robot is not None and php_intval(owner) == robot else callerId
         return cls.MODE if CopilotAccess.isRouted(db, config, user) else 'keys'

@@ -8,6 +8,7 @@ use PDO;
 use PHPUnit\Framework\TestCase;
 use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
 use Quantis\AIPortfolioAssistant\Config\Configuration;
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use Quantis\AIPortfolioAssistant\Exceptions\ProviderException;
 use Quantis\AIPortfolioAssistant\Providers\CustomProvider;
 use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
@@ -85,7 +86,7 @@ final class CopilotAccessTest extends TestCase
     public function testChosenAddsCopilotProviderAndAccess(): void
     {
         $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
 
         $this->assertTrue(CopilotAccess::isChosen($db, self::USER));
         $out = CopilotAccess::apply($db, $this->baseConfig(), self::USER);
@@ -116,7 +117,7 @@ final class CopilotAccessTest extends TestCase
         $db = $this->db();
         // No system_llm_settings table: the resolver logs and keeps the input;
         // the Copilot choice is still applied.
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
         $out = LLMProviderResolver::applyDbSettings($db, $this->baseConfig(), self::USER);
         $this->assertSame('copilot', $out['llm_access']);
         $this->assertArrayHasKey('copilot', $out['providers']);
@@ -145,47 +146,199 @@ final class CopilotAccessTest extends TestCase
         }
     }
 
-    public function testChooseWritesOnlyThatUserOutsideIndividual(): void
+    public function testChooseWritesOnlyThatUsersRow(): void
     {
-        $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, ['edition' => '']);
-        $this->assertSame([['provider' => 'copilot', 'api_key' => '', 'enabled' => 1]], $this->rows($db, self::USER));
-        $this->assertSame([], $this->rows($db, self::ROBOT));
-
-        $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, ['edition' => 'individual']);
-        $this->assertTrue(CopilotAccess::isChosen($db, self::USER));
-        $this->assertTrue(CopilotAccess::isChosen($db, self::ROBOT));
-
-        // Choosing again is harmless; switching off removes both rows.
-        CopilotAccess::choose($db, self::USER, true, ['edition' => 'individual']);
-        CopilotAccess::choose($db, self::USER, false, ['edition' => 'individual']);
-        $this->assertSame([], $this->rows($db, self::USER));
-        $this->assertSame([], $this->rows($db, self::ROBOT));
+        foreach (['', 'individual', 'corporate'] as $edition) {
+            $db = $this->db();
+            CopilotAccess::choose($db, self::USER, true);
+            $this->assertSame([['provider' => 'copilot', 'api_key' => '', 'enabled' => 1]], $this->rows($db, self::USER), $edition);
+            $this->assertSame([], $this->rows($db, self::ROBOT), $edition);
+            // Choosing again is harmless; switching off removes the row.
+            CopilotAccess::choose($db, self::USER, true);
+            CopilotAccess::choose($db, self::USER, false);
+            $this->assertSame([], $this->rows($db, self::USER), $edition);
+        }
     }
 
-    public function testChooseOffOutsideIndividualLeavesRobotAlone(): void
+    /** A database with the person but no robot yet, and what RobotAccount::ensure() writes. */
+    private function dbWithoutRobot(): PDO
     {
+        $db = new PDO('sqlite::memory:');
+        $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $db->exec("CREATE TABLE user_api_keys (user_id INTEGER NOT NULL, provider TEXT NOT NULL, api_key TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, provider))");
+        $db->exec("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, first_name TEXT, last_name TEXT,
+            password TEXT, provider TEXT, role TEXT, kind TEXT, email_verified INTEGER)");
+        $db->exec("CREATE TABLE packages (role TEXT, name TEXT, builtin INTEGER, capabilities TEXT)");
+        $db->exec("INSERT INTO users (id, email, kind) VALUES (" . self::USER . ", 'me@x', 'user')");
+        return $db;
+    }
+
+    public function testRobotCreatedAfterTheChoiceFollowsThePersonOnIndividual(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
+        $individual = ['edition' => 'individual'];
+        $db = $this->dbWithoutRobot();
+        CopilotAccess::choose($db, self::USER, true);
+        $robot = \Quantis\AIPortfolioAssistant\Services\RobotAccount::ensure($db);
+
+        $this->assertTrue(CopilotAccess::isRouted($db, $individual, $robot));
+        $this->assertSame([], $this->rows($db, $robot));   // derived, never copied
+        $this->assertSame('copilot', CopilotAccess::apply($db, $individual, $robot)['llm_access'] ?? null);
+
+        CopilotAccess::choose($db, self::USER, false);
+        $this->assertFalse(CopilotAccess::isRouted($db, $individual, $robot));
+    }
+
+    public function testRobotNeverDerivesOutsideIndividual(): void
+    {
+        $db = $this->dbWithoutRobot();
+        CopilotAccess::choose($db, self::USER, true);
+        $robot = \Quantis\AIPortfolioAssistant\Services\RobotAccount::ensure($db);
+        // Developer opt-in (setUp): Copilot is offered, but the robot has no choice of its own.
+        foreach ([['edition' => ''], ['edition' => 'corporate']] as $config) {
+            $this->assertFalse(CopilotAccess::isRouted($db, $config, $robot));
+        }
+        $this->assertTrue(CopilotAccess::isRouted($db, ['edition' => 'corporate'], self::USER));
+    }
+
+    /** A sqlite database whose reads of the Copilot choice fail (user_api_keys); everything else works. */
+    private function failingDb(): PDO
+    {
+        $db = new class ('sqlite::memory:') extends PDO {
+            public int $calls = 0;
+
+            public function prepare(string $query, array $options = []): \PDOStatement|false
+            {
+                $this->calls++;
+                if (str_contains($query, 'user_api_keys')) {
+                    throw new \PDOException('SQLSTATE[HY000] [2002] Connection refused');
+                }
+                return parent::prepare($query, $options);
+            }
+
+            public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): \PDOStatement|false
+            {
+                $this->calls++;
+                return $fetchMode === null ? parent::query($query) : parent::query($query, $fetchMode, ...$fetchModeArgs);
+            }
+        };
+        $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $db->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, kind TEXT, storage_folder TEXT)");
+        $db->exec("INSERT INTO users (id, email, kind) VALUES (" . self::USER . ", 'me@x', 'user')");
+        $db->exec("CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER)");
+        $db->exec("INSERT INTO agent_workflows (id, user_id) VALUES (5, " . self::USER . ")");
+        $db->calls = 0;
+        return $db;
+    }
+
+    private function assertChoiceUnknown(callable $call): void
+    {
+        try {
+            $call();
+            $this->fail('expected CopilotChoiceUnknownException');
+        } catch (CopilotChoiceUnknownException $e) {
+            $this->assertSame("Couldn't read your AI-model choice (GitHub Copilot or provider keys). Try again in a moment.", $e->getMessage());
+            $this->assertSame(['success' => false, 'error' => $e->getMessage(), 'code' => 'COPILOT_CHOICE_UNKNOWN', 'status_code' => 503], $e->response());
+        }
+    }
+
+    public function testUnreadableChoiceFailsClosed(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
+        $db = $this->failingDb();
+        $individual = ['edition' => 'individual'] + $this->baseConfig();
+        $this->assertChoiceUnknown(fn() => CopilotAccess::isRouted($db, $individual, self::USER));
+        $this->assertChoiceUnknown(fn() => CopilotAccess::apply($db, $individual, self::USER));
+        $this->assertChoiceUnknown(fn() => LLMProviderResolver::applyDbSettings($db, $individual, self::USER));
+        $this->assertChoiceUnknown(fn() => CopilotAccess::refuseIfChosen($db, $individual, self::USER, CopilotAccess::NO_VOICE));
+        $this->assertChoiceUnknown(fn() => \AgentTeam\Services\CopilotCompile::mode($db, $individual, 5, self::USER));
+        // A guest has no choice to read.
+        $this->assertSame($individual, CopilotAccess::apply($db, $individual, null));
+    }
+
+    public function testUnreadableChoiceNeverTouchesTheDbWhereCopilotIsNotOffered(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
+        $db = $this->failingDb();
+        foreach ([['edition' => ''], ['edition' => 'corporate']] as $edition) {
+            $config = $edition + $this->baseConfig();
+            $this->assertSame($config, CopilotAccess::apply($db, $config, self::USER));
+            $this->assertFalse(CopilotAccess::isRouted($db, $config, self::USER));
+            CopilotAccess::refuseIfChosen($db, $config, self::USER, CopilotAccess::NO_VOICE);
+            $this->assertSame('keys', \AgentTeam\Services\CopilotCompile::mode($db, $config, 5, self::USER));
+        }
+        $this->assertSame(0, $db->calls);
+    }
+
+    public function testConfigWithoutEditionReadsGptEditionFromTheEnvironment(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
         $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, ['edition' => 'individual']);
-        CopilotAccess::choose($db, self::USER, false, ['edition' => 'corporate']);
-        $this->assertFalse(CopilotAccess::isChosen($db, self::USER));
-        $this->assertTrue(CopilotAccess::isChosen($db, self::ROBOT));
+        CopilotAccess::choose($db, self::USER, true);
+        $config = $this->baseConfig();   // no 'edition' key
+        $prevEnv = $_ENV['GPT_EDITION'] ?? null;
+        $prev = getenv('GPT_EDITION');
+        try {
+            unset($_ENV['GPT_EDITION']);
+            putenv('GPT_EDITION');
+            $this->assertFalse(CopilotAccess::isRouted($db, $config, self::USER));
+            putenv('GPT_EDITION=individual');
+            $this->assertTrue(CopilotAccess::isRouted($db, $config, self::USER));
+            $this->assertSame('copilot', CopilotAccess::apply($db, $config, self::USER)['llm_access']);
+            // An explicit edition still wins.
+            $this->assertFalse(CopilotAccess::isRouted($db, ['edition' => ''] + $config, self::USER));
+        } finally {
+            putenv($prev === false ? 'GPT_EDITION' : "GPT_EDITION={$prev}");
+            if ($prevEnv !== null) {
+                $_ENV['GPT_EDITION'] = $prevEnv;
+            }
+        }
+    }
+
+    public function testCompileWithAnUnreadableChoiceIs503AndWritesNoPackage(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
+        $db = $this->failingDb();
+        $out = sys_get_temp_dir() . '/copilot-compile-' . bin2hex(random_bytes(4));
+        $controller = new \AgentTeam\Controllers\WorkflowController($db, ['edition' => 'individual', 'storage_path' => $out]);
+        foreach (['generatePython', 'generateAdk', 'generateMaf', 'generateNooa'] as $route) {
+            $r = $controller->$route(['user_id' => self::USER, 'params' => ['id' => 5], 'query' => [], 'body' => []]);
+            $this->assertSame(503, $r['status_code'], $route);
+            $this->assertSame('COPILOT_CHOICE_UNKNOWN', $r['code'], $route);
+            $this->assertSame(CopilotChoiceUnknownException::MESSAGE, $r['error'], $route);
+            $this->assertArrayNotHasKey('data', $r, $route);
+        }
+        $this->assertDirectoryDoesNotExist($out);
+    }
+
+    public function testChatWithAnUnreadableChoiceBuildsNoProvider(): void
+    {
+        putenv('COPILOT_DEV_SHARED_SIGNIN');
+        $db = $this->failingDb();
+        // A provider nothing listens on: reaching it would fail with a connection error, not the choice error.
+        $config = ['edition' => 'individual', 'copilot_bridge_url' => $this->closedPortUrl(),
+            'claude' => ['api_key' => 'sk-ant-x', 'model' => 'claude-sonnet-5.5', 'base_url' => $this->closedPortUrl()]];
+        $controller = new \Quantis\AIPortfolioAssistant\Controllers\ChatController($db, $config);
+        $this->assertChoiceUnknown(fn() => $controller->chat([
+            'user_id' => (string) self::USER,
+            'body' => ['message' => 'hi', 'provider' => 'claude', 'stream' => false],
+        ]));
     }
 
     public function testChooseKeepsTheUsersOtherKeys(): void
     {
         $db = $this->db();
         $db->exec("INSERT INTO user_api_keys (user_id, provider, api_key) VALUES (" . self::USER . ", 'claude', 'sk-x')");
-        CopilotAccess::choose($db, self::USER, true, []);
-        CopilotAccess::choose($db, self::USER, false, []);
+        CopilotAccess::choose($db, self::USER, true);
+        CopilotAccess::choose($db, self::USER, false);
         $this->assertSame([['provider' => 'claude', 'api_key' => 'sk-x', 'enabled' => 1]], $this->rows($db, self::USER));
     }
 
     private function copilotAssistant(): AIPortfolioAssistant
     {
         $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
         return new AIPortfolioAssistant(CopilotAccess::apply($db, $this->baseConfig(), self::USER));
     }
 
@@ -250,7 +403,7 @@ final class CopilotAccessTest extends TestCase
     {
         $config = ['copilot_bridge_url' => $this->closedPortUrl()];
         $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
         $config = CopilotAccess::apply($db, $config, self::USER);
         $provider = new CustomProvider(new Configuration($config), 'copilot');
         $provider->setModel('claude-sonnet-5.5');
@@ -266,7 +419,7 @@ final class CopilotAccessTest extends TestCase
     public function testBridgeDownThroughLLMManagerGivesNotConnectedMessage(): void
     {
         $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
         $config = CopilotAccess::apply($db, ['copilot_bridge_url' => $this->closedPortUrl()] + $this->baseConfig(), self::USER);
         $assistant = new AIPortfolioAssistant($config);
 
@@ -327,7 +480,7 @@ final class CopilotAccessTest extends TestCase
     private function routedAssistant(string $url): AIPortfolioAssistant
     {
         $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
         return new AIPortfolioAssistant(CopilotAccess::apply($db, ['copilot_bridge_url' => $url] + $this->baseConfig(), self::USER));
     }
 

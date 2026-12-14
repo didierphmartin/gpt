@@ -34,7 +34,7 @@ const COPILOT_MODE_TABLES = [
   'CREATE TABLE user_api_keys (user_id INTEGER, provider TEXT, api_key TEXT, enabled INTEGER)',
 ];
 
-function controllerFor(fixture: string, access = true, copilot = false): { c: any; cleanup: () => void } {
+function controllerFor(fixture: string, access = true, copilot = false): { c: any; sqlite: any; cleanup: () => void } {
   const { cleanup: dropSkills, sqlite } = fixtureGenerator(fixture); // installs the fixture's database
   for (const s of COPILOT_MODE_TABLES) sqlite.exec(s);
   if (copilot) sqlite.exec("INSERT INTO user_api_keys VALUES (3, 'copilot', '', 1)");   // user 3 chose GitHub Copilot
@@ -65,6 +65,7 @@ function controllerFor(fixture: string, access = true, copilot = false): { c: an
   c.compileSkillsRoot = async () => null;
   return {
     c,
+    sqlite,
     cleanup: () => {
       process.env.HOME = oldHome;
       rmSync(home, { recursive: true, force: true });
@@ -219,6 +220,27 @@ for (const [target, method] of TARGETS) {
         }
       }
     } finally {
+      if (prev === undefined) delete process.env.COPILOT_DEV_SHARED_SIGNIN;
+      else process.env.COPILOT_DEV_SHARED_SIGNIN = prev;
+    }
+  });
+}
+
+// The compiling user's Copilot choice cannot be read: 503 with the message, no package (fail closed, never keys).
+for (const [target, method] of [...TARGETS, ['langgraph', 'generatePython']] as Array<[string, string]>) {
+  test(`${target}: an unreadable Copilot choice is a 503 and no package`, async () => {
+    const prev = process.env.COPILOT_DEV_SHARED_SIGNIN;
+    process.env.COPILOT_DEV_SHARED_SIGNIN = '1';   // Copilot offered: the choice is read
+    const { c, sqlite, cleanup } = controllerFor('dispatcher_demo', true, false);
+    try {
+      sqlite.exec('DROP TABLE user_api_keys');   // every read of the choice fails
+      const r: any = await c[method](ctx({}));
+      assert.deepEqual(r, {
+        success: false, error: "Couldn't read your AI-model choice (GitHub Copilot or provider keys). Try again in a moment.",
+        code: 'COPILOT_CHOICE_UNKNOWN', status_code: 503,
+      });
+    } finally {
+      cleanup();
       if (prev === undefined) delete process.env.COPILOT_DEV_SHARED_SIGNIN;
       else process.env.COPILOT_DEV_SHARED_SIGNIN = prev;
     }

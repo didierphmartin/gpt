@@ -39,6 +39,34 @@ final class ScheduleTickTest extends TestCase
         return (new ScheduleTick($this->svc, $runner))->run();
     }
 
+    /** A run whose user's GitHub Copilot choice cannot be read is recorded failed with the message, never run with keys. */
+    public function testUnreadableCopilotChoiceRecordsTheRunFailed(): void
+    {
+        $failing = new class ('sqlite::memory:') extends \PDO {
+            public function prepare(string $query, array $options = []): \PDOStatement|false
+            {
+                if (str_contains($query, 'user_api_keys')) {
+                    throw new \PDOException('SQLSTATE[HY000] [2002] Connection refused');
+                }
+                return parent::prepare($query, $options);
+            }
+        };
+        $failing->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $failing->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, kind TEXT)");
+        $runnersFor = ScheduleTick::runnersPerUser($failing, ['edition' => 'individual']);
+        $built = false;
+        $runner = function (array $s) use ($runnersFor, &$built): array {
+            $runnersFor((int) $s['user_id']);
+            $built = true;
+            return ['success' => true];
+        };
+        $r = (new ScheduleTick($this->svc, $runner))->run();
+        self::assertFalse($built);
+        self::assertSame([], $r['executed']);
+        self::assertSame(\Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException::MESSAGE, $r['failed'][0]['error']);
+        self::assertSame(\Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException::MESSAGE, $this->svc->findById(1)['error_message']);
+    }
+
     public function testQuietRunIsNotListedAndDoesNotDrain(): void
     {
         $r = $this->tick([['success' => true, 'quiet' => true, 'drain' => false]], $calls);

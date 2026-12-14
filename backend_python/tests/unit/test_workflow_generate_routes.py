@@ -490,3 +490,29 @@ def test_llm_access_follows_the_robot_for_a_robot_workflow(monkeypatch, chosen):
     c = _copilot_controller(monkeypatch, chosen, robot_owned=True)
     r = c.generateMaf(ctx(query={'modular': '1'}), id=44)
     assert r['data']['llm_access'] == ('copilot' if chosen else 'keys')
+
+
+# ============================================================================
+# GitHub Copilot: the compiling user's choice cannot be read -> 503, no package
+# ============================================================================
+
+class ChoiceUnreadableDb(FakeDb):
+    """Every read of the Copilot choice (user_api_keys) fails, as when the database is gone."""
+
+    def fetch_one(self, sql, params=None):
+        if 'user_api_keys' in sql:
+            raise ConnectionError('(2003, "Can\'t connect to MySQL server")')
+        return None
+
+
+@pytest.mark.parametrize('method,cls_name,has_a2a', GENERATORS)
+def test_unreadable_copilot_choice_returns_503_and_no_package(monkeypatch, method, cls_name, has_a2a):
+    monkeypatch.setattr(f'app.agent_team.controllers.workflow_controller.{cls_name}', FakeGenerator)
+    monkeypatch.delenv('COPILOT_DEV_SHARED_SIGNIN', raising=False)
+    FakeGenerator.last_instance = None
+    c = WorkflowController(ChoiceUnreadableDb(), {**CFG, 'edition': 'individual'})
+    c.workflowRepository.canUserAccess = lambda uid, wid, robotId=None: True
+    r = getattr(c, method)(ctx(), id=42)
+    assert r == {'success': False, 'code': 'COPILOT_CHOICE_UNKNOWN', 'status_code': 503,
+                 'error': "Couldn't read your AI-model choice (GitHub Copilot or provider keys). Try again in a moment."}
+    assert FakeGenerator.last_instance is None or FakeGenerator.last_instance.generate_calls == []

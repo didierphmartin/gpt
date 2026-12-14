@@ -25,6 +25,7 @@ use Quantis\AIPortfolioAssistant\Services\SkillStore;
 use Quantis\AIPortfolioAssistant\Services\RobotOwnership;
 use Quantis\AIPortfolioAssistant\Services\RobotPolicy;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\LLMProviderResolver;
 use PDO;
@@ -450,6 +451,8 @@ class WorkflowController
                 'data' => $result,
                 'status_code' => 200,
             ];
+        } catch (CopilotChoiceUnknownException $e) {
+            return $e->response();
         } catch (\Throwable $e) {
             error_log('[WorkflowController] generatePython failed: ' . $e->getMessage());
             return ['success' => false, 'error' => $e->getMessage(), 'status_code' => 500];
@@ -596,6 +599,8 @@ class WorkflowController
                 ];
             }
             return ['success' => true, 'data' => $result, 'status_code' => 200];
+        } catch (CopilotChoiceUnknownException $e) {
+            return $e->response();
         } catch (\Throwable $e) {
             error_log("[WorkflowController] generate-{$target} ({$mode}) failed: " . $e->getMessage());
             return ['success' => false, 'error' => $e->getMessage(), 'status_code' => 500];
@@ -1028,6 +1033,8 @@ class WorkflowController
             $result['status_code'] = $result['success'] ? 200 : 500;
 
             return $result;
+        } catch (CopilotChoiceUnknownException $e) {
+            return $e->response();
         } catch (\Exception $e) {
             return [
                 'success' => false,
@@ -1244,6 +1251,8 @@ class WorkflowController
                 ]);
             }
 
+        } catch (CopilotChoiceUnknownException $e) {
+            $sseCallback(['type' => 'error', 'error' => $e->getMessage(), 'code' => CopilotChoiceUnknownException::CODE]);
         } catch (\Throwable $e) {
             // Catch both Exception and Error (e.g., TypeError, Error)
             $sseCallback(['type' => 'error', 'error' => $e->getMessage()]);

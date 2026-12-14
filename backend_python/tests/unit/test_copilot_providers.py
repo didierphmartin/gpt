@@ -59,7 +59,7 @@ def make_db():
                f" ({OTHER}, 'you@x', 'user', 'user')")
     db.execute("INSERT INTO system_llm_settings VALUES ('claude', 'Anthropic Claude', 'claude-sonnet-5.5',"
                " '[\"claude-sonnet-5.5\"]', 8192, 'anthropic', 1, 1, 3, 15)")
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     return db
 
 

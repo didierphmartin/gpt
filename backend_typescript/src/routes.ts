@@ -1,3 +1,4 @@
+import { CopilotChoiceUnknownError } from './Services/CopilotChoiceUnknownError';
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import { handle, buildCtx } from './Support/Http';
@@ -173,6 +174,11 @@ router.post('/api/v1/chat/upload', uploadMw.single('file'), (req: Request, res: 
 router.post('/api/v1/chat', (req: Request, res: Response) => {
   chat.chat(req, res).catch((err) => {
     console.error('[chat] unhandled', err);
+    if (!res.headersSent && err instanceof CopilotChoiceUnknownError) {
+      const { status_code, ...rest } = err.response();
+      res.status(status_code).json(rest);
+      return;
+    }
     if (!res.headersSent) res.status(500).json({ success: false, error: (err && err.message) ? String(err.message) : 'Internal error' });
   });
 });

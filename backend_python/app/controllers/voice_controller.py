@@ -14,7 +14,7 @@ import time
 import httpx
 
 from app.providers._http import SHARED_SSL_CONTEXT
-from app.exceptions import CopilotRefusedException
+from app.exceptions import CopilotChoiceUnknownException, CopilotRefusedException
 from app.services.copilot_access import CopilotAccess
 from app.services.gemini_voice_key import GeminiVoiceKey
 from app.services.usage_logger import UsageLogger
@@ -237,6 +237,8 @@ class VoiceController:
 
         except CopilotRefusedException as e:
             return {'success': False, 'error': str(e), 'code': 'COPILOT_NO_VOICE', 'status_code': 403}
+        except CopilotChoiceUnknownException as e:
+            return e.response()
         except Exception as e:  # noqa: BLE001 — PHP catches \Exception here
             error_log(f"❌ [VoiceController] Error generating ephemeral token: {e}")
             return {'success': False, 'error': f'Failed to generate ephemeral token: {e}', 'status_code': 500}

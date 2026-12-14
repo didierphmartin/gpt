@@ -1,3 +1,4 @@
+import { CopilotChoiceUnknownError } from '../Services/CopilotChoiceUnknownError';
 import { Request, Response } from 'express';
 import { sql } from 'kysely';
 import { db } from '../db/pools';
@@ -659,7 +660,7 @@ export class ChatController {
         user_id: userId, provider: provider ?? 'claude', model: 'unknown', prompt_tokens: 0, completion_tokens: 0,
         response_time_ms: Date.now() - started, status: 'error', error_message: raw,
       });
-      const code = this.providerErrorStatus(raw) ?? 500;
+      const code = e instanceof CopilotChoiceUnknownError ? CopilotChoiceUnknownError.STATUS : this.providerErrorStatus(raw) ?? 500;
       try {
         sse.send('error', { error: true, message: raw, code });
         sse.send('error', { message: this.humanizeProviderError(raw) });
@@ -714,6 +715,11 @@ export class ChatController {
         user_id: userId, provider: provider ?? 'claude', model: 'unknown', prompt_tokens: 0, completion_tokens: 0,
         response_time_ms: Date.now() - started, status: 'error', error_message: raw,
       });
+      if (e instanceof CopilotChoiceUnknownError) {
+        const { status_code, ...rest } = e.response();
+        res.status(status_code).json(rest);
+        return null;
+      }
       // Percolate the upstream provider's status (e.g. 429) instead of masking it as 500.
       const status = this.providerErrorStatus(raw) ?? 500;
       res.status(status).json({ success: false, error: this.humanizeProviderError(raw) });

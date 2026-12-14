@@ -85,7 +85,7 @@ def test_package_token_only_for_copilot_user(db, bridge):
         assert c.copilotPackageToken({'user_id': who})['status_code'] == 401
 
     # The Copilot user gets the token, and only the token.
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     out = c.copilotPackageToken({'user_id': USER})
     assert out['success'] is True
     assert out['token'] == TOKEN
@@ -110,7 +110,7 @@ def test_package_token_only_for_copilot_user(db, bridge):
 def test_render_sends_http_headers_as_headers_not_body(db, bridge):
     """Python twin of index.php applying http_headers: the header goes on the response, not into the JSON."""
     b = bridge(TOKEN)
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     response = render(settings(db, b.url).copilotPackageToken({'user_id': USER}))
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'no-store'
@@ -119,14 +119,14 @@ def test_render_sends_http_headers_as_headers_not_body(db, bridge):
 
 def test_no_token_is_null(db, bridge):
     b = bridge(None)
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     out = settings(db, b.url).copilotPackageToken({'user_id': USER})
     assert out['success'] is True
     assert out['token'] is None, 'not signed in, or a device login whose token file was not found'
 
 
 def test_bridge_failure_never_relays_its_body(db, bridge):
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     b = bridge(TOKEN, 500)
     failed = settings(db, b.url).copilotPackageToken({'user_id': USER})
     down = settings(db, closed_port_url()).copilotPackageToken({'user_id': USER})
@@ -149,7 +149,7 @@ def test_package_token_not_logged(db, bridge, caplog, capsys):
     appLogger.addHandler(handler)
     caplog.set_level(logging.DEBUG)
     try:
-        CopilotAccess.choose(db, USER, True, {})
+        CopilotAccess.choose(db, USER, True)
         ok = settings(db, bridge(TOKEN).url, {'edition': 'individual', 'debug': True}).copilotPackageToken(
             {'user_id': USER})
         assert ok['token'] == TOKEN

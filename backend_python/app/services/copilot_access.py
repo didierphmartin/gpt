@@ -16,7 +16,7 @@ import time
 
 import httpx
 
-from app.exceptions import CopilotRefusedException
+from app.exceptions import CopilotChoiceUnknownException, CopilotRefusedException
 from app.services import edition
 from app.services.robot_account import RobotAccount
 from app.support.logger import error_log
@@ -39,50 +39,63 @@ class CopilotAccess:
     _models: dict = {}
 
     @staticmethod
-    def isAvailable(config: dict) -> bool:
+    def _withEdition(config: dict) -> dict:
+        """config with `edition` from GPT_EDITION when it has none: a config stripped
+        of its edition must not read as "not individual" (that would send a Copilot
+        user to provider keys)."""
+        if 'edition' in config:
+            return config
+        return {**config, 'edition': os.environ.get('GPT_EDITION', '')}
+
+    @classmethod
+    def isAvailable(cls, config: dict) -> bool:
         """Whether this install offers GitHub Copilot. The bridge holds ONE sign-in
         for the whole install, so only the individual edition (one person) has
         it; a developer can opt in on another edition with
         COPILOT_DEV_SHARED_SIGNIN=1 (config copilot_dev_shared_signin), knowing
         every user then shares that one GitHub account."""
-        if edition.is_individual(config) or config.get('copilot_dev_shared_signin', False) is True:
+        if edition.is_individual(cls._withEdition(config)) or config.get('copilot_dev_shared_signin', False) is True:
             return True
         return os.environ.get('COPILOT_DEV_SHARED_SIGNIN') == '1'
 
     @classmethod
     def isRouted(cls, db, config: dict, userId: int | None) -> bool:
-        """Whether userId's calls go through Copilot: chosen, on an install that offers it."""
-        return cls.isAvailable(config) and cls.isChosen(db, userId)
+        """Whether userId's calls go through Copilot: chosen, on an install that offers it.
+        Raises CopilotChoiceUnknownException when the choice could not be read (never "keys" by default)."""
+        return cls.isAvailable(config) and cls.isChosen(db, userId, config)
 
     @classmethod
-    def isChosen(cls, db, userId: int | None) -> bool:
-        """Whether userId chose GitHub Copilot (an enabled 'copilot' row)."""
+    def isChosen(cls, db, userId: int | None, config: dict | None = None) -> bool:
+        """Whether userId chose GitHub Copilot (an enabled 'copilot' row). On the
+        individual edition (one person per install) the robot has no choice of its
+        own: it follows the person, read here, so a robot created after the choice
+        is routed too. Raises CopilotChoiceUnknownException when the database could
+        not answer: fail closed, never keys."""
         if userId is None:
             return False
         try:
-            row = db.fetch_one(
-                'SELECT 1 FROM user_api_keys WHERE user_id = ? AND provider = ? AND enabled = 1 LIMIT 1',
-                [userId, cls.PROVIDER])
+            if edition.is_individual(cls._withEdition(config or {})) and userId == RobotAccount.id(db):
+                row = db.fetch_one(
+                    'SELECT 1 FROM user_api_keys WHERE provider = ? AND enabled = 1 AND user_id <> ? LIMIT 1',
+                    [cls.PROVIDER, userId])
+            else:
+                row = db.fetch_one(
+                    'SELECT 1 FROM user_api_keys WHERE user_id = ? AND provider = ? AND enabled = 1 LIMIT 1',
+                    [userId, cls.PROVIDER])
             return row is not None
-        except Exception as e:  # noqa: BLE001 — PHP catches Throwable and answers false
+        except Exception as e:  # noqa: BLE001 — PHP catches Throwable and refuses
             error_log('[CopilotAccess] isChosen failed: ' + str(e))
-            return False
+            raise CopilotChoiceUnknownException(e) from e
 
     @classmethod
-    def choose(cls, db, userId: int, on: bool, config: dict) -> None:
-        """Turn the choice on or off for userId. On the individual edition (one
-        person per install) the robot account follows, so scheduled and robot
-        runs go through the same Copilot; never on any other edition."""
-        users = [userId]
-        if edition.is_individual(config):
-            robot = RobotAccount.id(db)
-            if robot is not None and robot != userId:
-                users.append(robot)
-        for uid in users:
-            db.execute('DELETE FROM user_api_keys WHERE user_id = ? AND provider = ?', [uid, cls.PROVIDER])
-            if on:
-                db.execute("INSERT INTO user_api_keys (user_id, provider, api_key, enabled) VALUES (?, ?, '', 1)",
-                           [uid, cls.PROVIDER])
+    def choose(cls, db, userId: int, on: bool) -> None:
+        """Turn the choice on or off for userId: that user's row only. The robot
+        follows the person on the individual edition when the choice is read
+        (isChosen), never by a copied row."""
+        db.execute('DELETE FROM user_api_keys WHERE user_id = ? AND provider = ?', [userId, cls.PROVIDER])
+        if on:
+            db.execute("INSERT INTO user_api_keys (user_id, provider, api_key, enabled) VALUES (?, ?, '', 1)",
+                       [userId, cls.PROVIDER])
 
     @classmethod
     def bridgeUrl(cls, config: dict) -> str:

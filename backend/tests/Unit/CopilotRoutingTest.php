@@ -76,7 +76,7 @@ final class CopilotRoutingTest extends TestCase
     private function copilotDb(): PDO
     {
         $db = $this->db();
-        CopilotAccess::choose($db, self::USER, true, []);
+        CopilotAccess::choose($db, self::USER, true);
         return $db;
     }
 
@@ -618,7 +618,7 @@ final class CopilotRoutingTest extends TestCase
         [$provider, $providerLog] = $this->server(200, self::OK);
         $robot = 99;
         $pdo = $this->db();
-        CopilotAccess::choose($pdo, $robot, true, []);   // the robot chose Copilot, the caller did not
+        CopilotAccess::choose($pdo, $robot, true);   // the robot chose Copilot, the caller did not
         foreach ([
             "CREATE TABLE playbook_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INT, playbook_title TEXT, document TEXT, status TEXT DEFAULT 'pending', requester TEXT, variables TEXT, pending_gate TEXT, current_leg INT DEFAULT 0, coverage TEXT, created_at TEXT, updated_at TEXT, resolved_at TEXT)",
             "CREATE TABLE playbook_run_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INT, direction TEXT, audience TEXT, text TEXT, sensitive INT DEFAULT 0, created_at TEXT)",

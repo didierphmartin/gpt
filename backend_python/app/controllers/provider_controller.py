@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+from app.exceptions import CopilotChoiceUnknownException
 from app.agent_team.functions.agent_delegation_functions import AgentDelegationFunctions
 from app.ai_portfolio_assistant import AIPortfolioAssistant
 from app.services.copilot_access import CopilotAccess
@@ -140,6 +141,8 @@ class ProviderController:
                 # Python-only: PHP's Guzzle clients die with the request; here the
                 # assistant holds up to eight httpx.Clients that must be closed.
                 assistant.close()
+        except CopilotChoiceUnknownException as e:
+            return e.response()
         except Exception as e:  # noqa: BLE001
             return {
                 'success': False,
@@ -193,6 +196,8 @@ class ProviderController:
                 'current_provider': newProvider,
                 'status_code': 200
             }
+        except CopilotChoiceUnknownException as e:
+            return e.response()
         except Exception as e:  # noqa: BLE001
             return {
                 'success': False,

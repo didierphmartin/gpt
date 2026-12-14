@@ -79,7 +79,7 @@ def plain_db(*ddl):
 
 def copilot_db(*ddl):
     db = plain_db(*ddl)
-    CopilotAccess.choose(db, USER, True, {})
+    CopilotAccess.choose(db, USER, True)
     return db
 
 
@@ -538,7 +538,7 @@ def test_playbook_node_model_calls_follow_the_run_user(servers, tmp_path):
         "CREATE TABLE playbook_run_gates (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INT, leg INT DEFAULT 0,"
         " kind TEXT, args TEXT, asked_of TEXT, opened_at TEXT, closed_at TEXT, decision TEXT, actor TEXT)",
     )
-    CopilotAccess.choose(pdo, robot, True, {})   # the robot chose Copilot, the caller did not
+    CopilotAccess.choose(pdo, robot, True)   # the robot chose Copilot, the caller did not
     runner = PlaybookNodeRunner(
         config={**make_config(bridge.url, provider.url), 'workflow_runs_dir': str(tmp_path)},
         mcpFactory=lambda p, u: FakeMcpExecutor(),

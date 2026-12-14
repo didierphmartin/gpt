@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AgentTeam\Controllers;
 
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use AgentTeam\Models\Agent;
 use AgentTeam\Services\AgentRepository;
 use AgentTeam\Services\AgentRunner;
@@ -526,6 +527,16 @@ class AgentController
             return;
         }
 
+        // The runner follows the user (GitHub Copilot or provider keys) before the stream starts, so a
+        // choice that cannot be read is a plain 503, never a run with provider keys.
+        try {
+            $this->followUser($userId);
+        } catch (CopilotChoiceUnknownException $e) {
+            $r = $e->response();
+            $this->sendJsonResponse(['success' => false, 'error' => $r['error'], 'code' => $r['code']], $r['status_code']);
+            return;
+        }
+
         // Set SSE headers
         header('Content-Type: text/event-stream');
         header('Cache-Control: no-cache');
@@ -558,7 +569,6 @@ class AgentController
 
         // Create stream context for agent activity events
         $streamContext = new StreamContext($sseCallback, $userId);
-        $this->followUser($userId);
         $this->runner->setStreamContext($streamContext);
 
         // Execute with streaming (pass tools filter via context)

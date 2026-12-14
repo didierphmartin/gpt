@@ -1,4 +1,4 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFakeDb, queries } from './support/fakeDb';
 import { chatHandler, chatTables, settingsRow, ChatTables } from './support/chatDb';
@@ -430,4 +430,37 @@ test('the streaming chat answers over SSE and logs usage with a session id', asy
   const insert = queries.find((q) => q.sql.includes('INSERT INTO llm_usage_transactions'));
   assert.ok(insert, 'usage logged');
   assert.match(String(insert!.parameters[1]), /^chat_[0-9a-f]{13}\.\d{8}$/);
+});
+
+test('an unreadable GitHub Copilot choice is a 503 with the message, and no provider is built or called', async () => {
+  const saved = { dev: config.copilot_dev_shared_signin };
+  (config as any).copilot_dev_shared_signin = true;   // Copilot offered: the choice is read
+  const inner = chatHandler(t);
+  installFakeDb((text, params) => {
+    if (/user_api_keys/.test(text) && params.includes('copilot')) throw new Error('connect ECONNREFUSED 127.0.0.1:3306');
+    return inner(text, params);
+  });
+  const { ProviderFactory } = await import('../src/Providers/ProviderFactory');
+  const create = mock.method(ProviderFactory, 'create');
+  try {
+    for (const streaming of [false, true]) {
+      const res = await chat({ message: 'hi', streaming });
+      if (streaming) {
+        const err = res.events().find(([, d]) => d && d.error === true)?.[1];
+        assert.equal(err?.code, 503);
+        assert.equal(err?.message, "Couldn't read your AI-model choice (GitHub Copilot or provider keys). Try again in a moment.");
+      } else {
+        assert.equal(res.statusCode, 503);
+        assert.deepEqual(res.jsonBody, {
+          success: false, error: "Couldn't read your AI-model choice (GitHub Copilot or provider keys). Try again in a moment.",
+          code: 'COPILOT_CHOICE_UNKNOWN',
+        });
+      }
+    }
+    assert.equal(create.mock.callCount(), 0, 'no provider built');
+    assert.deepEqual(seen, [], 'no provider called');
+  } finally {
+    create.mock.restore();
+    (config as any).copilot_dev_shared_signin = saved.dev;
+  }
 });

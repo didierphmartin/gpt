@@ -505,7 +505,7 @@ class SettingsController:
         userId = CopilotAccess.userId(request.get('user_id'))
         if userId is None:
             return self._notSignedIn()
-        chosen = CopilotAccess.isChosen(self.db, userId)
+        chosen = CopilotAccess.isChosen(self.db, userId, self.config)
         if not CopilotAccess.isAvailable(self.config):
             # Not offered here: no bridge call; `chosen` lets a user switched before switch back.
             return {'success': True, 'available': False, 'chosen': chosen, 'status_code': 200}
@@ -540,7 +540,7 @@ class SettingsController:
         if body['chosen'] and not CopilotAccess.isAvailable(self.config):
             return self._notAvailable()
         self.ensureApiKeysTableExists()
-        CopilotAccess.choose(self.db, userId, body['chosen'], self.config)
+        CopilotAccess.choose(self.db, userId, body['chosen'])
         model = php_trim(model if model is not None else '')
         if model != '':
             self.ensureUserModelsTableExists()

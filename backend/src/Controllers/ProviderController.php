@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Quantis\AIPortfolioAssistant\Controllers;
 
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotChoiceUnknownException;
 use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
 use Quantis\AIPortfolioAssistant\Services\PackageResolver;
@@ -146,6 +147,8 @@ class ProviderController
                 'function_count' => count($functions),
                 'status_code' => 200
             ];
+        } catch (CopilotChoiceUnknownException $e) {
+            return $e->response();
         } catch (Exception $e) {
             return [
                 'success' => false,
@@ -181,6 +184,8 @@ class ProviderController
                 'current_provider' => $newProvider,
                 'status_code' => 200
             ];
+        } catch (CopilotChoiceUnknownException $e) {
+            return $e->response();
         } catch (Exception $e) {
             return [
                 'success' => false,
