@@ -197,7 +197,9 @@ final class MafCopilotTest extends TestCase
     public function testKeysModeUnchanged(): void
     {
         foreach (self::FORMS as $form) {
-            $stamp = fn(array $files) => preg_replace('/^(\s*Generated:).*$/m', '$1', $files);   // the compile time
+            // The compile time, and the compile date inside the A2A layout's WORKFLOW_VERSION = "<id>-YYYYMMDD".
+            $stamp = fn(array $files) => preg_replace(
+                ['/^(\s*Generated:).*$/m', '/(WORKFLOW_VERSION = ["\']\d+-)\d{8}/'], ['$1', '$1YYYYMMDD'], $files);
             $default = $this->compile($form, null);
             $this->assertSame($stamp($default), $stamp($this->compile($form, 'keys')), $form);
             foreach ($default as $path => $code) {
