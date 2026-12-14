@@ -100,4 +100,10 @@ assert.deepStrictEqual([...m1.keys()], [...m2.keys()]);
 assert.deepStrictEqual(m1.get('start|output_1|Load|input_1'), meta);
 assert.strictEqual(T.remapMeta([{ from: 1, to: 2, meta }], () => '').size, 0);
 assert.strictEqual(T.remapMeta(null, () => 'x').size, 0);
+// edgeMeta: the export-side lookup, over a Drawflow-shaped node map
+const nodesById = { 1: { data: { type: 'start' } }, 2: { data: { type: 'step', name: 'Load' } } };
+const mm = new Map([['start|output_1|Load|input_1', meta]]);
+assert.deepStrictEqual(T.edgeMeta(nodesById, { from: '1', to: '2', from_port: 'output_1', to_port: 'input_1' }, mm), meta);
+assert.strictEqual(T.edgeMeta(nodesById, { from: '2', to: '1', from_port: 'output_1', to_port: 'input_1' }, mm), null);
+assert.strictEqual(T.edgeMeta({ drawflow: { Home: { data: nodesById } } }, { from: '1', to: '2', from_port: 'output_1', to_port: 'input_1' }, mm), null);
 console.log('twin-step: ok');

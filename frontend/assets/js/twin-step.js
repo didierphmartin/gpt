@@ -115,5 +115,11 @@
         return out;
     }
 
-    return { nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
+    // The meta of an exported edge: nodesById is Drawflow's node map ({id: {data}}), metaMap the editor's Map.
+    function edgeMeta(nodesById, edge, metaMap) {
+        const nm = (id) => nodeKeyName((nodesById || {})[id] && nodesById[id].data);
+        return (metaMap && metaMap.get(linkKey(nm(edge.from), edge.from_port, nm(edge.to), edge.to_port))) || null;
+    }
+
+    return { edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
 });

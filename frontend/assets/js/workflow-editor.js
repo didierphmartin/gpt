@@ -10578,7 +10578,7 @@ class WorkflowEditor {
         const meta = this._wfLinkMeta?.get(key);
         if (!meta) return;
         const esc = (x) => this.escapeHtml(x);
-        const opt = (x) => `<span style="font-weight:400;color:#475569;">(${esc(this.t('twin.step.optional'))})</span>`;
+        const opt = () => `<span style="font-weight:400;color:#475569;">(${esc(this.t('twin.step.optional'))})</span>`;
         const overlay = document.createElement('div');
         overlay.className = 'storage-config-overlay';
         overlay.innerHTML = `
@@ -14834,7 +14834,7 @@ class WorkflowEditor {
             for (const e of nodeEdges) {
                 edges.push({ from: id, to: e.to, from_port: e.from_port, to_port: e.to_port,
                     // A twin's link carries what moves over it, kept by the end names (see _wfLinkKey).
-                    ...(this._twinMode ? { meta: this._wfLinkMeta?.get(this._wfLinkKey(data, id, e.from_port, e.to, e.to_port)) ?? null } : {}) });
+                    ...(this._twinMode ? { meta: window.TwinStep.edgeMeta(drawflowNodes, { from: id, to: e.to, from_port: e.from_port, to_port: e.to_port }, this._wfLinkMeta) } : {}) });
             }
         });
 
