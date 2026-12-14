@@ -25,6 +25,7 @@ use Quantis\AIPortfolioAssistant\Services\SkillStore;
 use Quantis\AIPortfolioAssistant\Services\RobotOwnership;
 use Quantis\AIPortfolioAssistant\Services\RobotPolicy;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\LLMProviderResolver;
 use PDO;
 
@@ -52,13 +53,18 @@ class WorkflowController
         // Create repositories and services
         $this->workflowRepository = new WorkflowRepository($db);
 
-        $agentRepository = new AgentRepository($db);
-
         // Create AIPortfolioAssistant for LLMManager and ToolsManager.
         // DB-overlay first so the assistant registers all providers from
         // system_llm_settings (post-cutover the file no longer has providers).
-        $config = LLMProviderResolver::applyDbSettings($db, $config);
+        // The user is not known yet: a run calls followRunUser() with its user.
+        $this->buildRunners(LLMProviderResolver::applyDbSettings($db, $config));
+    }
+
+    private function buildRunners(array $config): void
+    {
+        $db = $this->db;
         $this->config = $config;
+        $agentRepository = new AgentRepository($db);
         $assistant = new AIPortfolioAssistant($config);
         $assistant->setDatabase($db);
 
@@ -81,6 +87,20 @@ class WorkflowController
             $this->graphRepository,
             $config
         );
+    }
+
+    /**
+     * The runners follow the run's user (the caller, or the robot for a robot
+     * workflow): when that user chose GitHub Copilot they are rebuilt on a
+     * config that routes every model call to Copilot. A user on provider keys
+     * keeps the runners built in the constructor.
+     */
+    private function followRunUser(int $runAs): void
+    {
+        $config = CopilotAccess::apply($this->db, $this->config, $runAs);
+        if ($config !== $this->config) {
+            $this->buildRunners($config);
+        }
     }
 
     private ?RobotOwnership $ownership = null;
@@ -986,6 +1006,7 @@ class WorkflowController
 
             // Run the workflow with the appropriate runner: a robot workflow runs (and is recorded) as the robot
             $runAs = $this->ownership()->runAs((int) $userId, $workflowId);
+            $this->followRunUser($runAs);
             if ($isGraphWorkflow) {
                 $result = $this->graphWorkflowRunner->run($workflow, $runAs, $inputVariables);
             } else {
@@ -1177,6 +1198,7 @@ class WorkflowController
             $hasGraphNodes = $this->graphRepository->getNodes($workflowId);
             $isGraphWorkflow = !empty($hasGraphNodes);
 
+            $this->followRunUser($this->ownership()->runAs((int) $userId, $workflowId));
             if ($isGraphWorkflow) {
                 // Validate graph before running
                 $validationErrors = $this->graphRepository->validateGraph($workflowId);

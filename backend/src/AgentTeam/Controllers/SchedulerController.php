@@ -7,13 +7,6 @@ namespace AgentTeam\Controllers;
 use AgentTeam\Services\ScheduledWorkflowService;
 use AgentTeam\Services\ScheduleTick;
 use AgentTeam\Services\WorkflowRepository;
-use AgentTeam\Services\AgentRepository;
-use AgentTeam\Services\AgentRunner;
-use AgentTeam\Services\GraphWorkflowRunner;
-use AgentTeam\Services\WorkflowRunner;
-use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
-use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
-use Quantis\AIPortfolioAssistant\Services\LLMProviderResolver;
 use PDO;
 
 /**
@@ -125,42 +118,12 @@ class SchedulerController
     {
         $workflowRepository = new WorkflowRepository($this->db);
         $graphRepository = $workflowRepository->getGraphRepository();
-        $agentRepository = new AgentRepository($this->db);
-
-        // Create AI assistant for LLM and tools. DB-overlay so providers from
-        // system_llm_settings register correctly (post-cutover the file no
-        // longer carries provider blocks).
-        $config = LLMProviderResolver::applyDbSettings($this->db, $this->config);
-        $assistant = new AIPortfolioAssistant($config);
-        $assistant->setDatabase($this->db);
-        $mcpToolsLoader = new MCPToolsLoader($this->db);
-
-        $agentRunner = new AgentRunner(
-            $assistant->getLLMManager(),
-            $assistant->getToolsManager(),
-            $mcpToolsLoader,
-            $this->db,
-            $this->config
-        );
-
-        $graphWorkflowRunner = new GraphWorkflowRunner(
-            $this->db,
-            $agentRepository,
-            $agentRunner,
-            $graphRepository,
-            $this->config
-        );
-
-        $workflowRunner = new WorkflowRunner(
-            $this->db,
-            $agentRepository,
-            $agentRunner,
-            $this->config
-        );
-
+        // Runners per schedule user (owner or robot), on the config built for that user:
+        // their GitHub Copilot choice decides where the model calls go.
         $tick = new ScheduleTick(
             $this->scheduleService,
-            ScheduleTick::workflowRunner($workflowRepository, $graphRepository, $graphWorkflowRunner, $workflowRunner,
+            ScheduleTick::workflowRunnerPerUser($workflowRepository, $graphRepository,
+                ScheduleTick::runnersPerUser($this->db, $this->config),
                 new \Quantis\AIPortfolioAssistant\Services\RobotSkillPolicy($this->db, $this->config, \Quantis\AIPortfolioAssistant\Services\SkillStore::fromEnv($this->config)))
         );
         // A missing active_workflows table (not migrated yet) must not break the tick: then nothing is due, never every schedule.

@@ -9,6 +9,7 @@ use AgentTeam\Services\IngestionLoader;
 use AgentTeam\Services\IngestionSplitter;
 use AgentTeam\Services\VectorMcpStore;
 use AgentTeam\Services\WorkflowRepository;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
 use Quantis\AIPortfolioAssistant\Services\McpEndpoint;
 use PDO;
@@ -35,6 +36,17 @@ final class IngestionController
         $this->db = $db;
         $this->config = $config;
         $this->workflowRepository = new WorkflowRepository($db);
+    }
+
+    /** Whether $userId chose GitHub Copilot: it has no embeddings, so the vector store is refused (NO_EMBEDDINGS). */
+    private function copilotUser(mixed $userId): bool
+    {
+        return CopilotAccess::isChosen($this->db, CopilotAccess::userId($userId));
+    }
+
+    private static function noEmbeddings(): array
+    {
+        return ['success' => false, 'error' => CopilotAccess::NO_EMBEDDINGS, 'code' => 'COPILOT_NO_EMBEDDINGS', 'status_code' => 403];
     }
 
     /**
@@ -365,6 +377,9 @@ final class IngestionController
         if (!$userId) {
             return ['success' => false, 'error' => 'Authentication required', 'status_code' => 401];
         }
+        if ($this->copilotUser($userId)) {
+            return self::noEmbeddings();
+        }
         if (!$workflowId) {
             return ['success' => false, 'error' => 'Workflow ID is required', 'status_code' => 400];
         }
@@ -435,7 +450,7 @@ final class IngestionController
                 $sessHeaders = $sess['headers'];
                 $vs = new VectorMcpStore(function (int $sid, string $tool, array $args) use ($srv, $sessHeaders): array {
                     return $this->callMcpTool((string) $srv['url'], $sessHeaders, $tool, $args);
-                });
+                }, $this->copilotUser($userId));
                 $r = $vs->store($serverId, $chunks, [
                     'provider'   => $vsProvider,
                     'connection' => $connection,
@@ -504,6 +519,10 @@ final class IngestionController
         $loaderCfg = (array) ($body['loader'] ?? []);
         $hasSplitter = isset($body['splitter']);
         $hasStore = isset($body['vectorstore']);
+        if ($hasStore && $this->copilotUser($userId)) {
+            $sse(['type' => 'error', 'error' => CopilotAccess::NO_EMBEDDINGS]);
+            return $done();
+        }
         $splitterCfg = (array) ($body['splitter'] ?? []);
         $storeCfg = (array) ($body['vectorstore'] ?? []);
 
@@ -571,7 +590,7 @@ final class IngestionController
             $sessHeaders = $sess['headers'];
             $vs = new VectorMcpStore(function (int $sid, string $tool, array $args) use ($srv, $sessHeaders): array {
                 return $this->callMcpTool((string) $srv['url'], $sessHeaders, $tool, $args);
-            });
+            }, $this->copilotUser($userId));
         }
 
         $files = 0; $chunks = 0; $stored = 0; $errors = 0;
@@ -648,6 +667,9 @@ final class IngestionController
         if (!$userId) {
             return ['success' => false, 'error' => 'Authentication required', 'status_code' => 401];
         }
+        if ($this->copilotUser($userId)) {
+            return self::noEmbeddings();
+        }
         if (!$workflowId) {
             return ['success' => false, 'error' => 'Workflow ID is required', 'status_code' => 400];
         }
@@ -683,7 +705,7 @@ final class IngestionController
         @set_time_limit(60);
         $vs = new VectorMcpStore(function (int $sid, string $tool, array $args) use ($srv): array {
             return $this->callMcpServer((string) $srv['url'], $srv['headers'] ?? null, $tool, $args);
-        });
+        }, $this->copilotUser($userId));
         try {
             $find = $vs->find($serverId, $query, [
                 'provider'   => $provider,
@@ -724,6 +746,9 @@ final class IngestionController
         $workflowId = (int) ($request['params']['id'] ?? 0);
         if (!$userId) {
             return ['success' => false, 'error' => 'Authentication required', 'status_code' => 401];
+        }
+        if (isset($request['body']['vectorstore']) && $this->copilotUser($userId)) {
+            return self::noEmbeddings();
         }
         if (!$workflowId || !$this->workflowRepository->canUserAccess($userId, $workflowId)) {
             return ['success' => false, 'error' => 'Workflow not found or access denied', 'status_code' => 404];
@@ -845,6 +870,10 @@ final class IngestionController
             $sse(['type' => 'error', 'error' => 'Access denied']);
             return $done();
         }
+        if (!empty($config['has_store']) && $this->copilotUser($userId)) {
+            $sse(['type' => 'error', 'error' => CopilotAccess::NO_EMBEDDINGS]);
+            return $done();
+        }
         $count = count($descriptors);
         $cursorPath = $this->runCursorPath($runId);
 
@@ -863,7 +892,7 @@ final class IngestionController
             $sessHeaders = $sess['headers'];
             $vs = new VectorMcpStore(function (int $sid, string $tool, array $args) use ($url, $sessHeaders): array {
                 return $this->callMcpTool($url, $sessHeaders, $tool, $args);
-            });
+            }, $this->copilotUser($userId));
         }
 
         @set_time_limit(0);

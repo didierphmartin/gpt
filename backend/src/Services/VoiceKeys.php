@@ -25,8 +25,14 @@ final class VoiceKeys
     /** The ai_config.php block holding each provider's .env default. */
     private const SERVER_DEFAULTS = ['gemini' => 'gemini_voice', 'grok' => 'grok_voice', 'hume' => 'hume_evi'];
 
+    /**
+     * @throws \Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException
+     *         when the user chose GitHub Copilot (NO_VOICE), key set or not
+     */
     public static function resolve(PDO $db, array $config, ?int $userId, string $provider): string
     {
+        // Copilot has no live voice, and a Copilot user never reaches a provider directly.
+        CopilotAccess::refuseIfChosen($db, $userId, CopilotAccess::NO_VOICE);
         $chatBacked = in_array($provider, self::CHAT_BACKED, true);
         $package = $chatBacked ? DecisionKeyResolver::packageEntry($db, $userId, $provider) : [];
         if ($package === false) {

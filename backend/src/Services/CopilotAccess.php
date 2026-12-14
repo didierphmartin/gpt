@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Quantis\AIPortfolioAssistant\Services;
 
 use PDO;
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException;
+use Quantis\AIPortfolioAssistant\Providers\CustomProvider;
 use Throwable;
 
 /**
@@ -24,6 +26,7 @@ final class CopilotAccess
     public const NOT_CONNECTED = "GitHub Copilot isn't connected. Connect it in Settings → AI models.";
     public const NO_EMBEDDINGS = 'Not available with GitHub Copilot: Copilot does not offer embeddings.';
     public const NO_VOICE = 'Not available with GitHub Copilot: Copilot does not offer live voice.';
+    public const NO_DECISION_PROVIDERS = 'Not available with GitHub Copilot: dispatchers route with their own model through Copilot.';
 
     private const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8792';
 
@@ -95,5 +98,49 @@ final class CopilotAccess
     {
         return ($config['llm_access'] ?? null) === self::PROVIDER
             && !empty($config['providers'][self::PROVIDER]['base_url']);
+    }
+
+    /** A request's user id as the choice is stored (an int), or null for guests and 'demo-user'. */
+    public static function userId(mixed $raw): ?int
+    {
+        return is_numeric($raw) && (int) $raw > 0 ? (int) $raw : null;
+    }
+
+    /** Throws $message (NO_EMBEDDINGS / NO_VOICE) when $userId chose Copilot, which cannot serve that call. */
+    public static function refuseIfChosen(PDO $db, ?int $userId, string $message): void
+    {
+        if (self::isChosen($db, $userId)) {
+            throw new CopilotRefusedException($message);
+        }
+    }
+
+    /**
+     * The HTTP request for one OpenAI-compatible chat call to the bridge, for
+     * callers that send their own requests (ParallelAgentExecutor's curl_multi
+     * round): $model verbatim, no key. Shaped like ProviderRequestFactory::buildRequest.
+     */
+    public static function httpRequest(array $config, string $model, array $messages, array $tools, int $maxTokens, float $temperature): array
+    {
+        $request = CustomProvider::buildHttpRequest($model, $messages, $tools, [
+            'base_url' => (string) $config['providers'][self::PROVIDER]['base_url'],
+            'chat_endpoint' => '/chat/completions',
+            'supports_tools' => true,
+        ], $maxTokens, $temperature);
+        $request['provider'] = self::PROVIDER;
+        return $request;
+    }
+
+    /**
+     * The model a call names $provider with, the way LLMManager::routeAllTo
+     * picks it: the node's own, else the named provider's configured model.
+     * Null when neither is known: refused, never guessed.
+     */
+    public static function modelFor(array $config, string $provider, ?string $nodeModel): ?string
+    {
+        if ($nodeModel !== null && $nodeModel !== '') {
+            return $nodeModel;
+        }
+        $model = $config[$provider]['model'] ?? $config['providers'][$provider]['model'] ?? null;
+        return is_string($model) && $model !== '' ? $model : null;
     }
 }

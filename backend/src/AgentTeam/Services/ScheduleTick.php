@@ -90,12 +90,26 @@ final class ScheduleTick
         return ['runs' => $runs, 'quiet_count' => $quietCount, 'execution_ids' => $executionIds];
     }
 
-    /** The runSchedule callable both entry points use: load the workflow and run it once. */
+    /** The runSchedule callable with one pair of runners for every schedule. */
     public static function workflowRunner(WorkflowRepository $workflows, $graphRepository,
                                           GraphWorkflowRunner $graphRunner, WorkflowRunner $linearRunner,
                                           ?RobotSkillPolicy $skills = null): callable
     {
-        return static function (array $schedule) use ($workflows, $graphRepository, $graphRunner, $linearRunner, $skills): array {
+        return self::workflowRunnerPerUser($workflows, $graphRepository,
+            static fn(int $userId): array => [$graphRunner, $linearRunner], $skills);
+    }
+
+    /**
+     * The runSchedule callable both entry points use: load the workflow and run it once, with the runners
+     * $runnersFor gives for the schedule's user (owner or robot): their GitHub Copilot choice decides where
+     * the model calls go.
+     *
+     * @param \Closure(int $userId): array{0: GraphWorkflowRunner, 1: WorkflowRunner} $runnersFor
+     */
+    public static function workflowRunnerPerUser(WorkflowRepository $workflows, $graphRepository,
+                                                 \Closure $runnersFor, ?RobotSkillPolicy $skills = null): callable
+    {
+        return static function (array $schedule) use ($workflows, $graphRepository, $runnersFor, $skills): array {
             $workflowId = (int) $schedule['workflow_id'];
             $workflow = $workflows->findById($workflowId);
             if (!$workflow) {
@@ -113,9 +127,37 @@ final class ScheduleTick
             if ($skills !== null && ($private = $skills->privateSkillsForOwner($userId, $workflowId)) !== []) {
                 return ['success' => false, 'error' => RobotSkillPolicy::MESSAGE, 'code' => 'private_skills', 'skills' => $private];
             }
+            [$graphRunner, $linearRunner] = $runnersFor($userId);
             return !empty($graphRepository->getNodes($workflowId))
                 ? $graphRunner->run($workflow, $userId, $input)
                 : $linearRunner->run($workflow, $userId, $input);
+        };
+    }
+
+    /**
+     * Runners for one user, built on the config applyDbSettings gives for them (one pair per user,
+     * reused across that user's schedules in the tick).
+     *
+     * @return \Closure(int $userId): array{0: GraphWorkflowRunner, 1: WorkflowRunner}
+     */
+    public static function runnersPerUser(\PDO $db, array $config): \Closure
+    {
+        $built = [];
+        return static function (int $userId) use ($db, $config, &$built): array {
+            if (!isset($built[$userId])) {
+                $userConfig = \Quantis\AIPortfolioAssistant\Services\LLMProviderResolver::applyDbSettings($db, $config, $userId);
+                $assistant = new \Quantis\AIPortfolioAssistant\AIPortfolioAssistant($userConfig);
+                $assistant->setDatabase($db);
+                $agentRepository = new AgentRepository($db);
+                $agentRunner = new AgentRunner($assistant->getLLMManager(), $assistant->getToolsManager(),
+                    new \Quantis\AIPortfolioAssistant\Services\MCPToolsLoader($db), $db, $userConfig);
+                $built[$userId] = [
+                    new GraphWorkflowRunner($db, $agentRepository, $agentRunner,
+                        (new WorkflowRepository($db))->getGraphRepository(), $userConfig),
+                    new WorkflowRunner($db, $agentRepository, $agentRunner, $userConfig),
+                ];
+            }
+            return $built[$userId];
         };
     }
 }

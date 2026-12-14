@@ -6,6 +6,7 @@ namespace AgentTeam\Services;
 
 use AgentTeam\Models\Workflow;
 use PDO;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\DecisionKeyResolver;
 use Quantis\AIPortfolioAssistant\Services\DecisionRouters;
 use Quantis\AIPortfolioAssistant\Services\DecisionUsage;
@@ -1204,8 +1205,11 @@ class GraphWorkflowRunner
             // 'llm' = the model; any other value names a decision provider
             // (a saved 'jev' is the jev row's key); unset = the first decision
             // provider the plan allows, else the model.
-            $routingMode = $saved !== '' ? $saved
-                : (DecisionKeyResolver::defaultProvider($this->db, $userId) ?? 'llm');
+            // GitHub Copilot chosen: always the model (through Copilot); no
+            // decision provider is consulted and the stored setting is kept,
+            // so switching back to provider keys restores it.
+            $routingMode = CopilotAccess::isActive($this->config) ? 'llm'
+                : ($saved !== '' ? $saved : (DecisionKeyResolver::defaultProvider($this->db, $userId) ?? 'llm'));
             if ($routingMode !== 'llm') {
                 // Same clamp as DispatchController (browser path): [0,1], else the default.
                 $floorSetting = $routingSettings['min_confidence'] ?? $routingSettings['jev_min_confidence'] ?? null;
@@ -2935,6 +2939,17 @@ class GraphWorkflowRunner
             ['role' => 'system', 'content' => $systemPrompt],
             ['role' => 'user', 'content' => $task],
         ];
+
+        // GitHub Copilot chosen: the bridge with the node's model, never a provider key.
+        if (CopilotAccess::isActive($this->config)) {
+            $copilotModel = CopilotAccess::modelFor($this->config, strtolower((string) $provider), $model);
+            if ($copilotModel === null) {
+                error_log("[GraphWorkflowRunner] No model is set for provider '{$provider}' (GitHub Copilot)");
+                return null;
+            }
+            return CopilotAccess::httpRequest($this->config, $copilotModel, $messages, [],
+                (int) ($settings['max_tokens'] ?? 4096), (float) ($settings['temperature'] ?? 0.7));
+        }
 
         // Helper to get provider config - merges database settings with config file API keys
         $getProviderConfig = function($name) {

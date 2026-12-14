@@ -7,6 +7,7 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
 use Quantis\AIPortfolioAssistant\Services\PackageResolver;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\LLMProviderResolver;
 use PDO;
 use Exception;
@@ -88,7 +89,7 @@ class ToolsController
 
         // Get built-in tools
         if ($typeFilter === 'all' || $typeFilter === 'builtin') {
-            $assistant = new AIPortfolioAssistant(LLMProviderResolver::applyDbSettings($this->db, $this->config));
+            $assistant = new AIPortfolioAssistant(LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($request['user_id'] ?? null)));
             $toolsManager = $assistant->getToolsManager();
             $builtinDefinitions = $toolsManager->getToolDefinitions();
 
@@ -196,7 +197,7 @@ class ToolsController
         }
 
         // Try built-in tools first.
-        $assistant = new AIPortfolioAssistant(LLMProviderResolver::applyDbSettings($this->db, $this->config));
+        $assistant = new AIPortfolioAssistant(LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($request['user_id'] ?? null)));
         $toolsManager = $assistant->getToolsManager();
         if ($toolsManager->hasFunction($toolName)) {
             try {
@@ -297,7 +298,7 @@ class ToolsController
             "Respond with JSON only.";
 
         try {
-            $assistant = new AIPortfolioAssistant(LLMProviderResolver::applyDbSettings($this->db, $this->config));
+            $assistant = new AIPortfolioAssistant(LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($request['user_id'] ?? null)));
             // Use a cheap/fast provider when configured; fall back to default.
             // Tools=[] keeps the classifier from calling anything itself.
             $response = $assistant->getLLMManager()->chat(

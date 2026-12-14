@@ -7,6 +7,7 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
 use Quantis\AIPortfolioAssistant\Services\PackageResolver;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\LLMProviderResolver;
 use Quantis\AIPortfolioAssistant\Services\ProviderKinds;
 use AgentTeam\Functions\AgentDelegationFunctions;
@@ -42,7 +43,7 @@ class ProviderController
             // Apply DB-backed LLM provider settings (system_llm_settings is the
             // source of truth post-cutover; ai_config.php no longer carries
             // provider blocks). Without this, the assistant has no providers.
-            $config = LLMProviderResolver::applyDbSettings($this->db, $this->config);
+            $config = LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($request['user_id'] ?? null));
             $assistant = new AIPortfolioAssistant($config);
 
             // First try to load providers from database (system_llm_settings)
@@ -165,7 +166,7 @@ class ProviderController
         }
 
         try {
-            $config = LLMProviderResolver::applyDbSettings($this->db, $this->config);
+            $config = LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($request['user_id'] ?? null));
             $assistant = new AIPortfolioAssistant($config);
             $assistant->setProvider($newProvider);
 

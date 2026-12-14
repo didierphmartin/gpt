@@ -6,6 +6,8 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 
 use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
 use Quantis\AIPortfolioAssistant\Services\UsageLogger;
+use Quantis\AIPortfolioAssistant\Services\LLMManager;
+use Quantis\AIPortfolioAssistant\Contracts\FunctionExecutorInterface;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
 use Quantis\AIPortfolioAssistant\Services\RobotMcpServers;
 use Quantis\AIPortfolioAssistant\Services\RobotOwnership;
@@ -85,6 +87,38 @@ class ChatController
             error_log('[ChatController] getEnabledProviderKeys failed: ' . $e->getMessage());
         }
         return $this->enabledProviderKeysCache = ['claude', 'openai', 'gemini', 'grok', 'deepseek', 'kimi'];
+    }
+
+    /**
+     * The Claude key the post-turn memory extraction calls Anthropic with; ''
+     * (skipped) for a GitHub Copilot user, who never reaches a provider directly.
+     */
+    private static function memoryExtractionKey(array $config): string
+    {
+        if (CopilotAccess::isActive($config)) {
+            return '';
+        }
+        return (string) ($config['claude']['api_key'] ?? getenv('ANTHROPIC_API_KEY') ?: '');
+    }
+
+    /**
+     * The chat's function executor on every enabled provider and on the
+     * requested one: under GitHub Copilot each name gets its own routed copy,
+     * and a chat requested as 'copilot' uses the 'copilot' copy, which the
+     * enabled keys alone would never reach.
+     */
+    private function setExecutorOnProviders(LLMManager $llmManager, FunctionExecutorInterface $executor, ?string $requested): void
+    {
+        $names = $this->getEnabledProviderKeys();
+        if ($requested !== null && $requested !== '' && !in_array($requested, $names, true)) {
+            $names[] = $requested;
+        }
+        foreach ($names as $providerName) {
+            $providerInstance = $llmManager->getProvider($providerName);
+            if ($providerInstance && method_exists($providerInstance, 'setFunctionExecutor')) {
+                $providerInstance->setFunctionExecutor($executor);
+            }
+        }
     }
 
     /**
@@ -1262,7 +1296,7 @@ class ChatController
             return $quotaCheck;
         }
 
-        $config = $this->applyDatabaseProviderSettings($this->config);
+        $config = $this->applyDatabaseProviderSettings($this->config, $userId);
         $config = $this->applyPackageDefaults($config, $userId);
         $config = $this->applyUserApiKeys($config, $userId, $provider);
         $assistant = new AIPortfolioAssistant($config);
@@ -1329,7 +1363,7 @@ class ChatController
             return $quotaCheck;
         }
 
-        $config = $this->applyDatabaseProviderSettings($this->config);
+        $config = $this->applyDatabaseProviderSettings($this->config, $userId);
         $config = $this->applyPackageDefaults($config, $userId);
         $config = $this->applyUserApiKeys($config, $userId, $verifierProvider);
         $assistant = new AIPortfolioAssistant($config);
@@ -1560,7 +1594,7 @@ class ChatController
             }
         }
 
-        $config = $this->applyDatabaseProviderSettings($this->config);
+        $config = $this->applyDatabaseProviderSettings($this->config, $userId);
         $config = $this->applyPackageDefaults($config, $userId);
         $config = $this->applyUserApiKeys($config, $userId, $compareProvider);
         $assistant = new AIPortfolioAssistant($config);
@@ -1801,7 +1835,7 @@ class ChatController
         error_log("[ChatController] handleStreamingChat provider: " . ($provider ?? 'null'));
 
         // Apply database provider settings first (overrides hardcoded config)
-        $config = $this->applyDatabaseProviderSettings($this->config);
+        $config = $this->applyDatabaseProviderSettings($this->config, $userId);
 
         // Then the user's role-based package (sits below user overrides)
         $config = $this->applyPackageDefaults($config, $userId);
@@ -1866,13 +1900,7 @@ class ChatController
                 }
 
                 // Set executor on all providers
-                $llmManager = $assistant->getLLMManager();
-                foreach ($this->getEnabledProviderKeys() as $providerName) {
-                    $providerInstance = $llmManager->getProvider($providerName);
-                    if ($providerInstance && method_exists($providerInstance, 'setFunctionExecutor')) {
-                        $providerInstance->setFunctionExecutor($executor);
-                    }
-                }
+                $this->setExecutorOnProviders($assistant->getLLMManager(), $executor, $provider);
             } elseif ($toolsFilter !== null) {
                 // No MCP tools but filter is specified - filter base tools only
                 $baseToolsManager = $assistant->getToolsManager();
@@ -1880,13 +1908,7 @@ class ChatController
                 $filteredExecutor->setAllowedTools($toolsFilter);
                 error_log("[ChatController] Tool filter applied (base tools only): " . implode(', ', $toolsFilter));
 
-                $llmManager = $assistant->getLLMManager();
-                foreach ($this->getEnabledProviderKeys() as $providerName) {
-                    $providerInstance = $llmManager->getProvider($providerName);
-                    if ($providerInstance && method_exists($providerInstance, 'setFunctionExecutor')) {
-                        $providerInstance->setFunctionExecutor($filteredExecutor);
-                    }
-                }
+                $this->setExecutorOnProviders($assistant->getLLMManager(), $filteredExecutor, $provider);
             }
         } catch (Exception $e) {
             error_log("[MCP] Failed to load MCP tools: " . $e->getMessage());
@@ -2251,7 +2273,7 @@ class ChatController
                     // longer has it — reading from $this->config here
                     // gave an empty key and silently disabled memory
                     // auto-extraction. Use the merged $config instead.
-                    $apiKey = (string) ($config['claude']['api_key'] ?? getenv('ANTHROPIC_API_KEY') ?: '');
+                    $apiKey = self::memoryExtractionKey($config);
                     if ($apiKey !== '') {
                         $updater = new \AgentTeam\Services\MemoryAutoUpdater($this->db, $apiKey, (string) ($config['claude']['base_url'] ?? ''), (string) ($config['claude']['chat_endpoint'] ?? ''));
                         $updater->run((int) $userId, $sessionId, (string) $message, (string) $response['text']);
@@ -2579,7 +2601,7 @@ class ChatController
         ?string $effortOverride = null
     ): array {
         // Apply database provider settings first (overrides hardcoded config)
-        $config = $this->applyDatabaseProviderSettings($this->config);
+        $config = $this->applyDatabaseProviderSettings($this->config, $userId);
 
         // Then the user's role-based package (sits below user overrides)
         $config = $this->applyPackageDefaults($config, $userId);
@@ -2650,26 +2672,14 @@ class ChatController
                     error_log("[ChatController] Tool filter applied: " . implode(', ', $toolsFilter));
                 }
 
-                $llmManager = $assistant->getLLMManager();
-                foreach ($this->getEnabledProviderKeys() as $providerName) {
-                    $providerInstance = $llmManager->getProvider($providerName);
-                    if ($providerInstance && method_exists($providerInstance, 'setFunctionExecutor')) {
-                        $providerInstance->setFunctionExecutor($executor);
-                    }
-                }
+                $this->setExecutorOnProviders($assistant->getLLMManager(), $executor, $provider);
             } elseif ($toolsFilter !== null) {
                 // No MCP tools but filter is specified - filter base tools only
                 $baseToolsManager = $assistant->getToolsManager();
                 $filteredExecutor = new FilteredToolsExecutor($baseToolsManager);
                 $filteredExecutor->setAllowedTools($toolsFilter);
 
-                $llmManager = $assistant->getLLMManager();
-                foreach ($this->getEnabledProviderKeys() as $providerName) {
-                    $providerInstance = $llmManager->getProvider($providerName);
-                    if ($providerInstance && method_exists($providerInstance, 'setFunctionExecutor')) {
-                        $providerInstance->setFunctionExecutor($filteredExecutor);
-                    }
-                }
+                $this->setExecutorOnProviders($assistant->getLLMManager(), $filteredExecutor, $provider);
             }
         } catch (Exception $e) {
             error_log("[MCP] Failed to load MCP tools: " . $e->getMessage());
@@ -2789,7 +2799,7 @@ class ChatController
                         @fastcgi_finish_request();
                     }
                     try {
-                        $apiKey = (string) ($configRef['claude']['api_key'] ?? getenv('ANTHROPIC_API_KEY') ?: '');
+                        $apiKey = self::memoryExtractionKey($configRef);
                         if ($apiKey !== '') {
                             $updater = new \AgentTeam\Services\MemoryAutoUpdater($dbRef, $apiKey, (string) ($configRef['claude']['base_url'] ?? ''), (string) ($configRef['claude']['chat_endpoint'] ?? ''));
                             $updater->run($uidRef, $sidRef, $msgRef, $textRef);
@@ -3195,9 +3205,10 @@ class ChatController
      * handlers all call this name. Logic lives in the service so all other
      * controllers that instantiate AIPortfolioAssistant can share it.
      */
-    private function applyDatabaseProviderSettings(array $config): array
+    private function applyDatabaseProviderSettings(array $config, string $userId): array
     {
-        return LLMProviderResolver::applyDbSettings($this->db, $config);
+        // The user's GitHub Copilot choice comes with them (CopilotAccess::apply, last).
+        return LLMProviderResolver::applyDbSettings($this->db, $config, CopilotAccess::userId($userId));
     }
 
     /**

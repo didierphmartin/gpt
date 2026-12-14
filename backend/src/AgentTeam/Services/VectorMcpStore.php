@@ -18,10 +18,21 @@ final class VectorMcpStore
     /** @var callable(int,string,array):array */
     private $dispatch;
 
-    /** @param callable(int $serverId, string $tool, array $args):array $dispatch */
-    public function __construct(callable $dispatch)
+    /**
+     * @param callable(int $serverId, string $tool, array $args):array $dispatch
+     * @param bool $copilotUser the user chose GitHub Copilot, which has no embeddings: store/find are refused
+     */
+    public function __construct(callable $dispatch, private bool $copilotUser = false)
     {
         $this->dispatch = $dispatch;
+    }
+
+    private function refuseForCopilot(): void
+    {
+        if ($this->copilotUser) {
+            throw new \Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException(
+                \Quantis\AIPortfolioAssistant\Services\CopilotAccess::NO_EMBEDDINGS);
+        }
     }
 
     /**
@@ -37,6 +48,7 @@ final class VectorMcpStore
      */
     public function store(int $serverId, array $chunks, array $cfg): array
     {
+        $this->refuseForCopilot();
         $collection = $cfg['collection'] ?? null;
         $metadata = is_array($cfg['metadata'] ?? null) ? $cfg['metadata'] : [];
 
@@ -92,6 +104,7 @@ final class VectorMcpStore
      */
     public function find(int $serverId, string $query, array $cfg): array
     {
+        $this->refuseForCopilot();
         $args = [
             'provider'   => (string) ($cfg['provider'] ?? ''),
             'connection' => (array) ($cfg['connection'] ?? []),

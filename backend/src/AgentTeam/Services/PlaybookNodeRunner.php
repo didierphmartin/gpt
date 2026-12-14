@@ -129,7 +129,7 @@ final class PlaybookNodeRunner
         // already return real closures and pass through unchanged.)
         $llm = $this->llmFactory !== null
             ? ($this->llmFactory)($nodeConfig)
-            : \Closure::fromCallable(new WorkflowLlmClient($nodeConfig, $this->config, $pdo));
+            : \Closure::fromCallable(new WorkflowLlmClient($nodeConfig, $this->config, $pdo, $userId));
 
         $interpreter = new PlaybookInterpreter($space, $state, $transcript, $llm, 40, $emit);
 

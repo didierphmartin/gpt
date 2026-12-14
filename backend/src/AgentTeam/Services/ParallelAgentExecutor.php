@@ -4,6 +4,7 @@ namespace AgentTeam\Services;
 
 use AgentTeam\Models\Agent;
 use Quantis\AIPortfolioAssistant\Providers\ProviderRequestFactory;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use PDO;
 
 /**
@@ -200,6 +201,10 @@ class ParallelAgentExecutor
         foreach ($chunk as $nodeId => $state) {
                 $request = $this->buildAgentLLMRequestWithTools($state['agent'], $state['messages'], $state['tools']);
                 if (!$request) continue;
+                if (isset($request['error'])) {
+                    $responses[$nodeId] = ['success' => false, 'error' => $request['error']];
+                    continue;
+                }
 
                 // Force the skill call until it has run once. The parallel path
                 // builds requests via ProviderRequestFactory (no tool_choice
@@ -250,7 +255,8 @@ class ParallelAgentExecutor
                     $effectiveUrl = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
                     $connectTime = curl_getinfo($ch, CURLINFO_CONNECT_TIME);
                     error_log("[ParallelAgentExecutor] Node {$nodeId} CURL error ({$curlErrno}): {$curlError}, URL: {$effectiveUrl}, connect_time: {$connectTime}");
-                    $responses[$nodeId] = ['success' => false, 'error' => "CURL error: {$curlError}"];
+                    $responses[$nodeId] = ['success' => false, 'error' => $info['provider'] === CopilotAccess::PROVIDER
+                        ? CopilotAccess::NOT_CONNECTED : "CURL error: {$curlError}"];
                     continue;
                 }
 
@@ -260,7 +266,8 @@ class ParallelAgentExecutor
                 // HTTP 0 means connection failed
                 if ($httpCode === 0) {
                     error_log("[ParallelAgentExecutor] Node {$nodeId} connection failed (HTTP 0)");
-                    $responses[$nodeId] = ['success' => false, 'error' => "Connection failed"];
+                    $responses[$nodeId] = ['success' => false, 'error' => $info['provider'] === CopilotAccess::PROVIDER
+                        ? CopilotAccess::NOT_CONNECTED : "Connection failed"];
                     continue;
                 }
 
@@ -282,6 +289,10 @@ class ParallelAgentExecutor
                         elseif (isset($decoded['error']['status'])) {
                             $errorMessage = $decoded['error']['status'] . ': ' . ($decoded['error']['message'] ?? '');
                         }
+                    }
+                    // Copilot: the bridge down or signed out reads as "not connected" (as CustomProvider says it).
+                    if ($info['provider'] === CopilotAccess::PROVIDER && $httpCode === 401) {
+                        $errorMessage = CopilotAccess::NOT_CONNECTED;
                     }
                     $responses[$nodeId] = ['success' => false, 'error' => $errorMessage];
                 } else {
@@ -307,12 +318,26 @@ class ParallelAgentExecutor
      * Build LLM request with tools for parallel execution
      * Supports all providers: OpenAI, Claude, Gemini, Grok, DeepSeek, Kimi
      * Uses ProviderRequestFactory for unified request building.
+     * Returns ['error' => message] when the call is refused (Copilot, no model known).
      */
     private function buildAgentLLMRequestWithTools(Agent $agent, array $messages, array $tools): ?array
     {
         $provider = strtolower($agent->getProvider());
         $model = $agent->getModel();
         $settings = $agent->getSettings();
+
+        // GitHub Copilot chosen: every branch goes to the bridge with the
+        // node's model, never to a provider with a key (no fallback).
+        if (CopilotAccess::isActive($this->config)) {
+            $modelToUse = CopilotAccess::modelFor($this->config, $provider, $model);
+            if ($modelToUse === null) {
+                return ['error' => "No model is set for provider '{$provider}'"];
+            }
+            $named = $this->config[$provider] ?? $this->config['providers'][$provider] ?? [];
+            return CopilotAccess::httpRequest($this->config, $modelToUse, $messages, $tools,
+                (int) ($settings['max_tokens'] ?? ($named['max_tokens'] ?? 4096)),
+                (float) ($settings['temperature'] ?? ($named['temperature'] ?? 0.7)));
+        }
 
         $providerConfig = $this->getProviderConfigForParallel($provider);
         if (!$providerConfig || empty($providerConfig['api_key'])) {

@@ -7,15 +7,9 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
-use AgentTeam\Services\AgentRepository;
-use AgentTeam\Services\AgentRunner;
-use AgentTeam\Services\GraphWorkflowRunner;
 use AgentTeam\Services\ScheduledWorkflowService;
 use AgentTeam\Services\ScheduleTick;
 use AgentTeam\Services\WorkflowRepository;
-use AgentTeam\Services\WorkflowRunner;
-use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
-use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
 use Quantis\AIPortfolioAssistant\Services\RobotSkillPolicy;
 use Quantis\AIPortfolioAssistant\Services\SkillStore;
 
@@ -39,17 +33,14 @@ try {
 
 $workflowRepository = new WorkflowRepository($pdo);
 $graphRepository = $workflowRepository->getGraphRepository();
-$agentRepository = new AgentRepository($pdo);
-$assistant = new AIPortfolioAssistant($config);
-$assistant->setDatabase($pdo);
-$agentRunner = new AgentRunner($assistant->getLLMManager(), $assistant->getToolsManager(), new MCPToolsLoader($pdo), $pdo, $config);
 
 return [
     'config' => $config,
     'pdo' => $pdo,
     'schedules' => new ScheduledWorkflowService($pdo),
-    'runSchedule' => ScheduleTick::workflowRunner($workflowRepository, $graphRepository,
-        new GraphWorkflowRunner($pdo, $agentRepository, $agentRunner, $graphRepository, $config),
-        new WorkflowRunner($pdo, $agentRepository, $agentRunner, $config),
+    // Runners per schedule user (owner or robot), on the config built for that user: their GitHub Copilot
+    // choice decides where the model calls go.
+    'runSchedule' => ScheduleTick::workflowRunnerPerUser($workflowRepository, $graphRepository,
+        ScheduleTick::runnersPerUser($pdo, $config),
         new RobotSkillPolicy($pdo, $config, SkillStore::fromEnv($config))),
 ];

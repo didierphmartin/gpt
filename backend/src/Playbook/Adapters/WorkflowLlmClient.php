@@ -29,12 +29,14 @@ final class WorkflowLlmClient
         private readonly array $nodeConfig,
         private readonly array $config,
         private readonly PDO $pdo,
+        /** The run's user: their GitHub Copilot choice decides where the round goes. */
+        private readonly ?int $userId = null,
     ) {
     }
 
     public function __invoke(array $messages, array $toolDefs): array
     {
-        $config = LLMProviderResolver::applyDbSettings($this->pdo, $this->config);
+        $config = LLMProviderResolver::applyDbSettings($this->pdo, $this->config, $this->userId);
         $assistant = new AIPortfolioAssistant($config);
         $assistant->setDatabase($this->pdo);
 

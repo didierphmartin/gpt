@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Quantis\AIPortfolioAssistant\Controllers;
 
+use Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException;
 use PDO;
 use Quantis\AIPortfolioAssistant\Services\VoiceKeys;
 use Quantis\AIPortfolioAssistant\Services\UsageLogger;
@@ -308,6 +309,8 @@ class VoiceController
             }
             return $this->generateGrokEphemeralToken($request);
 
+        } catch (CopilotRefusedException $e) {
+            return ['success' => false, 'error' => $e->getMessage(), 'code' => 'COPILOT_NO_VOICE', 'status_code' => 403];
         } catch (\Exception $e) {
             error_log("❌ [VoiceController] Error generating ephemeral token: " . $e->getMessage());
             return [
@@ -526,7 +529,12 @@ class VoiceController
 
         // Never a key: only whether this user has one (the mic shows only then).
         if (isset($configs[$provider])) {
-            $configs[$provider]['available'] = $this->voiceKey($request, $provider) !== '';
+            try {
+                $configs[$provider]['available'] = $this->voiceKey($request, $provider) !== '';
+            } catch (CopilotRefusedException $e) {
+                $configs[$provider]['available'] = false;
+                $configs[$provider]['unavailable_reason'] = $e->getMessage();
+            }
         }
 
         return [

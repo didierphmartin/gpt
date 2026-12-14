@@ -9,6 +9,7 @@ use AgentTeam\Services\AgentRepository;
 use AgentTeam\Services\AgentRunner;
 use Quantis\AIPortfolioAssistant\AIPortfolioAssistant;
 use Quantis\AIPortfolioAssistant\Services\MCPToolsLoader;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\LLMProviderResolver;
 use PDO;
 
@@ -54,22 +55,31 @@ class AgentMCPController
         // Create AIPortfolioAssistant to get LLMManager and ToolsManager.
         // DB-overlay first so providers from system_llm_settings register
         // (post-cutover the file no longer carries provider blocks).
-        $config = LLMProviderResolver::applyDbSettings($db, $config);
+        // The user is not known yet: a run calls followUser() with its user.
+        $this->buildRunner(LLMProviderResolver::applyDbSettings($db, $config));
+    }
+
+    private function buildRunner(array $config): void
+    {
         $this->config = $config;
         $assistant = new AIPortfolioAssistant($config);
-        $assistant->setDatabase($db);
-
-        // Create MCPToolsLoader
-        $mcpToolsLoader = new MCPToolsLoader($db);
-
-        // Create AgentRunner with all dependencies
+        $assistant->setDatabase($this->db);
         $this->runner = new AgentRunner(
             $assistant->getLLMManager(),
             $assistant->getToolsManager(),
-            $mcpToolsLoader,
-            $db,
+            new MCPToolsLoader($this->db),
+            $this->db,
             $config
         );
+    }
+
+    /** The runner follows the user: rebuilt on a GitHub Copilot config when they chose it. */
+    private function followUser(int $userId): void
+    {
+        $config = CopilotAccess::apply($this->db, $this->config, $userId);
+        if ($config !== $this->config) {
+            $this->buildRunner($config);
+        }
     }
 
     /**
@@ -336,6 +346,7 @@ class AgentMCPController
 
         $conversationHistory = $params['conversation_history'] ?? [];
 
+        $this->followUser($userId);
         $result = $this->runner->run(
             $agent,
             $input,

@@ -7,6 +7,7 @@ namespace Quantis\AIPortfolioAssistant\Controllers;
 use AgentTeam\Services\JevRouter;
 use GuzzleHttp\Client;
 use PDO;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\DecisionKeyResolver;
 use Quantis\AIPortfolioAssistant\Services\DecisionProviders;
 use Quantis\AIPortfolioAssistant\Services\DecisionRouters;
@@ -127,6 +128,10 @@ class DispatchController
         }
 
         $userId = $this->userId($request);
+        // A Copilot user's dispatchers route with their own model through Copilot: no decision provider.
+        if (CopilotAccess::isChosen($this->db, $userId)) {
+            return ['success' => false, 'error' => CopilotAccess::NO_DECISION_PROVIDERS, 'code' => 'COPILOT_NO_DECISION_PROVIDERS', 'status_code' => 403];
+        }
         $resolved = DecisionKeyResolver::resolve($this->db, $this->config, $userId, $provider);
         $router = $resolved['key'] !== '' ? DecisionRouters::make($resolved, $floor, $this->http) : null;
         $out = $router !== null ? $router->route($text, $targets, $question) : DecisionRouters::unavailable($resolved, $provider);
