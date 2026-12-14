@@ -297,6 +297,26 @@ class WorkflowEditor {
     }
 
     /**
+     * Twin mode (this._twinMode): the palette shows only Start and Output (the Step card is added here
+     * by a later task); every other card and section is hidden. A normal workflow shows them all.
+     */
+    _applyTwinPalette() {
+        if (!this.agentsPanel) return;
+        const twin = !!this._twinMode;
+        const keep = new Set(['start', 'output']);
+        this.agentsPanel.querySelectorAll('.workflow-agent-card').forEach(card => {
+            card.style.display = twin && !keep.has(card.dataset.nodeType) ? 'none' : '';
+        });
+        this.agentsPanel.querySelectorAll('.workflow-section').forEach(sec => {
+            const header = sec.querySelector('.workflow-section-header');
+            const hide = twin && header?.dataset.section !== 'essentials';
+            sec.style.display = hide ? 'none' : '';
+        });
+        const count = this.agentsPanel.querySelector('.workflow-section-header[data-section="essentials"] .section-count');
+        if (count) count.textContent = twin ? '2' : '3';
+    }
+
+    /**
      * Render the agents panel (right side).
      * In realtime mode, shows a different palette: Start (with Play), Agent (with mic), End.
      */
@@ -446,6 +466,8 @@ class WorkflowEditor {
                 this.toggleSection(e.currentTarget);
             });
         });
+
+        this._applyTwinPalette();
 
         // Panel collapse/expand toggle. The .collapsed class lives on the
         // panel container (not rebuilt by innerHTML), so its state survives
@@ -681,7 +703,7 @@ class WorkflowEditor {
 
         try {
             // Add cache-busting parameter to prevent stale data
-            const response = await fetch(`${this.apiBase}/workflows?_=${Date.now()}`, {
+            const response = await fetch(`${this.apiBase}/workflows?kind=workflow&_=${Date.now()}`, {
                 headers: this.getAuthHeaders(),
                 cache: 'no-store'
             });
@@ -14531,7 +14553,7 @@ class WorkflowEditor {
     /**
      * Load a workflow from backend
      */
-    async loadWorkflow(workflowId, { quiet = false } = {}) {
+    async loadWorkflow(workflowId, { quiet = false, twin = false } = {}) {
         // Recalling a workflow takes seconds (dirty-flush + fetch + graph
         // render) — show the shared spinner overlay for the whole span so the
         // click has immediate feedback. Closed in finally, success or error.
@@ -14573,6 +14595,7 @@ class WorkflowEditor {
             this.currentWorkflowName = workflowData.name;
             this.currentWorkflowDescription = workflowData.description || '';
             this.currentWorkflowIsRobot = !!workflowData.is_robot;
+            this._twinMode = !!twin || workflowData.kind === 'twin';      // twin mode: Start and Output only in the palette
             this.currentWorkflowUserId = workflowData.user_id ?? null;   // a Workflow node's B must have the same owner
             this._wfNodeBCache = null;                                    // B may have changed since it was read
             this._wfNodeBReady = null;
@@ -20573,6 +20596,7 @@ class WorkflowEditor {
             }
         }
 
+        if (this._twinMode) { this._twinMode = false; this.renderAgentsPanel(); }   // a cleared canvas is a plain workflow
         this.editor.clear();
         // Leaving the workflow ends presence; the reload after a Save of the same
         // workflow (keepSession) keeps the socket, so peers don't see a leave/join.

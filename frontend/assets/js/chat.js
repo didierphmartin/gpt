@@ -25,7 +25,7 @@ class ChatApp {
     /** The views under Libraries and the label the Libraries entry shows for each. */
     static LIBRARY_LABELS = {
         prompts: 'sidebar.libPrompts', skills: 'sidebar.libSkills', agents: 'sidebar.libAgents',
-        playbooks: 'sidebar.libPlaybooks', 'code-library': 'sidebar.libCode', 'mcp-servers': 'sidebar.libMcpServers',
+        playbooks: 'sidebar.libPlaybooks', twins: 'nav.twins', 'code-library': 'sidebar.libCode', 'mcp-servers': 'sidebar.libMcpServers',
         'file-storage': 'sidebar.fileStorage',
     };
 
@@ -117,6 +117,8 @@ class ChatApp {
         this.mcpServersView = document.getElementById('mcp-servers-view');
         this.navPlaybooks = document.getElementById('nav-playbooks');
         this.playbooksView = document.getElementById('playbooks-view');
+        this.navTwins = document.getElementById('nav-twins');
+        this.twinsView = document.getElementById('twins-view');
         this.navAutomations = document.getElementById('nav-automations');
         this.automationsView = document.getElementById('automations-view');
         this.navCodeLibrary = document.getElementById('nav-code-library');
@@ -712,6 +714,9 @@ class ChatApp {
         }
         if (this.navPlaybooks) {
             this.navPlaybooks.addEventListener('click', () => this.switchView('playbooks'));
+        }
+        if (this.navTwins) {
+            this.navTwins.addEventListener('click', () => this.switchView('twins'));
         }
         if (this.navAutomations) {
             this.navAutomations.addEventListener('click', () => this.switchView('automations'));
@@ -10838,6 +10843,7 @@ class ChatApp {
         if (this.agentsView) this.agentsView.classList.add('hidden');
         if (this.mcpServersView) this.mcpServersView.classList.add('hidden');
         if (this.playbooksView) this.playbooksView.classList.add('hidden');
+        if (this.twinsView) this.twinsView.classList.add('hidden');
         if (this.automationsView) this.automationsView.classList.add('hidden');
         if (this.codeLibraryView) this.codeLibraryView.classList.add('hidden');
         if (this.fileStorageView) this.fileStorageView.classList.add('hidden');
@@ -10850,6 +10856,7 @@ class ChatApp {
         if (this.navAgents) this.navAgents.classList.remove('active');
         if (this.navMcpServers) this.navMcpServers.classList.remove('active');
         if (this.navPlaybooks) this.navPlaybooks.classList.remove('active');
+        if (this.navTwins) this.navTwins.classList.remove('active');
         if (this.navAutomations) this.navAutomations.classList.remove('active');
         if (this.navCodeLibrary) this.navCodeLibrary.classList.remove('active');
         if (this.navFileStorage) this.navFileStorage.classList.remove('active');
@@ -11007,6 +11014,16 @@ class ChatApp {
             }
             window.playbooksLibrary?.loadTree();
             if (window.i18n && window.i18n.updateAllTranslations) window.i18n.updateAllTranslations();
+        } else if (view === 'twins') {
+            if (this.twinsView) this.twinsView.classList.remove('hidden');
+            if (this.navTwins) this.navTwins.classList.add('active');
+            // Lazy-init the Digital Twin library on first visit, then reload its list.
+            if (!window.digitalTwinLibrary && window.DigitalTwinLibrary) {
+                window.digitalTwinLibrary = new window.DigitalTwinLibrary((k, p) => (window.i18n?.t ? window.i18n.t(k, p) : k));
+                window.digitalTwinLibrary.init();
+            }
+            window.digitalTwinLibrary?.loadTree();
+            if (window.i18n && window.i18n.updateAllTranslations) window.i18n.updateAllTranslations();
         } else if (view === 'automations') {
             if (this.automationsView) this.automationsView.classList.remove('hidden');
             if (this.navAutomations) this.navAutomations.classList.add('active');
@@ -11039,7 +11056,7 @@ class ChatApp {
         // agentTeamsPanel.isActive, so from plain chat (no workflow up)
         // selecting Skills behaves as before. Any other view (conversations,
         // settings, file-storage) still hides the canvas.
-        const KEEPS_WORKFLOW_CANVAS_VISIBLE = new Set(['agent-teams', 'agents', 'skills', 'playbooks', 'code-library']);
+        const KEEPS_WORKFLOW_CANVAS_VISIBLE = new Set(['agent-teams', 'agents', 'skills', 'playbooks', 'twins', 'code-library']);
         if (!KEEPS_WORKFLOW_CANVAS_VISIBLE.has(view) && window.agentTeamsPanel && window.agentTeamsPanel.isActive) {
             window.agentTeamsPanel.hide();
         }

@@ -1,4 +1,13 @@
 {
+  "nav": {
+    "twins": "Jumeau numérique"
+  },
+  "twin": {
+    "new": "Nouveau",
+    "empty": "Aucun jumeau numérique pour l'instant.",
+    "namePlaceholder": "Nom",
+    "create": "Créer"
+  },
   "heal": {
     "noPyodide": "Le moteur de compétences n'est pas prêt — ouvrez une compétence puis réessayez.",
     "scanning": "Analyse des traces…",

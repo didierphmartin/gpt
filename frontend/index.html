@@ -2370,6 +2370,9 @@
                             <button id="nav-playbooks" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                                 📖 <span data-i18n="sidebar.libPlaybooks">Playbooks</span>
                             </button>
+                            <button id="nav-twins" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
+                                🪞 <span data-i18n="nav.twins">Digital Twin</span>
+                            </button>
                             <button id="nav-code-library" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                                 ⚙️ <span data-i18n="sidebar.libCode">Code</span>
                             </button>
@@ -2445,6 +2448,23 @@
                         <div id="playbooks-status" class="hidden flex-shrink-0 px-2 py-1 text-xs text-red-600 bg-red-50 border-b border-red-200"></div>
                         <div id="playbooks-tree" class="flex-1 min-h-0 overflow-y-auto px-2 py-2">
                             <div class="text-center text-gray-400 text-xs py-6">Loading…</div>
+                        </div>
+                    </div>
+
+                    <!-- Digital Twin View (hidden by default): digital-twin-library.js -->
+                    <div id="twins-view" class="h-full hidden bg-gray-200 flex flex-col">
+                        <div class="flex-shrink-0 px-2 py-2 border-b border-gray-200 bg-gray-200 flex flex-col gap-2">
+                            <button id="twins-new-btn" class="text-blue-600 hover:text-blue-700 text-sm font-medium py-1 px-2 bg-blue-50 hover:bg-blue-100 rounded border border-blue-300 transition">
+                                ➕ <span data-i18n="twin.new">New</span>
+                            </button>
+                            <div id="twins-new-form" class="hidden flex gap-1">
+                                <input id="twins-name-input" type="text" class="flex-1 min-w-0 text-sm border border-gray-300 rounded px-2 py-1" placeholder="Name" data-i18n-placeholder="twin.namePlaceholder">
+                                <button id="twins-create-btn" type="button" class="text-sm font-medium py-1 px-2 bg-blue-600 text-white rounded border border-blue-700" data-i18n="twin.create">Create</button>
+                            </div>
+                        </div>
+                        <div id="twins-status" class="hidden flex-shrink-0 px-2 py-1 text-sm font-semibold text-red-600 bg-red-50 border-b border-red-200"></div>
+                        <div id="twins-tree" class="flex-1 min-h-0 overflow-y-auto px-2 py-2">
+                            <div class="text-center text-gray-400 text-sm py-6">Loading…</div>
                         </div>
                     </div>
 
@@ -4475,6 +4495,8 @@
     <script src="assets/js/playbook-collection.js?v=20261127-nodisable"></script>
     <script src="assets/js/automations-view.js?v=20261107-prevspec"></script>
     <script src="assets/js/playbooks-library.js?v=20261031-start-connect"></script>
+    <script src="assets/js/twin-step.js?v=20261214-twin"></script>
+    <script src="assets/js/digital-twin-library.js?v=20261214-twin"></script>
     <script src="assets/js/code-library.js?v=20261029-others"></script>
     <script src="assets/js/hover-peek.js?v=20261006-hover-peek"></script>
     <script src="assets/js/decision-routing.js?v=20261213-copilot-model-only"></script>
@@ -4498,14 +4520,14 @@
     <script src="assets/js/workflow-loops.js?v=20261208-loop-progress"></script>
     <script src="assets/js/workflow-node.js?v=20261214-workflow-node-live"></script>
     <script src="assets/js/skill-views.js?v=20261205-node-view"></script>
-    <script src="assets/js/workflow-editor.js?v=20261214-code-icon-yellow"></script>
+    <script src="assets/js/workflow-editor.js?v=20261214-twin-mode"></script>
     <script src="assets/js/agents-library.js?v=20260903-playbook-agent"></script>
     <script src="assets/js/mcp-tool-tester.js?v=20261105-functions"></script>
     <script src="assets/js/mcp-protocol-validator.js?v=20261105-mcptest"></script>
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261213-copilot-novoice"></script>
+    <script src="assets/js/chat.js?v=20261214-twin-pane"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');

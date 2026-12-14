@@ -1,4 +1,13 @@
 {
+  "nav": {
+    "twins": "Gemelo digital"
+  },
+  "twin": {
+    "new": "Nuevo",
+    "empty": "Aún no hay gemelos digitales.",
+    "namePlaceholder": "Nombre",
+    "create": "Crear"
+  },
   "heal": {
     "noPyodide": "El motor de habilidades no está listo — abre una habilidad y reinténtalo.",
     "scanning": "Analizando trazas…",

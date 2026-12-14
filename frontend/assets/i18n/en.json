@@ -1,4 +1,13 @@
 {
+  "nav": {
+    "twins": "Digital Twin"
+  },
+  "twin": {
+    "new": "New",
+    "empty": "No digital twins yet.",
+    "namePlaceholder": "Name",
+    "create": "Create"
+  },
   "heal": {
     "noPyodide": "Skill runtime not ready — open a skill once, then retry.",
     "scanning": "Scanning traces…",
