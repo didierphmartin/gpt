@@ -629,6 +629,7 @@ final class CopilotRoutingTest extends TestCase
     {
         $src = (string) file_get_contents(__DIR__ . '/../../src/Controllers/ChatController.php');
         $this->assertMatchesRegularExpression('/empty\(\$options\[\'provider\'\]\)\) \{\s*throw ProviderException::explained\(\'\', self::NO_PROVIDER_MESSAGE/', $src);
+        $this->assertSame(2, preg_match_all('/empty\(\$options\[\'provider\'\]\)\) \{\s*throw ProviderException::explained\(\'\', self::NO_PROVIDER_MESSAGE/', $src), 'streaming and non-streaming chat');
         $this->assertStringContainsString('choose GitHub Copilot', ChatController::NO_PROVIDER_MESSAGE);
         $this->assertStringNotContainsString('.env', ChatController::NO_PROVIDER_MESSAGE);
         $assistant = (string) file_get_contents(__DIR__ . '/../../src/AIPortfolioAssistant.php');

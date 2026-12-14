@@ -2779,6 +2779,9 @@ class ChatController
                 $options['tools_filter'] = $toolsFilter;
             }
 
+            if (empty($options['provider'])) {
+                throw ProviderException::explained('', self::NO_PROVIDER_MESSAGE, 400);
+            }
             $response = $assistant->chat($message, $userId, $conversationHistory, $options);
 
             $responseTimeMs = (int) ((microtime(true) - $startTime) * 1000);
