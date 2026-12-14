@@ -1247,7 +1247,8 @@ class ChatController
                 $systemPromptOverride,
                 $includeMemory,
                 !empty($input['return_context']),
-                self::requestModel($input, 'model')
+                self::requestModel($input, 'model'),
+                self::requestModel($input, 'verifier_model')
             );
         }
 
@@ -1837,7 +1838,8 @@ class ChatController
         ?string $systemPromptOverride = null,
         bool $includeMemory = true,
         bool $returnContext = false,
-        ?string $requestModel = null
+        ?string $requestModel = null,
+        ?string $verifierModel = null
     ): array {
         // Increase execution time limit for large responses
         set_time_limit(600);
@@ -2206,7 +2208,8 @@ class ChatController
             $isPendingClientTool = !empty($response['pending_client_tool_call']);
 
             // Phase 2: Verification
-            if (!$isPendingClientTool && $verificationEnabled && $verifierProvider && $verifierProvider !== $provider) {
+            if (!$isPendingClientTool && $verificationEnabled && $verifierProvider
+                && self::isOtherLlm($provider, $requestModel, $verifierProvider, $verifierModel)) {
                 $this->handleVerification(
                     $assistant,
                     $sendEvent,
@@ -2217,7 +2220,8 @@ class ChatController
                     $usageLogger,
                     $userId,
                     $startTime,
-                    $responseTimeMs
+                    $responseTimeMs,
+                    $verifierModel
                 );
             }
 
@@ -2360,7 +2364,8 @@ class ChatController
         ?UsageLogger $usageLogger,
         string $userId,
         float $startTime,
-        int $mainResponseTimeMs
+        int $mainResponseTimeMs,
+        ?string $verifierModel = null
     ): void {
         try {
             $sendEvent('verification_start', ['verifier' => $verifierProvider]);
@@ -2405,8 +2410,8 @@ class ChatController
                     [],
                     [
                         'provider' => $verifierProvider,
-                        'tools' => $verifierTools
-                    ]
+                        'tools' => $verifierTools,
+                    ] + ($verifierModel !== null ? ['model' => $verifierModel] : [])
                 );
 
                 $sendEvent('verification_response', [
@@ -2999,6 +3004,18 @@ class ChatController
             error_log("[ChatController] MCP allowlist resolution failed: " . $e->getMessage());
             return null; // fail open
         }
+    }
+
+    /**
+     * Whether the verifier is another LLM than the primary: another provider,
+     * or for GitHub Copilot (one provider, many models) another model.
+     */
+    private static function isOtherLlm(?string $provider, ?string $model, ?string $otherProvider, ?string $otherModel): bool
+    {
+        if ($otherProvider !== $provider) {
+            return true;
+        }
+        return $provider === CopilotAccess::PROVIDER && $otherModel !== null && $otherModel !== $model;
     }
 
     /** A model the request names in $field (the picker's model for provider 'copilot'), or null. */

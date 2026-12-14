@@ -351,7 +351,7 @@
                     sample: deps.getSample(), code: deps.getCode(), request });
                 let msg = message, ans = null, errs = [];
                 for (let attempt = 0; attempt < 2; attempt++) {
-                    ans = parseAnswer(await deps.ask({ provider: opt.provider, system: SYSTEM_PROMPT, message: msg, signal: ctl.signal }));
+                    ans = parseAnswer(await deps.ask({ provider: opt.provider, model: opt.model, system: SYSTEM_PROMPT, message: msg, signal: ctl.signal }));
                     if (ctl.signal.aborted) return;
                     if (ans.kind === 'cannot') break;
                     errs = ans.kind === 'invalid' ? [ans.error] : checkAnswer(ans, usable);

@@ -171,6 +171,18 @@ final class CopilotProvidersTest extends TestCase
         $this->assertSame($keys, CopilotAccess::withRequestModel($keys, 'copilot', 'gpt-5.2'));
     }
 
+    public function testCopilotVerifierWithAnotherModelIsAnotherLlm(): void
+    {
+        $other = new \ReflectionMethod(\Quantis\AIPortfolioAssistant\Controllers\ChatController::class, 'isOtherLlm');
+        // GitHub Copilot: one provider, the model tells the verifier from the primary.
+        $this->assertTrue($other->invoke(null, 'copilot', 'auto', 'copilot', 'gpt-5.2'));
+        $this->assertFalse($other->invoke(null, 'copilot', 'auto', 'copilot', 'auto'));
+        $this->assertFalse($other->invoke(null, 'copilot', 'auto', 'copilot', null));
+        // Keys users: the provider alone, as before.
+        $this->assertTrue($other->invoke(null, 'claude', null, 'gemini', null));
+        $this->assertFalse($other->invoke(null, 'claude', null, 'claude', 'x'));
+    }
+
     public function testCopilotHasNoPrice(): void
     {
         $db = $this->db();

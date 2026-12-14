@@ -10649,7 +10649,8 @@ class WorkflowEditor {
                 try { s = await (await fetch(`${this.apiBase}/settings/keys`, { headers: this.getAuthHeaders(), credentials: 'include' })).json(); }
                 catch (_) { s = {}; }
                 return (this.providers || []).map((p) => {
-                    const model = (!s.locked?.[p.name] && s.models?.[p.name]) || s.package_models?.[p.name] || '';
+                    // GitHub Copilot has no provider default: the model /providers gives (the user's pick, else the plan's first).
+                    const model = (p.name === 'copilot' ? p.model : '') || (!s.locked?.[p.name] && s.models?.[p.name]) || s.package_models?.[p.name] || '';
                     return { provider: p.name, model, label: model ? `${p.name} · ${model}` : this.t('workflow.codeAssist.providerDefault', { provider: p.name }) };
                 });
             },
@@ -12922,8 +12923,15 @@ class WorkflowEditor {
      * so saved nodes never lose their model on reopen.
      */
     _playbookModelOptions(provider, current) {
-        const models = (this._modelCatalog && this._modelCatalog[provider]) || [];
-        let html = `<option value="" ${!current ? 'selected' : ''}>(provider default)</option>`;
+        const catalog = (this._modelCatalog && this._modelCatalog[provider]) || [];
+        // No catalog entry (GitHub Copilot): the models /providers lists for the provider, in its order.
+        const entry = (this.providers || []).find((p) => p && p.name === provider);
+        const models = catalog.length ? catalog : (entry?.supported_models || []).map((id) => ({ id }));
+        // GitHub Copilot has no provider default (a call without a model is refused): a model is always
+        // chosen, the user's pick from /providers (`model`) else the plan's first.
+        const noDefault = provider === 'copilot';
+        if (noDefault && !current) current = entry?.model || models[0]?.id || '';
+        let html = noDefault ? '' : `<option value="" ${!current ? 'selected' : ''}>(provider default)</option>`;
         let found = false;
         for (const m of models) {
             const sel = current === m.id;
@@ -16516,13 +16524,14 @@ class WorkflowEditor {
     }
 
     /** One non-streaming /chat turn for the code node assistant: no history, no tools, no memory. Returns the text. */
-    async _codeAssistAsk({ provider, system, message, signal }) {
+    async _codeAssistAsk({ provider, model, system, message, signal }) {
         const resp = await fetch(`${this.apiBase}/chat`, {
             method: 'POST',
             headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
             credentials: 'include',
             signal,
-            body: JSON.stringify({ message, conversation_history: [], streaming: false, provider,
+            // model: GitHub Copilot needs the chosen one (the backend uses it for provider 'copilot' only).
+            body: JSON.stringify({ message, conversation_history: [], streaming: false, provider, ...(model ? { model } : {}),
                 system_prompt: system, tools: [], memory: false }),
         });
         if (!resp.ok) {

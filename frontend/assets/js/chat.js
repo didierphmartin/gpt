@@ -265,10 +265,12 @@ class ChatApp {
 
         // Verifier state
         this.selectedVerifier = null;         // Selected verifier LLM name
+        this.selectedVerifierModel = null;    // Its model, for GitHub Copilot (one provider, many models)
         this.verificationEnabled = false;     // Toggle state
 
         // Compare state
         this.selectedComparer = null;         // Selected compare LLM name
+        this.selectedComparerModel = null;    // Its model, for GitHub Copilot
         this.compareEnabled = false;          // Toggle state
 
         // Split pane state
@@ -1903,8 +1905,9 @@ class ChatApp {
                 this.updateProviderDisplay();
 
                 // If the new provider was selected as verifier, clear verifier selection
-                if (this.selectedVerifier === providerName) {
+                if (this._isPrimaryChoice(this.selectedVerifier, this.selectedVerifierModel)) {
                     this.selectedVerifier = null;
+                    this.selectedVerifierModel = null;
                     this.verificationEnabled = false;
                     if (this.verifierToggle) {
                         this.verifierToggle.checked = false;
@@ -1944,6 +1947,58 @@ class ChatApp {
     _pickerModel(name) {
         if (name !== 'copilot') return undefined;
         return this.providers.find(p => p.name === name)?.model || undefined;
+    }
+
+    /**
+     * Verify / Compare choices: one per available provider; GitHub Copilot
+     * (one provider, many models) offers one per model of the plan.
+     */
+    _auxChoices() {
+        const out = [];
+        for (const p of (this.providers || [])) {
+            if (!p || p.name === 'evi' || !p.available) continue;
+            if (p.name === 'copilot') {
+                for (const m of (p.supported_models || [])) out.push({ provider: p.name, model: m, label: `${p.display_name} · ${m}` });
+            } else {
+                out.push({ provider: p.name, model: null, label: p.display_name });
+            }
+        }
+        return out;
+    }
+
+    /** Whether (provider, model) is the LLM answering as primary; for Copilot the model decides. */
+    _isPrimaryChoice(provider, model) {
+        if (!provider || provider !== this.currentProvider) return false;
+        return provider !== 'copilot' || (model || null) === (this._pickerModel(provider) || null);
+    }
+
+    /** The model to send for a verifier/comparer choice: only GitHub Copilot needs one. */
+    _auxModel(provider, model) {
+        return provider === 'copilot' ? (model || undefined) : undefined;
+    }
+
+    /** Display name of a verifier/comparer choice ("GitHub Copilot · model" for Copilot). */
+    _auxLabel(provider, model) {
+        const name = this.getProviderDisplayName(provider);
+        return provider === 'copilot' && model ? `${name} · ${model}` : (name || '');
+    }
+
+    /** The first choice that is not the primary, for the Verify / Compare nav's auto-pick. */
+    _firstAuxChoice() {
+        return this._auxChoices().find(c => !this._isPrimaryChoice(c.provider, c.model)) || null;
+    }
+
+    /**
+     * Why a message cannot be sent now, or null: the current provider is
+     * unavailable with a reason (GitHub Copilot not connected), or none is
+     * selected while a provider reports one.
+     */
+    _sendBlockedReason() {
+        const list = this.providers || [];
+        const p = list.find(x => x.name === this.currentProvider);
+        if (p) return !p.available && p.error ? p.error : null;
+        if (this.currentProvider === 'evi') return null;
+        return list.find(x => !x.available && x.error)?.error || null;
     }
 
     getProviderDisplayName(name) {
@@ -1987,6 +2042,13 @@ class ChatApp {
             if (typeof this.showNotification === 'function') {
                 this.showNotification('Still processing attachments — wait for the spinners to finish.', 'info');
             }
+            return;
+        }
+
+        // The provider cannot answer (GitHub Copilot not connected): say why instead of sending.
+        const blocked = this._sendBlockedReason();
+        if (blocked) {
+            this.addSystemMessage(blocked, 'error');
             return;
         }
 
@@ -2323,6 +2385,7 @@ class ChatApp {
                 // Add verification parameters
                 verification_enabled: this.verificationEnabled && this.selectedVerifier ? true : false,
                 verifier_provider: this.selectedVerifier,
+                verifier_model: this._auxModel(this.selectedVerifier, this.selectedVerifierModel),
                 // Add compare parameters
                 compare_enabled: this.compareEnabled && this.selectedComparer ? true : false,
                 compare_provider: this.selectedComparer,
@@ -2566,10 +2629,10 @@ class ChatApp {
                 }
                 if (this.compareArtifactPane && this.compareArtifactPaneContent) {
                     this.compareArtifactPane.classList.remove('hidden');
-                    this.compareArtifactPaneContent.innerHTML = placeholderHtml(this.getProviderDisplayName(this.selectedComparer));
+                    this.compareArtifactPaneContent.innerHTML = placeholderHtml(this._auxLabel(this.selectedComparer, this.selectedComparerModel));
                     if (this.compareArtifactPanePath) this.compareArtifactPanePath.textContent = '';
                     if (this.compareArtifactProviderBadge) {
-                        this.compareArtifactProviderBadge.textContent = this.getProviderDisplayName(this.selectedComparer);
+                        this.compareArtifactProviderBadge.textContent = this._auxLabel(this.selectedComparer, this.selectedComparerModel);
                         this.compareArtifactProviderBadge.classList.remove('hidden');
                     }
                 }
@@ -2578,7 +2641,7 @@ class ChatApp {
             // The compareOnly endpoint expects compare_provider (not
             // provider) and ignores verifier/compare flags.
             const compareRequestBody = compareInParallel ? (() => {
-                const b = { ...requestBody, compare_provider: this.selectedComparer, compare_model: this._pickerModel(this.selectedComparer) };
+                const b = { ...requestBody, compare_provider: this.selectedComparer, compare_model: this._auxModel(this.selectedComparer, this.selectedComparerModel) };
                 delete b.provider;
                 delete b.verification_enabled;
                 delete b.verifier_provider;
@@ -2797,7 +2860,7 @@ class ChatApp {
                                         if (this.compareArtifactPane && !this.compareArtifactPane.classList.contains('hidden')) {
                                             this._renderArtifactPaneError(
                                                 'compare',
-                                                this.getProviderDisplayName(this.selectedComparer),
+                                                this._auxLabel(this.selectedComparer, this.selectedComparerModel),
                                                 compareErrMsg
                                             );
                                         }
@@ -5075,7 +5138,7 @@ class ChatApp {
             conversation_history: continuationHistory,
             return_context: true,
             compare_provider: this.selectedComparer,
-            compare_model: this._pickerModel(this.selectedComparer),
+            compare_model: this._auxModel(this.selectedComparer, this.selectedComparerModel),
             attachment_ids: [],
             // Same rule as the primary continuation: stream only when
             // the bubble is visible. In compare-skill 2-iframe mode the
@@ -5090,7 +5153,7 @@ class ChatApp {
         delete followUpBody.verification_enabled;
         delete followUpBody.compare_enabled;
 
-        this._updateB3OverlayPhase(`Compare pane: ${this.getProviderDisplayName(this.selectedComparer)} responding…`);
+        this._updateB3OverlayPhase(`Compare pane: ${this._auxLabel(this.selectedComparer, this.selectedComparerModel)} responding…`);
 
         const resp = await fetch(window.apiUrl('/compare'), {
             method: 'POST',
@@ -5158,7 +5221,7 @@ class ChatApp {
                     if (this.compareArtifactPane && !this.compareArtifactPane.classList.contains('hidden')) {
                         this._renderArtifactPaneError(
                             'compare',
-                            this.getProviderDisplayName(this.selectedComparer),
+                            this._auxLabel(this.selectedComparer, this.selectedComparerModel),
                             compareErrMsg
                         );
                     }
@@ -5846,7 +5909,7 @@ class ChatApp {
             this.compareArtifactPanePath.setAttribute('title', fullPath);
         }
         if (this.compareArtifactProviderBadge) {
-            this.compareArtifactProviderBadge.textContent = this.getProviderDisplayName(this.selectedComparer);
+            this.compareArtifactProviderBadge.textContent = this._auxLabel(this.selectedComparer, this.selectedComparerModel);
             this.compareArtifactProviderBadge.classList.remove('hidden');
         }
         this.compareArtifactPaneContent.innerHTML = '';
@@ -8536,7 +8599,7 @@ class ChatApp {
                     message: lastUserMessage,
                     conversation_history: historyForReplay,
                     compare_provider: this.selectedComparer,
-                    compare_model: this._pickerModel(this.selectedComparer),
+                    compare_model: this._auxModel(this.selectedComparer, this.selectedComparerModel),
                     user_id: storedUser?.id || 'demo-user'
                 })
             });
@@ -8648,7 +8711,7 @@ class ChatApp {
                     original_message: originalMessage,
                     response_text: responseText,
                     verifier_provider: this.selectedVerifier,
-                    verifier_model: this._pickerModel(this.selectedVerifier),
+                    verifier_model: this._auxModel(this.selectedVerifier, this.selectedVerifierModel),
                     user_id: storedUser?.id || 'demo-user'
                 })
             });
@@ -10700,12 +10763,11 @@ class ChatApp {
         // the user gets a working split layout without an extra click.
         if (view === 'compare' && !this.compareEnabled) {
             if (!this.selectedComparer) {
-                const candidate = (this.providers || []).find(p =>
-                    p && p.available
-                    && p.name !== this.currentProvider
-                    && p.name !== 'evi'
-                );
-                if (candidate) this.selectedComparer = candidate.name;
+                const candidate = this._firstAuxChoice();
+                if (candidate) {
+                    this.selectedComparer = candidate.provider;
+                    this.selectedComparerModel = candidate.model;
+                }
             }
             if (this.selectedComparer) {
                 this.compareEnabled = true;
@@ -10718,12 +10780,11 @@ class ChatApp {
         }
         if (view === 'verifier' && !this.verificationEnabled) {
             if (!this.selectedVerifier) {
-                const candidate = (this.providers || []).find(p =>
-                    p && p.available
-                    && p.name !== this.currentProvider
-                    && p.name !== 'evi'
-                );
-                if (candidate) this.selectedVerifier = candidate.name;
+                const candidate = this._firstAuxChoice();
+                if (candidate) {
+                    this.selectedVerifier = candidate.provider;
+                    this.selectedVerifierModel = candidate.model;
+                }
             }
             if (this.selectedVerifier) {
                 this.verificationEnabled = true;
@@ -11627,12 +11688,10 @@ class ChatApp {
     populateVerifierList() {
         if (!this.verifierLLMList) return;
 
-        // Filter out EVI and get available providers
-        const availableProviders = this.providers.filter(p =>
-            p.name !== 'evi' && p.available
-        );
+        // Available providers without EVI (GitHub Copilot: one choice per model)
+        const choices = this._auxChoices();
 
-        if (availableProviders.length === 0) {
+        if (choices.length === 0) {
             this.verifierLLMList.innerHTML = `
                 <div class="text-center text-gray-400 text-xs py-4">
                     ${window.i18n.t('verifier.loading')}
@@ -11643,10 +11702,11 @@ class ChatApp {
 
         this.verifierLLMList.innerHTML = '';
 
-        availableProviders.forEach(provider => {
-            const style = this.providerStyles[provider.name] || this.providerStyles.default;
-            const isSelected = this.selectedVerifier === provider.name;
-            const isCurrentProvider = this.currentProvider === provider.name;
+        choices.forEach(choice => {
+            const style = this.providerStyles[choice.provider] || this.providerStyles.default;
+            const isSelected = this.selectedVerifier === choice.provider
+                && (choice.model === null || choice.model === this.selectedVerifierModel);
+            const isCurrentProvider = this._isPrimaryChoice(choice.provider, choice.model);
 
             const btn = document.createElement('button');
             btn.className = `w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all border ${
@@ -11655,17 +11715,17 @@ class ChatApp {
                     : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
             } ${isCurrentProvider ? 'opacity-50' : ''}`;
             btn.disabled = isCurrentProvider;
-            btn.title = isCurrentProvider ? 'Cannot use same LLM as responder and verifier' : `Select ${provider.display_name} as verifier`;
+            btn.title = isCurrentProvider ? 'Cannot use same LLM as responder and verifier' : `Select ${choice.label} as verifier`;
 
             btn.innerHTML = `
                 <span class="text-base">${style.icon}</span>
-                <span class="flex-1 text-left">${provider.display_name}</span>
+                <span class="flex-1 text-left">${this.escapeHtml(choice.label)}</span>
                 ${isSelected ? '<span class="text-green-600">✓</span>' : ''}
                 ${isCurrentProvider ? '<span class="text-gray-400 text-xs">(active)</span>' : ''}
             `;
 
             if (!isCurrentProvider) {
-                btn.addEventListener('click', () => this.selectVerifier(provider.name));
+                btn.addEventListener('click', () => this.selectVerifier(choice.provider, choice.model));
             }
 
             this.verifierLLMList.appendChild(btn);
@@ -11675,10 +11735,11 @@ class ChatApp {
     /**
      * Select a verifier LLM
      */
-    selectVerifier(providerName) {
+    selectVerifier(providerName, model = null) {
         // Toggle selection - if already selected, deselect
-        if (this.selectedVerifier === providerName) {
+        if (this.selectedVerifier === providerName && (model || null) === (this.selectedVerifierModel || null)) {
             this.selectedVerifier = null;
+            this.selectedVerifierModel = null;
             this.verificationEnabled = false;
             if (this.verifierToggle) {
                 this.verifierToggle.checked = false;
@@ -11687,6 +11748,7 @@ class ChatApp {
             this.hideSplitPane();
         } else {
             this.selectedVerifier = providerName;
+            this.selectedVerifierModel = model || null;
             // Auto-enable verification when a verifier is selected
             this.verificationEnabled = true;
             if (this.verifierToggle) {
@@ -11734,8 +11796,7 @@ class ChatApp {
         if (!this.verifierStatus || !this.verifierSelectedName) return;
 
         if (this.selectedVerifier) {
-            const provider = this.providers.find(p => p.name === this.selectedVerifier);
-            const displayName = provider ? provider.display_name : this.selectedVerifier;
+            const displayName = this._auxLabel(this.selectedVerifier, this.selectedVerifierModel);
 
             this.verifierSelectedName.textContent = displayName;
             this.verifierStatus.classList.remove('hidden');
@@ -11760,6 +11821,7 @@ class ChatApp {
         try {
             localStorage.setItem('verifierState', JSON.stringify({
                 selectedVerifier: this.selectedVerifier,
+                selectedVerifierModel: this.selectedVerifierModel,
                 verificationEnabled: this.verificationEnabled,
                 splitPaneRatio: this.splitPaneRatio
             }));
@@ -11781,6 +11843,7 @@ class ChatApp {
                 // start the session with the mode OFF since the default
                 // landing view is Conversations.
                 this.selectedVerifier = state.selectedVerifier || null;
+                this.selectedVerifierModel = state.selectedVerifierModel || null;
                 this.verificationEnabled = false;
                 this.splitPaneRatio = state.splitPaneRatio || 0.5;
                 if (this.verifierToggle) {
@@ -11924,6 +11987,7 @@ class ChatApp {
         if (this.compareEnabled) {
             this.compareEnabled = false;
             this.selectedComparer = null;
+            this.selectedComparerModel = null;
             if (this.compareToggle) {
                 this.compareToggle.checked = false;
             }
@@ -11991,14 +12055,12 @@ class ChatApp {
     updateSplitPaneBadges() {
         // Primary provider badge
         if (this.primaryProviderBadge) {
-            const primaryProvider = this.providers.find(p => p.name === this.currentProvider);
-            this.primaryProviderBadge.textContent = primaryProvider ? primaryProvider.display_name : this.currentProvider;
+            this.primaryProviderBadge.textContent = this._auxLabel(this.currentProvider, this._pickerModel(this.currentProvider));
         }
 
         // Verifier provider badge
         if (this.verifierProviderBadge) {
-            const verifierProvider = this.providers.find(p => p.name === this.selectedVerifier);
-            this.verifierProviderBadge.textContent = verifierProvider ? verifierProvider.display_name : this.selectedVerifier || '';
+            this.verifierProviderBadge.textContent = this._auxLabel(this.selectedVerifier, this.selectedVerifierModel);
         }
     }
 
@@ -12161,12 +12223,10 @@ class ChatApp {
     populateCompareList() {
         if (!this.compareLLMList) return;
 
-        // Filter out EVI and get available providers
-        const availableProviders = this.providers.filter(p =>
-            p.name !== 'evi' && p.available
-        );
+        // Available providers without EVI (GitHub Copilot: one choice per model)
+        const choices = this._auxChoices();
 
-        if (availableProviders.length === 0) {
+        if (choices.length === 0) {
             this.compareLLMList.innerHTML = `
                 <div class="text-center text-gray-400 text-xs py-4">
                     ${window.i18n.t('compare.loading')}
@@ -12177,10 +12237,11 @@ class ChatApp {
 
         this.compareLLMList.innerHTML = '';
 
-        availableProviders.forEach(provider => {
-            const style = this.providerStyles[provider.name] || this.providerStyles.default;
-            const isSelected = this.selectedComparer === provider.name;
-            const isCurrentProvider = this.currentProvider === provider.name;
+        choices.forEach(choice => {
+            const style = this.providerStyles[choice.provider] || this.providerStyles.default;
+            const isSelected = this.selectedComparer === choice.provider
+                && (choice.model === null || choice.model === this.selectedComparerModel);
+            const isCurrentProvider = this._isPrimaryChoice(choice.provider, choice.model);
 
             const btn = document.createElement('button');
             btn.className = `w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all border ${
@@ -12189,17 +12250,17 @@ class ChatApp {
                     : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
             } ${isCurrentProvider ? 'opacity-50' : ''}`;
             btn.disabled = isCurrentProvider;
-            btn.title = isCurrentProvider ? 'Cannot compare with the same LLM as primary' : `Select ${provider.display_name} for comparison`;
+            btn.title = isCurrentProvider ? 'Cannot compare with the same LLM as primary' : `Select ${choice.label} for comparison`;
 
             btn.innerHTML = `
                 <span class="text-base">${style.icon}</span>
-                <span class="flex-1 text-left">${provider.display_name}</span>
+                <span class="flex-1 text-left">${this.escapeHtml(choice.label)}</span>
                 ${isSelected ? '<span class="text-blue-600">✓</span>' : ''}
                 ${isCurrentProvider ? '<span class="text-gray-400 text-xs">(active)</span>' : ''}
             `;
 
             if (!isCurrentProvider) {
-                btn.addEventListener('click', () => this.selectComparer(provider.name));
+                btn.addEventListener('click', () => this.selectComparer(choice.provider, choice.model));
             }
 
             this.compareLLMList.appendChild(btn);
@@ -12209,10 +12270,11 @@ class ChatApp {
     /**
      * Select a comparison LLM
      */
-    selectComparer(providerName) {
+    selectComparer(providerName, model = null) {
         // Toggle selection - if already selected, deselect
-        if (this.selectedComparer === providerName) {
+        if (this.selectedComparer === providerName && (model || null) === (this.selectedComparerModel || null)) {
             this.selectedComparer = null;
+            this.selectedComparerModel = null;
             this.compareEnabled = false;
             if (this.compareToggle) {
                 this.compareToggle.checked = false;
@@ -12221,6 +12283,7 @@ class ChatApp {
             this.hideCompareSplitPane();
         } else {
             this.selectedComparer = providerName;
+            this.selectedComparerModel = model || null;
             // Auto-enable comparison when a comparer is selected
             this.compareEnabled = true;
             if (this.compareToggle) {
@@ -12268,8 +12331,7 @@ class ChatApp {
         if (!this.compareStatus || !this.compareSelectedName) return;
 
         if (this.selectedComparer) {
-            const provider = this.providers.find(p => p.name === this.selectedComparer);
-            const displayName = provider ? provider.display_name : this.selectedComparer;
+            const displayName = this._auxLabel(this.selectedComparer, this.selectedComparerModel);
 
             this.compareSelectedName.textContent = displayName;
             this.compareStatus.classList.remove('hidden');
@@ -12294,6 +12356,7 @@ class ChatApp {
         try {
             localStorage.setItem('compareState', JSON.stringify({
                 selectedComparer: this.selectedComparer,
+                selectedComparerModel: this.selectedComparerModel,
                 compareEnabled: this.compareEnabled
             }));
         } catch (e) {
@@ -12315,6 +12378,7 @@ class ChatApp {
                 // is Conversations, which by rule has compare/verify off.
                 // Toggling on happens via switchView('compare').
                 this.selectedComparer = state.selectedComparer || null;
+                this.selectedComparerModel = state.selectedComparerModel || null;
                 this.compareEnabled = false;
                 if (this.compareToggle) {
                     this.compareToggle.checked = false;
@@ -12336,6 +12400,7 @@ class ChatApp {
         if (this.verificationEnabled) {
             this.verificationEnabled = false;
             this.selectedVerifier = null;
+            this.selectedVerifierModel = null;
             if (this.verifierToggle) {
                 this.verifierToggle.checked = false;
             }
@@ -12403,14 +12468,12 @@ class ChatApp {
     updateCompareSplitPaneBadges() {
         // Primary provider badge
         if (this.primaryProviderBadge) {
-            const primaryProvider = this.providers.find(p => p.name === this.currentProvider);
-            this.primaryProviderBadge.textContent = primaryProvider ? primaryProvider.display_name : this.currentProvider;
+            this.primaryProviderBadge.textContent = this._auxLabel(this.currentProvider, this._pickerModel(this.currentProvider));
         }
 
         // Compare provider badge
         if (this.compareProviderBadge) {
-            const compareProvider = this.providers.find(p => p.name === this.selectedComparer);
-            this.compareProviderBadge.textContent = compareProvider ? compareProvider.display_name : this.selectedComparer || '';
+            this.compareProviderBadge.textContent = this._auxLabel(this.selectedComparer, this.selectedComparerModel);
         }
     }
 
