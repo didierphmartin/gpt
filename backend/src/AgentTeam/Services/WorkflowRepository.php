@@ -292,8 +292,8 @@ class WorkflowRepository
             $edges = $this->db->prepare('SELECT * FROM workflow_edges WHERE workflow_id = ? ORDER BY id');
             $edges->execute([$workflowId]);
             $insertEdge = $this->db->prepare(
-                'INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)
-                 VALUES (?, ?, ?, ?, ?, ?)'
+                'INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)'
             );
             foreach ($edges->fetchAll(PDO::FETCH_ASSOC) as $e) {
                 $from = $nodeMap[(int) $e['from_node_id']] ?? null;
@@ -301,7 +301,7 @@ class WorkflowRepository
                 if ($from === null || $to === null) {
                     continue;
                 }
-                $insertEdge->execute([$newId, $from, $to, $e['from_port'], $e['to_port'], $e['condition_expr']]);
+                $insertEdge->execute([$newId, $from, $to, $e['from_port'], $e['to_port'], $e['condition_expr'], $e['meta'] ?? null]);
             }
             $this->db->commit();
         } catch (\Throwable $e) {
