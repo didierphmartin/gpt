@@ -21,8 +21,10 @@ class MemoryAutoUpdater:
     MIN_USER_MSG_CHARS = 20
 
     def __init__(self, db, apiKey: str, baseUrl: str = '', chatEndpoint: str = '',
-                 format: str = MemoryExtractor.FORMAT_ANTHROPIC):
-        """format: MemoryExtractor.FORMAT_OPENAI for the GitHub Copilot bridge (no key; baseUrl = the bridge's /v1)."""
+                 format: str = MemoryExtractor.FORMAT_ANTHROPIC, model: str | None = None):
+        """format: MemoryExtractor.FORMAT_OPENAI for the GitHub Copilot bridge (no key; baseUrl = the bridge's /v1).
+        model: the user's Copilot model, sent instead of the memory-settings one."""
+        self.model = model
         self.format = format
         self.db = db
         self.apiKey = apiKey
@@ -47,10 +49,15 @@ class MemoryAutoUpdater:
         settings = self.settingsRepo.get(userId)
         if not settings['enabled']:
             return None
-        if str(settings['model'] if settings['model'] is not None else '').strip() == '':
+        # Copilot sends the user's Copilot model; Claude keeps the memory-settings model.
+        copilot = self.format == MemoryExtractor.FORMAT_OPENAI
+        model = str((self.model if copilot else settings['model']) or '').strip()
+        if model == '':
             # Never a guessed model (GitHub Copilot sends it verbatim).
-            error_log(f"[MemoryAutoUpdater] skipped for user {userId}: no memory model set")
+            error_log(f"[MemoryAutoUpdater] skipped for user {userId}: "
+                      + ('no Copilot model selected' if copilot else 'no memory model set'))
             return None
+        settings['model'] = model
 
         current = self.memoryRepo.getBoth(userId)
         currentMemory = current[UserMemoryRepository.SCOPE_MEMORY]

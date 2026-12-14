@@ -81,13 +81,14 @@ class ChatController:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _memoryUpdater(db, config: dict) -> MemoryAutoUpdater | None:
+    def _memoryUpdater(db, config: dict, userId: int | None = None) -> MemoryAutoUpdater | None:
         """The post-turn memory updater for this config: Claude with its key, or
-        for a GitHub Copilot user the Copilot bridge (no key, the memory model
-        sent verbatim), never a provider directly. None when there is no way."""
+        for a GitHub Copilot user the Copilot bridge (no key, the user's
+        Copilot model sent verbatim), never a provider directly. None when there is no way."""
         if CopilotAccess.isActive(config):
             return MemoryAutoUpdater(db, '', str(config['providers'][CopilotAccess.PROVIDER]['base_url']),
-                                     '/chat/completions', MemoryExtractor.FORMAT_OPENAI)
+                                     '/chat/completions', MemoryExtractor.FORMAT_OPENAI,
+                                     CopilotAccess.selectedModel(db, userId))
         apiKey = _claude_api_key(config)
         if apiKey == '':
             return None
@@ -2272,7 +2273,7 @@ class ChatController:
                     # longer has it — reading from $this->config here
                     # gave an empty key and silently disabled memory
                     # auto-extraction. Use the merged $config instead.
-                    updater = self._memoryUpdater(self.db, config)
+                    updater = self._memoryUpdater(self.db, config, php_intval(userId))
                     if updater is not None:
                         updater.run(php_intval(userId), sessionId, str(message), str(response['text']))
                     else:
@@ -2848,7 +2849,7 @@ class ChatController:
 
                 def _after_response() -> None:
                     try:
-                        updater = ChatController._memoryUpdater(dbRef, configRef)
+                        updater = ChatController._memoryUpdater(dbRef, configRef, uidRef)
                         if updater is not None:
                             updater.run(uidRef, sidRef, msgRef, textRef)
                         else:

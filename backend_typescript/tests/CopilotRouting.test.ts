@@ -280,6 +280,35 @@ test('a memory update without a model is skipped', async () => {
   assert.equal(extracted, false, 'no call with a guessed model');
 });
 
+function recordingUpdater(copilotModel: string | null) {
+  const sent: string[] = [];
+  const store: any = { getSettings: async () => ({ enabled: true, model: 'claude-haiku-4-5-20251001' }), getBoth: async () => ({}), setScope: async () => {}, logEvent: async () => {} };
+  const extractor: any = { extract: async (model: string) => (sent.push(model), null) };
+  const updater = new MemoryAutoUpdater('', 'http://127.0.0.1:9/v1', '/chat/completions', store, extractor, MemoryExtractor.FORMAT_OPENAI, copilotModel);
+  return { updater, sent };
+}
+
+test('a Copilot memory update sends the user\'s Copilot model', async () => {
+  const { updater, sent } = recordingUpdater('gpt-5-mini');
+  await updater.run(USER, 's', 'I work on SynergyAI every day.', 'Noted.');
+  assert.deepEqual(sent, ['gpt-5-mini'], 'not the memory-settings Claude model');
+});
+
+test('a Copilot memory update without a selected model makes no call', async () => {
+  for (const none of [null, '']) {
+    const { updater, sent } = recordingUpdater(none);
+    assert.equal(await updater.run(USER, 's', 'I work on SynergyAI every day.', 'Noted.'), null);
+    assert.deepEqual(sent, []);
+  }
+});
+
+test('the memory updater for a Copilot user carries the selected model', async () => {
+  await copilotDb();
+  d.exec(`INSERT INTO user_model_selections VALUES (${USER}, 'copilot', 'gpt-5-mini', NULL)`);
+  const updater = await ChatController.memoryUpdater(USER);
+  assert.equal((updater as any).model, 'gpt-5-mini');
+});
+
 test('a playbook round goes to the bridge', async () => {
   const bridge = await fakeServer(chatAnswer('done'));
   const provider = await fakeServer(chatAnswer('done'));

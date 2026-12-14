@@ -23,13 +23,18 @@ class MemoryAutoUpdater
     private string $baseUrl;
     private string $chatEndpoint;
     private string $format;
+    private ?string $model;
     private UserMemoryRepository $memoryRepo;
     private UserMemoryEventsRepository $eventsRepo;
     private UserMemorySettingsRepository $settingsRepo;
 
-    /** $format: MemoryExtractor::FORMAT_OPENAI for the GitHub Copilot bridge (no key; $baseUrl = the bridge's /v1). */
-    public function __construct(PDO $db, string $apiKey, string $baseUrl = '', string $chatEndpoint = '', string $format = MemoryExtractor::FORMAT_ANTHROPIC)
+    /**
+     * $format: MemoryExtractor::FORMAT_OPENAI for the GitHub Copilot bridge (no key; $baseUrl = the bridge's /v1).
+     * $model: the user's Copilot model; the bridge path sends it instead of the memory-settings (Claude) model.
+     */
+    public function __construct(PDO $db, string $apiKey, string $baseUrl = '', string $chatEndpoint = '', string $format = MemoryExtractor::FORMAT_ANTHROPIC, ?string $model = null)
     {
+        $this->model = $model;
         $this->format = $format;
         $this->db = $db;
         $this->apiKey = $apiKey;
@@ -57,11 +62,15 @@ class MemoryAutoUpdater
         if (!$settings['enabled']) {
             return null;
         }
-        if (trim((string) $settings['model']) === '') {
+        // Copilot sends the user's Copilot model; Claude keeps the memory-settings model.
+        $copilot = $this->format === MemoryExtractor::FORMAT_OPENAI;
+        $model = $copilot ? trim((string) $this->model) : trim((string) $settings['model']);
+        if ($model === '') {
             // Never a guessed model (GitHub Copilot sends it verbatim).
-            error_log("[MemoryAutoUpdater] skipped for user {$userId}: no memory model set");
+            error_log("[MemoryAutoUpdater] skipped for user {$userId}: " . ($copilot ? 'no Copilot model selected' : 'no memory model set'));
             return null;
         }
+        $settings['model'] = $model;
 
         $current = $this->memoryRepo->getBoth($userId);
         $currentMemory = $current[UserMemoryRepository::SCOPE_MEMORY];

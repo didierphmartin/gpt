@@ -1192,12 +1192,12 @@ export class ChatController {
 
   /**
    * The post-turn memory updater for this user: Claude with its key, or for a GitHub Copilot user the
-   * Copilot bridge (no key, the memory model sent verbatim), never a provider directly. Null when there is
+   * Copilot bridge (no key, the user's Copilot model sent verbatim), never a provider directly. Null when there is
    * no way. Mirrors ChatController::memoryUpdater.
    */
   static async memoryUpdater(userId: number): Promise<MemoryAutoUpdater | null> {
     if (await CopilotAccess.isRouted(userId)) {
-      return new MemoryAutoUpdater('', CopilotAccess.bridgeUrl() + '/v1', '/chat/completions', undefined, undefined, MemoryExtractor.FORMAT_OPENAI);
+      return new MemoryAutoUpdater('', CopilotAccess.bridgeUrl() + '/v1', '/chat/completions', undefined, undefined, MemoryExtractor.FORMAT_OPENAI, await CopilotAccess.selectedModel(userId));
     }
     // PHP reads $config['claude'] after the user overlay: the user's own Claude key (and entry point)
     // when they have one.

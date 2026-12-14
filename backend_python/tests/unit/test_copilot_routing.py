@@ -435,6 +435,59 @@ def test_memory_update_without_a_model_is_skipped():
     assert updater.extracted is False, 'no call with a guessed model'
 
 
+def _recording_updater(copilot_model):
+    class SettingsRowDb(SpyDb):
+        """Enabled, with the Claude memory model."""
+
+        def fetch_one(self, sql, params=None):
+            self.sql.append(sql)
+            return {'auto_update_enabled': 1, 'auto_update_model': 'claude-haiku-4-5-20251001'}
+
+    class Recorder:
+        def __init__(self):
+            self.sent = []
+
+        def extract(self, model, *rest):
+            self.sent.append(model)
+            return None
+
+        def close(self):
+            pass
+
+    rec = Recorder()
+
+    class Updater(MemoryAutoUpdater):
+        extracted = False
+
+        def extractor(self):
+            self.extracted = True
+            return rec
+
+    updater = Updater(SettingsRowDb(), '', 'http://127.0.0.1:9/v1', '/chat/completions',
+                      MemoryExtractor.FORMAT_OPENAI, copilot_model)
+    return updater, rec
+
+
+def test_copilot_memory_update_sends_the_users_copilot_model():
+    updater, rec = _recording_updater('gpt-5-mini')
+    updater.run(USER, 's', 'I work on SynergyAI every day.', 'Noted.')
+    assert rec.sent == ['gpt-5-mini'], 'not the memory-settings Claude model'
+
+
+def test_copilot_memory_update_without_a_selected_model_makes_no_call():
+    for none in (None, ''):
+        updater, rec = _recording_updater(none)
+        assert updater.run(USER, 's', 'I work on SynergyAI every day.', 'Noted.') is None
+        assert updater.extracted is False and rec.sent == []
+
+
+def test_memory_updater_for_a_copilot_user_carries_the_selected_model():
+    db = copilot_db('CREATE TABLE user_model_selections (user_id INTEGER, provider TEXT, model TEXT)')
+    db.execute(f"INSERT INTO user_model_selections VALUES ({USER}, 'copilot', 'gpt-5-mini')")
+    cfg = CopilotAccess.apply(db, make_config('http://bridge:8792'), USER)
+    assert ChatController._memoryUpdater(db, cfg, USER).model == 'gpt-5-mini'
+
+
 def test_requested_copilot_provider_gets_the_executor():
     db = copilot_db('CREATE TABLE system_llm_settings (provider_key TEXT, api_format TEXT, enabled INTEGER,'
                     ' sort_order INTEGER)')

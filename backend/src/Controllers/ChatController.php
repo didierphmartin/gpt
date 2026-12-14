@@ -92,13 +92,13 @@ class ChatController
     /**
      * The post-turn memory updater for this config: Claude with its key, or
      * for a GitHub Copilot user the Copilot bridge (no key, the memory model
-     * sent verbatim), never a provider directly. Null when there is no way.
+     * sent verbatim: the user's Copilot model), never a provider directly. Null when there is no way.
      */
-    private static function memoryUpdater(PDO $db, array $config): ?\AgentTeam\Services\MemoryAutoUpdater
+    private static function memoryUpdater(PDO $db, array $config, ?int $userId = null): ?\AgentTeam\Services\MemoryAutoUpdater
     {
         if (CopilotAccess::isActive($config)) {
             return new \AgentTeam\Services\MemoryAutoUpdater($db, '', (string) $config['providers'][CopilotAccess::PROVIDER]['base_url'],
-                '/chat/completions', \AgentTeam\Services\MemoryExtractor::FORMAT_OPENAI);
+                '/chat/completions', \AgentTeam\Services\MemoryExtractor::FORMAT_OPENAI, CopilotAccess::selectedModel($db, $userId));
         }
         $apiKey = (string) ($config['claude']['api_key'] ?? getenv('ANTHROPIC_API_KEY') ?: '');
         if ($apiKey === '') {
@@ -2289,7 +2289,7 @@ class ChatController
                     // longer has it — reading from $this->config here
                     // gave an empty key and silently disabled memory
                     // auto-extraction. Use the merged $config instead.
-                    $updater = self::memoryUpdater($this->db, $config);
+                    $updater = self::memoryUpdater($this->db, $config, (int) $userId);
                     if ($updater !== null) {
                         $updater->run((int) $userId, $sessionId, (string) $message, (string) $response['text']);
                     } else {
@@ -2817,7 +2817,7 @@ class ChatController
                         @fastcgi_finish_request();
                     }
                     try {
-                        $updater = self::memoryUpdater($dbRef, $configRef);
+                        $updater = self::memoryUpdater($dbRef, $configRef, $uidRef);
                         if ($updater !== null) {
                             $updater->run($uidRef, $sidRef, $msgRef, $textRef);
                         } else {

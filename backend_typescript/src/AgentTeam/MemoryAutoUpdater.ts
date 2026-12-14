@@ -18,7 +18,7 @@ export class MemoryAutoUpdater {
   static readonly MIN_USER_MSG_CHARS = 20;
   private readonly ext: MemoryExtractor;
 
-  /** format: MemoryExtractor.FORMAT_OPENAI for the GitHub Copilot bridge (no key; baseUrl = the bridge's /v1). */
+  /** format: MemoryExtractor.FORMAT_OPENAI for the GitHub Copilot bridge (no key; baseUrl = the bridge's /v1); model: the user's Copilot model, sent instead of the memory-settings one. */
   constructor(
     private readonly apiKey: string,
     baseUrl = '',
@@ -26,6 +26,7 @@ export class MemoryAutoUpdater {
     private readonly store: MemoryStore = Memory,
     extractor?: MemoryExtractor,
     private readonly format: string = MemoryExtractor.FORMAT_ANTHROPIC,
+    private readonly model: string | null = null,
   ) {
     this.ext = extractor ?? new MemoryExtractor(apiKey, baseUrl, chatEndpoint, format);
   }
@@ -42,11 +43,15 @@ export class MemoryAutoUpdater {
 
     const settings = await this.store.getSettings(userId);
     if (!settings.enabled) return null;
-    if (String(settings.model).trim() === '') {
+    // Copilot sends the user's Copilot model; Claude keeps the memory-settings model.
+    const copilot = this.format === MemoryExtractor.FORMAT_OPENAI;
+    const model = String((copilot ? this.model : settings.model) ?? '').trim();
+    if (model === '') {
       // Never a guessed model (GitHub Copilot sends it verbatim).
-      console.error(`[MemoryAutoUpdater] skipped for user ${userId}: no memory model set`);
+      console.error(`[MemoryAutoUpdater] skipped for user ${userId}: ${copilot ? 'no Copilot model selected' : 'no memory model set'}`);
       return null;
     }
+    settings.model = model;
 
     const current = await this.store.getBoth(userId);
     const currentMemory = current[Memory.SCOPE_MEMORY] ?? '';

@@ -540,6 +540,66 @@ final class CopilotRoutingTest extends TestCase
         $this->assertFalse($updater->extracted, 'no call with a guessed model');
     }
 
+    /** A memory updater on a fake settings row (Claude memory model), whose extractor records the model it is given. */
+    private function recordingUpdater(?string $copilotModel): object
+    {
+        $db = Mockery::mock(PDO::class);
+        $db->shouldReceive('exec')->andReturn(0);
+        $stmt = Mockery::mock(\PDOStatement::class);
+        $stmt->shouldReceive('execute')->andReturn(true);
+        $stmt->shouldReceive('fetch')->andReturn(['auto_update_enabled' => 1, 'auto_update_model' => 'claude-haiku-4-5-20251001']);
+        $stmt->shouldReceive('fetchAll')->andReturn([]);
+        $db->shouldReceive('prepare')->andReturn($stmt);
+        return new class ($db, '', 'http://127.0.0.1:9/v1', '/chat/completions', \AgentTeam\Services\MemoryExtractor::FORMAT_OPENAI, $copilotModel)
+            extends \AgentTeam\Services\MemoryAutoUpdater {
+            public ?string $sent = null;
+            public bool $extracted = false;
+            public function extractor(): \AgentTeam\Services\MemoryExtractor
+            {
+                $this->extracted = true;
+                $self = $this;
+                return new class ($self) extends \AgentTeam\Services\MemoryExtractor {
+                    public function __construct(private object $owner) {}
+                    public function extract(string $model, string $m, string $u, string $a, string $b): ?array
+                    {
+                        $this->owner->sent = $model;
+                        return null;
+                    }
+                };
+            }
+        };
+    }
+
+    public function testCopilotMemoryUpdateSendsTheUsersCopilotModel(): void
+    {
+        $updater = $this->recordingUpdater('gpt-5-mini');
+        $updater->run(self::USER, 's', 'I work on SynergyAI every day.', 'Noted.');
+        $this->assertSame('gpt-5-mini', $updater->sent, 'not the memory-settings Claude model');
+    }
+
+    public function testCopilotMemoryUpdateWithoutASelectedModelMakesNoCall(): void
+    {
+        foreach ([null, ''] as $none) {
+            $updater = $this->recordingUpdater($none);
+            $this->assertNull($updater->run(self::USER, 's', 'I work on SynergyAI every day.', 'Noted.'));
+            $this->assertFalse($updater->extracted);
+        }
+    }
+
+    public function testMemoryUpdaterForACopilotUserCarriesTheSelectedModel(): void
+    {
+        $db = $this->copilotDb();
+        $db->exec("CREATE TABLE user_model_selections (user_id INTEGER, provider TEXT, model TEXT)");
+        $db->exec("INSERT INTO user_model_selections VALUES (" . self::USER . ", 'copilot', 'gpt-5-mini')");
+        $m = new \ReflectionMethod(ChatController::class, 'memoryUpdater');
+        $m->setAccessible(true);
+        $cfg = CopilotAccess::apply($db, $this->config('http://bridge:8792', 'http://anthropic:1'), self::USER);
+        $updater = $m->invoke(null, $db, $cfg, self::USER);
+        $prop = new \ReflectionProperty(\AgentTeam\Services\MemoryAutoUpdater::class, 'model');
+        $prop->setAccessible(true);
+        $this->assertSame('gpt-5-mini', $prop->getValue($updater));
+    }
+
     public function testRequestedCopilotProviderGetsTheExecutor(): void
     {
         $db = $this->copilotDb();
