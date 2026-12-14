@@ -189,21 +189,30 @@ final class CopilotAccessTest extends TestCase
         return new AIPortfolioAssistant(CopilotAccess::apply($db, $this->baseConfig(), self::USER));
     }
 
+    private function assertIsCopilot($p): void
+    {
+        $this->assertInstanceOf(CustomProvider::class, $p);
+        $this->assertSame('copilot', $p->getName());
+        $this->assertSame('GitHub Copilot', $p->getDisplayName());
+        $baseUrl = (new \ReflectionProperty(CustomProvider::class, 'baseUrl'))->getValue($p);
+        $this->assertSame('http://127.0.0.1:8792/v1', $baseUrl);
+    }
+
     public function testRouteAllToReturnsCopilotForAnyName(): void
     {
         $llm = $this->copilotAssistant()->getLLMManager();
-        $copilot = $llm->getProvider('copilot');
-        $this->assertInstanceOf(CustomProvider::class, $copilot);
-        $this->assertSame('copilot', $copilot->getName());
-
-        $this->assertSame($copilot, $llm->getProvider('claude'));
-        $this->assertSame($copilot, $llm->getProvider('gemini'));
-        $this->assertSame($copilot, $llm->getProvider('anthropic'));
-        $this->assertSame($copilot, $llm->getProvider('never-configured'));
-        $this->assertSame($copilot, $llm->getDefaultProvider());
+        foreach (['copilot', 'claude', 'gemini', 'anthropic', 'openai', 'never-configured'] as $name) {
+            $this->assertIsCopilot($llm->getProvider($name));
+        }
+        $this->assertIsCopilot($llm->getDefaultProvider());
         $this->assertSame(['copilot'], $llm->getAvailableProviders());
         $this->assertTrue($llm->isProviderAvailable('openai'));
         $this->assertSame(['copilot'], array_keys($llm->getProviderInfo()));
+        $this->assertSame('copilot', $llm->getProviderInfo('claude')['name']);
+
+        // One copy per name: the same name gives the same object, another name another one.
+        $this->assertSame($llm->getProvider('claude'), $llm->getProvider('claude'));
+        $this->assertNotSame($llm->getProvider('claude'), $llm->getProvider('gemini'));
     }
 
     public function testRoutedProviderKeepsTheNamedProvidersModel(): void
@@ -213,11 +222,12 @@ final class CopilotAccessTest extends TestCase
         $this->assertSame('claude-sonnet-5.5', $llm->getProvider('claude')->getModel());
         $this->assertSame('gemini-4-hydrogen', $llm->getProvider('gemini')->getModel());
         $this->assertSame('glm-5.2', $llm->getProvider('glm')->getModel());
+        // No model of its own: never a copilot default.
+        $this->assertSame('', $llm->getProvider('copilot')->getModel());
 
         // A caller's own setModel after getProvider (AgentRunner, ChatController) stands.
-        $p = $llm->getProvider('claude');
-        $p->setModel('gpt-6.1-terra');
-        $this->assertSame('gpt-6.1-terra', $llm->getProvider('copilot')->getModel());
+        $llm->getProvider('claude')->setModel('gpt-6.1-terra');
+        $this->assertSame('gpt-6.1-terra', $llm->getProvider('claude')->getModel());
     }
 
     public function testNoRoutingWithoutCopilot(): void
@@ -376,6 +386,53 @@ final class CopilotAccessTest extends TestCase
         $this->assertSame(['streamed'], $chunks);
         $this->assertSame('copilot', $r['provider_used']);
         $this->assertSame('gemini-4-hydrogen', json_decode(file_get_contents($log), true)['model']);
+    }
+
+    public function testDelegationKeepsEachNamesModelAndExecutor(): void
+    {
+        $ok = '{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}';
+        [$url, $log] = $this->fakeBridge(200, $ok);
+        $llm = $this->routedAssistant($url)->getLLMManager();
+
+        // Manager (claude) set up, then a worker (gemini) is looked up and set up
+        // in the middle of the manager's turn (AgentRunner delegation).
+        $manager = $llm->getProvider('claude');
+        $manager->setModel('claude-opus-6');
+        $managerExec = $this->createMock(\Quantis\AIPortfolioAssistant\Contracts\FunctionExecutorInterface::class);
+        $manager->setFunctionExecutor($managerExec);
+
+        $worker = $llm->getProvider('gemini');
+        $worker->setModel('gemini-4-hydrogen');
+        $worker->setFunctionExecutor($this->createMock(\Quantis\AIPortfolioAssistant\Contracts\FunctionExecutorInterface::class));
+
+        $manager->chat('continue', [], ['tools' => []]);
+        $this->assertSame('claude-opus-6', json_decode(file_get_contents($log), true)['model']);
+        $this->assertSame($managerExec, (new \ReflectionProperty(CustomProvider::class, 'functionExecutor'))->getValue($manager));
+    }
+
+    public function testCopilotByNameSendsNoLeftoverModel(): void
+    {
+        $ok = '{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}';
+        [$url, $log] = $this->fakeBridge(200, $ok);
+        $llm = $this->routedAssistant($url)->getLLMManager();
+
+        // ChatController loops getProvider() over every enabled key first.
+        foreach (['claude', 'gemini', 'glm'] as $name) {
+            $llm->getProvider($name);
+        }
+        try {
+            $llm->chat('hi', [], ['provider' => 'copilot', 'tools' => []]);
+            $this->fail('expected a refusal');
+        } catch (ProviderException $e) {
+            $this->assertStringContainsString("'copilot'", $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($log);
+
+        // With a model, it goes verbatim.
+        $llm->chat('hi', [], ['provider' => 'copilot', 'model' => 'grok-4.7', 'tools' => []]);
+        $this->assertSame('grok-4.7', json_decode(file_get_contents($log), true)['model']);
+        // options['model'] counts for that call only.
+        $this->assertSame('', $llm->getProvider('copilot')->getModel());
     }
 
     public function testRoutedChatWithNoKnownModelRefusesRatherThanGuess(): void

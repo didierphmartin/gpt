@@ -112,11 +112,9 @@ class AIPortfolioAssistant
             return;
         }
 
-        // Get all registered providers and set usage tracker on each
-        $providerInfo = $this->llmManager->getProviderInfo();
-        foreach (array_keys($providerInfo) as $providerName) {
-            $provider = $this->llmManager->getProvider($providerName);
-            if ($provider && method_exists($provider, 'setUsageTracker')) {
+        // Every provider object, routed Copilot copies included, gets the usage tracker
+        foreach ($this->llmManager->getProviderInstances() as $provider) {
+            if (method_exists($provider, 'setUsageTracker')) {
                 $provider->setUsageTracker($this->usageTracker);
             }
         }

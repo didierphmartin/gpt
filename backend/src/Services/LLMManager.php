@@ -27,16 +27,20 @@ class LLMManager
     private array $fallbackOrder = ['claude', 'openai', 'grok', 'gemini'];
 
     /**
-     * When set (GitHub Copilot chosen), every provider name resolves to this
-     * one registered provider and nothing can fall back to another.
+     * When set (GitHub Copilot chosen), every provider name resolves to a copy
+     * of this registered provider and nothing can fall back to another.
      */
     private ?string $routeTo = null;
 
     /**
-     * The name the last routed getProvider() resolved for: a caller that does
-     * getProvider($name)->setModel($m) and then chat() keeps $m.
+     * One routed copy per provider name, created on first lookup with that
+     * name's model: callers keep per-name state (model, function executor, SSE
+     * client) as with real providers, e.g. a manager agent and the worker it
+     * delegates to. The registered provider itself is only the template.
+     *
+     * @var array<string, AIProviderInterface>
      */
-    private ?string $routedFor = null;
+    private array $routed = [];
 
     public function __construct(Configuration $config)
     {
@@ -63,9 +67,7 @@ class LLMManager
             throw new ProviderException("Provider '{$name}' not found");
         }
         $this->routeTo = $name;
-        $this->routedFor = null;
-        // No model of its own: one always comes from the caller or the named provider.
-        $this->providers[$name]->setModel('');
+        $this->routed = [];
         return $this;
     }
 
@@ -75,47 +77,63 @@ class LLMManager
     public function getProvider(string $name): ?AIProviderInterface
     {
         if ($this->routeTo !== null) {
-            $routed = $this->providers[$this->routeTo];
-            if ($name !== $this->routeTo) {
-                $routed->setModel($this->modelOf($name) ?? '');
+            if (!isset($this->routed[$name])) {
+                $copy = clone $this->providers[$this->routeTo];
+                $copy->setModel($this->modelOf($name) ?? '');
+                $this->routed[$name] = $copy;
             }
-            $this->routedFor = $name;
-            return $routed;
+            return $this->routed[$name];
         }
         return $this->providers[$name] ?? null;
     }
 
-    /** The model provider $name would use on its own (null when unknown). */
+    /**
+     * Every provider object this manager hands out (registered ones and routed
+     * copies), each once: for wiring shared collaborators such as usage tracking.
+     *
+     * @return AIProviderInterface[]
+     */
+    public function getProviderInstances(): array
+    {
+        $unique = [];
+        foreach (array_merge(array_values($this->providers), array_values($this->routed)) as $p) {
+            $unique[spl_object_id($p)] = $p;
+        }
+        return array_values($unique);
+    }
+
+    /**
+     * The model provider $name would use on its own (null when unknown). The
+     * routing target's own model comes from its config only: never a default.
+     */
     private function modelOf(string $name): ?string
     {
-        $model = isset($this->providers[$name])
+        $model = isset($this->providers[$name]) && $name !== $this->routeTo
             ? $this->providers[$name]->getModel()
             : $this->config->get("providers.{$name}.model");
         return is_string($model) && $model !== '' ? $model : null;
     }
 
     /**
-     * The routed provider for a chat call, its model set: options['model'],
-     * else the model a caller set after getProvider($name), else the named
-     * provider's own model. No model known: refused, never guessed.
+     * The routed copy for a chat call and the model to send: options['model']
+     * for this call only, else the copy's model (the named provider's own, or
+     * what a caller set after getProvider). No model known: refused, never guessed.
      *
-     * @return array{0: AIProviderInterface, 1: string}
+     * @return array{0: AIProviderInterface, 1: string, 2: ?string} provider, name used, model to restore after the call
      */
     private function resolveRouted(string $providerName, array $options): array
     {
-        $provider = $this->providers[$this->routeTo];
+        $provider = $this->getProvider($providerName);
+        $current = $provider->getModel();
         $model = $options['model'] ?? null;
-        if (!is_string($model) || $model === '') {
-            $model = ($this->routedFor === $providerName || $providerName === $this->routeTo)
-                ? $provider->getModel()
-                : $this->modelOf($providerName);
-        }
-        $this->routedFor = null;
-        if ($model === null || $model === '') {
+        $restore = null;
+        if (is_string($model) && $model !== '') {
+            $restore = $current;
+            $provider->setModel($model);
+        } elseif ($current === '') {
             throw new ProviderException("No model is set for provider '{$providerName}'");
         }
-        $provider->setModel($model);
-        return [$provider, $this->routeTo];
+        return [$provider, $this->routeTo, $restore];
     }
 
     /**
@@ -124,7 +142,7 @@ class LLMManager
     public function getDefaultProvider(): AIProviderInterface
     {
         if ($this->routeTo !== null) {
-            return $this->providers[$this->routeTo];
+            return $this->getProvider($this->routeTo);
         }
         $defaultName = $this->config->getDefaultProvider();
 
@@ -385,8 +403,9 @@ class LLMManager
             );
         }
         $providerName = $options['provider'];
+        $restoreModel = null;
         if ($this->routeTo !== null) {
-            [$provider, $providerName] = $this->resolveRouted($providerName, $options);
+            [$provider, $providerName, $restoreModel] = $this->resolveRouted($providerName, $options);
         } else {
             $provider = $this->providers[$providerName] ?? null;
         }
@@ -403,7 +422,13 @@ class LLMManager
         $normalizedHistory = $this->normalizeConversationHistory($conversationHistory);
 
         // No fallback - use the specified provider directly
-        $result = $provider->chat($message, $normalizedHistory, $options);
+        try {
+            $result = $provider->chat($message, $normalizedHistory, $options);
+        } finally {
+            if ($restoreModel !== null) {
+                $provider->setModel($restoreModel);
+            }
+        }
         $result['provider_used'] = $providerName;
         $result['fallback_used'] = false;
 
@@ -426,8 +451,9 @@ class LLMManager
             );
         }
         $providerName = $options['provider'];
+        $restoreModel = null;
         if ($this->routeTo !== null) {
-            [$provider, $providerName] = $this->resolveRouted($providerName, $options);
+            [$provider, $providerName, $restoreModel] = $this->resolveRouted($providerName, $options);
         } else {
             $provider = $this->providers[$providerName] ?? null;
         }
@@ -457,18 +483,21 @@ class LLMManager
             }
         }
 
-        // Check if provider supports streaming
-        if (!method_exists($provider, 'streamChat')) {
-            // Fallback to regular chat
-            $result = $provider->chat($message, $normalizedHistory, $options);
-            $onChunk($result['text']);
-            $result['provider_used'] = $providerName;
-            $result['fallback_used'] = false;
-            return $result;
+        try {
+            // Check if provider supports streaming
+            if (!method_exists($provider, 'streamChat')) {
+                // Fallback to regular chat
+                $result = $provider->chat($message, $normalizedHistory, $options);
+                $onChunk($result['text']);
+            } else {
+                // Use the provider's streamChat method
+                $result = $provider->streamChat($message, $onChunk, $normalizedHistory, $options);
+            }
+        } finally {
+            if ($restoreModel !== null) {
+                $provider->setModel($restoreModel);
+            }
         }
-
-        // Use the provider's streamChat method
-        $result = $provider->streamChat($message, $onChunk, $normalizedHistory, $options);
         $result['provider_used'] = $providerName;
         $result['fallback_used'] = false;
 
@@ -520,11 +549,8 @@ class LLMManager
      */
     public function getProviderInfo(?string $provider = null): array
     {
-        if ($this->routeTo !== null) {
-            $provider = $provider ? $this->routeTo : null;
-        }
         if ($provider) {
-            $p = $this->providers[$provider] ?? null;
+            $p = $this->routeTo !== null ? $this->getProvider($provider) : ($this->providers[$provider] ?? null);
             if (!$p) {
                 return ['error' => "Provider '{$provider}' not found"];
             }
@@ -539,7 +565,7 @@ class LLMManager
 
         $info = [];
         $listed = $this->routeTo !== null
-            ? [$this->routeTo => $this->providers[$this->routeTo]]
+            ? [$this->routeTo => $this->getProvider($this->routeTo)]
             : $this->providers;
         foreach ($listed as $name => $p) {
             $info[$name] = [
