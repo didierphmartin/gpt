@@ -595,6 +595,39 @@ final class CopilotAccessTest extends TestCase
         $this->assertSame('', $llm->getProvider('copilot')->getModel());
     }
 
+    /** Review I3: the bridge streams the role, then an error frame (no [DONE]): a provider error with its text. */
+    public function testStreamErrorFrameIsAProviderErrorWithTheBridgesMessage(): void
+    {
+        $role = '{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}';
+        $sse = "data: {$role}\n\n" . 'data: {"error":{"message":"You have exceeded your premium request allowance","type":"api_error"}}' . "\n\n";
+        [$url] = $this->fakeBridge(200, $sse);
+        $llm = $this->routedAssistant($url)->getLLMManager();
+        $provider = $llm->getProvider('claude');
+        $provider->setSSEClient($this->createMock(\Quantis\AIPortfolioAssistant\Contracts\StreamingClientInterface::class));
+        try {
+            $provider->streamChat('hi', function () {}, [], ['tools' => []]);
+            $this->fail('expected a ProviderException');
+        } catch (ProviderException $e) {
+            $this->assertSame('You have exceeded your premium request allowance', $e->getMessage());
+            $this->assertSame(502, $e->getHttpStatusCode());
+            $this->assertTrue($e->isExplained());
+        }
+
+        // A request error keeps its 400.
+        $this->tearDown();
+        $this->setUp();
+        [$url] = $this->fakeBridge(200, "data: {$role}\n\n" . 'data: {"error":{"message":"bad tool schema","type":"invalid_request_error"}}' . "\n\n");
+        $provider = $this->routedAssistant($url)->getLLMManager()->getProvider('claude');
+        $provider->setSSEClient($this->createMock(\Quantis\AIPortfolioAssistant\Contracts\StreamingClientInterface::class));
+        try {
+            $provider->streamChat('hi', function () {}, [], ['tools' => []]);
+            $this->fail('expected a ProviderException');
+        } catch (ProviderException $e) {
+            $this->assertSame('bad tool schema', $e->getMessage());
+            $this->assertSame(400, $e->getHttpStatusCode());
+        }
+    }
+
     public function testRoutedChatWithNoKnownModelRefusesRatherThanGuess(): void
     {
         $llm = $this->copilotAssistant()->getLLMManager();

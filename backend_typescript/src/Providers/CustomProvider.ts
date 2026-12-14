@@ -129,6 +129,22 @@ export class CustomProvider extends OpenAICompatibleProvider {
     throw ProviderError.apiError(this.name, guzzleHttpErrorMessage('POST', this.url(), status, reason, body), status);
   }
 
+  /** The copilot bridge reports a failure after the 200 (allowance exhausted, rate limit) as an error frame. */
+  protected throwsOnStreamError(): boolean {
+    return this.name === CopilotAccess.PROVIDER;
+  }
+
+  /**
+   * A `data: {"error": {...}}` frame from the copilot bridge: its message as is (already scrubbed and written for
+   * the user, no "Stream error: " prefix), 400 for a request error, else 502. Mirrors CustomProvider::copilotStreamError.
+   */
+  protected streamError(error: any): ProviderError {
+    if (this.name !== CopilotAccess.PROVIDER) return super.streamError(error);
+    const message = error !== null && typeof error === 'object' ? String(error.message ?? '') : String(error);
+    const status = error !== null && typeof error === 'object' && error.type === 'invalid_request_error' ? 400 : 502;
+    return new ProviderError(message !== '' ? message : 'GitHub Copilot stopped the reply without saying why.', status, CopilotAccess.PROVIDER);
+  }
+
   /**
    * The copilot bridge's failures, for the user: not signed in (401) → NOT_CONNECTED; any other answer →
    * the bridge's own error text as is (e.g. `model "x" is not in this Copilot plan`). Mirrors

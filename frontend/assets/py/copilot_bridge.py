@@ -917,11 +917,16 @@ def _sse(data: Any) -> str:
     return "data: " + (data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)) + "\n\n"
 
 
-async def _stream(first: dict, chunks: AsyncIterator[dict], include_usage: bool,
+async def _stream(head: list[dict], chunks: AsyncIterator[dict], include_usage: bool,
                   scrub: Any = lambda text: text) -> AsyncIterator[str]:
-    try:
-        yield _sse(first)
+    async def rest() -> AsyncIterator[dict]:
+        for chunk in head:
+            yield chunk
         async for chunk in chunks:
+            yield chunk
+
+    try:
+        async for chunk in rest():
             usage = chunk.pop("usage", None) if include_usage else None
             yield _sse(chunk)
             if usage is not None:
@@ -1000,14 +1005,19 @@ def create_app(bridge: Bridge, backend: Backend, auth: Optional[AuthManager] = N
             if not body.get("stream"):
                 return JSONResponse(await bridge.complete(body))
             chunks = bridge.run(body)
+            # The role chunk, then the first Copilot event, before the 200 is committed: most failures (allowance
+            # exhausted, rate limit, session error) then answer as an HTTP error, not an error frame after the 200.
+            head = []
             try:
-                first = await chunks.__anext__()
+                head.append(await chunks.__anext__())
+                head.append(await chunks.__anext__())
             except StopAsyncIteration:
-                raise BridgeError(502, "Copilot session ended without a reply") from None
+                if not head:
+                    raise BridgeError(502, "Copilot session ended without a reply") from None
         except BridgeError as exc:
             return error(exc.status, exc.message)
         include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
-        return StreamingResponse(_stream(first, chunks, include_usage, scrub), media_type="text/event-stream",
+        return StreamingResponse(_stream(head, chunks, include_usage, scrub), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
 
     # Set here, not as ``request: Request``: postponed annotations would be looked up in the module's globals.

@@ -154,6 +154,16 @@ def test_stream_failure_before_first_chunk_is_http_error():
     assert r.json() == {"error": {"message": "runtime is down", "type": "api_error"}}
 
 
+def test_stream_failure_as_the_first_copilot_event_is_http_error():
+    # Allowance exhausted, rate limit, session.error: the first Copilot event fails, before the 200 is sent.
+    backend = FakeBackend([[cb.Failed("You have exceeded your premium request allowance")]])
+    r = client_for(backend).post("/v1/chat/completions",
+                                 json={"model": "gpt-5", "messages": [USER], "stream": True})
+    assert r.status_code == 502
+    assert r.json() == {"error": {"message": "You have exceeded your premium request allowance", "type": "api_error"}}
+    assert backend.sessions[0].closed
+
+
 def test_stream_failure_mid_stream_is_an_error_event():
     backend = FakeBackend([[cb.Delta("Hel"), cb.Failed("quota exceeded")]])
     r = client_for(backend).post("/v1/chat/completions",

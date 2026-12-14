@@ -406,6 +406,18 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
     }
 
     /**
+     * A `data: {"error": {...}}` frame from the copilot bridge's stream: its message as is (already scrubbed and
+     * written for the user), 400 for a request error, else 502.
+     */
+    private static function copilotStreamError(mixed $error): ProviderException
+    {
+        $message = is_array($error) ? (string) ($error['message'] ?? '') : (string) $error;
+        $status = is_array($error) && ($error['type'] ?? '') === 'invalid_request_error' ? 400 : 502;
+        return ProviderException::explained(CopilotAccess::PROVIDER,
+            $message !== '' ? $message : 'GitHub Copilot stopped the reply without saying why.', $status);
+    }
+
+    /**
      * The copilot bridge's failures, for the user: bridge down (no answer) or
      * not signed in (401) → NOT_CONNECTED; any other answer → the bridge's own
      * error text as is (e.g. `model "x" is not in this Copilot plan`).
@@ -470,6 +482,12 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
                     $json = json_decode($data, true);
                     if (!$json) {
                         continue;
+                    }
+
+                    // The copilot bridge reports a failure after the 200 (allowance exhausted, rate limit,
+                    // session error) as an error frame: a provider error with its text, never an empty reply.
+                    if ($this->name === CopilotAccess::PROVIDER && isset($json['error']) && !isset($json['choices'])) {
+                        throw self::copilotStreamError($json['error']);
                     }
 
                     $delta = $json['choices'][0]['delta'] ?? [];

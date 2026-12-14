@@ -389,6 +389,35 @@ def test_routed_stream_chat_goes_to_copilot_with_the_named_model(servers):
     assert last_model(bridge) == 'gemini-4-hydrogen'
 
 
+class _SilentSse:
+    """A streaming client that drops what it is sent."""
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+ROLE_FRAME = ('{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant",'
+              '"content":""},"finish_reason":null}]}')
+
+
+@pytest.mark.parametrize('error,message,status', [
+    ('{"message":"You have exceeded your premium request allowance","type":"api_error"}',
+     'You have exceeded your premium request allowance', 502),
+    ('{"message":"bad tool schema","type":"invalid_request_error"}', 'bad tool schema', 400),
+])
+def test_stream_error_frame_is_a_provider_error_with_the_bridges_message(servers, error, message, status):
+    """Review I3: the bridge streams the role, then an error frame (no [DONE])."""
+    bridge = FakeServer.fixed(200, f'data: {ROLE_FRAME}\n\ndata: {{"error":{error}}}\n\n')
+    servers.append(bridge)
+    provider = routed_assistant(bridge.url).getLLMManager().getProvider('claude')
+    provider.setSSEClient(_SilentSse())
+    with pytest.raises(ProviderException) as e:
+        provider.streamChat('hi', lambda c: None, [], {'tools': []})
+    assert e.value.getMessage() == message
+    assert e.value.getHttpStatusCode() == status
+    assert e.value.isExplained()
+
+
 class _Executor:
     def executeFunction(self, *args, **kwargs):
         return {}

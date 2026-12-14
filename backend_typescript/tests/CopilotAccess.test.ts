@@ -325,6 +325,29 @@ test('a routed streamChat goes to copilot with the named model', async () => {
   assert.equal(bridge.requests[0].body.model, 'gemini-4-hydrogen');
 });
 
+test('a bridge error frame mid-stream is a provider error with the bridge message (review I3)', async () => {
+  const role = JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] });
+  const frames = (err: any) => () => ({ status: 200, type: 'text/event-stream', body: `data: ${role}\n\ndata: ${JSON.stringify({ error: err })}\n\n` });
+  const sse: any = { send: () => {}, isAborted: false };
+  seed();
+  await CopilotAccess.choose(USER, true);
+
+  let bridge = await fakeServer(frames({ message: 'You have exceeded your premium request allowance', type: 'api_error' }));
+  (config as any).copilot_bridge_url = bridge.url;
+  await assert.rejects(
+    ProviderFactory.create((await UserProviderOverlay.resolveRouted('gemini', USER))!).streamChat({ message: 'hi', conversation_history: [] }, sse),
+    (e: any) => e.message === 'You have exceeded your premium request allowance' && e.code === 502 && e.provider === 'copilot',
+  );
+
+  // A request error keeps its 400.
+  bridge = await fakeServer(frames({ message: 'bad tool schema', type: 'invalid_request_error' }));
+  (config as any).copilot_bridge_url = bridge.url;
+  await assert.rejects(
+    ProviderFactory.create((await UserProviderOverlay.resolveRouted('gemini', USER))!).streamChat({ message: 'hi', conversation_history: [] }, sse),
+    (e: any) => e.message === 'bad tool schema' && e.code === 400,
+  );
+});
+
 test('copilot by name without a model is refused; with one it goes verbatim', async () => {
   const bridge = await fakeServer(chatAnswer('ok'));
   (config as any).copilot_bridge_url = bridge.url;

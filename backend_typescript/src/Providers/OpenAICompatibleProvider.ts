@@ -173,6 +173,11 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
   protected throwsOnStreamError(): boolean {
     return false;
   }
+  /** The error for a stream `error` frame (when throwsOnStreamError). */
+  protected streamError(error: any): ProviderError {
+    const msg = error?.message ?? error ?? 'Unknown stream error';
+    return ProviderError.apiError(this.name, `Stream error: ${typeof msg === 'object' ? 'Array' : msg}`, 500);
+  }
   /** Whether the stream accumulates delta.reasoning_content (DeepSeek, Custom). */
   protected capturesReasoning(): boolean {
     return false;
@@ -403,8 +408,7 @@ export abstract class OpenAICompatibleProvider extends LLMProvider {
         if (!phpTruthy(json) || typeof json !== 'object') continue;
 
         if (this.throwsOnStreamError() && json.error !== undefined && json.error !== null) {
-          const msg = json.error?.message ?? json.error ?? 'Unknown stream error';
-          throw ProviderError.apiError(this.name, `Stream error: ${typeof msg === 'object' ? 'Array' : msg}`, 500);
+          throw this.streamError(json.error);
         }
 
         const delta = json.choices?.[0]?.delta ?? {};

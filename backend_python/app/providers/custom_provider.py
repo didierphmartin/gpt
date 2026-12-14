@@ -42,7 +42,7 @@ from app.providers.traits.provider_request_builder import ProviderRequestBuilder
 from app.services.copilot_access import CopilotAccess
 from app.services.debug_logger import DebugLogger
 from app.support.logger import error_log
-from app.support.phpcompat import php_empty, php_intval, ucfirst
+from app.support.phpcompat import php_empty, php_intval, php_strval, ucfirst
 from app.support.phpjson import dumps
 
 
@@ -446,6 +446,16 @@ class CustomProvider(
                                               str(e) + " | Response: " + guzzle_body_summary(response.text), status)
         return ProviderException.explained(CopilotAccess.PROVIDER, message, status)
 
+    @staticmethod
+    def _copilotStreamError(error) -> ProviderException:
+        """A `data: {"error": {...}}` frame from the copilot bridge's stream: its message as is (already scrubbed and
+        written for the user), 400 for a request error, else 502."""
+        message = php_strval(error.get('message') or '') if isinstance(error, dict) else php_strval(error)
+        status = 400 if isinstance(error, dict) and error.get('type') == 'invalid_request_error' else 502
+        return ProviderException.explained(CopilotAccess.PROVIDER,
+                                           message if message != '' else 'GitHub Copilot stopped the reply without saying why.',
+                                           status)
+
     def _handleStreamingResponse(self, response) -> dict:
         """Handle streaming response from API (OpenAI-compatible format)."""
         buffer = ''
@@ -491,6 +501,12 @@ class CustomProvider(
                     jsonData = _json_decode(data)
                     if not jsonData:
                         continue
+
+                    # The copilot bridge reports a failure after the 200 (allowance exhausted, rate limit,
+                    # session error) as an error frame: a provider error with its text, never an empty reply.
+                    if (self.name == CopilotAccess.PROVIDER and isinstance(jsonData, dict)
+                            and jsonData.get('error') is not None and 'choices' not in jsonData):
+                        raise self._copilotStreamError(jsonData['error'])
 
                     choice = _first_choice(jsonData)
                     delta = choice.get('delta') if choice.get('delta') is not None else {}
