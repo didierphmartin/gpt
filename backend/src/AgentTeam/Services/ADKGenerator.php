@@ -151,7 +151,7 @@ class ADKGenerator
             'attribute governs reasoning mode; hard API constraints only',
             '(kimi sampling, deepseek-v4 thinking rules) are applied here.',
             'To support a new provider: add a branch in _make_model.'));
-        $add('common', self::modelFactoryBlock());
+        $add('common', self::modelFactoryBlock(CopilotCompile::isCopilot($analyzed)));
 
         $add('common', self::banner('MCP SERVER REGISTRY',
             'Baked at generation time from the workflow editor config.',
@@ -231,7 +231,8 @@ class ADKGenerator
                 'a stub per unbound one. The node output is that transcript.'));
             // ADK already emits its own mcpClientBlock() above, so the
             // interpreter's _call_mcp_tool is already defined -- do not re-emit it.
-            $add('common', PlaybookEmit::supportBlock(false));
+            $support = PlaybookEmit::supportBlock(false);
+            $add('common', CopilotCompile::isCopilot($analyzed) ? self::withCopilotPlaybookArm($support) : $support);
             $add('common', PlaybookEmit::runtimeBlock());
             $add('common', PlaybookEmit::metadataBlock($analyzed['playbooks']));
             $add('common', self::playbookAgentBlock());
@@ -321,8 +322,64 @@ class ADKGenerator
         $analyzed['package'] = true;
         $runNodes = array_map(fn() => self::A2A_RUN_NODE, CompiledA2AEmit::layout($analyzed));
         $files = ADKPackage::files($analyzed, $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles, 'a2a');
-        return CompiledArchitectureDoc::attach(CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
-            preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_adk_a2a', 'Google ADK'), $analyzed, 'adk', 'a2a');
+        $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
+            preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_adk_a2a', 'Google ADK');
+        if (CopilotCompile::isCopilot($analyzed)) {
+            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
+                ? ['code' => self::withCopilotLauncher($f['code'])] + $f : $f, $pkg['files']);
+        }
+        return CompiledArchitectureDoc::attach($pkg, $analyzed, 'adk', 'a2a');
+    }
+
+    /**
+     * Copilot mode, A2A: the launcher (orchestrator.py; api.py imports it) starts the bridge once, right after its
+     * .env is read. AgentSupervisor spawns the agent servers with this process's environment, COPILOT_BASE_URL
+     * included, so their common.py skips its own start.
+     */
+    private static function withCopilotLauncher(string $code): string
+    {
+        $anchor = "load_dotenv(os.path.join(_HERE, \".env\"))   # this program folder only, never the runner python/.env\n";
+        if (substr_count($code, $anchor) !== 1) {
+            throw new \LogicException('ADK A2A: the orchestrator\'s load_dotenv line no longer matches');
+        }
+        return str_replace($anchor, $anchor . self::copilotBridgeStart() . "\n", $code);
+    }
+
+    /**
+     * Copilot mode: the lines that give COPILOT_BASE_URL a value -- copilot_bridge.py (in the program folder, read
+     * by path) started on a free local port, unless the environment already names one (an A2A agent server spawned
+     * by its launcher inherits the launcher's). Emitted after the .env is read, before any model is built.
+     */
+    private static function copilotBridgeStart(): string
+    {
+        return <<<'PY'
+if not os.environ.get("COPILOT_BASE_URL"):
+    # GitHub Copilot: every model call goes through copilot_bridge.py, in this program folder, started once per run.
+    import importlib.util
+    _copilot_spec = importlib.util.spec_from_file_location("copilot_bridge", os.path.join(_HERE, "copilot_bridge.py"))
+    copilot_bridge = sys.modules["copilot_bridge"] = importlib.util.module_from_spec(_copilot_spec)
+    _copilot_spec.loader.exec_module(copilot_bridge)
+    os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()
+PY;
+    }
+
+    /** The playbook interpreter's model factory (_make_llm) with its `copilot` arm: a ChatOpenAI on the bridge. */
+    private static function withCopilotPlaybookArm(string $support): string
+    {
+        $anchor = "    match p:\n        case \"claude\":\n";
+        if (substr_count($support, $anchor) !== 1) {
+            throw new \LogicException('ADK: the playbook model factory\'s anchor no longer matches');
+        }
+        return str_replace($anchor, <<<'PY'
+    match p:
+        case "copilot":
+            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            from langchain_openai import ChatOpenAI
+            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",
+                              temperature=temperature, max_tokens=max_tokens)
+        case "claude":
+
+PY, $support);
     }
 
     /** An A2A server's run_node: runs this server's node (NODE["id"]) with the runtime in common.py and workflow.py. */
@@ -524,6 +581,8 @@ PY . "\nMlflowTracing.start(" . PythonEmitHelpers::pyStr((string) $analyzed['wor
             'storage' => ['enabled' => !empty($analyzed['outputStorageEnabled']), 'folder' => $analyzed['outputFolder'] ?? null],
         ]));
         $mlflow = self::mlflowTracingBlock($analyzed);
+        // Copilot mode: the bridge starts here, once per process, after the .env (COPILOT_GITHUB_TOKEN) is read.
+        $copilot = CopilotCompile::isCopilot($analyzed) ? "\n" . self::copilotBridgeStart() : '';
         return <<<PY
 """Standalone Google ADK workflow: {$name}
 
@@ -538,7 +597,7 @@ from dotenv import load_dotenv
 # Provider keys and MCP headers come only from the .env in this program's folder, never from the
 # runner's python/.env. load_dotenv never overrides a variable already set in the environment.
 _HERE = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env
+load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env{$copilot}
 PACKAGE_DIR = _HERE   # this program's folder: code/, skills/, start_documents/ and outputs/ are relative to it
 
 from google.adk.agents import LlmAgent, SequentialAgent, ParallelAgent, BaseAgent
@@ -778,7 +837,34 @@ PY;
      *
      * Uses a nowdoc (<<<'PY') — no PHP interpolation needed.
      */
-    private static function modelFactoryBlock(): string
+    private static function modelFactoryBlock(bool $copilot = false): string
+    {
+        if (!$copilot) {
+            return self::keysModelFactoryBlock();
+        }
+        // Copilot mode (CopilotCompile): every node's provider is `copilot`, its model kept.
+        $anchor = "        case _:\n";
+        $block = self::keysModelFactoryBlock();
+        if (substr_count($block, $anchor) !== 1) {
+            throw new \LogicException('ADK: the model factory\'s fallback arm no longer matches');
+        }
+        return str_replace($anchor, <<<'PY'
+        case "copilot":
+            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            return LiteLlm(
+                model="openai/" + model,
+                api_base=os.environ["COPILOT_BASE_URL"],
+                api_key="copilot",   # the bridge needs no key; litellm requires one
+                # The bridge ignores sampling settings; without this litellm refuses, before any call, a form value
+                # its own table says the model's vendor API would reject (gpt-5: temperature only 1).
+                drop_params=True,
+            )
+        case _:
+
+PY, $block);
+    }
+
+    private static function keysModelFactoryBlock(): string
     {
         return <<<'PY'
 def _make_model(provider: str, model: str, thinking: str | None = None):
