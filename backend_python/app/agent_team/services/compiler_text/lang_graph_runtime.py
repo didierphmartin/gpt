@@ -2361,8 +2361,28 @@ def print_run_summary(output: str, saved: str | None, started: float | None, dur
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2625
-llmFactoryBlock__ret = r'''def _make_llm(provider: str, model: str, temperature: float = 0.7, max_tokens: int = 4096, thinking=None):
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2642
+copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
+    import copilot_bridge  # GitHub Copilot bridge, copied into this folder
+    os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
+
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2675
+withCopilotArm__ret = r'''
+
+
+def _copilot(model, temperature, max_tokens):
+    """GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL)."""
+    from langchain_openai import ChatOpenAI
+    return ChatOpenAI(
+        model=model,
+        base_url=os.environ["COPILOT_BASE_URL"],
+        api_key="copilot",   # the bridge needs no key; ChatOpenAI requires one
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )'''
+
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2694
+keysLlmFactoryBlock__ret = r'''def _make_llm(provider: str, model: str, temperature: float = 0.7, max_tokens: int = 4096, thinking=None):
     """Build a LangChain chat model for the given provider/model.
 
     The (provider, model) pair was resolved by the generator: the
@@ -2512,7 +2532,7 @@ def _glm(model, temperature, max_tokens):
         model_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2788
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2857
 documentConverterBlock__ret = r'''class DocumentConverter:
     """Read a file and return its contents as Markdown.
 
@@ -2654,7 +2674,7 @@ documentConverterBlock__ret = r'''class DocumentConverter:
 DOCUMENTS = DocumentConverter()
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2947
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3016
 mcpClientBlock__ret = r'''class McpClient:
     """The MCP client: calls a tool on an MCP server and returns its text.
 
@@ -2935,7 +2955,7 @@ mcpClientBlock__ret = r'''class McpClient:
 
 MCP = McpClient()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3241
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3310
 toolCatalogBlock__ret = r'''class ToolCatalog:
     """The workflow's tools, built once and shared: each node takes its own by name.
 
@@ -3053,7 +3073,7 @@ TOOLS = ToolCatalog(TOOL_CATALOG)
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3374
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3443
 skillRuntimeBlock__block = (
     '# ---------------------------------------------------------------------------\n'
     '# Local run_skill_script — execute a folder-backed skill\'s Python script as a\n'
@@ -3710,7 +3730,7 @@ skillRuntimeBlock__block = (
     ')\n'
 )
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4067
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4136
 runEventsBlock__ret = r'''# ==============================================================
 # EVENT SINK + GATE RENDEZVOUS
 # Inert until a host installs a sink (see api.py). With no sink the
@@ -3796,7 +3816,7 @@ emit_event = EVENTS.emit
 resolve_gate = EVENTS.resolve_gate
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4172
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4241
 playbookBlock__ret = r'''# ---------------------------------------------------------------------------
 # PLAYBOOK RUNTIME
 #
@@ -4194,7 +4214,9 @@ SHA256 = {
     'watchBlock__ret': 'fe47665d2279f1a6986609e4a1ccdaeeab2c4f7d0dcc8257be22db6f081317e5',
     'listenerBlock__ret': 'e04b8b86d60663fbdab396fcfdff78c3ec8910d7dbf4121c6fbf0c35cc57a1c8',
     'outputBlock__block': '36d827e82ea5c05f093134bac180b24cec69d6cd514b723907a873fd8fbb3d88',
-    'llmFactoryBlock__ret': 'd41e950ffde63ed53c896e1f1b71ff945becc11ae60495ccce916a4214b439b1',
+    'copilotBridgeStart__ret': '01806103a4c1c78b537b3a5e65604859e1df084c8f5a13af2062d142ec6c55d1',
+    'withCopilotArm__ret': 'cc12ddef6bf8519bbd67fa1989fd0eaa077272d817f55a1b344a485c26ee0eeb',
+    'keysLlmFactoryBlock__ret': 'd41e950ffde63ed53c896e1f1b71ff945becc11ae60495ccce916a4214b439b1',
     'documentConverterBlock__ret': 'db1d5dbeac20fc237d264a26865a34d74a3f80ddf8b49d7f1d363427a6318af9',
     'mcpClientBlock__ret': 'a25a48a30a800c4aa75e45ea4224c393f63d86dbe2eb996ab505fed22748e063',
     'toolCatalogBlock__ret': '8111fa0bfa69791243302031580a894a1f6c823562f13919d77ba2fa3d8a9a5a',

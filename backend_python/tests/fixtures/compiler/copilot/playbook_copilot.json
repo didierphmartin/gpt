@@ -1,0 +1,51 @@
+{
+  "workflow": {
+    "id": 74,
+    "name": "Playbook copilot",
+    "description": "x",
+    "user_id": 3,
+    "orchestration": "workflow"
+  },
+  "user_id": "3",
+  "graph": {
+    "nodes": [
+      {
+        "id": "1",
+        "node_type": "start",
+        "config": {
+          "type": "start",
+          "prompt": "go"
+        }
+      },
+      {
+        "id": "2",
+        "node_type": "playbook",
+        "config": {
+          "type": "playbook",
+          "name": "PB",
+          "playbook": "Title: Time Off\n\nTrigger: PTO.\n\nInstructions:\n1. Say hello.\n2. #Request Approval from the manager then finish.\n\nActions used: #Request Approval\n",
+          "agent_provider": "deepseek",
+          "model": "fake-pb",
+          "writes_enabled": true
+        }
+      },
+      {
+        "id": "3",
+        "node_type": "output",
+        "config": {
+          "type": "output"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "1",
+        "to": "2"
+      },
+      {
+        "from": "2",
+        "to": "3"
+      }
+    ]
+  }
+}

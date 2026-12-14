@@ -3,7 +3,26 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:328
+# backend/src/AgentTeam/Services/ADKGenerator.php:355
+copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
+    # GitHub Copilot: every model call goes through copilot_bridge.py, in this program folder, started once per run.
+    import importlib.util
+    _copilot_spec = importlib.util.spec_from_file_location("copilot_bridge", os.path.join(_HERE, "copilot_bridge.py"))
+    copilot_bridge = sys.modules["copilot_bridge"] = importlib.util.module_from_spec(_copilot_spec)
+    _copilot_spec.loader.exec_module(copilot_bridge)
+    os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
+
+# backend/src/AgentTeam/Services/ADKGenerator.php:373
+withCopilotPlaybookArm__ret = r'''    match p:
+        case "copilot":
+            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            from langchain_openai import ChatOpenAI
+            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",
+                              temperature=temperature, max_tokens=max_tokens)
+        case "claude":
+'''
+
+# backend/src/AgentTeam/Services/ADKGenerator.php:386
 _class__A2A_RUN_NODE = r'''async def _adk_state(agent, text: str) -> dict:
     """Run one ADK agent on `text` in a session of its own; returns the session state after the run (the
     node's answer is state["node_<id>"])."""
@@ -38,7 +57,7 @@ async def run_node(request_text: str, trace) -> dict:
     state = await _adk_state(getattr(W, f"node_{nid}"), request_text)
     return {"text": str(state.get(f"node_{nid}", "")), "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:449
+# backend/src/AgentTeam/Services/ADKGenerator.php:507
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's ADK agent runs, their LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -84,7 +103,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:604
+# backend/src/AgentTeam/Services/ADKGenerator.php:664
 codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -131,7 +150,7 @@ codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:750
+# backend/src/AgentTeam/Services/ADKGenerator.php:810
 gateAgentBlock__ret = r'''class _Gate(BaseAgent):
     """Runs its node only when the workflow reached it: a parent ran (its state key exists) and,
     for a code node with several exits, the exit it took leads here. A node after a choice that
@@ -146,8 +165,22 @@ gateAgentBlock__ret = r'''class _Gate(BaseAgent):
         async for ev in self.sub_agents[0].run_async(ctx):
             yield ev'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:782
-modelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thinking: str | None = None):
+# backend/src/AgentTeam/Services/ADKGenerator.php:851
+modelFactoryBlock__ret = r'''        case "copilot":
+            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            return LiteLlm(
+                model="openai/" + model,
+                api_base=os.environ["COPILOT_BASE_URL"],
+                api_key="copilot",   # the bridge needs no key; litellm requires one
+                # The bridge ignores sampling settings; without this litellm refuses, before any call, a form value
+                # its own table says the model's vendor API would reject (gpt-5: temperature only 1).
+                drop_params=True,
+            )
+        case _:
+'''
+
+# backend/src/AgentTeam/Services/ADKGenerator.php:869
+keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thinking: str | None = None):
     """Resolve a (provider, model) pair to an ADK model.
 
     Gemini -> native model string; everything else -> LiteLlm. Grok/DeepSeek/Kimi
@@ -214,7 +247,7 @@ modelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thinking
             # Fallback: best-effort litellm prefixed spec.
             return LiteLlm(model=model if "/" in model else p + "/" + model)'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:886
+# backend/src/AgentTeam/Services/ADKGenerator.php:973
 skillRunnerBlock__py = (
     '# Skills use the same virtual dirs the browser interpreter provides: "/outputs"\n'
     '# (persisted, mounted to the host outputs folder, bucketed per skill group) and\n'
@@ -326,7 +359,7 @@ skillRunnerBlock__py = (
     'RUN_SKILL_SCRIPT_TOOL = FunctionTool(_run_skill_script)'
 )
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:996
+# backend/src/AgentTeam/Services/ADKGenerator.php:1083
 skillRunnerBlock__ret = r'''
 
 def _read_skill_md(dir_name: str) -> str:
@@ -399,7 +432,7 @@ class _SkillCaptureAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1107
+# backend/src/AgentTeam/Services/ADKGenerator.php:1194
 dataFlowDoc__ret = r'''HOW THIS FILE IS ORGANISED (top to bottom):
   1. _make_model(provider, model)  -- maps a node's provider+model to an ADK model
                                       (Gemini = native string; every other provider goes
@@ -439,7 +472,7 @@ A PLAYBOOK node is an interpreter, not an agent: the model re-decides each
 round from the running transcript of tool calls, and that transcript IS the
 node output, published to session.state like any other node's result.'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1357
+# backend/src/AgentTeam/Services/ADKGenerator.php:1444
 passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
     """Output (fan-in) node: emit the parent(s) result VERBATIM -- no LLM -- so
     formatting such as HTML is preserved. A single parent is passed through
@@ -463,7 +496,7 @@ passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1394
+# backend/src/AgentTeam/Services/ADKGenerator.php:1481
 playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
     """Runs one playbook node and publishes its transcript as the node output."""
     node_id: str = ""
@@ -481,7 +514,7 @@ playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1461
+# backend/src/AgentTeam/Services/ADKGenerator.php:1548
 dispatcherAgentBlock__ret = (
     'class _DispatcherAgent(BaseAgent):\n'
     '    """DISPATCHER node: run the chooser, then run ONLY the child it named.\n'
@@ -632,11 +665,14 @@ dispatcherAgentBlock__ret = (
 )
 
 SHA256 = {
+    'copilotBridgeStart__ret': '21fd95c518601603900a470b2e8a83f8007ddbd16ca05f4e9c5cf211830aeaa4',
+    'withCopilotPlaybookArm__ret': '5e0be71db5b099dd834e5bf86c529f0ac353c95af80c960285f7aa66c40e74d2',
     '_class__A2A_RUN_NODE': '1176c0e25d0c26316e19b709fe261c56de2969e5616ba896bbd21c45772e9f83',
     'mlflowTracingBlock__ret': '289518777d566451ab869aaf9339d488b2c6c36271ad05b92b181ec2445f822e',
     'codeAgentBlock__ret': 'afe29ad56c25a6756f252671806dc5d7b0a734d3a89eaa2271f75770a81ea737',
     'gateAgentBlock__ret': '9a8c4b890236a666a2849499349b17bee6074ebb76b9dfc24462aa874441d162',
-    'modelFactoryBlock__ret': 'b2945dd7071d98c427960bcf6a3e0e0f1985292d5e4d4e4211d832d90befe8ad',
+    'modelFactoryBlock__ret': '8d1d9819a1911b019a49ea0bebf2d886d0e180e249011350e2507731bab59c94',
+    'keysModelFactoryBlock__ret': 'b2945dd7071d98c427960bcf6a3e0e0f1985292d5e4d4e4211d832d90befe8ad',
     'skillRunnerBlock__py': '363be419a1c6e7e525e8eef1c2e17022a41db1f9370fde83d1d219421aef32c7',
     'skillRunnerBlock__ret': '5e163f929f608ac74b31761df9bb996d4fda8fb46216fa71998aa0f1d563b967',
     'dataFlowDoc__ret': '8d62e5e875bad303abdd18de4775e3b28682a6d2201689ea4edab013e4e3b7b5',

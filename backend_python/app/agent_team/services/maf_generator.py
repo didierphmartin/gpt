@@ -16,6 +16,7 @@ from app.agent_team.services.compiled_package import CompiledPackage
 from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
 from app.agent_team.services.compiler_php import json_encode, json_to_python, obj, py_str
 from app.agent_team.services.compiler_text import maf_generator as T
+from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.playbook_emit import PlaybookEmit
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
@@ -55,7 +56,7 @@ def _filename(analyzed: dict) -> str:
     return _safe_name(php_strval(analyzed['workflow']['name'])).lower() + '_maf.py'
 
 
-class MAFGenerator:
+class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompile)
     """The package's framework requirements (CompiledPackage adds the MCP client, .env and the run server)."""
     FRAMEWORK = ['agent-framework']
     # The compile target, as CompiledPackage reads it.
@@ -112,8 +113,8 @@ class MAFGenerator:
                 pnode, analyzer.availableToolsById(userId), defaults, userId)
 
         # Code nodes, MCP server slugs (headers), decision routing, the Start's mode: CompiledRuntimeEmit's rules.
-        return CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
-                                                  self.graphRepo.getGraph(workflowId), workflowId, userId)
+        return self._withLlmAccessApplied(CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
+                                                  self.graphRepo.getGraph(workflowId), workflowId, userId))
 
     def generateA2A(self, workflowId: int, userId: str | None = None) -> dict:
         """A2A: one A2A agent server per node plus an orchestrator (CompiledA2AEmit)."""
@@ -134,9 +135,66 @@ class MAFGenerator:
         files = CompiledPackage.files(analyzed, skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
                                       documentFiles or [], cls.TARGET, 'a2a')
         root = _safe_name(php_strval(analyzed['workflow']['name']).lower()) + '_maf_a2a'
-        return CompiledArchitectureDoc.attach(
-            CompiledA2AEmit.package(analyzed, cls.packageFiles(analyzed), runNodes, files, root, 'Microsoft Agent Framework'),
-            analyzed, 'maf', 'a2a')
+        pkg = CompiledA2AEmit.package(analyzed, cls.packageFiles(analyzed), runNodes, files, root, 'Microsoft Agent Framework')
+        if CopilotCompile.isCopilot(analyzed):
+            # The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
+            # agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
+            # its own start (kept as the fallback for a server started alone).
+            pkg['files'] = [{'code': cls._withCopilotBridgeStart(f['code'], 'the A2A orchestrator'),
+                             **{k: v for k, v in f.items() if k != 'code'}}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+        return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a')
+
+    @staticmethod
+    def _withCopilotPlaybookArm(support: str) -> str:
+        """Copilot mode: the playbook interpreter's model factory (_make_llm, in MAF's copy of PlaybookEmit's support
+        block) with its `copilot` arm -- a ChatOpenAI on the bridge -- in its docstring and its error text too."""
+        edits = [
+            ("      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n",
+             "      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n"
+             "      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n"),
+            ("        case _:\n            raise RuntimeError(\n                f\"Unknown provider {provider!r}. Supported:",
+             getattr(T, 'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_')),
+            ("Supported: claude, openai, gemini, grok, deepseek, kimi, glm.\"",
+             "Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot.\""),
+        ]
+        for anchor, with_ in edits:
+            if support.count(anchor) != 1:
+                raise RuntimeError('MAF: the playbook model factory no longer matches: ' + anchor.strip())
+            support = support.replace(anchor, with_)
+        return support
+
+    @staticmethod
+    def _withCopilotBridgeStart(code: str, where: str) -> str:
+        """Copilot mode: code with the lines that give COPILOT_BASE_URL a value inserted right after its .env is
+        read (COPILOT_GITHUB_TOKEN), before any model client is built: copilot_bridge.py, in the program folder,
+        read by path and started on a free local port -- unless the environment already names one (an A2A agent
+        server spawned by its launcher inherits the launcher's). Every name it binds is deleted again: the
+        common.py exports its _ names too (`from common import *`)."""
+        anchor = 'load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env\n'
+        if code.count(anchor) != 1:
+            raise RuntimeError(f"MAF: the load_dotenv line of {where} no longer matches")
+        return code.replace(anchor, anchor + T.withCopilotBridgeStart__ret)
+
+    @staticmethod
+    def _withCopilotClient(block: str) -> str:
+        """Copilot mode: ProviderClients with a `copilot` entry in OPENAI_COMPATIBLE. make() reads its base URL from
+        COPILOT_BASE_URL (the <PREFIX>_BASE_URL of its key variable's name) and gives it the key "copilot": the
+        bridge needs none, the OpenAI client requires one."""
+        edits = [
+            ('        "glm":      ("GLM_API_KEY",      "https://api.z.ai/api/paas/v4"),\n',
+             '        "glm":      ("GLM_API_KEY",      "https://api.z.ai/api/paas/v4"),\n'
+             '        # GitHub Copilot: the program\'s copilot_bridge.py, at COPILOT_BASE_URL (set at program start).\n'
+             '        "copilot":  ("COPILOT_API_KEY",  None),\n'),
+            ('            kwargs = {"model": model, "api_key": os.environ.get(env_key)}\n',
+             "            # GitHub Copilot's bridge takes no key; the OpenAI client requires one.\n"
+             '            kwargs = {"model": model, "api_key": "copilot" if p == "copilot" else os.environ.get(env_key)}\n'),
+        ]
+        for anchor, with_ in edits:
+            if block.count(anchor) != 1:
+                raise RuntimeError('MAF: the client factory no longer matches: ' + anchor.strip())
+            block = block.replace(anchor, with_)
+        return block
 
     def generatePackage(self, workflowId: int, userId: str | None = None) -> dict:
         """The compiled package: the same script, plus the run server that makes it conversational."""
@@ -172,7 +230,9 @@ class MAFGenerator:
         """The script as [runtime parts, assembly parts]: the package's common.py and workflow.py, in the single file's order."""
         b = cls._banner
         parts = []
-        parts.append(cls._headerBlock(analyzed))
+        copilot = CopilotCompile.isCopilot(analyzed)
+        parts.append(cls._withCopilotBridgeStart(cls._headerBlock(analyzed), 'the program header') if copilot
+                     else cls._headerBlock(analyzed))
         parts.append(b('PROVIDER CLIENT FACTORY',
                        'Builds the MAF chat client + per-call ChatOptions for each agent',
                        'node. Every provider-specific detail lives here: endpoints,',
@@ -180,7 +240,7 @@ class MAFGenerator:
                        'deepseek sampling rules). The node form Thinking attribute is',
                        'honored here. To support a new provider: add it to',
                        'ProviderClients.OPENAI_COMPATIBLE (or a dedicated branch in make).'))
-        parts.append(T.clientFactoryBlock__ret)
+        parts.append(cls._withCopilotClient(T.clientFactoryBlock__ret) if copilot else T.clientFactoryBlock__ret)
         if not php_empty(analyzed.get('usedCatalog')):
             parts.append(b('MCP SERVER REGISTRY',
                            'Baked at generation time from the workflow editor config.',
@@ -230,7 +290,8 @@ class MAFGenerator:
                            're-decides each round from the running transcript, with the',
                            'native verbs, the human gates, one tool per bound #Action and',
                            'a stub per unbound one. The node output is that transcript.'))
-            parts.append(PlaybookEmit.supportBlock(False))   # _call_mcp_tool: the MCP client above
+            support = PlaybookEmit.supportBlock(False)   # _call_mcp_tool: the MCP client above
+            parts.append(cls._withCopilotPlaybookArm(support) if copilot else support)
             parts.append(PlaybookEmit.runtimeBlock())
             parts.append('PLAYBOOKS = {}   # node id -> playbook, filled by workflow.py from agents/'
                          if not php_empty(analyzed.get('split')) else PlaybookEmit.metadataBlock(analyzed['playbooks']))

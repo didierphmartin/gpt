@@ -52,6 +52,7 @@ from app.agent_team.models.workflow import Workflow
 from app.agent_team.services.active_workflow_service import ActiveWorkflowService
 from app.agent_team.services.adk_generator import ADKGenerator
 from app.agent_team.services.agent_repository import AgentRepository
+from app.agent_team.services.copilot_compile import CopilotCompile
 from app.agent_team.services.agent_runner import AgentRunner
 from app.agent_team.services.graph_workflow_runner import GraphWorkflowRunner
 from app.agent_team.services.lang_graph_generator import LangGraphGenerator
@@ -446,7 +447,12 @@ class WorkflowController:
             a2a = (query.get('a2a') if query.get('a2a') is not None else '0') == '1'
             # A2A wins if both are set: the two are mutually exclusive in the editor's form.
             modular = not a2a and (query.get('modular') if query.get('modular') is not None else '0') == '1'
+            # Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
+            llmAccess = CopilotCompile.mode(self.db, self.config, workflowId, php_intval(userId))
+            gen.withLlmAccess(llmAccess)
             result = gen.generate(workflowId, php_strval(userId), {'a2a': a2a, 'modular': modular})
+            # The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
+            result['llm_access'] = llmAccess
             if zip_:
                 return self.langGraphZipResponse(result, 'a2a' if a2a else ('modular' if modular else 'single'))
             if a2a or modular:
@@ -460,6 +466,7 @@ class WorkflowController:
                     'headers': {
                         'Content-Type': 'text/x-python; charset=utf-8',
                         'Content-Disposition': f'attachment; filename="{result["filename"]}"',
+                        'X-LLM-Access': result['llm_access'],
                     },
                     'status_code': 200,
                 }
@@ -558,12 +565,17 @@ class WorkflowController:
                     storagePath if storagePath is not None else str(PHP_BACKEND.parent / 'storage'),
                 ),
             )
+            # Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
+            llmAccess = CopilotCompile.mode(self.db, self.config, workflowId, php_intval(userId))
+            gen.withLlmAccess(llmAccess)
             if mode == 'a2a':
                 result = gen.generateA2A(workflowId, php_strval(userId))
             elif mode == 'modular':
                 result = gen.generatePackage(workflowId, php_strval(userId))
             else:
                 result = gen.generate(workflowId, php_strval(userId))
+            # The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
+            result['llm_access'] = llmAccess
             if zip_:
                 return self.langGraphZipResponse(result, f'{target}_{mode}')
             if mode == 'single' and (q.get('download') if q.get('download') is not None else '0') == '1':
@@ -573,6 +585,7 @@ class WorkflowController:
                     'headers': {
                         'Content-Type': 'text/x-python; charset=utf-8',
                         'Content-Disposition': 'attachment; filename="' + result['filename'] + '"',
+                        'X-LLM-Access': result['llm_access'],
                     },
                     'status_code': 200,
                 }

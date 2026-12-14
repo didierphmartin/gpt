@@ -7,11 +7,14 @@ their programs are and which files run them; the environment variables come from
 envVariables()), so .env.example and the README name the same ones.
 
 vars, the environment a program reads: {'keys': {KEY: [provider, ...]}, 'decision': {KEY: URL_KEY},
-'mcp': {url: slug}, 'model': what MODEL_NAME does, or None when the program does not read it}.
+'mcp': {url: slug}, 'model': what MODEL_NAME does, or None when the program does not read it,
+'copilot': True when the program reaches its models through GitHub Copilot (CopilotCompile), absent or False else}.
 """
 from __future__ import annotations
 
 import re
+
+from app.agent_team.services.copilot_compile import CopilotCompile
 
 
 class PackageDocs:
@@ -25,7 +28,12 @@ class PackageDocs:
              '# The program reads .env from its own folder only, never from the runner .env.',
              '# A variable already set in the environment is never overridden.',
              '']
-        if vars['keys']:
+        if vars.get('copilot'):
+            L.append('# GitHub Copilot: every model call goes through copilot_bridge.py, which the program starts itself.')
+            L.append("# A GitHub token with Copilot access (GitHub Copilot's own sign-in, or a fine-grained token with")
+            L.append('# "Copilot Requests"; a classic ghp_ token is ignored). Not set: the GitHub login of this machine (gh).')
+            L.append('# ' + CopilotCompile.TOKEN_ENV + '=')
+        elif vars['keys']:
             L.append('# API keys of the LLM providers this workflow uses')
             for k, provs in vars['keys'].items():
                 L.append('# ' + ', '.join(provs))
@@ -61,12 +69,16 @@ class PackageDocs:
     def head(name: str, intro: list, folder: str, vars: dict) -> list:
         """The README from its title through "Configure": what the folder is, what it needs, how to get into
         it, install the packages and fill in .env. intro: the opening paragraph, one line per entry."""
-        L = [f'# {name}', '', *intro, '']
+        L = [f'# {name}', '', *(PackageDocs._reachingTheModels() if vars.get('copilot') else []), *intro, '']
         L.append('## Requirements')
         L.append('')
-        L.append('- Python 3.10 or newer (the code uses `match` statements). Check with `python3 --version`')
+        L.append('- Python 3.11 or newer (`copilot_bridge.py` needs it). Check with `python3 --version`'
+                 if vars.get('copilot') else
+                 '- Python 3.10 or newer (the code uses `match` statements). Check with `python3 --version`')
         L.append('  (Windows: `py --version`).')
-        if vars['keys']:
+        if vars.get('copilot'):
+            L.append('- A GitHub account with a Copilot plan (see **Reaching the models** above).')
+        elif vars['keys']:
             L.append('- An API key for each LLM provider the workflow uses: '
                      + ', '.join(', '.join(p) + f' (`{k}`)' for k, p in vars['keys'].items()) + '.')
         if vars['mcp']:
@@ -117,7 +129,10 @@ class PackageDocs:
         L.append('(Windows: `copy .env.example .env`.) Then edit `.env`: remove the `# ` in front of each variable you')
         L.append('set, and write its value after the `=`.')
         L.append('')
-        if vars['keys']:
+        if vars.get('copilot'):
+            L.append('- `' + CopilotCompile.TOKEN_ENV + '` -- the GitHub token the models are reached with; leave it out to use')
+            L.append('  the GitHub login of this machine (see **Reaching the models** above).')
+        elif vars['keys']:
             for k, provs in vars['keys'].items():
                 L.append(f'- `{k}` -- required: the API key for ' + ', '.join(provs) + '.')
         else:
@@ -137,6 +152,30 @@ class PackageDocs:
         L.append('')
         L.extend(PackageDocs.mcpServers(vars['mcp']))
         return L
+
+    @staticmethod
+    def _reachingTheModels() -> list:
+        """"Reaching the models", the first section of a Copilot-mode README (essential setup first): how the
+        program reaches the models and signs in. Never a token: only where one goes."""
+        t = CopilotCompile.TOKEN_ENV
+        return [
+            '## Reaching the models',
+            '',
+            'This program reaches its models through GitHub Copilot: each node uses its own model from your Copilot',
+            'plan, with no provider API key. It starts `' + CopilotCompile.BRIDGE_FILE + '` (in this folder) by itself, on a free',
+            'local port, and stops it when it exits.',
+            '',
+            'It signs in to GitHub with, in this order:',
+            '',
+            f"1. `{t}` in this folder's `.env`: a GitHub token with Copilot access -- GitHub Copilot's own",
+            '   sign-in, or a fine-grained personal access token with the "Copilot Requests" permission',
+            '   (github.com > Settings > Developer settings > Personal access tokens).',
+            '   A classic token (`ghp_...`) is ignored.',
+            '2. Else the GitHub account signed in on this machine with the GitHub CLI (`gh auth login`).',
+            '',
+            'The bridge keeps its state in `.copilot/` in this folder.',
+            '',
+        ]
 
     @staticmethod
     def mcpServers(mcp: dict) -> list:

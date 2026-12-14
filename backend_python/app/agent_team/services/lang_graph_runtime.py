@@ -147,9 +147,46 @@ class LangGraphRuntime:
             raise RuntimeError('outputBlock: the packaged defaults no longer match the block')
         return out
 
+    @classmethod
+    def llmFactoryBlock(cls, copilot: bool = False) -> str:
+        """The _make_llm factory. copilot (CopilotCompile: the user reaches the models through GitHub Copilot)
+        adds the `copilot` arm and _copilot(): a ChatOpenAI on the bridge the program started (COPILOT_BASE_URL,
+        copilotBridgeStart()). Without it the block is the keys block, byte for byte."""
+        return cls._withCopilotArm(T.keysLlmFactoryBlock__ret) if copilot else T.keysLlmFactoryBlock__ret
+
     @staticmethod
-    def llmFactoryBlock() -> str:
-        return T.llmFactoryBlock__ret
+    def copilotBridgeStart(bridgeDir: str | None = None) -> str:
+        """The program-start lines that give COPILOT_BASE_URL a value: a bridge started here, on a free local port,
+        unless the environment already names one (an A2A agent server spawned by its launcher inherits the
+        launcher's). Emitted once per program, after its .env is read (COPILOT_GITHUB_TOKEN) and before any model
+        is built. bridgeDir: a Python expression for the folder holding copilot_bridge.py when it is not the running
+        file's own folder (an A2A agent server, in agents/), else None."""
+        if bridgeDir is None:
+            return T.copilotBridgeStart__ret
+        return ('# Spawned by orchestrator.py, this server inherits its COPILOT_BASE_URL (one bridge per run); started alone\n'
+                '# (python agents/<file> --port N, for orchestrator.py --no-spawn) it starts its own bridge from the program folder.\n'
+                'if not os.environ.get("COPILOT_BASE_URL"):\n'
+                f'    sys.path.insert(0, {bridgeDir})   # copilot_bridge.py is in the program folder\n'
+                '    import copilot_bridge  # GitHub Copilot bridge, copied into the program folder\n'
+                '    os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()')
+
+    @staticmethod
+    def _withCopilotArm(block: str) -> str:
+        """The keys block plus the `copilot` arm, its docstring line and _copilot()."""
+        out, n = str_replace_count([
+            "      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n",
+            "            return _glm(model, temperature, max_tokens)\n",
+            "Supported: claude, openai, gemini, grok, deepseek, kimi, glm.",
+        ], [
+            "      glm        → ChatOpenAI on https://api.z.ai/api/paas/v4\n"
+            "      copilot    → ChatOpenAI on the program's copilot_bridge.py (COPILOT_BASE_URL)\n",
+            "            return _glm(model, temperature, max_tokens)\n"
+            "        case \"copilot\":\n            return _copilot(model, temperature, max_tokens)\n",
+            "Supported: claude, openai, gemini, grok, deepseek, kimi, glm, copilot.",
+        ], block)
+        if n != 3:
+            raise RuntimeError('llmFactoryBlock: the copilot anchors no longer match the block')
+        return out + T.withCopilotArm__ret
 
     @staticmethod
     def documentConverterBlock() -> str:

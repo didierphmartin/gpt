@@ -3,7 +3,45 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:156
+# backend/src/AgentTeam/Services/NOOAGenerator.php:177
+withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
+    # GitHub Copilot: every model client goes through copilot_bridge.py, in this program folder, started once per run.
+    import importlib.util as _importlib_util
+    _copilot_spec = _importlib_util.spec_from_file_location("copilot_bridge", os.path.join(_HERE, "copilot_bridge.py"))
+    _copilot_bridge = sys.modules["copilot_bridge"] = _importlib_util.module_from_spec(_copilot_spec)
+    _copilot_spec.loader.exec_module(_copilot_bridge)
+    os.environ["COPILOT_BASE_URL"] = _copilot_bridge.start_background()
+    del _importlib_util, _copilot_spec, _copilot_bridge
+'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:206
+withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n = r'''        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base
+        if p == "copilot" and not base:
+            # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.
+            raise RuntimeError(
+                "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+                "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
+        if base:
+            # GitHub Copilot's bridge takes no key; the OpenAI-compatible client requires one.
+            return get_llm_client("openai/" + str(model), api_base=base,
+                                  api_key="copilot" if p == "copilot" else os.environ.get(env_key), **kwargs)
+'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:240
+withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_ = r'''        case "copilot":
+            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            if not os.environ.get("COPILOT_BASE_URL"):
+                raise RuntimeError(
+                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
+            from langchain_openai import ChatOpenAI
+            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",
+                              temperature=temperature, max_tokens=max_tokens)
+        case _:
+            raise RuntimeError(
+                f"Unknown provider {provider!r}. Supported:'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:267
 _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on NOOA: an agent's class on the request (then its skills), a dispatcher's
     choice (its decision model, else the chooser model), a playbook's interpreter."""
@@ -20,7 +58,7 @@ _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
         text = await run_skill(skill, text, request_text, ad)
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:336
+# backend/src/AgentTeam/Services/NOOAGenerator.php:450
 nooaParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): the banner and the liveness heartbeat."""
     Progress.begin(prompt)
@@ -32,7 +70,7 @@ def _cli_end(output: str) -> None:
     Progress.summary(len(output), None)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:398
+# backend/src/AgentTeam/Services/NOOAGenerator.php:512
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -74,7 +112,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:445
+# backend/src/AgentTeam/Services/NOOAGenerator.php:559
 dataFlowDoc__ret = r'''NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents) has no graph API -- agents are
 plain Python classes and orchestration is ordinary asyncio code. Every editor
 agent node below is one `class <Node>(Agent, llm=...)`: its class docstring
@@ -102,7 +140,7 @@ round from the running transcript of tool calls, and that transcript IS
 the node output. Its gates are answered by the host, the console, or
 PLAYBOOK_GATE_MODE (see PLAYBOOK RUNTIME).'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:536
+# backend/src/AgentTeam/Services/NOOAGenerator.php:650
 llmFactoryBlock__ret = r'''# provider -> (env var for the API key, base_url or None for the default)
 # <PREFIX>_BASE_URL in .env overrides the base_url (see make_llm);
 # litellm reads ANTHROPIC_BASE_URL for Claude itself.
@@ -170,7 +208,7 @@ def make_llm(provider, model, max_tokens, temperature, thinking=None):
         return get_llm_client(str(model), api_key=os.environ.get(env_key), **kwargs)
     raise RuntimeError(f"Unknown provider {provider!r} for model {model!r}")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:617
+# backend/src/AgentTeam/Services/NOOAGenerator.php:731
 mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
     """The MCP endpoint for a registered server: the first of _mcp_candidates(live URL)
     that answers 'initialize' with JSON-RPC; the last candidate when none does."""
@@ -188,7 +226,7 @@ mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
             pass
     return candidates[-1]'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:672
+# backend/src/AgentTeam/Services/NOOAGenerator.php:786
 skillBlock__nooaSpecific = r'''
 
 class SkillStepAgent(Agent):
@@ -268,7 +306,7 @@ async def run_skill(skill, prior, request, ad):
         return prior
     return text'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:762
+# backend/src/AgentTeam/Services/NOOAGenerator.php:876
 progressBlock__ret = r'''class Progress:
     """Console liveness for the whole run (compact ProgressReporter)."""
 
@@ -357,7 +395,7 @@ progressBlock__ret = r'''class Progress:
                   "settings) — the output is printed above.", flush=True)
         print("=" * 74, flush=True)'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1005
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1119
 runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         _sd = _skill.get("dir") or "inline"
         Progress.note(f"{name}: running skill {_sd!r}…")
@@ -366,7 +404,7 @@ runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         Progress.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
                       f"in {time.monotonic() - _ts0:.1f}s")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1065
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1179
 dispatcherBlock__ret = (
     'async def run_dispatcher(node_id, parent_texts, request, menu):\n'
     '    """Pick ONE child from `menu` ([(child_id, display_name), ...]).\n'
@@ -428,7 +466,7 @@ dispatcherBlock__ret = (
     '    return chosen[0], task + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")'
 )
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1239
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1353
 driverBlock__py = r'''async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
     """(chosen child id | None, this node's text, not_classified): its decision model (Jev...) when its routing
     names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified;
@@ -576,7 +614,7 @@ async def _run_graph(prompt: str) -> str:
         _rec_done(GRAPH["output"], merged)
     return merged or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1409
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1523
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -614,6 +652,9 @@ if __name__ == "__main__":
     Progress.summary(len(_text), _saved_path)'''
 
 SHA256 = {
+    'withCopilotBridgeStart__ret': '5715dd969a3fc61739980c150a5e4ef1add681425d856a3289dd024553271854',
+    'withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n': 'e9287ecf69733c7c7f773beabce0ae985c90ada6cec2ea62d4a4451a7c4266a4',
+    'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': '0973d3fff1c5ac7af91f22d934945abfebf48acbd868b927558dc47dc095b389',
     '_class__A2A_RUN_NODE': '100be1b77482e9120140ea12b8a358cdc95a57fdb8da9455bb80cdac6129fbf7',
     'nooaParts__ret': 'ab8dc732e8dac10208772742fed0e158058cc2445a08fc3000c70601decdc994',
     'mlflowTracingBlock__ret': '33d635dc381825a47a7a538a976dc13976947b1b01375485e3a7a4d7cdeefa47',

@@ -3,7 +3,28 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:135
+# backend/src/AgentTeam/Services/MAFGenerator.php:156
+withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
+    # GitHub Copilot: every chat client goes through copilot_bridge.py, in this program folder, started once per run.
+    import importlib.util as _importlib_util
+    _copilot_spec = _importlib_util.spec_from_file_location("copilot_bridge", os.path.join(_HERE, "copilot_bridge.py"))
+    _copilot_bridge = sys.modules["copilot_bridge"] = _importlib_util.module_from_spec(_copilot_spec)
+    _copilot_spec.loader.exec_module(_copilot_bridge)
+    os.environ["COPILOT_BASE_URL"] = _copilot_bridge.start_background()
+    del _importlib_util, _copilot_spec, _copilot_bridge
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:204
+withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_ = r'''        case "copilot":
+            # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
+            from langchain_openai import ChatOpenAI
+            return ChatOpenAI(model=model, base_url=os.environ["COPILOT_BASE_URL"], api_key="copilot",
+                              temperature=temperature, max_tokens=max_tokens)
+        case _:
+            raise RuntimeError(
+                f"Unknown provider {provider!r}. Supported:'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:227
 _class__A2A_RUN_NODE = r'''async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:
     """One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it)."""
     client = ProviderClients.make(ad["provider"], ad["model"])
@@ -46,7 +67,7 @@ async def run_node(request_text: str, trace) -> dict:
                                            ad["max_tokens"], ad["temperature"], ad.get("thinking"))
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:344
+# backend/src/AgentTeam/Services/MAFGenerator.php:438
 mafParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): run_workflow prints the banner (ProgressReporter.begin)."""
 
@@ -57,7 +78,7 @@ def _cli_end(output: str) -> None:
     ProgressReporter.summary(None)
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:547
+# backend/src/AgentTeam/Services/MAFGenerator.php:641
 mcpToolBuilderBlock__out = r'''import contextvars
 
 _CURRENT_NODE = contextvars.ContextVar("current_node", default="?")
@@ -84,7 +105,7 @@ def _reported_mcp_call(server_url, tool_name, args):
 
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:602
+# backend/src/AgentTeam/Services/MAFGenerator.php:696
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, chat client calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -127,7 +148,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:650
+# backend/src/AgentTeam/Services/MAFGenerator.php:744
 dataFlowDoc__ret = r'''The visual graph is compiled onto Microsoft Agent Framework's GRAPH-BASED
 workflow API (WorkflowBuilder / Executor / add_edge): every editor node
 becomes an Executor instance, every drawn connection one `add_edge(...)`
@@ -171,7 +192,7 @@ FILE MAP (in emission order)
   create_workflow()  -- the canvas, reconstructed 1:1.
   __main__           -- CLI entry.'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:762
+# backend/src/AgentTeam/Services/MAFGenerator.php:856
 clientFactoryBlock__ret = r'''class ReasoningRoundTripClient(OpenAIChatCompletionClient):
     """OpenAIChatCompletionClient that round-trips DeepSeek's `reasoning_content`.
 
@@ -335,7 +356,7 @@ class ProviderClients:
             o["extra_body"] = extra
         return o'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:947
+# backend/src/AgentTeam/Services/MAFGenerator.php:1041
 skillRunnerBlock__mafSpecific = r'''
 
 class SkillRuntime:
@@ -649,7 +670,7 @@ class SkillRuntime:
         print(f"  [skill] deliverable: phase A authored content (script produced no file)", flush=True)
         return doc'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:1329
+# backend/src/AgentTeam/Services/MAFGenerator.php:1423
 agentsBlock__runner = (
     'class ProgressReporter:\n'
     '    """Console progress feedback for the whole run.\n'
@@ -1205,7 +1226,7 @@ agentsBlock__runner = (
     '        await ctx.yield_output(merged)   # nothing reached the Output (no work to do): the answer is empty'
 )
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2067
+# backend/src/AgentTeam/Services/MAFGenerator.php:2161
 runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | None = None) -> str:
     """Run the workflow once and return its terminal output.
 
@@ -1241,7 +1262,7 @@ runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | N
     _text = _text or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
     return _text'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2108
+# backend/src/AgentTeam/Services/MAFGenerator.php:2202
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -1283,6 +1304,8 @@ if __name__ == "__main__":
     ProgressReporter.summary(_saved_path)'''
 
 SHA256 = {
+    'withCopilotBridgeStart__ret': 'df4193adcc7881a421a8b5ac153214a021a0ebb34e4c06595f6b0eb3b9fd7e9c',
+    'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': 'ed80ae3cd303707d4346da069a69061bf2bb971b500089baf73e7a3c7ae614ac',
     '_class__A2A_RUN_NODE': '7849214ddc91cc4fa078d4e381887f871254ed79bd397282a83ff4fbc0117535',
     'mafParts__ret': '700dbd787e968bb1ed13ed366209938cdece78520171909374079716fef0f4ab',
     'mcpToolBuilderBlock__out': '7e9dbd0ec01f8e8a59e30592d8abeca6d5562c48776a833e55da1806f23511ed',

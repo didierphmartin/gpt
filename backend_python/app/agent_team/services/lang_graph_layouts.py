@@ -16,6 +16,7 @@ import re
 from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
 from app.agent_team.services.compiler_php import j, json_to_python, obj, py_literal, py_str, sprintf_pad
 from app.agent_team.services.compiler_text import lang_graph_generator as T
+from app.agent_team.services.copilot_compile import CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.lang_graph_runtime import LangGraphRuntime
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
@@ -138,8 +139,12 @@ class LangGraphLayouts:
               'from dotenv import load_dotenv',
               '# Keys come only from the .env in this program folder, never from the runner python/.env.',
               '_HERE = os.path.dirname(os.path.abspath(__file__))',
-              'load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)',
-              "PACKAGE_DIR = _HERE   # this program's folder: a relative Start document path resolves here",
+              'load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)']
+        if CopilotCompile.isCopilot(facts):
+            # The launcher's bridge serves the whole run: AgentSupervisor spawns the agent servers with this
+            # process's environment, COPILOT_BASE_URL included (api.py imports this module, so it starts it too).
+            L.append(LangGraphRuntime.copilotBridgeStart())
+        L += ["PACKAGE_DIR = _HERE   # this program's folder: a relative Start document path resolves here",
               '',
               'import httpx',
               'from langgraph.graph import END, START, StateGraph',
@@ -315,8 +320,10 @@ class LangGraphLayouts:
               'from dotenv import load_dotenv',
               '# This file lives in <root>/agents/; keys come only from the program folder .env (<root>/.env).',
               '_HERE = os.path.dirname(os.path.abspath(__file__))',
-              'load_dotenv(os.path.join(os.path.dirname(_HERE), ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)',
-              'DEBUG_DIR = os.path.join(os.path.dirname(_HERE), "outputs", "_debug")   # message-history dumps, in the program folder',
+              'load_dotenv(os.path.join(os.path.dirname(_HERE), ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)']
+        if CopilotCompile.isCopilot(facts):
+            L.append(LangGraphRuntime.copilotBridgeStart('os.path.dirname(_HERE)'))
+        L += ['DEBUG_DIR = os.path.join(os.path.dirname(_HERE), "outputs", "_debug")   # message-history dumps, in the program folder',
               "DEBUG_STEM = os.path.basename(os.path.dirname(_HERE))   # the package folder names this node's outputs/_debug dumps",
               '',
               'import httpx',
@@ -344,7 +351,7 @@ class LangGraphLayouts:
               '# script carries, duplicated here so this agent can be copied to another host',
               '# alone.']
         L += [sep, '# LLM FACTORY', '# Provider/model -> LangChain chat model (same rules as the single-file script).', sep]
-        L.append(LangGraphRuntime.llmFactoryBlock())
+        L.append(LangGraphRuntime.llmFactoryBlock(CopilotCompile.isCopilot(facts)))
         L.append('')
         L += [sep, '# MCP SERVER REGISTRY + TOOL CATALOG (this node only)', sep]
         L.append('MCP_SERVERS = ' + json_to_python(servers, True))
@@ -1077,8 +1084,11 @@ class LangGraphLayouts:
               '# Loaded here rather than in workflow.py so a module imported on its own',
               '# (a test, a REPL) still finds the provider keys.',
               '_HERE = os.path.dirname(os.path.abspath(__file__))',
-              'load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)',
-              'DEBUG_DIR = os.path.join(_HERE, "outputs", "_debug")   # message-history dumps, in this program folder',
+              'load_dotenv(os.path.join(_HERE, ".env"))   # the workflow folder\'s own .env (a variable already set is never overridden)']
+        if CopilotCompile.isCopilot(facts):
+            # common.py is imported once per process (workflow.py, api.py, every agent module): one bridge.
+            L.append(LangGraphRuntime.copilotBridgeStart())
+        L += ['DEBUG_DIR = os.path.join(_HERE, "outputs", "_debug")   # message-history dumps, in this program folder',
               "DEBUG_STEM = os.path.basename(_HERE)   # the package folder names the agents' outputs/_debug dumps",
               'PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))   # the package folder: code/, skills/, outputs/, start_documents/',
               '',
@@ -1095,7 +1105,7 @@ class LangGraphLayouts:
               "MODEL_NAME_OVERRIDE = os.environ.get('MODEL_NAME', '').strip()", '',
               sep, '# LLM FACTORY', '# Provider/model -> LangChain chat model. Every node calls this with its',
               '# own baked settings, so one workflow can mix providers.', sep]
-        L.append(LangGraphRuntime.llmFactoryBlock())
+        L.append(LangGraphRuntime.llmFactoryBlock(CopilotCompile.isCopilot(facts)))
         L += ['', sep, '# MCP SERVER REGISTRY + TOOL CATALOG (every tool this workflow uses)',
               '# Baked at generation time. An agent module names the tools it may use',
               '# in NODE["tool_names"]; the catalog itself is shared.', sep]

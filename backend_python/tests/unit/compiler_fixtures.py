@@ -88,9 +88,12 @@ def _generator_class(target: str):
     raise ValueError(f'unknown target {target}')
 
 
-def modes(fx: dict, target: str = 'langgraph') -> list:
-    """LangGraph compiles the modes the fixture lists; ADK, MAF and NOOA always all three (php_compile.php)."""
-    return (fx.get('modes') or ['single', 'modular', 'a2a']) if target == 'langgraph' else ['single', 'modular', 'a2a']
+def modes(fx: dict, target: str = 'langgraph', llmAccess: str = 'keys') -> list:
+    """LangGraph compiles the modes the fixture lists; ADK, MAF and NOOA always all three (php_compile.php).
+    A Copilot-mode compile covers all three for every target."""
+    if target == 'langgraph' and llmAccess == 'keys':
+        return fx.get('modes') or ['single', 'modular', 'a2a']
+    return ['single', 'modular', 'a2a']
 
 
 def generator(fx: dict, target: str = 'langgraph'):
@@ -106,14 +109,17 @@ def generator(fx: dict, target: str = 'langgraph'):
     )
 
 
-def compile_python(fx: dict, target: str = 'langgraph') -> dict:
+def compile_python(fx: dict, target: str = 'langgraph', llmAccess: str = 'keys') -> dict:
     """{mode: generate() result | {'error': message}}, the PHP oracle's shape. ADK, MAF and NOOA compile as
-    WorkflowController.compiledTargetResponse() does: generate(), generatePackage(), generateA2A()."""
+    WorkflowController.compiledTargetResponse() does: generate(), generatePackage(), generateA2A().
+    llmAccess 'copilot': through withLlmAccess('copilot'), as php_compile.php --llm-access=copilot."""
     out = {}
     wf_id, user = int(fx['workflow']['id']), str(fx.get('user_id') or '3')
-    for mode in modes(fx, target):
+    for mode in modes(fx, target, llmAccess):
         try:
             gen = generator(fx, target)
+            if llmAccess != 'keys':
+                gen.withLlmAccess(llmAccess)
             if target == 'langgraph':
                 out[mode] = gen.generate(wf_id, user, {'a2a': mode == 'a2a', 'modular': mode == 'modular'})
             elif mode == 'a2a':
@@ -134,11 +140,13 @@ def php_binary() -> str | None:
     return None
 
 
-def compile_php(paths: list, target: str = 'langgraph') -> dict:
-    """{fixture name: {mode: result}} from php_compile.php --target=<target> (raises when PHP fails)."""
+def compile_php(paths: list, target: str = 'langgraph', llmAccess: str = 'keys') -> dict:
+    """{fixture name: {mode: result}} from php_compile.php --target=<target> --llm-access=<llmAccess> (raises when
+    PHP fails)."""
     php = php_binary()
     env = dict(os.environ, XDEBUG_MODE='off')
-    proc = subprocess.run([php, str(FIXTURES / 'php_compile.php'), f'--target={target}', *[str(p) for p in paths]],
+    proc = subprocess.run([php, str(FIXTURES / 'php_compile.php'), f'--target={target}', f'--llm-access={llmAccess}',
+                           *[str(p) for p in paths]],
                           capture_output=True, text=True, env=env, timeout=600)
     if proc.returncode != 0:
         raise RuntimeError(f'php_compile.php failed ({proc.returncode}): {proc.stderr[-4000:]}')

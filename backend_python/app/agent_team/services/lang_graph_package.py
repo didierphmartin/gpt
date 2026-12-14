@@ -14,6 +14,7 @@ import os
 import re
 
 from app.agent_team.services.code_node_emit import CodeNodeEmit
+from app.agent_team.services.copilot_compile import CopilotCompile
 from app.agent_team.services.lang_graph_runtime import CODE_HARNESS_PATH
 from app.agent_team.services.package_docs import PackageDocs
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
@@ -453,6 +454,8 @@ class LangGraphPackage:
                 req.append(cls.PROVIDER_REQUIREMENTS[p])
         req += cls.skillRequirementNames(skillFiles or [])
         req += PythonRequirements.documentNames(facts.get('startDocuments') or [])
+        if CopilotCompile.isCopilot(facts):
+            req += CopilotCompile.REQUIREMENTS
         return req
 
     @classmethod
@@ -473,12 +476,15 @@ class LangGraphPackage:
 
     @classmethod
     def _docFiles(cls, facts: dict, layout: str, skillFiles: list, folder: str, entry: str) -> list:
-        return [
+        out = [
             {'path': 'requirements.txt', 'code': PythonRequirements.txt(cls.requirementNames(facts, layout, skillFiles))},
             {'path': '.env.example', 'code': PackageDocs.envExample(str(facts['wfName']), cls.envVariables(facts),
                                                                     cls._optionalEnv(facts, layout))},
             {'path': 'README.md', 'code': cls._readme(facts, layout, folder, entry)},
         ]
+        if CopilotCompile.isCopilot(facts):
+            out.append(CopilotCompile.bridgeFile())   # the program starts it to reach the models (GitHub Copilot)
+        return out
 
     @classmethod
     def envVariables(cls, facts: dict) -> dict:
@@ -494,7 +500,7 @@ class LangGraphPackage:
                 decision[str(c['key_env'])] = str(c['url_env'])
         # Every LangGraph program reads MODEL_NAME: its model factory is in the script, common.py or each agent server.
         return {'keys': keys, 'decision': decision, 'mcp': facts.get('serverSlugs') or {},
-                'model': "One model for every node, instead of each node's own"}
+                'model': "One model for every node, instead of each node's own", 'copilot': CopilotCompile.isCopilot(facts)}
 
     @classmethod
     def _optionalEnv(cls, facts: dict, layout: str) -> list:

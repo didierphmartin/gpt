@@ -19,6 +19,7 @@ from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
 from app.agent_team.services.compiler_php import PhpObj, array_values, j, json_encode, json_to_python, obj, py_str, var_export_float
 from app.agent_team.services.compiler_text import adk_generator as T
 from app.agent_team.services.compiler_text import python_emit_helpers as T_PEH
+from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.lang_graph_runtime import LangGraphRuntime
 from app.agent_team.services.playbook_emit import PlaybookEmit
@@ -93,7 +94,7 @@ class ADKPackage:
         return CompiledPackage.codePath(analyzed, nid)
 
 
-class ADKGenerator:
+class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompile)
     def __init__(self, db, workflowRepo, graphRepo, agentRepo, skillsRoot: str | None = None, startDocuments=None):
         self.db = db
         self.workflowRepo = workflowRepo
@@ -145,8 +146,8 @@ class ADKGenerator:
             analyzed['playbooks'][str(pid)] = PlaybookEmit.nodeData(pnode, analyzer.availableToolsById(userId),
                                                                     defaults, userId)
 
-        return CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
-                                                  self.graphRepo.getGraph(workflowId), workflowId, userId)
+        return self._withLlmAccessApplied(CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
+                                                  self.graphRepo.getGraph(workflowId), workflowId, userId))
 
     @classmethod
     def emitAdk(cls, analyzed: dict) -> str:
@@ -177,7 +178,7 @@ class ADKGenerator:
                         'attribute governs reasoning mode; hard API constraints only',
                         '(kimi sampling, deepseek-v4 thinking rules) are applied here.',
                         'To support a new provider: add a branch in _make_model.'))
-        add('common', T.modelFactoryBlock__ret)
+        add('common', cls._modelFactoryBlock(CopilotCompile.isCopilot(analyzed)))
 
         add('common', b('MCP SERVER REGISTRY',
                         'Baked at generation time from the workflow editor config.',
@@ -242,7 +243,8 @@ class ADKGenerator:
                             'native verbs, the human gates, one tool per bound #Action and',
                             'a stub per unbound one. The node output is that transcript.'))
             # ADK already emits its own MCP client above: do not re-emit it.
-            add('common', PlaybookEmit.supportBlock(False))
+            support = PlaybookEmit.supportBlock(False)
+            add('common', cls._withCopilotPlaybookArm(support) if CopilotCompile.isCopilot(analyzed) else support)
             add('common', PlaybookEmit.runtimeBlock())
             add('common', PlaybookEmit.metadataBlock(analyzed['playbooks']))
             add('common', T.playbookAgentBlock__ret)
@@ -315,10 +317,42 @@ class ADKGenerator:
         runNodes = {nid: T._class__A2A_RUN_NODE for nid in CompiledA2AEmit.layout(analyzed)}
         root = skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot()
         files = ADKPackage.files(analyzed, root, documentFiles or [], 'a2a')
-        return CompiledArchitectureDoc.attach(CompiledA2AEmit.package(
+        pkg = CompiledA2AEmit.package(
             analyzed, cls.packageFiles(analyzed), runNodes, files,
-            _safe_name(_php_lower(php_strval(analyzed['workflow']['name']))) + '_adk_a2a', 'Google ADK'),
-            analyzed, 'adk', 'a2a')
+            _safe_name(_php_lower(php_strval(analyzed['workflow']['name']))) + '_adk_a2a', 'Google ADK')
+        if CopilotCompile.isCopilot(analyzed):
+            pkg['files'] = [{'code': cls._withCopilotLauncher(f['code']), **{k: v for k, v in f.items() if k != 'code'}}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+        return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'a2a')
+
+    @staticmethod
+    def _withCopilotLauncher(code: str) -> str:
+        """Copilot mode, A2A: the launcher (orchestrator.py; api.py imports it) starts the bridge once, right after
+        its .env is read. AgentSupervisor spawns the agent servers with this process's environment,
+        COPILOT_BASE_URL included, so their common.py skips its own start."""
+        anchor = 'load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env\n'
+        if code.count(anchor) != 1:
+            raise RuntimeError("ADK A2A: the orchestrator's load_dotenv line no longer matches")
+        return code.replace(anchor, anchor + T.copilotBridgeStart__ret + '\n')
+
+    @staticmethod
+    def _withCopilotPlaybookArm(support: str) -> str:
+        """The playbook interpreter's model factory (_make_llm) with its `copilot` arm: a ChatOpenAI on the bridge."""
+        anchor = '    match p:\n        case "claude":\n'
+        if support.count(anchor) != 1:
+            raise RuntimeError("ADK: the playbook model factory's anchor no longer matches")
+        return support.replace(anchor, T.withCopilotPlaybookArm__ret)
+
+    @staticmethod
+    def _modelFactoryBlock(copilot: bool = False) -> str:
+        """_make_model; in Copilot mode (CopilotCompile) every node's provider is `copilot`, its model kept."""
+        if not copilot:
+            return T.keysModelFactoryBlock__ret
+        anchor = '        case _:\n'
+        block = T.keysModelFactoryBlock__ret
+        if block.count(anchor) != 1:
+            raise RuntimeError("ADK: the model factory's fallback arm no longer matches")
+        return block.replace(anchor, T.modelFactoryBlock__ret)
 
     # ---------- package ----------
 
@@ -404,6 +438,8 @@ class ADKGenerator:
             },
             'storage': {'enabled': bool(analyzed.get('outputStorageEnabled')), 'folder': analyzed.get('outputFolder')},
         }))
+        # Copilot mode: the bridge starts here, once per process, after the .env (COPILOT_GITHUB_TOKEN) is read.
+        copilot = '\n' + T.copilotBridgeStart__ret if CopilotCompile.isCopilot(analyzed) else ''
         return f'''"""Standalone Google ADK workflow: {name}
 
 {docBody}
@@ -417,7 +453,7 @@ from dotenv import load_dotenv
 # Provider keys and MCP headers come only from the .env in this program's folder, never from the
 # runner's python/.env. load_dotenv never overrides a variable already set in the environment.
 _HERE = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env
+load_dotenv(os.path.join(_HERE, ".env"))   # this program folder only, never the runner python/.env{copilot}
 PACKAGE_DIR = _HERE   # this program's folder: code/, skills/, start_documents/ and outputs/ are relative to it
 
 from google.adk.agents import LlmAgent, SequentialAgent, ParallelAgent, BaseAgent

@@ -22,6 +22,7 @@ from app.agent_team.services.compiler_php import (
 )
 from app.agent_team.services.compiler_text import lang_graph_generator as T
 from app.agent_team.services.compiler_text.llm_factory_lines import LLM_FACTORY_LINES
+from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.dispatch_routing import DispatchRouting
 from app.agent_team.services.jev_router import JevRouter
 from app.agent_team.services.lang_graph_layouts import LangGraphLayouts
@@ -75,7 +76,7 @@ def _byte_sorted(items: list) -> list:
 SEP = '# ' + '=' * 62
 
 
-class LangGraphGenerator(LangGraphLayouts):
+class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
     def __init__(self, db, workflowRepo, graphRepo, agentRepo, skillsRoot: str | None = None, startDocuments=None):
         self.db = db
         self.workflowRepo = workflowRepo
@@ -259,6 +260,8 @@ class LangGraphGenerator(LangGraphLayouts):
         lines.append('# Provider keys and MCP headers come only from the .env next to this script, never from the')
         lines.append('# runner python/.env (load_dotenv never overrides a variable already set).')
         lines.append('load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))')
+        if CopilotCompile.isCopilot(facts):
+            lines.append(LangGraphRuntime.copilotBridgeStart())   # once per program, before any model is built
         lines.append('DEBUG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs", "_debug")   # message-history dumps, in this program folder')
         lines.append("DEBUG_STEM = Path(__file__).stem   # names this script's outputs/_debug message-history dumps")
         lines.append('from typing import Annotated, Awaitable, Callable, Literal, TypedDict')
@@ -284,7 +287,7 @@ class LangGraphGenerator(LangGraphLayouts):
         lines.append("MODEL_NAME_OVERRIDE = os.environ.get('MODEL_NAME', '').strip()")
         lines.append('')
         lines.append('')
-        lines.append(LangGraphRuntime.llmFactoryBlock())
+        lines.append(LangGraphRuntime.llmFactoryBlock(CopilotCompile.isCopilot(facts)))
         lines.append('')
 
         # ---------- MCP server registry (baked) ----------
@@ -873,7 +876,7 @@ class LangGraphGenerator(LangGraphLayouts):
         startOptionLabel = php_strval(_first(startTrigger.get('label'), 'Start option')) if startTrigger is not None else None
         # The plan the program's Flow runs on (readiness, loops, skips): only the nodes a Start reaches.
         flowPlan = WorkflowGraphAnalyzer.flowPlan(gdata, graph.get('edges') or [])
-        return {
+        return self._withLlmAccessApplied({
             'workflow': workflow, 'workflowId': workflowId, 'userId': userId, 'wfName': wfName, 'safeName': safeName,
             'gdata': gdata, 'byId': byId, 'order': order, 'edges': edges,
             'startPrompt': startPrompt, 'startDocuments': startDocuments, 'providerDefaults': providerDefaults,
@@ -884,7 +887,7 @@ class LangGraphGenerator(LangGraphLayouts):
             'missing': missing, 'edgeList': edgeList, 'orchestration': orchestration, 'defaultCron': defaultCron,
             'defaultWatch': defaultWatch, 'startMode': startMode, 'triggerNodeId': triggerNodeId, 'workExit': workExit,
             'startOptionLabel': startOptionLabel, 'flowPlan': flowPlan,
-        }
+        })
 
     @staticmethod
     def _toolNames(rawTools) -> list:

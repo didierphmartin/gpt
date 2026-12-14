@@ -2,12 +2,13 @@
 /**
  * Differential oracle: compile fixture workflows with a PHP compiler, no database.
  *
- *   php php_compile.php [--target=langgraph|adk|maf|nooa] <fixture.json> [<fixture.json> ...]
+ *   php php_compile.php [--target=langgraph|adk|maf|nooa] [--llm-access=keys|copilot] <fixture.json> [<fixture.json> ...]
  *
  * --target (default langgraph) picks the compiler. LangGraph compiles the modes the fixture lists (default
  * single, modular, a2a) through generate($id, $user, ['a2a' => ..., 'modular' => ...]); ADK, MAF and NOOA
  * compile all three, as WorkflowController::compiledTargetResponse() does: single = generate(),
- * modular = generatePackage(), a2a = generateA2A().
+ * modular = generatePackage(), a2a = generateA2A(). --llm-access=copilot (default keys) compiles through
+ * withLlmAccess('copilot') -- every target in all three modes, LangGraph included.
  *
  * Prints {"<fixture name>": {"<mode>": <generate() result> | {"error": "<message>"}}} as JSON.
  * Each fixture names a workflow row, its graph, the agent records it references,
@@ -26,10 +27,13 @@ use AgentTeam\Services\MAFGenerator;
 use AgentTeam\Services\NOOAGenerator;
 
 $target = 'langgraph';
+$llmAccess = 'keys';
 $paths = [];
 foreach (array_slice($argv, 1) as $arg) {
     if (str_starts_with($arg, '--target=')) {
         $target = substr($arg, 9);
+    } elseif (str_starts_with($arg, '--llm-access=')) {
+        $llmAccess = substr($arg, 13);
     } else {
         $paths[] = $arg;
     }
@@ -47,7 +51,7 @@ foreach ($paths as $path) {
     $name = basename($path, '.json');
     $skillsRoot = __DIR__ . '/skills';
     $results = [];
-    $modes = $target === 'langgraph' ? ($fx['modes'] ?? ['single', 'modular', 'a2a']) : ['single', 'modular', 'a2a'];
+    $modes = $target === 'langgraph' && $llmAccess === 'keys' ? ($fx['modes'] ?? ['single', 'modular', 'a2a']) : ['single', 'modular', 'a2a'];
     foreach ($modes as $mode) {
         $gen = new $class(
             fixturePdo($fx['sql'] ?? []),
@@ -60,6 +64,9 @@ foreach ($paths as $path) {
                 ? new \AgentTeam\Services\StartDocumentStore((string) $fx['document_store']['user_folder'], null, __DIR__ . '/storage')
                 : null
         );
+        if ($llmAccess !== 'keys') {
+            $gen->withLlmAccess($llmAccess);
+        }
         try {
             $id = (int) $fx['workflow']['id'];
             $user = (string) ($fx['user_id'] ?? '3');

@@ -88,7 +88,12 @@ class FakeGenerator:
         self.generate_calls = []
         self.result = {'filename': 'wf.py', 'code': 'print("hi")\n'}
         self.raise_ = None
+        self.llm_access = None
         FakeGenerator.last_instance = self
+
+    def withLlmAccess(self, mode):
+        self.llm_access = mode   # CompiledLlmAccess: keys or GitHub Copilot, set before generate*()
+        return self
 
     def generate(self, workflowId, userId=None, options=None):
         self.generate_calls.append((workflowId, userId, options))
@@ -150,10 +155,11 @@ def test_default_mode_returns_json_data(monkeypatch, method, cls_name, has_a2a):
     r = getattr(c, method)(ctx(), id=42)
     assert r == {
         'success': True,
-        'data': {'filename': 'wf.py', 'code': 'print("hi")\n'},
+        'data': {'filename': 'wf.py', 'code': 'print("hi")\n', 'llm_access': 'keys'},
         'status_code': 200,
     }
     gen = FakeGenerator.last_instance
+    assert gen.llm_access == 'keys'
     assert gen.ctor_args == (c.db, c.workflowRepository, c.graphRepository, gen.ctor_args[3])
     if has_a2a:
         assert gen.generate_calls == [(42, '3', {'a2a': False, 'modular': False})]
@@ -180,6 +186,7 @@ def test_download_mode_returns_raw_body_with_headers(monkeypatch, method, cls_na
         'headers': {
             'Content-Type': 'text/x-python; charset=utf-8',
             'Content-Disposition': 'attachment; filename="wf.py"',
+            'X-LLM-Access': 'keys',
         },
         'status_code': 200,
     }
@@ -204,7 +211,7 @@ def test_generate_python_a2a_mode_returns_root_and_files(monkeypatch):
     r = c.generatePython(ctx(query={'a2a': '1'}), id=42)
     assert r == {
         'success': True,
-        'data': {'root': 'wf_42', 'files': [{'path': 'agent.py', 'code': 'x'}]},
+        'data': {'root': 'wf_42', 'files': [{'path': 'agent.py', 'code': 'x'}], 'llm_access': 'keys'},
         'status_code': 200,
     }
     assert FakeGenerator.last_instance.generate_calls == [(42, '3', {'a2a': True, 'modular': False})]
@@ -224,7 +231,7 @@ def test_generate_python_a2a_ignores_download(monkeypatch):
 
     monkeypatch.setattr(FakeGenerator, '__init__', init_with_a2a_result)
     r = c.generatePython(ctx(query={'a2a': '1', 'download': '1'}), id=42)
-    assert r == {'success': True, 'data': {'root': 'wf_42', 'files': []}, 'status_code': 200}
+    assert r == {'success': True, 'data': {'root': 'wf_42', 'files': [], 'llm_access': 'keys'}, 'status_code': 200}
     assert 'raw_body' not in r
 
 
@@ -264,7 +271,7 @@ def test_generate_python_modular_mode_returns_the_package_manifest(monkeypatch):
     package = {'root': 'wf_modular', 'files': [{'path': 'workflow.py', 'code': 'x'}], 'architecture': '# doc\n'}
     _with_result(monkeypatch, package)
     r = controller().generatePython(ctx(query={'modular': '1', 'download': '1'}), id=42)
-    assert r == {'success': True, 'data': package, 'status_code': 200}
+    assert r == {'success': True, 'data': {**package, 'llm_access': 'keys'}, 'status_code': 200}
     assert FakeGenerator.last_instance.generate_calls == [(42, '3', {'a2a': False, 'modular': True})]
 
 
@@ -346,7 +353,7 @@ def _with_target_result(monkeypatch, cls_name, result):
 def test_compiled_target_mode_picks_the_generator_call(monkeypatch, method, cls_name, has_a2a, query, call):
     _with_target_result(monkeypatch, cls_name, {'root': 'wf', 'files': []})
     r = getattr(controller(), method)(ctx(query=query), id=42)
-    assert r == {'success': True, 'data': {'root': 'wf', 'files': []}, 'status_code': 200}
+    assert r == {'success': True, 'data': {'root': 'wf', 'files': [], 'llm_access': 'keys'}, 'status_code': 200}
     assert FakeGenerator.last_instance.generate_calls == [call]
 
 
@@ -354,7 +361,7 @@ def test_compiled_target_mode_picks_the_generator_call(monkeypatch, method, cls_
 def test_compiled_target_package_ignores_download(monkeypatch, method, cls_name, has_a2a):
     _with_target_result(monkeypatch, cls_name, {'root': 'wf', 'files': []})
     r = getattr(controller(), method)(ctx(query={'modular': '1', 'download': '1'}), id=42)
-    assert r == {'success': True, 'data': {'root': 'wf', 'files': []}, 'status_code': 200}
+    assert r == {'success': True, 'data': {'root': 'wf', 'files': [], 'llm_access': 'keys'}, 'status_code': 200}
 
 
 @pytest.mark.parametrize('mode_query,mode', [({}, 'single'), ({'modular': '1'}, 'modular'), ({'a2a': '1'}, 'a2a')])
@@ -427,3 +434,59 @@ def test_modular_zip_holds_the_package(target):
     r = WorkflowController.langGraphZipResponse(pkg, f'{target}_modular')
     assert r['headers']['Content-Disposition'] == f'attachment; filename="dispatcher_demo_{target}_modular.zip"'
     assert list(_zip_entries(r['raw_body'])) == [f"dispatcher_demo_{target}/{f['path']}" for f in pkg['files']]
+
+
+# ============================================================================
+# GitHub Copilot (WorkflowController.php: llm_access in the JSON, X-LLM-Access on the raw download, both from
+# CopilotCompile::mode -- the robot's choice for a robot-owned workflow, else the compiling user's)
+# ============================================================================
+
+def _copilot_controller(monkeypatch, chosen: bool, robot_owned: bool = False) -> WorkflowController:
+    """The real generators over the dispatcher_demo compiler fixture, plus the tables CopilotCompile.mode() reads:
+    workflow 44's owner (user 3, or the robot 9) and the Copilot choice (user 3's, or the robot's)."""
+    from tests.unit import compiler_fixtures as cf
+    fx = cf.load(cf.WORKFLOWS / 'dispatcher_demo.json')
+    db = cf.fixture_db(list(fx.get('sql') or []) + [
+        'CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER)',
+        f"INSERT INTO agent_workflows VALUES ({int(fx['workflow']['id'])}, {9 if robot_owned else 3})",
+        "INSERT INTO users (id, kind) VALUES (9, 'service')",
+        'CREATE TABLE user_api_keys (user_id INTEGER, provider TEXT, api_key TEXT, enabled INTEGER)',
+    ] + ([f"INSERT INTO user_api_keys VALUES ({9 if robot_owned else 3}, 'copilot', '', 1)"] if chosen else []))
+    monkeypatch.setenv('COPILOT_DEV_SHARED_SIGNIN', '1')   # Copilot offered on this install, whatever the edition
+    monkeypatch.setattr('app.agent_team.controllers.workflow_controller.AgentRepository',
+                        lambda _db: cf.FixtureAgentRepo(fx.get('agents') or {}))
+    monkeypatch.setattr(WorkflowController, '_robotPrivateSkills', lambda self, wid: [])
+    c = WorkflowController(db, CFG)
+    c.workflowRepository = cf.FixtureWorkflowRepo(fx['workflow'])
+    c.workflowRepository.canUserAccess = lambda uid, wid, robotId=None: True
+    c.graphRepository = cf.FixtureGraphRepo(fx['graph'], fx.get('code_components') or {})
+    c._compileSkillsRoot = lambda wid: cf.SKILLS_ROOT
+    c.getUserStorageFolder = lambda uid: 'user_3'
+    return c
+
+
+@pytest.mark.parametrize('method', [g[0] for g in GENERATORS])
+@pytest.mark.parametrize('chosen', [False, True])
+def test_llm_access_follows_the_compiling_users_choice(monkeypatch, method, chosen):
+    want = 'copilot' if chosen else 'keys'
+    c = _copilot_controller(monkeypatch, chosen)
+    single = getattr(c, method)(ctx(), id=44)
+    assert single['success'] is True, single
+    assert single['data']['llm_access'] == want
+    if method != 'generatePython':   # LangGraph's single file has no package files beside it in this response
+        assert any(f['path'] == 'copilot_bridge.py' for f in single['data']['package_files']) is chosen
+    modular = getattr(c, method)(ctx(query={'modular': '1'}), id=44)
+    assert modular['data']['llm_access'] == want
+    assert list(modular['data'])[-1] == 'llm_access'
+    assert any(f['path'] == 'copilot_bridge.py' for f in modular['data']['files']) is chosen
+    raw = getattr(c, method)(ctx(query={'download': '1'}), id=44)
+    assert raw['headers']['X-LLM-Access'] == want
+    assert ('COPILOT_BASE_URL' in raw['raw_body']) is chosen
+
+
+@pytest.mark.parametrize('chosen', [False, True])
+def test_llm_access_follows_the_robot_for_a_robot_workflow(monkeypatch, chosen):
+    """The robot owns workflow 44: the robot's choice decides, not the compiling user's (user 3 chose nothing)."""
+    c = _copilot_controller(monkeypatch, chosen, robot_owned=True)
+    r = c.generateMaf(ctx(query={'modular': '1'}), id=44)
+    assert r['data']['llm_access'] == ('copilot' if chosen else 'keys')

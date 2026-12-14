@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from app.agent_team.services.copilot_compile import CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.lang_graph_runtime import CODE_HARNESS_PATH
 from app.agent_team.services.package_docs import PackageDocs
@@ -71,12 +72,15 @@ class CompiledPackage:
 
     @classmethod
     def _docFiles(cls, analyzed: dict, target: dict, layout: str, skillFiles: list, folder: str, entry: str) -> list:
-        return [
+        out = [
             {'path': 'requirements.txt', 'code': PythonRequirements.txt(cls.requirementNames(analyzed, target, layout, skillFiles))},
             {'path': '.env.example', 'code': PackageDocs.envExample(php_strval(analyzed['workflow']['name']), cls.envVariables(analyzed),
                                                                     cls._optionalEnv(analyzed, layout))},
             {'path': 'README.md', 'code': cls._readme(analyzed, target, layout, folder, entry)},
         ]
+        if CopilotCompile.isCopilot(analyzed):
+            out.append(CopilotCompile.bridgeFile())   # the program starts it to reach the models (GitHub Copilot)
+        return out
 
     @classmethod
     def codePath(cls, analyzed: dict, nid: str) -> str:
@@ -111,6 +115,8 @@ class CompiledPackage:
         req += PlaybookEmit.requirementNames(analyzed)
         req += LangGraphPackage.skillRequirementNames(skillFiles or [])
         req += PythonRequirements.documentNames(analyzed.get('startDocuments') or [])
+        if CopilotCompile.isCopilot(analyzed):
+            req += CopilotCompile.REQUIREMENTS
         return req
 
     @classmethod
@@ -132,7 +138,8 @@ class CompiledPackage:
                 decision[php_strval(c['key_env'])] = php_strval(c['url_env'])
         # Only a playbook node reads MODEL_NAME (PlaybookEmit.supportBlock(), emitted with the playbook nodes).
         return {'keys': keys, 'decision': decision, 'mcp': analyzed.get('serverSlugs') or {},
-                'model': "One model for every playbook node, instead of each node's own" if analyzed.get('playbooks') else None}
+                'model': "One model for every playbook node, instead of each node's own" if analyzed.get('playbooks') else None,
+                'copilot': CopilotCompile.isCopilot(analyzed)}
 
     @staticmethod
     def _optionalEnv(analyzed: dict, layout: str) -> list:

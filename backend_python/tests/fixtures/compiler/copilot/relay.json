@@ -1,0 +1,78 @@
+{
+  "workflow": {
+    "id": 44,
+    "name": "Relay run",
+    "user_id": "3"
+  },
+  "user_id": "3",
+  "graph": {
+    "nodes": [
+      {
+        "id": "1",
+        "node_type": "start",
+        "config": {
+          "type": "start",
+          "prompt": "go"
+        }
+      },
+      {
+        "id": "2",
+        "node_type": "agent-template",
+        "config": {
+          "type": "agent-template",
+          "agent_name": "Writer",
+          "agent_type": "standard",
+          "instructions": "You are Writer.",
+          "agent_provider": "claude",
+          "model": "claude-sonnet-4-5",
+          "tools": [],
+          "settings": {
+            "temperature": 0.7,
+            "max_tokens": 4096
+          }
+        }
+      },
+      {
+        "id": "3",
+        "node_type": "agent-template",
+        "config": {
+          "type": "agent-template",
+          "agent_name": "Editor",
+          "agent_type": "standard",
+          "instructions": "You are Editor.",
+          "agent_provider": "openai",
+          "model": "gpt-5",
+          "tools": [],
+          "settings": {
+            "temperature": 0.7,
+            "max_tokens": 4096
+          }
+        }
+      },
+      {
+        "id": "9",
+        "node_type": "output",
+        "config": {
+          "type": "output"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "1",
+        "to": "2",
+        "from_port": "output_1"
+      },
+      {
+        "from": "2",
+        "to": "3",
+        "from_port": "output_1"
+      },
+      {
+        "from": "3",
+        "to": "9",
+        "from_port": "output_1"
+      }
+    ]
+  }
+}
