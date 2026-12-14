@@ -100,7 +100,7 @@ final class NooaCopilotTest extends TestCase
             $start = strpos($code, self::GUARD);
             $this->assertNotFalse($start, $form);
             $this->assertLessThan($start, strpos($code, 'load_dotenv(os.path.join('), "{$form}: after the .env is read (its COPILOT_GITHUB_TOKEN)");
-            $this->assertSame($start, strpos($code, self::GUARD), "{$form}: one guard");
+            $this->assertSame(1, substr_count($code, self::GUARD), "{$form}: one guard");
             if ($form !== 'a2a') {
                 $this->assertGreaterThan($start, strpos($code, 'from nooa import Agent'), "{$form}: before nooa is imported");
                 $this->assertGreaterThan($start, strpos($code, 'def make_llm('), "{$form}: before any model is built");
@@ -247,7 +247,7 @@ final class NooaCopilotTest extends TestCase
                 $all[$form] = $hashes;
                 file_put_contents($fixture, json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
             }
-            $this->assertSame(json_decode((string) file_get_contents($fixture), true)[$form], $hashes, "{$form}: keys output before Copilot mode");
+            $this->assertSame(json_decode((string) file_get_contents($fixture), true)[$form], $hashes, "{$form}: keys output before Copilot mode; refresh with: NOOA_KEYS_SNAPSHOT_WRITE=1 XDEBUG_MODE=off php vendor/bin/phpunit tests/Unit/NooaCopilotTest.php --filter testKeysModeUnchanged");
         }
     }
 
