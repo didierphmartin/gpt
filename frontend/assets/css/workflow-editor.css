@@ -129,6 +129,10 @@
     width: auto;
     height: auto;
 }
+/* The Workflow node's ⧉ is purple, like its node on the canvas. */
+.workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.subworkflow-card .agent-icon {
+    color: #9333ea !important;
+}
 /* Start's ▶ is green, so it is not mistaken for the rail's ◀ expand toggle. */
 .workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.start-node .agent-icon {
     color: #16a34a !important;
@@ -459,6 +463,11 @@
 .workflow-agent-card.ingestion-node .agent-icon {
     background: #e0f2fe;
     color: #0284c7;
+}
+
+.workflow-agent-card.subworkflow-card .agent-icon {
+    background: #f3e8ff;
+    color: #9333ea;
 }
 
 /* Pipeline order badge (1·2·3) on the ingestion palette cards — a hint that
