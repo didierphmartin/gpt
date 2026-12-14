@@ -182,8 +182,65 @@ def test_logout_clears_token(tmp_path):
         assert auth.token() is None
         assert not any(PASTED_TOKEN in p.read_text() or DEVICE_TOKEN in p.read_text()
                        for p in tmp_path.rglob("*") if p.is_file())
-        assert built[-1].token is None  # signed-out backend
+        assert isinstance(auth.backend, cb.SignedOutBackend)  # no client: the host's login can never answer
+        with pytest.raises(cb.BridgeError) as exc:
+            await auth.backend.models()
+        assert exc.value.status == 401
         assert (await auth.device_status())["state"] == "failed"
+    asyncio.run(go())
+
+
+def test_device_login_without_token_file_uses_cli_login_until_logout(tmp_path):
+    async def go():
+        release = asyncio.Event()
+        done = asyncio.Event()
+        done.set()
+        auth, built, _ = manager(tmp_path, [FakeProc(CLI_LINES, 0, release), FakeProc([], 0, done)])
+        await auth.device_start()
+        release.set()
+        for _ in range(50):
+            status = await auth.device_status()
+            if status["state"] != "pending":
+                break
+            await asyncio.sleep(0.01)
+        assert status == {"state": "connected", "login": "octo", "models": 2}
+        assert auth.token() is None and built[-1].token is None  # the runtime's own login, in the state folder
+        restarted, rebuilt, _ = manager(tmp_path)
+        assert restarted.initial_backend() is rebuilt[-1] and rebuilt[-1].token is None
+        await auth.logout()
+        again, _, _ = manager(tmp_path)
+        assert isinstance(again.initial_backend(), cb.SignedOutBackend)
+    asyncio.run(go())
+
+
+def test_device_login_env_has_no_host_tokens(tmp_path, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "gho_" + "h" * 36)
+    monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "gho_" + "c" * 36)
+
+    async def go():
+        release = asyncio.Event()
+        auth, _, spawned = manager(tmp_path, [FakeProc(CLI_LINES, 0, release)])
+        await auth.device_start()
+        env = spawned[0][1]
+        assert not {"GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"} & set(env)
+        assert env["GH_CONFIG_DIR"].startswith(str(tmp_path)) and env["COPILOT_HOME"] == str(tmp_path)
+        await auth.close()
+    asyncio.run(go())
+
+
+def test_logout_deletes_only_top_level_token_files(tmp_path):
+    async def go():
+        done = asyncio.Event()
+        done.set()
+        auth, _, _ = manager(tmp_path, [FakeProc([], 0, done)])
+        nested = tmp_path / "cli" / "state.json"
+        nested.parent.mkdir()
+        nested.write_text(f'{{"token": "{DEVICE_TOKEN}", "other": 1}}')
+        await auth.logout()
+        assert nested.exists()  # nested CLI state is never deleted
+        assert auth.token() is None
+        again, _, _ = manager(tmp_path)  # and, without a device-login marker, never used
+        assert again.token() is None and isinstance(again.initial_backend(), cb.SignedOutBackend)
     asyncio.run(go())
 
 
@@ -219,13 +276,47 @@ def test_auth_routes_absent_without_flag():
 
 
 def test_cli_without_auth_flag_mounts_no_routes(tmp_path, monkeypatch):
+    assert serve_main(monkeypatch, ["--serve", "--state", str(tmp_path)]).state.auth is None
+    assert isinstance(serve_main(monkeypatch, ["--serve", "--state", str(tmp_path), "--auth"]).state.auth,
+                      cb.AuthManager)
+
+
+def serve_main(monkeypatch, argv):
     served = {}
     monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda app, **kw: served.setdefault("app", app)))
-    cb.main(["--serve", "--state", str(tmp_path)])
-    assert served["app"].state.auth is None
-    served.clear()
-    cb.main(["--serve", "--state", str(tmp_path), "--auth"])
-    assert isinstance(served["app"].state.auth, cb.AuthManager)
+    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)  # main sets it; restored after the test
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    cb.main(argv)
+    return served["app"]
+
+
+def test_fresh_auth_start_is_signed_out_whatever_the_host_has(tmp_path, monkeypatch):
+    monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "gho_" + "e" * 36)
+    app = serve_main(monkeypatch, ["--serve", "--state", str(tmp_path), "--auth"])
+    assert isinstance(app.state.backend, cb.SignedOutBackend)
+    assert "COPILOT_GITHUB_TOKEN" not in os.environ and os.environ["GH_CONFIG_DIR"].startswith(str(tmp_path))
+    client = TestClient(app)
+    assert client.get("/v1/models").status_code == 401
+    r = client.post("/v1/chat/completions", json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 401 and r.json()["error"]["message"] == cb.NOT_SIGNED_IN
+    assert client.get("/auth/token").json() == {"token": None}
+    assert client.get("/health").json()["signed_in"] is False
+
+
+def test_auth_mode_uses_stored_token_not_env(tmp_path, monkeypatch):
+    (tmp_path / "bridge-token").write_text(PASTED_TOKEN)
+    monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "gho_" + "e" * 36)
+    app = serve_main(monkeypatch, ["--serve", "--state", str(tmp_path), "--auth"])
+    assert isinstance(app.state.backend, cb.SdkBackend) and app.state.backend._token == PASTED_TOKEN
+    assert TestClient(app).get("/auth/token").json() == {"token": PASTED_TOKEN}
+
+
+def test_package_mode_uses_env_token(tmp_path, monkeypatch):
+    env_token = "gho_" + "e" * 36
+    monkeypatch.setenv("COPILOT_GITHUB_TOKEN", env_token)
+    app = serve_main(monkeypatch, ["--serve", "--state", str(tmp_path)])
+    assert app.state.backend._token == env_token and app.state.auth is None
 
 
 def test_auth_routes_sign_in_swaps_the_backend(tmp_path):

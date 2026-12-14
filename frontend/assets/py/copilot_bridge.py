@@ -562,15 +562,57 @@ def scrub_tokens(text: str) -> str:
     return _TOKEN_RE.sub("***", text)
 
 
+NOT_SIGNED_IN = "Not signed in to GitHub Copilot."
+_HOST_TOKEN_VARS = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+
+
+class SignedOutBackend:
+    """The backend of the sign-in service while nobody is signed in: no Copilot client at all, so the machine's own
+    login (gh, env tokens) can never answer in someone's place."""
+
+    async def open(self, model: str, system: str, tools: list[dict]) -> LiveSession:
+        raise BridgeError(401, NOT_SIGNED_IN)
+
+    async def models(self) -> list[str]:
+        raise BridgeError(401, NOT_SIGNED_IN)
+
+    async def status(self) -> dict:
+        return {"signed_in": False, "login": None, "models": 0}
+
+
+def _signin_env(state_dir: str, env: dict | None = None) -> dict:
+    """``env`` (default: this process's) without the host's GitHub tokens, with gh pointed at an empty config folder
+    inside the state folder (so its login is not found) and COPILOT_HOME = the state folder."""
+    out = {k: v for k, v in (os.environ if env is None else env).items() if k not in _HOST_TOKEN_VARS}
+    out["GH_CONFIG_DIR"] = os.path.join(state_dir, "gh")
+    out["COPILOT_HOME"] = state_dir
+    return out
+
+
+def isolate_environment(state_dir: str) -> None:
+    """For the sign-in service (``--auth``): this process, and the Copilot runtime it hosts in-process or spawns, see
+    no host GitHub token and no gh login. Only the person's own sign-in is used."""
+    state_dir = os.path.abspath(os.path.expanduser(state_dir))
+    for name in _HOST_TOKEN_VARS:
+        os.environ.pop(name, None)
+    os.environ["GH_CONFIG_DIR"] = os.path.join(state_dir, "gh")
+
+
 class AuthManager:
     """Signs the bridge in to Copilot: GitHub's own ``copilot login --device-code`` (COPILOT_HOME = the state folder),
     or a pasted fine-grained token, stored in ``bridge-token`` (0600) in the state folder.
+
+    A device login leaves the marker ``bridge-device-login``: only then is the CLI's stored login used (its token when
+    it can be found in the state folder, else the runtime's logged-in user). Signed out (no pasted token, no marker),
+    the backend is a ``SignedOutBackend``. Logout removes the pasted token, the marker, and a file holding the CLI's
+    token only when it sits directly in the state folder (never in its subfolders, which hold other CLI state).
 
     A successful sign-in builds a new backend with the token and hands it to ``on_backend`` (set by ``create_app``,
     which swaps it into the bridge). ``spawn(argv, env)`` and ``make_backend(state_dir, token)`` are seams for tests.
     Token values are never logged or returned, except by ``token()``."""
 
     TOKEN_FILE = "bridge-token"
+    DEVICE_MARKER = "bridge-device-login"
     START_SECONDS = 60      # how long the CLI may take to print its code
     EXPIRES_IN = 900        # GitHub's device-code lifetime when the CLI does not say
     SKIP_DIRS = {"work", "session-state", "pkg", "logs"}
@@ -594,6 +636,15 @@ class AuthManager:
     def _pasted_path(self) -> str:
         return os.path.join(self.state_dir, self.TOKEN_FILE)
 
+    def _marker_path(self) -> str:
+        return os.path.join(self.state_dir, self.DEVICE_MARKER)
+
+    def _remove(self, path: str) -> None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
     def _stored_token(self) -> str | None:
         try:
             with open(self._pasted_path(), encoding="utf-8") as f:
@@ -602,7 +653,17 @@ class AuthManager:
                 return pasted
         except OSError:
             pass
-        return self._find_device_token()
+        return self._find_device_token() if os.path.exists(self._marker_path()) else None
+
+    def initial_backend(self) -> Any:
+        """The backend for the stored sign-in, a ``SignedOutBackend`` when there is none. Becomes ``self.backend``."""
+        if self._token:
+            self.backend = self._make_backend(self.state_dir, self._token)
+        elif os.path.exists(self._marker_path()):
+            self.backend = self._make_backend(self.state_dir, None)
+        else:
+            self.backend = SignedOutBackend()
+        return self.backend
 
     def _find_device_token(self) -> str | None:
         """The token ``copilot login`` wrote: the newest file under the state folder holding a gho_/ghu_ value."""
@@ -611,7 +672,7 @@ class AuthManager:
             dirs[:] = [d for d in dirs if d not in self.SKIP_DIRS]
             for name in files:
                 path = os.path.join(root, name)
-                if path == self._pasted_path():
+                if path in (self._pasted_path(), self._marker_path()):
                     continue
                 try:
                     if os.path.getsize(path) > self.MAX_SCAN_BYTES:
@@ -661,7 +722,7 @@ class AuthManager:
         await self._stop_login()
         self._result = None
         os.makedirs(self.state_dir, exist_ok=True)
-        env = {**os.environ, "COPILOT_HOME": self.state_dir}
+        env = _signin_env(self.state_dir)
         try:
             proc = await self._spawn([self.cli, "login", "--device-code"], env)
         except OSError as exc:
@@ -707,10 +768,9 @@ class AuthManager:
             token = self._find_device_token()
             self._result = await self._connect(token)
             if self._result["state"] == "connected":
-                try:
-                    os.remove(self._pasted_path())  # the newest sign-in wins
-                except OSError:
-                    pass
+                self._remove(self._pasted_path())  # the newest sign-in wins
+                with open(self._marker_path(), "w", encoding="utf-8") as f:
+                    f.write("signed in with copilot login --device-code\n")
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reported through device_status
@@ -743,6 +803,7 @@ class AuthManager:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(token)
             os.chmod(self._pasted_path(), 0o600)
+            self._remove(self._marker_path())
         self._result = result
         return result
 
@@ -775,7 +836,7 @@ class AuthManager:
         await self._stop_login()
         proc = None
         try:  # GitHub's CLI forgets its own login; best effort, the stored files are removed below anyway
-            proc = await self._spawn([self.cli, "logout"], {**os.environ, "COPILOT_HOME": self.state_dir})
+            proc = await self._spawn([self.cli, "logout"], _signin_env(self.state_dir))
             async with asyncio.timeout(15):
                 while await proc.stdout.readline():
                     pass
@@ -786,18 +847,15 @@ class AuthManager:
                     proc.kill()
                 except (ProcessLookupError, OSError):
                     pass
-        try:
-            os.remove(self._pasted_path())
-        except OSError:
-            pass
-        if self._find_device_token() and self._device_path:  # the CLI left its token behind
-            try:
-                os.remove(self._device_path)
-            except OSError:
-                pass
+        self._remove(self._pasted_path())
+        self._remove(self._marker_path())
+        # the CLI left its token behind: drop the file only when it sits directly in the state folder
+        if self._find_device_token() and self._device_path \
+                and os.path.dirname(self._device_path) == self.state_dir:
+            self._remove(self._device_path)
         self._token, self._device_path = None, None
         self._result = {"state": "failed", "reason": "Signed out."}
-        await self._use(self._make_backend(self.state_dir, None))
+        await self._use(SignedOutBackend())
 
     async def close(self) -> None:
         await self._stop_login()
@@ -847,6 +905,8 @@ async def _check_model(backend: Backend, model: Any) -> None:
         return
     try:
         plan = await backend.models()
+    except BridgeError:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise BridgeError(502, str(exc) or type(exc).__name__) from exc
     if model not in plan:
@@ -921,6 +981,8 @@ def create_app(bridge: Bridge, backend: Backend, auth: Optional[AuthManager] = N
     async def models():
         try:
             ids = await app.state.backend.models()
+        except BridgeError as exc:
+            return error(exc.status, exc.message)
         except Exception as exc:  # noqa: BLE001
             return error(502, str(exc) or type(exc).__name__)
         return {"object": "list", "data": [{"id": i, "object": "model", "owned_by": "github-copilot"} for i in ids]}
@@ -1055,9 +1117,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.state:
         ap.error("--serve needs --state DIR")
     import uvicorn
-    auth = AuthManager(args.state) if args.auth else None
-    token = os.environ.get("COPILOT_GITHUB_TOKEN") or (auth.token() if auth else None)
-    backend = SdkBackend(args.state, token)
+    if args.auth:  # the sign-in service: only the person's own stored sign-in, never the host's env tokens or gh
+        isolate_environment(args.state)
+        auth = AuthManager(args.state)
+        backend = auth.initial_backend()
+    else:          # a package: COPILOT_GITHUB_TOKEN, else the machine's logged-in user
+        auth = None
+        backend = SdkBackend(args.state, os.environ.get("COPILOT_GITHUB_TOKEN") or None)
     uvicorn.run(create_app(Bridge(backend), backend, auth=auth), host=args.host, port=args.port, log_level="info")
     return 0
 
