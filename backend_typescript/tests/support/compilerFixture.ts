@@ -50,9 +50,11 @@ function targetClass(target: Target): any {
  * One target's generation of a fixture in one code structure, as WorkflowController calls it (php_compile.php's
  * fixture_target_compile): {ok, result} or {ok: false, error}. llmAccess: 'keys' (default) | 'copilot' (withLlmAccess()).
  */
-export async function fixtureTargetCompile(name: string, target: Target, mode: Mode, llmAccess: string = 'keys'): Promise<{ ok: boolean; result?: any; error?: string }> {
+export async function fixtureTargetCompile(name: string, target: Target, mode: Mode, llmAccess: string = 'keys',
+  explicit = false): Promise<{ ok: boolean; result?: any; error?: string }> {
   const { gen, fx, cleanup } = fixtureGenerator(name, target);
-  if (llmAccess !== 'keys') gen.withLlmAccess(llmAccess);
+  // explicit: withLlmAccess() even for 'keys', as WorkflowController calls it for every compile.
+  if (llmAccess !== 'keys' || explicit) gen.withLlmAccess(llmAccess);
   const wid = Number(fx.workflow.id);
   const uid = fx.user_id !== undefined && fx.user_id !== null ? String(fx.user_id) : null;
   try {

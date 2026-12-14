@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 
 from tests.unit.copilot_compile_support import (
-    PLAYBOOK, RELAY, assert_keys_mode_unchanged, assert_stops_without_base_url, compile_files, probe_factory,
+    FORMS, PLAYBOOK, RELAY, assert_keys_mode_unchanged, assert_keys_snapshot, assert_stops_without_base_url, compile_files, probe_factory,
     top_level, e2e_answers_through_copilot_base_url,
     e2e_bridge_started_by_the_program, e2e_playbook_answers_through_copilot_base_url, python_files, require_e2e)
 
@@ -103,6 +103,8 @@ def test_copilot_client_stops_without_base_url():
 
 def test_keys_mode_unchanged():
     assert_keys_mode_unchanged(TARGET)
+    for form in FORMS:
+        assert_keys_snapshot(TARGET, form, compile_(form, None))
 
 
 def test_compiled_programs_answer_through_copilot_base_url():

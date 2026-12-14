@@ -209,17 +209,26 @@ final class AdkCopilotTest extends TestCase
     public function testKeysModeUnchanged(): void
     {
         foreach (self::FORMS as $form) {
-            $stamp = fn(array $files) => preg_replace('/^(\s*Generated:).*$/m', '$1', $files);   // the compile time
+            // The compile time, and the compile date inside the A2A layout's WORKFLOW_VERSION = "<id>-YYYYMMDD".
+            $stamp = fn(array $files) => preg_replace(
+                ['/^(\s*Generated:).*$/m', '/(WORKFLOW_VERSION = ["\']\d+-)\d{8}/'], ['$1', '$1YYYYMMDD'], $files);
             $default = $this->compile($form, null);
             $this->assertSame($stamp($default), $stamp($this->compile($form, 'keys')), $form);
             foreach ($default as $path => $code) {
                 $this->assertStringNotContainsStringIgnoringCase('copilot', $code, "{$form}: {$path}");
             }
-            // Byte-identical to the output before Copilot mode existed (snapshot taken before the change).
-            $snap = getenv('ADK_KEYS_SNAPSHOT');
-            if ($snap) {
-                $this->assertSame(json_decode((string) file_get_contents("{$snap}/{$form}.json"), true), $stamp($default), "{$form}: snapshot");
+            // Byte-identical to the output before Copilot mode existed: sha256 of each file, computed with the ADK
+            // generator of 68322075^ (the commit before the first Copilot compile change), in
+            // fixtures/adk_keys_before_copilot.json. An intended ADK emitter change updates it, by hand:
+            // ADK_KEYS_SNAPSHOT_WRITE=1 rewrites it from the current output.
+            $hashes = array_map(fn($c) => hash('sha256', $c), $stamp($default));
+            $fixture = self::FIXTURES . '/adk_keys_before_copilot.json';
+            if (getenv('ADK_KEYS_SNAPSHOT_WRITE') === '1') {
+                $all = is_file($fixture) ? json_decode((string) file_get_contents($fixture), true) : [];
+                $all[$form] = $hashes;
+                file_put_contents($fixture, json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
             }
+            $this->assertSame(json_decode((string) file_get_contents($fixture), true)[$form], $hashes, "{$form}: keys output before Copilot mode");
         }
     }
 

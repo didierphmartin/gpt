@@ -55,3 +55,37 @@ for (const name of FIXTURES) {
     }
   });
 }
+
+/**
+ * Keys mode (review recommendation 2): the same fixtures for a user on provider keys -- PHP's default compile
+ * (php_compile.php targets <fixture> keys) against TypeScript's through an explicit withLlmAccess('keys'), as
+ * WorkflowController calls it. Byte-identical (the same K-22 README cut), and no Copilot trace.
+ */
+for (const name of FIXTURES) {
+  test(`keys compile parity: ${name}`, { skip: skip || false }, async (t) => {
+    const php = phpTargets(`${name}.json`, 'keys');
+    for (const target of TARGETS) {
+      for (const mode of MODES) {
+        if (!php[target]?.[mode]) continue;   // LangGraph keys: the modes the fixture lists
+        await t.test(`${target} ${mode}`, async () => {
+          const want = php[target][mode];
+          const ts = await fixtureTargetCompile(`${name}.json`, target, mode, 'keys', true);
+          if (!want.ok) {
+            assert.equal(ts.ok ? null : ts.error, want.error, 'both refuse with the same message');
+            return;
+          }
+          assert.equal(ts.ok ? null : ts.error, null, `TypeScript threw: ${ts.error}`);
+          const w = fileMap(want.result);
+          const g = fileMap(ts.result);
+          assert.deepEqual(Object.keys(g), Object.keys(w), 'same files, same order');
+          for (const p of Object.keys(w)) {
+            const b = maskStamps(p.endsWith('README.md') ? withoutK22(w[p]) : w[p]);
+            const a = maskStamps(g[p]);
+            if (a !== b) assert.fail(`${p} differs from PHP: ${firstDiff(a, b)}`);
+            assert.ok(!/COPILOT_BASE_URL|copilot_bridge/.test(g[p] ?? ''), `${p}: no Copilot trace in a keys compile`);
+          }
+        });
+      }
+    }
+  });
+}

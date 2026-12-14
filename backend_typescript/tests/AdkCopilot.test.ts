@@ -7,11 +7,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
 import { ADKGenerator } from '../src/AgentTeam/ADKGenerator';
 import { compile, phpCompile } from './support/memoryFixture';
 import { maskStamps, phpSkipReason } from './support/phpCompiler';
 import {
-  FORMS, VENV, codeMap, compileTarget, count, defineCopilotE2E, playbookWorkflow, python,
+  FORMS, PHP_FIXTURES, VENV, assertKeysSnapshot, codeMap, compileTarget, count, defineCopilotE2E, playbookWorkflow, python,
   relay, sameAsPhp, stamp, topLevel, probeFactory, assertStopsWithoutBaseUrl,
 } from './support/copilotCompile';
 
@@ -109,14 +110,15 @@ test('testCopilotClientStopsWithoutBaseUrl', async () => {
   assert.equal(r.setCalls[0].base_url, 'http://127.0.0.1:9/v1');
 });
 
-test('testKeysModeUnchanged', async () => {
+test('testKeysModeUnchanged', { skip: phpSkipReason() || false }, async () => {
+  const fixture = JSON.parse(readFileSync(path.join(PHP_FIXTURES, 'adk_keys_before_copilot.json'), 'utf8'));
   for (const form of FORMS) {
     const def = await build(form, null);
     assert.deepEqual(stamp(await build(form, 'keys')), stamp(def), form);
     for (const [p, code] of Object.entries(def)) assert.ok(!/copilot/i.test(code), `${form}: ${p}`);
-    // Byte-identical to the output before Copilot mode existed (ADK_KEYS_SNAPSHOT: a folder of <form>.json, path => code).
-    const snap = process.env.ADK_KEYS_SNAPSHOT;
-    if (snap) assert.deepEqual(stamp(def), JSON.parse(readFileSync(`${snap}/${form}.json`, 'utf8')), `${form}: snapshot`);
+    // Byte-identical to the output before Copilot mode existed: PHP's sha256 snapshot (see assertKeysSnapshot).
+    const php = phpCompile(relay(), 'adk', form);
+    assertKeysSnapshot(def, fixture[form], php.ok ? codeMap(php.result) : null, form);
   }
 });
 
