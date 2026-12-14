@@ -1574,14 +1574,14 @@ svg.connection.wf-edge-loop-error .main-path {
     background: rgba(245, 158, 11, 0.15);
 }
 
-/* Workflow node (uses another workflow): a light-blue header. */
+/* Workflow node (uses another workflow): a purple header. */
 .workflow-node.subworkflow-node .node-header {
-    background: linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%);
+    background: linear-gradient(135deg, #f3e8ff 0%, #e9d5ff 100%);
 }
 
 .workflow-node.subworkflow-node .node-icon {
-    color: #2563eb;
-    background: rgba(59, 130, 246, 0.15);
+    color: #9333ea;
+    background: rgba(168, 85, 247, 0.15);
 }
 
 /* Exits: one per line on every code node, never broken inside a name. */
