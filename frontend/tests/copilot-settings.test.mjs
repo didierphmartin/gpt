@@ -72,7 +72,7 @@ test('Connect shows GitHub code and link, then the account once signed in', asyn
   assert.match(host.innerHTML, /type="password"[^>]*data-cpa="token"/, 'the token field is masked');
 
   await b.connect();
-  assert.match(host.innerHTML, /Enter the code <strong[^>]*>ABCD-1234<\/strong> at <a href="https:\/\/github\.com\/login\/device"/);
+  assert.match(host.innerHTML, /Enter the code <strong[^>]*>ABCD-1234<\/strong> <button[^>]*data-cpa="copy"[^>]*aria-label="Copy the code"[^>]*>📋<\/button> at <a href="https:\/\/github\.com\/login\/device"/);
   assert.equal(timers.length, 1);
   await timers[0]();
   assert.match(host.innerHTML, /ABCD-1234/, 'still pending');

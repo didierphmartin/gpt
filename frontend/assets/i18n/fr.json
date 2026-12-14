@@ -2954,6 +2954,8 @@
     "copilot": "GitHub Copilot",
     "connect": "Connecter GitHub Copilot",
     "enterCode": "Saisissez le code {code} sur {link}",
+    "copyCode": "Copier le code",
+    "codeCopied": "Copié",
     "connected": "Connecté en tant que {login} · {n} modèles",
     "pasteToken": "Ou collez un jeton à granularité fine avec « Copilot Requests »",
     "signInNote": "La connexion Copilot de GitHub",

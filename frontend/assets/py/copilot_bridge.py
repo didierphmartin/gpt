@@ -598,6 +598,28 @@ def _signin_env(state_dir: str, env: dict | None = None) -> dict:
     return out
 
 
+def _store_token_in_state(state_dir: str) -> None:
+    """Sets ``storeTokenPlaintext`` in the CLI's ``settings.json`` in the state folder, keeping its other settings.
+
+    Without it, ``copilot login`` stores the token in the system credential store; a container has none, and the CLI,
+    unable to ask (no terminal), signs in but saves nothing. The state folder is the bridge's own (the gpt-copilot
+    volume, or the package's ``.copilot/``), which is where the bridge then finds the token."""
+    path = os.path.join(state_dir, "settings.json")
+    settings: dict = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            settings = loaded
+    except (OSError, ValueError):
+        pass
+    if settings.get("storeTokenPlaintext") is True:
+        return
+    settings["storeTokenPlaintext"] = True
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2)
+
+
 def isolate_environment(state_dir: str) -> None:
     """For the sign-in service (``--auth``): this process, and the Copilot runtime it hosts in-process or spawns, see
     no host GitHub token and no gh login. Only the person's own sign-in is used."""
@@ -731,6 +753,7 @@ class AuthManager:
         await self._stop_login()
         self._result = None
         os.makedirs(self.state_dir, exist_ok=True)
+        _store_token_in_state(self.state_dir)
         env = _signin_env(self.state_dir)
         try:
             proc = await self._spawn([self.cli, "login", "--device-code"], env)

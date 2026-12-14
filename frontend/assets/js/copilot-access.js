@@ -177,7 +177,8 @@
 
             const code = s.code ? `
                 <p class="text-sm ${th.text}" aria-live="polite">${fill(this.t('copilot.enterCode'), {
-                    code: `<strong class="${th.code}">${esc(s.code)}</strong>`,
+                    code: `<strong class="${th.code}">${esc(s.code)}</strong> <button type="button" class="${th.btn2}" data-cpa="copy"
+                        title="${esc(this.t('copilot.copyCode'))}" aria-label="${esc(this.t('copilot.copyCode'))}">${s.copied ? '✓ ' + esc(this.t('copilot.codeCopied')) : '📋'}</button>`,
                     link: `<a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer" class="${th.link}">${esc(String(s.link).replace(/^https?:\/\//, ''))}</a>`,
                 })}</p>
                 <p class="text-sm ${th.muted}">${esc(this.t('copilot.signInNote'))}${s.waiting ? ' · ' + esc(this.t('copilot.waiting')) : ''}</p>` : '';
@@ -263,9 +264,22 @@
             if (!el) return;
             const what = el.dataset.cpa;
             if (what === 'eye') { this.s.showToken = !this.s.showToken; this.render(); }
+            else if (what === 'copy') await this.copyCode();
             else if (what === 'connect') await this.connect();
             else if (what === 'disconnect') await this.disconnect();
             else if (what === 'save') await this.save();
+        }
+
+        async copyCode() {
+            if (!this.s.code || !navigator.clipboard) return;
+            try {
+                await navigator.clipboard.writeText(this.s.code);
+            } catch (_) {
+                return;  // clipboard refused: the code stays on screen to type
+            }
+            this.s.copied = true;
+            this.render();
+            setTimeout(() => { this.s.copied = false; this.render(); }, 2000);
         }
 
         async connect() {

@@ -1,5 +1,6 @@
 """copilot_bridge sign-in: AuthManager and the /auth routes, with the Copilot CLI and the SDK faked."""
 import asyncio
+import json
 import os
 import stat
 import sys
@@ -105,6 +106,20 @@ def test_device_start_relays_code_and_link(tmp_path):
         release.set()
         await auth.close()
     asyncio.run(go())
+
+
+def test_device_start_stores_the_token_in_the_state_folder(tmp_path):
+    """A container has no credential store: without storeTokenPlaintext the CLI signs in but saves no token."""
+    (tmp_path / "settings.json").write_text('{"banner": "never", "storeTokenPlaintext": false}')
+
+    async def go():
+        release = asyncio.Event()
+        auth, _, _ = manager(tmp_path, [FakeProc(CLI_LINES, 0, release)])
+        await auth.device_start()
+        release.set()
+        await auth.close()
+    asyncio.run(go())
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"banner": "never", "storeTokenPlaintext": True}
 
 
 def test_status_connected_after_login(tmp_path):
