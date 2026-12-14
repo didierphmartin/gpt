@@ -37,8 +37,16 @@ class LLMProviderResolver
      * Failures (table missing, permission denied) log and return the input
      * unchanged so the caller doesn't crash on an environment that hasn't
      * been seeded yet.
+     *
+     * Last, the user's GitHub Copilot choice (CopilotAccess::apply): with no
+     * user id, Copilot stays off.
      */
-    public static function applyDbSettings(PDO $db, array $config): array
+    public static function applyDbSettings(PDO $db, array $config, ?int $userId = null): array
+    {
+        return CopilotAccess::apply($db, self::applySystemRows($db, $config), $userId);
+    }
+
+    private static function applySystemRows(PDO $db, array $config): array
     {
         try {
             // SHOW TABLES is MySQL-only; on other drivers (the SQLite unit

@@ -14,6 +14,7 @@ use Quantis\AIPortfolioAssistant\Services\FilteredToolsExecutor;
 use Quantis\AIPortfolioAssistant\Services\PackageResolver;
 use Quantis\AIPortfolioAssistant\Services\LLMProviderResolver;
 use Quantis\AIPortfolioAssistant\Services\ApiKeyCrypto;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\ProviderKinds;
 use Quantis\AIPortfolioAssistant\Services\AttachmentDispatcher;
 use Quantis\AIPortfolioAssistant\Contracts\StreamingClientInterface;
@@ -3037,6 +3038,10 @@ class ChatController
                 }
 
                 $keyProvider = $keyRow['provider'];
+                // The GitHub Copilot choice (CopilotAccess): a marker row, not a key.
+                if ($keyProvider === CopilotAccess::PROVIDER) {
+                    continue;
+                }
                 $userSystemPrompt = $keyRow['system_prompt'] ?? null;
 
                 // Encrypted (user Settings) or in the clear (gpt_admin).

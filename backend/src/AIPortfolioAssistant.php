@@ -20,6 +20,7 @@ use Quantis\AIPortfolioAssistant\Providers\GeminiProvider;
 use Quantis\AIPortfolioAssistant\Providers\GrokProvider;
 use Quantis\AIPortfolioAssistant\Providers\DeepSeekProvider;
 use Quantis\AIPortfolioAssistant\Providers\KimiProvider;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\DebugLogger;
 use Quantis\AIPortfolioAssistant\Services\LLMManager;
 use Quantis\AIPortfolioAssistant\Services\ProviderKinds;
@@ -513,6 +514,13 @@ class AIPortfolioAssistant
             $fallbackOrder[] = $name;
         }
         $this->llmManager->setFallbackOrder($fallbackOrder);
+
+        // GitHub Copilot chosen (CopilotAccess::apply): every provider name
+        // resolves to the copilot bridge; no provider key is ever reached.
+        // (Registered as a CustomProvider by the loop above: it has a base_url.)
+        if (CopilotAccess::isActive($this->config->toArray())) {
+            $this->llmManager->routeAllTo(CopilotAccess::PROVIDER);
+        }
 
         // Register search functions (don't need database)
         $this->registerSearchFunctions();

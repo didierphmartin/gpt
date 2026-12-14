@@ -26,6 +26,18 @@ class LLMManager
      */
     private array $fallbackOrder = ['claude', 'openai', 'grok', 'gemini'];
 
+    /**
+     * When set (GitHub Copilot chosen), every provider name resolves to this
+     * one registered provider and nothing can fall back to another.
+     */
+    private ?string $routeTo = null;
+
+    /**
+     * The name the last routed getProvider() resolved for: a caller that does
+     * getProvider($name)->setModel($m) and then chat() keeps $m.
+     */
+    private ?string $routedFor = null;
+
     public function __construct(Configuration $config)
     {
         $this->config = $config;
@@ -41,11 +53,69 @@ class LLMManager
     }
 
     /**
+     * Route every provider name to the registered provider $name (GitHub
+     * Copilot). The routed call keeps the model the named provider would have
+     * used; it never falls back to another provider or a default model.
+     */
+    public function routeAllTo(string $name): self
+    {
+        if (!isset($this->providers[$name])) {
+            throw new ProviderException("Provider '{$name}' not found");
+        }
+        $this->routeTo = $name;
+        $this->routedFor = null;
+        // No model of its own: one always comes from the caller or the named provider.
+        $this->providers[$name]->setModel('');
+        return $this;
+    }
+
+    /**
      * Get a provider by name
      */
     public function getProvider(string $name): ?AIProviderInterface
     {
+        if ($this->routeTo !== null) {
+            $routed = $this->providers[$this->routeTo];
+            if ($name !== $this->routeTo) {
+                $routed->setModel($this->modelOf($name) ?? '');
+            }
+            $this->routedFor = $name;
+            return $routed;
+        }
         return $this->providers[$name] ?? null;
+    }
+
+    /** The model provider $name would use on its own (null when unknown). */
+    private function modelOf(string $name): ?string
+    {
+        $model = isset($this->providers[$name])
+            ? $this->providers[$name]->getModel()
+            : $this->config->get("providers.{$name}.model");
+        return is_string($model) && $model !== '' ? $model : null;
+    }
+
+    /**
+     * The routed provider for a chat call, its model set: options['model'],
+     * else the model a caller set after getProvider($name), else the named
+     * provider's own model. No model known: refused, never guessed.
+     *
+     * @return array{0: AIProviderInterface, 1: string}
+     */
+    private function resolveRouted(string $providerName, array $options): array
+    {
+        $provider = $this->providers[$this->routeTo];
+        $model = $options['model'] ?? null;
+        if (!is_string($model) || $model === '') {
+            $model = ($this->routedFor === $providerName || $providerName === $this->routeTo)
+                ? $provider->getModel()
+                : $this->modelOf($providerName);
+        }
+        $this->routedFor = null;
+        if ($model === null || $model === '') {
+            throw new ProviderException("No model is set for provider '{$providerName}'");
+        }
+        $provider->setModel($model);
+        return [$provider, $this->routeTo];
     }
 
     /**
@@ -53,6 +123,9 @@ class LLMManager
      */
     public function getDefaultProvider(): AIProviderInterface
     {
+        if ($this->routeTo !== null) {
+            return $this->providers[$this->routeTo];
+        }
         $defaultName = $this->config->getDefaultProvider();
 
         if (isset($this->providers[$defaultName]) && $this->providers[$defaultName]->isAvailable()) {
@@ -74,6 +147,9 @@ class LLMManager
      */
     public function getAvailableProviders(): array
     {
+        if ($this->routeTo !== null) {
+            return $this->providers[$this->routeTo]->isAvailable() ? [$this->routeTo] : [];
+        }
         $available = [];
 
         foreach ($this->providers as $name => $provider) {
@@ -90,6 +166,9 @@ class LLMManager
      */
     public function isProviderAvailable(string $name): bool
     {
+        if ($this->routeTo !== null) {
+            return $this->providers[$this->routeTo]->isAvailable();
+        }
         return isset($this->providers[$name]) && $this->providers[$name]->isAvailable();
     }
 
@@ -306,7 +385,11 @@ class LLMManager
             );
         }
         $providerName = $options['provider'];
-        $provider = $this->providers[$providerName] ?? null;
+        if ($this->routeTo !== null) {
+            [$provider, $providerName] = $this->resolveRouted($providerName, $options);
+        } else {
+            $provider = $this->providers[$providerName] ?? null;
+        }
 
         if (!$provider) {
             throw new ProviderException("Provider '{$providerName}' not found");
@@ -343,7 +426,11 @@ class LLMManager
             );
         }
         $providerName = $options['provider'];
-        $provider = $this->providers[$providerName] ?? null;
+        if ($this->routeTo !== null) {
+            [$provider, $providerName] = $this->resolveRouted($providerName, $options);
+        } else {
+            $provider = $this->providers[$providerName] ?? null;
+        }
 
         // Debug: Log provider selection
         error_log("[LLMManager] streamChat - requested provider: " . ($options['provider'] ?? 'not specified'));
@@ -393,6 +480,9 @@ class LLMManager
      */
     private function getProvidersToTry(?string $preferred): array
     {
+        if ($this->routeTo !== null) {
+            return [$this->routeTo];
+        }
         $providers = [];
 
         // Add preferred provider first
@@ -430,6 +520,9 @@ class LLMManager
      */
     public function getProviderInfo(?string $provider = null): array
     {
+        if ($this->routeTo !== null) {
+            $provider = $provider ? $this->routeTo : null;
+        }
         if ($provider) {
             $p = $this->providers[$provider] ?? null;
             if (!$p) {
@@ -445,7 +538,10 @@ class LLMManager
         }
 
         $info = [];
-        foreach ($this->providers as $name => $p) {
+        $listed = $this->routeTo !== null
+            ? [$this->routeTo => $this->providers[$this->routeTo]]
+            : $this->providers;
+        foreach ($listed as $name => $p) {
             $info[$name] = [
                 'name' => $p->getName(),
                 'model' => $p->getModel(),

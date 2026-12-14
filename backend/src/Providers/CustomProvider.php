@@ -6,6 +6,7 @@ namespace Quantis\AIPortfolioAssistant\Providers;
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Exception\RequestException;
 use Quantis\AIPortfolioAssistant\Config\Configuration;
 use Quantis\AIPortfolioAssistant\Contracts\AIProviderInterface;
 use Quantis\AIPortfolioAssistant\Contracts\FunctionExecutorInterface;
@@ -15,6 +16,7 @@ use Quantis\AIPortfolioAssistant\Contracts\UsageTrackerInterface;
 use Quantis\AIPortfolioAssistant\Exceptions\ProviderException;
 use Quantis\AIPortfolioAssistant\Providers\Traits\ProviderRequestBuilderTrait;
 use Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;
+use Quantis\AIPortfolioAssistant\Services\CopilotAccess;
 use Quantis\AIPortfolioAssistant\Services\DebugLogger;
 
 /**
@@ -71,7 +73,7 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
 
         $providerConfig = $config->get("providers.{$providerName}", []);
 
-        $this->displayName = $providerConfig['display_name'] ?? ucfirst($providerName);
+        $this->displayName = $providerConfig['display_name'] ?? $providerConfig['name'] ?? ucfirst($providerName);
         $this->model = $providerConfig['model'] ?? 'default';
         $this->maxTokens = $providerConfig['max_tokens'] ?? 4096;
         $this->temperature = $providerConfig['temperature'] ?? 0.7;
@@ -386,6 +388,9 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
                 return $body;
             }
         } catch (GuzzleException $e) {
+            if ($this->name === CopilotAccess::PROVIDER) {
+                throw self::copilotError($e);
+            }
             $statusCode = $e->getCode();
 
             if ($statusCode === 429) {
@@ -398,6 +403,26 @@ class CustomProvider implements AIProviderInterface, HttpRequestBuilderInterface
 
             throw ProviderException::apiError($this->name, $e->getMessage(), $statusCode);
         }
+    }
+
+    /**
+     * The copilot bridge's failures, for the user: bridge down (no answer) or
+     * not signed in (401) → NOT_CONNECTED; any other answer → the bridge's own
+     * error text as is (e.g. `model "x" is not in this Copilot plan`).
+     */
+    private static function copilotError(GuzzleException $e): ProviderException
+    {
+        $response = $e instanceof RequestException ? $e->getResponse() : null;
+        if ($response === null || $response->getStatusCode() === 401) {
+            return ProviderException::explained(CopilotAccess::PROVIDER, CopilotAccess::NOT_CONNECTED, 503);
+        }
+        $status = $response->getStatusCode();
+        $body = json_decode((string) $response->getBody(), true);
+        $message = is_array($body) ? ($body['error']['message'] ?? $body['detail'] ?? null) : null;
+        if (!is_string($message) || $message === '') {
+            return ProviderException::apiError(CopilotAccess::PROVIDER, $e->getMessage(), $status);
+        }
+        return ProviderException::explained(CopilotAccess::PROVIDER, $message, $status);
     }
 
     /**
