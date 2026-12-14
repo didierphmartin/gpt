@@ -698,6 +698,29 @@ class SettingsController
         return $this->signInState(...$this->copilotBridge('POST', '/auth/logout'));
     }
 
+    /**
+     * GET /settings/copilot/package-token → {token}: the bridge's sign-in, for the editor to write into a compiled
+     * Copilot program's own .env (COPILOT_GITHUB_TOKEN). Only for the signed-in user whose calls go through
+     * Copilot; null when the bridge holds none it can hand out (not signed in, or a device login whose token
+     * file was not found). Never logged; the bridge's body is never relayed.
+     */
+    public function copilotPackageToken(array $request): array
+    {
+        $userId = CopilotAccess::userId($request['user_id'] ?? null);
+        if ($userId === null) {
+            return $this->notSignedIn();
+        }
+        if (!CopilotAccess::isRouted($this->db, $this->config, $userId)) {
+            return ['success' => false, 'error' => 'Only for a user who reaches the models through GitHub Copilot.', 'status_code' => 403];
+        }
+        [$status, $body] = $this->copilotBridge('GET', '/auth/token');
+        if ($status !== 200 || !is_array($body)) {
+            return ['success' => false, 'error' => 'The GitHub Copilot service is not reachable. Start it, then try again.', 'status_code' => 502];
+        }
+        $token = $body['token'] ?? null;
+        return ['success' => true, 'token' => is_string($token) && $token !== '' ? $token : null, 'status_code' => 200];
+    }
+
     private function notAvailable(): array
     {
         return ['success' => false, 'error' => CopilotAccess::NOT_AVAILABLE, 'status_code' => 403];

@@ -2028,6 +2028,7 @@
       "generatingNooa": "Génération du script NVIDIA OO Agents…",
       "saveFirst": "Enregistrez le workflow avant de générer le code Python.",
       "generateFailed": "Échec de la génération du code",
+      "copilotNoToken": "Ce programme se connectera à GitHub Copilot avec la connexion GitHub de cet ordinateur. Pour lui donner sa propre connexion, collez un jeton dans Paramètres → Modèles d'IA.",
       "viewJson": "{ } Voir le JSON",
       "viewJsonTitle": "Afficher la charge JSON que ce workflow envoie au backend lors de l'enregistrement",
       "runnerDownStep1": "1. Collez ceci dans un terminal :",

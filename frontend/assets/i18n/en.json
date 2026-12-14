@@ -2028,6 +2028,7 @@
       "generatingNooa": "Generating NVIDIA OO Agents script…",
       "saveFirst": "Save the workflow before generating Python code.",
       "generateFailed": "Code generation failed",
+      "copilotNoToken": "This program will sign in to GitHub Copilot with this computer's GitHub login. To give it its own sign-in, paste a token in Settings → AI models.",
       "viewJson": "{ } View JSON",
       "viewJsonTitle": "View the JSON payload this workflow sends to the backend on save",
       "runnerDownStep1": "1. Paste this into a terminal:",

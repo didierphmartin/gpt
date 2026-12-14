@@ -419,8 +419,11 @@ class WorkflowController
             // POST: the editor sends the MCP servers' settings for the README (only it can read them).
             $gen->withServerSettings($request['body']['server_settings'] ?? []);
             // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
-            $gen->withLlmAccess(\AgentTeam\Services\CopilotCompile::mode($this->db, $this->config, $workflowId, (int) $userId));
+            $llmAccess = \AgentTeam\Services\CopilotCompile::mode($this->db, $this->config, $workflowId, (int) $userId);
+            $gen->withLlmAccess($llmAccess);
             $result = $gen->generate($workflowId, (string) $userId, ['a2a' => $a2a, 'modular' => $modular]);
+            // The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
+            $result['llm_access'] = $llmAccess;
             if ($zip) {
                 return self::langGraphZipResponse($result, $a2a ? 'a2a' : ($modular ? 'modular' : 'single'));
             }
@@ -436,6 +439,7 @@ class WorkflowController
                     'headers' => [
                         'Content-Type' => 'text/x-python; charset=utf-8',
                         'Content-Disposition' => 'attachment; filename="' . $result['filename'] . '"',
+                        'X-LLM-Access' => $result['llm_access'],
                     ],
                     'status_code' => 200,
                 ];
@@ -567,12 +571,15 @@ class WorkflowController
             );
             $gen->withServerSettings($request['body']['server_settings'] ?? []);   // POST: the README's MCP server settings
             // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
-            $gen->withLlmAccess(\AgentTeam\Services\CopilotCompile::mode($this->db, $this->config, $workflowId, (int) $userId));
+            $llmAccess = \AgentTeam\Services\CopilotCompile::mode($this->db, $this->config, $workflowId, (int) $userId);
+            $gen->withLlmAccess($llmAccess);
             $result = match ($mode) {
                 'a2a' => $gen->generateA2A($workflowId, (string) $userId),
                 'modular' => $gen->generatePackage($workflowId, (string) $userId),
                 default => $gen->generate($workflowId, (string) $userId),
             };
+            // The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
+            $result['llm_access'] = $llmAccess;
             if ($zip) {
                 return self::langGraphZipResponse($result, "{$target}_{$mode}");
             }
@@ -583,6 +590,7 @@ class WorkflowController
                     'headers' => [
                         'Content-Type' => 'text/x-python; charset=utf-8',
                         'Content-Disposition' => 'attachment; filename="' . $result['filename'] . '"',
+                        'X-LLM-Access' => $result['llm_access'],
                     ],
                     'status_code' => 200,
                 ];

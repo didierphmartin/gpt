@@ -4081,8 +4081,8 @@ class WorkflowEditor {
                     await writeFile(filename.replace(/\.py$/, '') + '_ARCHITECTURE.md', data.architecture);
                 }
 
-                // Refresh scripts/.env (the single file's own) with the current provider keys so the script can auth.
-                await this._syncRunnerEnv();
+                // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
+                await this._syncRunnerEnv('python/scripts', data?.llm_access);
 
                 const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
                 console.log(`[WorkflowEditor] Saved generated Python to ${rootName}/python/scripts/${filename}`);
@@ -4111,41 +4111,51 @@ class WorkflowEditor {
      * refreshed on every Generate. Best-effort: silently skips if FSA/runner/endpoint
      * is unavailable — never blocks Generate. A robot workflow gets no MCP headers
      * here: _robotPackageEnv writes the robot's, never the compiling person's.
+     * A GitHub Copilot compile (`llmAccess` 'copilot', the compile response's llm_access) gets
+     * COPILOT_GITHUB_TOKEN (the bridge's sign-in) instead of provider and router keys; lines
+     * already in a shared .env are kept. The token is written to the file only: never shown or logged.
      */
-    async _syncRunnerEnv(folder = 'python/scripts') {
+    async _syncRunnerEnv(folder = 'python/scripts', llmAccess = null) {
         try {
             if (!window.localFs || !window.localFs.isSupported || !window.localFs.isSupported()) return;
             const pyDir = await window.localFs.resolvePath(folder, { create: false });
             if (!pyDir) return; // runner not installed yet
-            // Reuse the existing admin LLM-settings endpoint (system_llm_settings,
-            // returns the raw api_key per provider) — no dedicated endpoint.
-            const resp = await fetch(`${this.apiBase}/admin/llm-settings`, { headers: this.getAuthHeaders() });
-            if (!resp.ok) return;
-            const providers = (await resp.json())?.providers || [];
-            // MUST mirror PythonEmitHelpers::providerKeyEnv() — the generators
-            // emit os.environ.get(<that env var>) per provider, and this is the
-            // only thing that ever puts those variables in the runner's .env. A
-            // provider missing here compiles to a script that authenticates with
-            // None: 'glm' was, so a GLM node reached z.ai with no key and came
-            // back 401 "token expired or incorrect", which reads like a stale
-            // key rather than one that was never written.
-            const MAP = {
-                claude: 'ANTHROPIC_API_KEY', anthropic: 'ANTHROPIC_API_KEY',
-                openai: 'OPENAI_API_KEY', gemini: 'GOOGLE_API_KEY', google: 'GOOGLE_API_KEY',
-                grok: 'XAI_API_KEY', xai: 'XAI_API_KEY', kimi: 'KIMI_API_KEY', moonshot: 'KIMI_API_KEY',
-                deepseek: 'DEEPSEEK_API_KEY', glm: 'GLM_API_KEY',
-            };
-            // Decision providers: names and permissions come from the server
-            // (GET /dispatch/providers), never from a list kept here.
-            const plan = window.DecisionRouting.envPlan(providers, await this._decisionList(true));
             const keys = {};
-            for (const p of providers) {
-                if (!p || p.enabled === false) continue;
-                const env = MAP[String(p.provider_key || '').toLowerCase()];
-                const ak = String(p.api_key || '').trim();
-                if (env && ak) keys[env] = ak;
+            let plan = { set: {}, drop: [] };
+            if (llmAccess === 'copilot') {
+                const token = await this._copilotPackageToken();
+                if (token) keys.COPILOT_GITHUB_TOKEN = token;
+                else this.showNotification(this.t('workflow.output.copilotNoToken'), 'warning');
+            } else {
+                // Reuse the existing admin LLM-settings endpoint (system_llm_settings,
+                // returns the raw api_key per provider) — no dedicated endpoint.
+                const resp = await fetch(`${this.apiBase}/admin/llm-settings`, { headers: this.getAuthHeaders() });
+                if (!resp.ok) return;
+                const providers = (await resp.json())?.providers || [];
+                // MUST mirror PythonEmitHelpers::providerKeyEnv() — the generators
+                // emit os.environ.get(<that env var>) per provider, and this is the
+                // only thing that ever puts those variables in the runner's .env. A
+                // provider missing here compiles to a script that authenticates with
+                // None: 'glm' was, so a GLM node reached z.ai with no key and came
+                // back 401 "token expired or incorrect", which reads like a stale
+                // key rather than one that was never written.
+                const MAP = {
+                    claude: 'ANTHROPIC_API_KEY', anthropic: 'ANTHROPIC_API_KEY',
+                    openai: 'OPENAI_API_KEY', gemini: 'GOOGLE_API_KEY', google: 'GOOGLE_API_KEY',
+                    grok: 'XAI_API_KEY', xai: 'XAI_API_KEY', kimi: 'KIMI_API_KEY', moonshot: 'KIMI_API_KEY',
+                    deepseek: 'DEEPSEEK_API_KEY', glm: 'GLM_API_KEY',
+                };
+                // Decision providers: names and permissions come from the server
+                // (GET /dispatch/providers), never from a list kept here.
+                plan = window.DecisionRouting.envPlan(providers, await this._decisionList(true));
+                for (const p of providers) {
+                    if (!p || p.enabled === false) continue;
+                    const env = MAP[String(p.provider_key || '').toLowerCase()];
+                    const ak = String(p.api_key || '').trim();
+                    if (env && ak) keys[env] = ak;
+                }
+                Object.assign(keys, plan.set);
             }
-            Object.assign(keys, plan.set);
             // The headers of the user's own MCP servers (a mailbox's connection key...), as the interpreter
             // sends them: a compiled program reads them from MCP_HEADERS_<slug> (LangGraphRuntime McpClient._headers).
             // Global servers' headers are never sent to the browser, so they are not written.
@@ -4171,7 +4181,7 @@ class WorkflowEditor {
             if (plan.drop.length) lines = lines.filter((ln) => !dropRe.test(ln));
             const seen = {};
             lines = lines.map((ln) => {
-                const m = ln.match(/^([A-Z0-9_]+_(?:API_KEY|BASE_URL)|MCP_HEADERS_[A-Z0-9_]+)=/);
+                const m = ln.match(/^([A-Z0-9_]+_(?:API_KEY|BASE_URL)|MCP_HEADERS_[A-Z0-9_]+|COPILOT_GITHUB_TOKEN)=/);
                 if (m && keys[m[1]] != null) { seen[m[1]] = true; return `${m[1]}=${keys[m[1]]}`; }
                 return ln;
             });
@@ -4181,9 +4191,25 @@ class WorkflowEditor {
             const w = await outFh.createWritable();
             await w.write(lines.join('\n').replace(/\n*$/, '\n'));
             await w.close();
-            console.log(`[WorkflowEditor] Synced ${Object.keys(keys).length} provider keys and MCP headers to ${folder}/.env`);
+            console.log(`[WorkflowEditor] Synced ${Object.keys(keys).length} ${llmAccess === 'copilot' ? 'Copilot sign-in and MCP header' : 'provider key and MCP header'} variables to ${folder}/.env`);
         } catch (e) {
             console.warn('[WorkflowEditor] runner .env sync skipped:', e);
+        }
+    }
+
+    /**
+     * The GitHub Copilot sign-in a compiled Copilot program signs in with (GET /settings/copilot/package-token),
+     * or null (not signed in, a device login whose token the bridge cannot hand out, the service down). Kept in
+     * memory only for the .env write.
+     */
+    async _copilotPackageToken() {
+        try {
+            const resp = await fetch(`${this.apiBase}/settings/copilot/package-token`, { headers: this.getAuthHeaders() });
+            if (!resp.ok) return null;
+            const token = (await resp.json())?.token;
+            return typeof token === 'string' && token.trim() ? token.trim() : null;
+        } catch (_) {
+            return null;
         }
     }
 
@@ -4228,8 +4254,8 @@ class WorkflowEditor {
             await writable.write(text);
             await writable.close();
 
-            // Refresh scripts/.env (the single file's own) with the current provider keys so the script can auth.
-            await this._syncRunnerEnv();
+            // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
+            await this._syncRunnerEnv('python/scripts', files.llmAccess);
 
             const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
             console.log(`[WorkflowEditor] Saved generated ADK Python to ${rootName}/python/scripts/${filename}`);
@@ -4712,6 +4738,7 @@ class WorkflowEditor {
             const m = dispo.match(/filename="([^"]+)"/);
             const filename = m ? m[1] : fallbackName;
             const code = await resp.text();
+            const llmAccess = resp.headers.get('X-LLM-Access');   // 'copilot': the .env gets the Copilot sign-in
             if (window.localFs?.isSupported?.()) {
                 const scriptsDir = await window.localFs.resolvePath('python/scripts', { create: true });
                 if (scriptsDir) {
@@ -4719,7 +4746,7 @@ class WorkflowEditor {
                     const w = await fh.createWritable();
                     await w.write(code);
                     await w.close();
-                    await this._syncRunnerEnv();
+                    await this._syncRunnerEnv('python/scripts', llmAccess);
                     console.log(`[WorkflowEditor] Run: regenerated python/scripts/${filename}`);
                 }
             }
@@ -4888,8 +4915,8 @@ class WorkflowEditor {
             await writable.write(text);
             await writable.close();
 
-            // Refresh scripts/.env (the single file's own) with the current provider keys so the script can auth.
-            await this._syncRunnerEnv();
+            // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
+            await this._syncRunnerEnv('python/scripts', files.llmAccess);
 
             const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
             console.log(`[WorkflowEditor] Saved generated MAF Python to ${rootName}/python/scripts/${filename}`);
@@ -5106,8 +5133,8 @@ class WorkflowEditor {
             await writable.write(text);
             await writable.close();
 
-            // Refresh scripts/.env (the single file's own) with the current provider keys so the script can auth.
-            await this._syncRunnerEnv();
+            // Refresh scripts/.env (the single file's own) with the current provider keys (or Copilot sign-in) so the script can auth.
+            await this._syncRunnerEnv('python/scripts', files.llmAccess);
 
             const rootName = (await window.localFs.getRootHandle())?.name || 'synergyAI';
             console.log(`[WorkflowEditor] Saved generated NOOA Python to ${rootName}/python/scripts/${filename}`);
@@ -6067,7 +6094,7 @@ class WorkflowEditor {
             }
             await w.close();
         }
-        await this._syncRunnerEnv(`python/scripts/${data.root}`);
+        await this._syncRunnerEnv(`python/scripts/${data.root}`, data.llm_access);
         await this._robotPackageEnv(data);
         console.log(`[WorkflowEditor] Saved ${data.files.length} ${mode} files under python/scripts/${data.root}/`);
         return data;
@@ -6280,7 +6307,8 @@ class WorkflowEditor {
     /**
      * A single-file compile as the code views list it: [{path, code}] -- the script first, then the
      * requirements.txt, .env.example and README.md the Export zips beside it (the JSON's package_files).
-     * An ingestion pipeline has the script only.
+     * An ingestion pipeline has the script only. The list's `llmAccess` is the compile's llm_access
+     * ('copilot' or 'keys'), for _syncRunnerEnv.
      */
     async _singleFiles(target = 'langgraph') {
         const resp = await this._compileFetch(
@@ -6291,7 +6319,9 @@ class WorkflowEditor {
         const d = j?.data ?? j;
         if (typeof d?.code !== 'string') throw new Error('Unexpected generation response');
         const script = { path: d.filename || `workflow_${target}.py`, code: d.code };
-        return this._isIngestionWorkflow() ? [script] : [script, ...this._archFiles(script.path, d), ...(d.package_files || [])];
+        const files = this._isIngestionWorkflow() ? [script] : [script, ...this._archFiles(script.path, d), ...(d.package_files || [])];
+        files.llmAccess = d.llm_access || null;
+        return files;
     }
 
     /**
@@ -25233,9 +25263,11 @@ Based on the analysis...
         const colors = {
             success: { bg: '#d1fae5', border: '#10b981', text: '#065f46' },
             error: { bg: '#fee2e2', border: '#ef4444', text: '#991b1b' },
-            info: { bg: '#dbeafe', border: '#3b82f6', text: '#1e40af' }
+            info: { bg: '#dbeafe', border: '#3b82f6', text: '#1e40af' },
+            warning: { bg: '#fef3c7', border: '#f59e0b', text: '#92400e' }
         };
         const color = colors[type] || colors.info;
+        const warning = type === 'warning';   // bold, and up long enough to read
 
         const notification = document.createElement('div');
         notification.className = 'workflow-notification';
@@ -25249,7 +25281,8 @@ Based on the analysis...
             color: ${color.text};
             border-radius: 8px;
             font-size: 14px;
-            font-weight: 500;
+            font-weight: ${warning ? 700 : 500};
+            ${warning ? 'max-width: 480px;' : ''}
             z-index: 10000;
             box-shadow: 0 4px 12px rgba(0,0,0,0.15);
             animation: slideIn 0.3s ease;
@@ -25271,13 +25304,13 @@ Based on the analysis...
 
         document.body.appendChild(notification);
 
-        // Auto remove after 4 seconds
+        // Auto remove after 4 seconds (a warning: 10)
         setTimeout(() => {
             notification.style.opacity = '0';
             notification.style.transform = 'translateX(100%)';
             notification.style.transition = 'all 0.3s ease';
             setTimeout(() => notification.remove(), 300);
-        }, 4000);
+        }, warning ? 10000 : 4000);
     }
 
     // ==========================================

@@ -133,6 +133,7 @@ function createRouteDispatcher(): \FastRoute\Dispatcher
         $r->get('/api/v1/settings/copilot/connect', ['SettingsController', 'copilotConnectStatus']);
         $r->post('/api/v1/settings/copilot/token', ['SettingsController', 'setCopilotToken']);
         $r->post('/api/v1/settings/copilot/disconnect', ['SettingsController', 'disconnectCopilot']);
+        $r->get('/api/v1/settings/copilot/package-token', ['SettingsController', 'copilotPackageToken']);
 
         // Decision-model routing (browser run path; keys stay server-side)
         $r->get('/api/v1/dispatch/providers', ['DispatchController', 'providers']);
