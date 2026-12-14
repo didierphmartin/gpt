@@ -127,7 +127,8 @@
             return `${say}workflow "${bName}" leads back to a workflow already running (${[...names, bName].join(' → ')}).`;
         }
         if (chain.length > MAX_DEPTH) return `${say}workflows are nested more than ${MAX_DEPTH} deep (${[...names, bName].join(' → ')}).`;
-        if (Number(b.user_id) !== Number(host.user_id)) return `${say}workflow "${bName}" belongs to another owner than "${host.name}".`;
+        // A workflow never saved has no owner yet: the server checks it once it is saved.
+        if (host.user_id != null && Number(b.user_id) !== Number(host.user_id)) return `${say}workflow "${bName}" belongs to another owner than "${host.name}".`;
         const f = facts(b);
         if (f.kind) return `${say}workflow "${bName}" is ${KIND_TEXT[f.kind]} workflow and cannot be used as a step.`;
         if (f.start && f.option) return `${say}workflow "${bName}" starts on a Start option and cannot be used as a step.`;
@@ -138,7 +139,7 @@
     /** What the node itself shows about B (i18n key under workflow.workflowNode.warn), or null when B can be used. */
     function warning(b, host) {
         if (!b) return { key: 'missing', vars: {} };
-        if (Number(b.user_id) !== Number(host.user_id)) return { key: 'owner', vars: {} };
+        if (host.user_id != null && Number(b.user_id) !== Number(host.user_id)) return { key: 'owner', vars: {} };
         const f = facts(b);
         if (f.kind) return { key: 'kind', vars: { kind: f.kind } };
         if (f.start && f.option) return { key: 'startOption', vars: {} };

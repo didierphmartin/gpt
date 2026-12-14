@@ -105,6 +105,7 @@ test('the server messages, verbatim', async () => {
     const chain = Array.from({ length: 10 }, (_, i) => row(100 + i, `W${i}`, [[10, 'start'], [11, 'workflow', { name: `N${i}`, workflow_id: 101 + i }], [12, 'output']], [[100, 10, 11], [101, 11, 12]]));
     assert.equal(await err(chain, A(100)), 'Workflow node "N7": workflows are nested more than 8 deep (A → W0 → W1 → W2 → W3 → W4 → W5 → W6 → W7 → W8).');
     assert.equal(await err([B({ user_id: 8 })]), 'Workflow node "Use B": workflow "B" belongs to another owner than "A".');
+    assert.equal((await WN.expand(A(), { ...host, user_id: null }, loader(B({ user_id: 8 })))).error, undefined);
     assert.equal(await err([B({ orchestration: 'swarm' })]), 'Workflow node "Use B": workflow "B" is a swarm workflow and cannot be used as a step.');
     const rt = row(9, 'B', [[10, 'start', { runtime_mode: 'realtime' }], [12, 'output']], [[100, 10, 12]]);
     assert.equal(await err([rt]), 'Workflow node "Use B": workflow "B" is a realtime (voice) workflow and cannot be used as a step.');
@@ -124,6 +125,7 @@ test('warning: what the node shows about B', () => {
     assert.equal(WN.warning(B(), host), null);
     assert.deepEqual(WN.warning(null, host), { key: 'missing', vars: {} });
     assert.deepEqual(WN.warning(B({ user_id: 8 }), host), { key: 'owner', vars: {} });
+    assert.equal(WN.warning(B({ user_id: 8 }), { ...host, user_id: null }), null);   // A never saved: owner unknown
     assert.deepEqual(WN.warning(B({ orchestration: 'swarm' }), host), { key: 'kind', vars: { kind: 'swarm' } });
     assert.deepEqual(WN.warning(rt, host), { key: 'kind', vars: { kind: 'realtime' } });
     assert.deepEqual(WN.warning(two, host), { key: 'outputs', vars: { n: 2 } });

@@ -10344,8 +10344,10 @@ class WorkflowEditor {
                 }
                 const d = (await r.json())?.data;
                 if (!d) return null;
-                return { id: Number(d.id), name: String(d.name || ''), user_id: d.user_id, orchestration: d.orchestration || 'workflow',
+                const b = { id: Number(d.id), name: String(d.name || ''), user_id: d.user_id, orchestration: d.orchestration || 'workflow',
                     nodes: window.WorkflowNode.toNodes(d.graph || {}) };
+                (this._wfNodeBReady = this._wfNodeBReady || new Map()).set(wid, b);   // read without waiting (_wfUsedNeedFolder)
+                return b;
             })());
         }
         return this._wfNodeBCache.get(wid);
@@ -14569,6 +14571,7 @@ class WorkflowEditor {
             this.currentWorkflowIsRobot = !!workflowData.is_robot;
             this.currentWorkflowUserId = workflowData.user_id ?? null;   // a Workflow node's B must have the same owner
             this._wfNodeBCache = null;                                    // B may have changed since it was read
+            this._wfNodeBReady = null;
             this._applyRobotLock(!!workflowData.locked);
             // A workflow an automation manages says so: edits here are lost when it is regenerated.
             this._renderAutomationBanner(workflowData.automation_id);
@@ -18484,6 +18487,7 @@ class WorkflowEditor {
 
     /** An agent, code or playbook node of the canvas (not Start, Output, an ingestion step or an unconfigured template). */
     _wfReusable(id, nodes) {
+        if (window.WorkflowNode?.isExpanded(id)) return false;   // a used workflow's nodes always run (spec, phase 1)
         const n = nodes[id] || {};
         const d = n.data || {};
         const kind = this._wfNodeKind(id, nodes);
@@ -18861,7 +18865,8 @@ class WorkflowEditor {
             // envelope (code, playbook, a routed dispatcher) passes its output text, as today.
             const out = env ? (env.text || '') : this._wfOutputs?.[u];
             if (out == null || out === '') continue;
-            if (this._wfNodeKind(u, nodes) === 'start') { parts.push(out); continue; }
+            // Start's prompt, and what a used workflow's entry received, are the request itself: no label.
+            if (this._wfNodeKind(u, nodes) === 'start' || nodes[u]?.data?.role === 'entry') { parts.push(out); continue; }
             parts.push(`## ${name}\n${out}`);
         }
         return parts.join('\n\n');
@@ -19569,6 +19574,96 @@ class WorkflowEditor {
      * before conversation mode existed. The Output node's indicator follows it,
      * so the door is visible in both modes and honest in both.
      */
+    /** A canvas with Workflow nodes, expanded for a run ({nodes}), or {error} with the server's message. */
+    async _wfExpandForRun(nodes) {
+        const WN = window.WorkflowNode;
+        if (!WN || !Object.values(nodes || {}).some((n) => (n?.data?.type || n?.name) === 'workflow')) return { nodes };
+        this._wfNodeBCache = null;   // a run reads every used workflow as it is now
+        try {
+            return await WN.expand(nodes, this._wfNodeHost(), (wid) => this._wfNodeB(wid), { kind: (i, ns) => this._wfNodeKind(i, ns) });
+        } catch (e) {
+            return { error: `Workflow node: ${e?.message || e}` };
+        }
+    }
+
+    /** The prompt a node sees: in a used workflow, what its Workflow node received (spec: option 1); else the run's. */
+    _wfPromptFor(id, nodes, userPrompt) {
+        const from = nodes[id]?.data?.prompt_from;
+        const v = from == null ? null : this._wfOutputs?.[String(from)];
+        return v == null ? userPrompt : String(v);
+    }
+
+    /** A failed node's one-line summary; in a used workflow, the server's `Workflow "<B>" failed at "<node>": …`. */
+    _wfFailureSummary(id, nodes, name, output) {
+        const d = nodes[id]?.data || {};
+        return d.host_id != null && window.WorkflowNode ? window.WorkflowNode.failureSummary(d, name, output)
+            : window.CodeNode.failureSummary(name, output);
+    }
+
+    /**
+     * An entry or exit of a used workflow: it passes on what it received (the Output rule: a lone sender verbatim, with
+     * its data and files). The outermost ones also drive the Workflow node on the canvas: the entry lights it and
+     * starts its timer with the input, the exit ends it with the workflow's answer as its output.
+     */
+    _wfRunPassthrough(id, nodes) {
+        const d = nodes[id]?.data || {};
+        const value = this._wfOutputValue(id, nodes);
+        this._wfOutputs[id] = value;
+        const routed = this._wfRoutedTo || {};
+        const ups = [...new Set(this._wfUpstreamIds(id, nodes))]
+            .filter((u) => !routed[u] || routed[u].includes(String(id)))
+            .filter((u) => { const o = this._wfOutputs?.[u]; return o != null && o !== ''; });
+        this._wfEnvelopes[id] = (ups.length === 1 && this._wfEnvelopes?.[ups[0]]) || { text: value };
+        this._wfDeclared[id] = ups.length === 1 ? (this._wfDeclared?.[ups[0]] || null) : null;
+        if ((d.path || []).length !== 1) return;   // a nested workflow's entry/exit: the node shows the outer one only
+        const host = String(d.host_id);
+        const nd = this.nodeExecutionData[host] || (this.nodeExecutionData[host] = {});
+        if (d.role === 'entry') {
+            Object.assign(nd, { input: value, output: null, activity: Array.isArray(nd.activity) ? nd.activity : [],
+                agentName: d.name, startTime: Date.now(), success: null, error: null });
+            this.highlightNode(host, 'active', host, 'agent');
+            try { this.startNodeTimer(host, host); } catch (_) {}
+        } else if (nd.success !== false) {
+            Object.assign(nd, { output: value, success: true, endTime: Date.now() });
+            this.highlightNode(host, 'completed', host, 'agent');
+            try { this.stopNodeTimer(host); } catch (_) {}
+        }
+        this.updateModalInputOutput(host);
+    }
+
+    /** A node of a used workflow finished: one Activity line on its Workflow node ("Use B › Translator: done"); a failure turns the node red. */
+    _wfHostReport(id, nodes, ok, lastIn) {
+        const d = nodes[id]?.data || {};
+        if (d.host_id == null || this._wfNodeKind(id, nodes) === 'passthrough') return;
+        const host = String(d.host_id);
+        const name = d.agent_name || d.name || `node ${id}`;
+        if (d.prompt_from != null) lastIn[String(d.prompt_from)] = name;
+        const first = (String(this._wfOutputs?.[id] ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/^Error:\s*/, '');
+        const label = [...(d.path || []), name].join(' › ');
+        this._wfNodeLog(host, ok ? 'done' : 'error', ok ? `${label}: done` : `${label}: failed: ${first}`, ok ? 'info' : 'error');
+        if (!ok) {
+            const nd = this.nodeExecutionData[host] || (this.nodeExecutionData[host] = {});
+            nd.success = false;
+            nd.error = first;
+            this.highlightNode(host, 'error', host, 'agent');
+            try { this.stopNodeTimer(host); } catch (_) {}
+        }
+    }
+
+    /** Whether a workflow a Workflow node uses needs the synergyAI folder (only workflows already read: no await before the click's grant). */
+    _wfUsedNeedFolder(nodes, seen = new Set()) {
+        for (const n of Object.values(nodes || {})) {
+            const wid = Number(n?.data?.type === 'workflow' ? n.data.workflow_id : 0);
+            if (!wid || seen.has(wid)) continue;
+            seen.add(wid);
+            const b = this._wfNodeBReady?.get(wid);
+            if (!b) continue;
+            if (window.RunFolderCheck?.needsFolder(b.nodes, { debugMode: false, wholeGraph: true })) return true;
+            if (this._wfUsedNeedFolder(b.nodes, seen)) return true;
+        }
+        return false;
+    }
+
     async executeWorkflowInBrowser(userPrompt, { onProgress, headless = false, conversation = false } = {}) {
         this.lastUserPrompt = userPrompt;
         if (this._isSwarm()) {
@@ -19608,7 +19703,12 @@ class WorkflowEditor {
         const _wfStartedAt = Date.now();
         let _wfHadError = false;
         const _wfEndedByRoute = new Set(); // Output ids a code node's exit cut off (an unwired exit)
-        const nodes = this.editor.drawflow.drawflow.Home.data;
+        let nodes = this.editor.drawflow.drawflow.Home.data;
+        // A Workflow node runs as the workflow it uses (spec 2026-12-12-workflow-node-design): the run walks a copy of
+        // the canvas where each one is replaced by entry -> B's nodes -> exit (WorkflowNode.expand, the server's twin).
+        // The canvas keeps the node; everything B's nodes do shows on it (_wfRunPassthrough, _wfHostReport).
+        const expansion = await this._wfExpandForRun(nodes);
+        if (expansion.nodes) nodes = expansion.nodes;
         const ids = Object.keys(nodes);
         // Every node_start carries the node's kind and what it uses (MCP servers, skills); every node_complete the
         // time it took. Added here, once, so each place that reports a node keeps reporting only id and name.
@@ -19618,6 +19718,9 @@ class WorkflowEditor {
                 if (ev?.type === 'node_start') {
                     startedAt[ev.node_id] = Date.now();
                     Object.assign(ev, { kind: this._wfNodeKind(ev.node_id, nodes) }, this._wfNodeUses(ev.node_id, nodes));
+                    // A node of a used workflow is named by its path: "Use B › Translator".
+                    const nd = nodes[ev.node_id]?.data;
+                    if (nd?.host_id != null && ev.agent_name) ev.agent_name = [...(nd.path || []), ev.agent_name].join(' › ');
                 } else if (ev?.type === 'node_complete' && startedAt[ev.node_id]) {
                     ev.ms = Date.now() - startedAt[ev.node_id];
                 }
@@ -19654,7 +19757,7 @@ class WorkflowEditor {
         const WL = window.WorkflowLoops;
         const p = this._wfLoopPlan = WL ? WL.plan(Object.fromEntries([...reached].map(id => [id, nodes[id]])))
             : { loops: [], closing: new Set(), inLoop: new Set(), heads: new Map(), error: null };
-        const refused = p.error || '';
+        const refused = expansion.error || p.error || '';
         if (refused) _wfHadError = true;
         const loopRuns = new Map();   // loop head id -> its runs this run
         const kindUI = (id) => ['agent', 'playbook', 'code'].includes(this._wfNodeKind(id, nodes));
@@ -19672,6 +19775,14 @@ class WorkflowEditor {
                 if (kind === 'agent' || kind === 'playbook' || kind === 'code') { this.nodeExecutionData[id] = {}; this.highlightNode(id, 'idle', id, 'agent'); }
             }
             this._wfMarkReused(id, false);
+        }
+
+        // Each Workflow node shows the run of the workflow it uses (whose nodes are not on the canvas): start it clean.
+        const passRan = new Set();   // entries and exits that ran
+        const lastIn = {};           // entry id -> the last node of that workflow that finished (unreached-exit message)
+        for (const h of new Set(ids.map((id) => nodes[id]?.data?.host_id).filter((h) => h != null).map(String))) {
+            this.nodeExecutionData[h] = {};
+            this.highlightNode(h, 'idle', h, 'agent');
         }
 
         let guard = 0;
@@ -19702,7 +19813,7 @@ class WorkflowEditor {
                             nd.error = msg;
                             nd.activity = [...(Array.isArray(nd.activity) ? nd.activity : []), { ts: Date.now() / 1000, level: 'error', phase: 'error', message: msg }];
                             this.highlightNode(id, 'error', id, 'agent');
-                            this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, msg));
+                            this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, msg));
                             _wfHadError = true;
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: false }); } catch (_) {}
                             return;   // the finally below marks it done
@@ -19717,7 +19828,7 @@ class WorkflowEditor {
                         this._wfLogDecisionNotes(id, decision.notes);
                         const ok = await this._wfReuseLastRun(id, nodes, decision.kept);
                         if (!ok) {
-                            this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, this._wfOutputs[id]));
+                            this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, this._wfOutputs[id]));
                             _wfHadError = true;
                         }
                         // A reused routing node takes the route it kept, as when it produced the output.
@@ -19750,6 +19861,10 @@ class WorkflowEditor {
                         }
                         try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: ok }); } catch (_) {}
                         succeeded = ok;
+                    } else if (this._wfNodeKind(id, nodes) === 'passthrough') {
+                        this._wfRunPassthrough(id, nodes);
+                        passRan.add(String(id));
+                        succeeded = true;
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
                         succeeded = true;
@@ -19757,11 +19872,11 @@ class WorkflowEditor {
                         // It runs: its output is new, so a kept output below it is stale.
                         // Nodes that are never reused (Start, ingestion steps, ...) count like Start: they do not.
                         if (this._wfReusable(id, nodes)) this._wfRanThisRun.add(String(id));
-                        const ctx = this._wfBuildContext(id, nodes) || userPrompt;
+                        const ctx = this._wfBuildContext(id, nodes) || this._wfPromptFor(id, nodes, userPrompt);
                         const agentName = nodes[id].data?.agent_name || nodes[id].data?.name || `node ${id}`;
                         try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
                         if (this._wfNodeKind(id, nodes) === 'code' || this._wfNodeKind(id, nodes) === 'start') {
-                            const r = await this._runNodeAsCodeUnit(id, this._wfStartAsCode(id, nodes), userPrompt,
+                            const r = await this._runNodeAsCodeUnit(id, this._wfStartAsCode(id, nodes), this._wfPromptFor(id, nodes, userPrompt),
                                 head ? { loopFrom: head.from } : {});
                             // Only the children on the exit taken run; a failed node runs none of
                             // them (compiled stops there) and the run fails.
@@ -19791,7 +19906,7 @@ class WorkflowEditor {
                                 this._wfRoutedTo[String(id)] = res.chosen.map(String);
                             }
                             // A failed code node stops the chain as a failed agent does (spec goal A).
-                            if (!res.success) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, res.output));
+                            if (!res.success) this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, res.output));
                             else if (this._wfNodeKind(id, nodes) === 'code') await this._wfKeepLastRun(id, nodes, { exit: res.exit });
                             // A loop head taking the exit back into its loop skips nothing (its exit out still waits).
                             const intoLoop = res.success && res.chosen.length > 0 && WL && WL.skipsNothing(p, id, res.chosen);
@@ -19906,7 +20021,7 @@ class WorkflowEditor {
                             }
                         }
                         // A failed node stops the chain (_wfStopAfter): every node reachable from it is skipped.
-                        if (failed) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, stopLine || res?.output));
+                        if (failed) this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, stopLine || res?.output));
                         else if (!res?.unrouted && !res?.halt) {
                             // A dispatcher keeps the branch it chose (its node key), replayed when it is reused.
                             await this._wfKeepLastRun(id, nodes, (res?.route && dispatchTargets?.length)
@@ -19931,6 +20046,7 @@ class WorkflowEditor {
                 } finally {
                     done.add(id);
                     remaining.delete(id);
+                    this._wfHostReport(id, nodes, succeeded, lastIn);
                 }
                 // The node closed a loop: the loop's nodes run again (a failed node never re-arms).
                 if (succeeded && WL) for (const m of WL.rearm(p, id)) {
@@ -19946,7 +20062,16 @@ class WorkflowEditor {
         // The right signal is whether a prompt still exists, not "run done".
         this.updateStartNodeIndicator(!!(this.lastUserPrompt && String(this.lastUserPrompt).trim()));
         const outId = ids.find(id => this._wfNodeKind(id, nodes) === 'output');
-        const finalOutput = refused || (outId ? this._wfOutputs[outId] : '');
+        // A used workflow that started but never reached its Output (GraphWorkflowRunner::unreachedExit).
+        let unreached = '';
+        if (!refused && !_wfHadError) for (const id of ids) {
+            const d = nodes[id]?.data || {};
+            if (d.type !== 'passthrough' || d.role !== 'exit' || passRan.has(String(id)) || !passRan.has(String(d.entry_id))) continue;
+            unreached = window.WorkflowNode.unreachedExit(d.workflow_name, lastIn[String(d.entry_id)] || d.name);
+            _wfHadError = true;
+            break;
+        }
+        const finalOutput = refused || unreached || (outId ? this._wfOutputs[outId] : '');
         console.log('[wf-browser] run complete. outputs:', this._wfOutputs);
         const success = window.CodeNode
             ? window.CodeNode.runSucceeded({ finalOutput, hadError: _wfHadError, remaining: remaining.size,
@@ -20015,7 +20140,8 @@ class WorkflowEditor {
      */
     async _ensureRunFolder({ prompt = true, notify = (m) => this.showNotification(m, 'warning') } = {}) {
         const nodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
-        if (!window.RunFolderCheck?.needsFolder(nodes, { debugMode: !!this.debugMode, wholeGraph: this._isSwarm() })) return true;
+        if (!window.RunFolderCheck?.needsFolder(nodes, { debugMode: !!this.debugMode, wholeGraph: this._isSwarm() })
+            && !this._wfUsedNeedFolder(nodes)) return true;
         let s;
         try { s = window.localFs?.getStatus ? await window.localFs.getStatus() : { state: 'unsupported' }; }
         catch (_) { s = { state: 'denied' }; }
@@ -20075,6 +20201,8 @@ class WorkflowEditor {
      * @param {string} nodeType - Optional node type for fallback matching
      */
     highlightNode(nodeId, state, drawflowId = null, nodeType = null) {
+        // A used workflow's nodes are not on the canvas: their Workflow node shows them (_wfRunPassthrough, _wfHostReport).
+        if (window.WorkflowNode?.isExpanded(drawflowId ?? nodeId)) return;
         // Try to find the node using multiple strategies
         let nodeEl = null;
 
@@ -20154,6 +20282,7 @@ class WorkflowEditor {
      * Start timer display on a node
      */
     startNodeTimer(nodeId, drawflowId = null) {
+        if (window.WorkflowNode?.isExpanded(drawflowId ?? nodeId)) return;   // not on the canvas
         // Ensure the per-node timer registry exists (the browser-driven run path never initializes
         // this.executionState; only the SSE path does).
         if (!this.executionState) this.executionState = {};
@@ -20192,6 +20321,7 @@ class WorkflowEditor {
      * Stop timer display on a node (keeps final time visible, also after a redraw: see restoreNodeTimers)
      */
     stopNodeTimer(nodeId) {
+        if (window.WorkflowNode?.isExpanded(nodeId)) return;   // not on the canvas
         const timerInfo = this.executionState?.nodeTimers?.get(nodeId);
         if (!timerInfo) return;
         clearInterval(timerInfo.interval);
