@@ -374,7 +374,7 @@ class GraphWorkflowRunner
                     $outputLen = strlen($result['output'] ?? '');
                     error_log("[GraphWorkflowRunner] Storing output for node {$nodeId} ({$agentName}), output length: {$outputLen}");
 
-                    $this->nodeOutputs[$nodeId] = $result;
+                    $this->nodeOutputs[$nodeId] = $result = $this->answeredBy($result);
                     $executedNodes[] = $nodeId;
                     if (($f = $this->failureOf($nodes[$nodeId] ?? ['node_type' => 'agent'], $result)) !== null) {
                         $runFailure ??= $f;
@@ -458,7 +458,7 @@ class GraphWorkflowRunner
                 // Ensure DB connection is alive after potentially long LLM call
                 $this->ensureDbConnection();
 
-                $this->nodeOutputs[$currentNodeId] = $output;
+                $this->nodeOutputs[$currentNodeId] = $output = $this->answeredBy($output);
                 $executedNodes[] = $currentNodeId;
 
                 // Accumulate tokens for agent nodes
@@ -557,7 +557,7 @@ class GraphWorkflowRunner
 
                     // Store results and mark as executed
                     foreach ($parallelResults as $nodeId => $result) {
-                        $this->nodeOutputs[$nodeId] = $result;
+                        $this->nodeOutputs[$nodeId] = $result = $this->answeredBy($result);
                         $executedNodes[] = $nodeId;
                         if (($f = $this->failureOf($nodes[$nodeId] ?? ['node_type' => 'agent'], $result)) !== null) {
                             $runFailure ??= $f;
@@ -1465,6 +1465,15 @@ class GraphWorkflowRunner
     }
 
     /** Whether this run's model calls go through GitHub Copilot (the config the runner was built on). */
+    /** A node output with the provider that answered: GitHub Copilot when it is chosen, whatever the node stores. */
+    private function answeredBy(array $output): array
+    {
+        if (isset($output['provider']) && $this->copilotActive()) {
+            $output['provider'] = \Quantis\AIPortfolioAssistant\Services\CopilotAccess::PROVIDER;
+        }
+        return $output;
+    }
+
     private function copilotActive(): bool
     {
         return \Quantis\AIPortfolioAssistant\Services\CopilotAccess::isActive($this->config);

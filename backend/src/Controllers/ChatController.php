@@ -140,6 +140,9 @@ class ChatController
      * explained(): what happened, what to do, a reference) is shown as is; anything else goes through
      * humanizeProviderError().
      */
+    /** A chat with no provider: none is offered (no provider key, Copilot not chosen) or the caller named none. */
+    public const NO_PROVIDER_MESSAGE = 'No AI model is set up yet. In Settings, under LLMs and Decision API Keys, add a provider key or choose GitHub Copilot.';
+
     private static function userErrorMessage(\Throwable $e): string
     {
         if ($e instanceof \Quantis\AIPortfolioAssistant\Exceptions\ProviderException && $e->isExplained()) {
@@ -1855,7 +1858,7 @@ class ChatController
 
         // Then apply user's custom API keys (user keys override everything)
         $config = $this->applyUserApiKeys($config, $userId, $provider);
-        $config = CopilotAccess::withRequestModel($config, $provider, $requestModel);
+        $config = CopilotAccess::withRequestModel($config, $provider, $requestModel ?? $this->savedCopilotModel($provider, $userId));
         $assistant = new AIPortfolioAssistant($config);
 
         // Initialize usage logger
@@ -2149,6 +2152,9 @@ class ChatController
                 $options['tools_filter'] = $toolsFilter;
             }
 
+            if (empty($options['provider'])) {
+                throw ProviderException::explained('', self::NO_PROVIDER_MESSAGE, 400);
+            }
             $response = $assistant->streamChat($message, $sessionId, $userId, $conversationHistory, $options);
 
             // Calculate response time
@@ -2625,7 +2631,7 @@ class ChatController
 
         // Then apply user's custom API keys (user keys override everything)
         $config = $this->applyUserApiKeys($config, $userId, $provider);
-        $config = CopilotAccess::withRequestModel($config, $provider, $requestModel);
+        $config = CopilotAccess::withRequestModel($config, $provider, $requestModel ?? $this->savedCopilotModel($provider, $userId));
 
         // Per-node overrides from the workflow agent form win over the provider-config
         // defaults. Write into the provider's config block at its actual location — root
@@ -3019,6 +3025,13 @@ class ChatController
     }
 
     /** A model the request names in $field (the picker's model for provider 'copilot'), or null. */
+    /** Provider 'copilot' named without a model: the user's model from Settings (null for any other provider). */
+    private function savedCopilotModel(?string $provider, $userId): ?string
+    {
+        return $provider === CopilotAccess::PROVIDER && is_numeric($userId)
+            ? CopilotAccess::selectedModel($this->db, (int) $userId) : null;
+    }
+
     private static function requestModel(array $input, string $field): ?string
     {
         $model = $input[$field] ?? null;

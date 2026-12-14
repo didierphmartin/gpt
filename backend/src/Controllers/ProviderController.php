@@ -89,7 +89,7 @@ class ProviderController
                 $mcpAllowlist = (new PackageResolver($this->db))->allowedMcpServers(
                     is_numeric($userIdForPackage) ? (int)$userIdForPackage : null
                 );
-                $mcpLoader->loadToolsForUser(null, $mcpAllowlist);
+                $mcpLoader->loadToolsForUser(is_numeric($userIdForPackage) ? (string) $userIdForPackage : null, $mcpAllowlist);
                 if ($mcpLoader->hasTools()) {
                     $mcpTools = $mcpLoader->getTools();
                     foreach ($mcpTools as $toolName => $toolInfo) {

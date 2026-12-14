@@ -273,7 +273,7 @@ class AIPortfolioAssistant
 
             return $response;
         } catch (\Throwable $e) {
-            $sseClient->sendError($e->getMessage());
+            // The caller (ChatController) sends the one error event, worded for the user.
             throw $e;
         }
     }

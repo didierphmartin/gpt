@@ -600,6 +600,41 @@ final class CopilotRoutingTest extends TestCase
         $this->assertSame('gpt-5-mini', $prop->getValue($updater));
     }
 
+    public function testCopilotChatWithoutAModelUsesTheSavedModel(): void
+    {
+        $db = $this->copilotDb();
+        $db->exec("CREATE TABLE user_model_selections (user_id INTEGER, provider TEXT, model TEXT)");
+        $db->exec("INSERT INTO user_model_selections VALUES (" . self::USER . ", 'copilot', 'gpt-5-mini')");
+        $c = new ChatController($db, $this->config('http://bridge:8792'));
+        $m = new \ReflectionMethod(ChatController::class, 'savedCopilotModel');
+        $m->setAccessible(true);
+        $this->assertSame('gpt-5-mini', $m->invoke($c, 'copilot', (string) self::USER));
+        $this->assertNull($m->invoke($c, 'claude', (string) self::USER), 'other providers keep their own model');
+        $this->assertNull($m->invoke($c, 'copilot', (string) self::OTHER), 'no saved model: still refused later, never guessed');
+    }
+
+    public function testNodeOutputsNameCopilotAsTheProvider(): void
+    {
+        $config = CopilotAccess::apply($this->copilotDb(), $this->config('http://bridge:8792'), self::USER);
+        $runner = $this->dispatcherRunner($this->db(), $config, Mockery::mock(AgentRunner::class));
+        $m = new \ReflectionMethod(GraphWorkflowRunner::class, 'answeredBy');
+        $m->setAccessible(true);
+        $this->assertSame('copilot', $m->invoke($runner, ['type' => 'agent', 'provider' => 'claude'])['provider']);
+        $this->assertArrayNotHasKey('provider', $m->invoke($runner, ['type' => 'start']));
+        $keys = $this->dispatcherRunner($this->db(), $this->config('http://bridge:8792'), Mockery::mock(AgentRunner::class));
+        $this->assertSame('claude', $m->invoke($keys, ['type' => 'agent', 'provider' => 'claude'])['provider'], 'keys runs unchanged');
+    }
+
+    public function testChatWithoutAProviderGetsAnExplainedError(): void
+    {
+        $src = (string) file_get_contents(__DIR__ . '/../../src/Controllers/ChatController.php');
+        $this->assertMatchesRegularExpression('/empty\(\$options\[\'provider\'\]\)\) \{\s*throw ProviderException::explained\(\'\', self::NO_PROVIDER_MESSAGE/', $src);
+        $this->assertStringContainsString('choose GitHub Copilot', ChatController::NO_PROVIDER_MESSAGE);
+        $this->assertStringNotContainsString('.env', ChatController::NO_PROVIDER_MESSAGE);
+        $assistant = (string) file_get_contents(__DIR__ . '/../../src/AIPortfolioAssistant.php');
+        $this->assertStringNotContainsString('sendError(', $assistant, 'one error event per failed chat: the controller sends it');
+    }
+
     public function testRequestedCopilotProviderGetsTheExecutor(): void
     {
         $db = $this->copilotDb();
