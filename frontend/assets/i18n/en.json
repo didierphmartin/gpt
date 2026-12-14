@@ -1587,7 +1587,8 @@
         "tokenDistribution": "Token Distribution",
         "estimatedCost": "Estimated Cost",
         "costUnavailable": "Pricing not set for this provider",
-        "costBasis": "Based on centralized per-token pricing"
+        "costBasis": "Based on centralized per-token pricing",
+        "copilotPlanBasis": "Paid by your GitHub Copilot plan: no per-token price"
       },
       "logs": {
         "title": "Execution Logs",

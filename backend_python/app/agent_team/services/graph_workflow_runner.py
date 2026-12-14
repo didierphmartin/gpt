@@ -195,7 +195,10 @@ class NodeLogFormat:
         return f"skill timed out after {seconds}s"
 
     @staticmethod
-    def completed(tokens: int, costUsd: float | None) -> str:
+    def completed(tokens: int, costUsd: float | None, billing: str | None = None) -> str:
+        """billing 'copilot_plan': the GitHub Copilot plan paid the call, no price is shown."""
+        if costUsd is None and billing == 'copilot_plan':
+            return f"completed ({tokens} tok, Copilot plan)"
         if costUsd is not None:
             return f"completed ({tokens} tok, ${costUsd:.4f})"
         return f"completed ({tokens} tok)"
@@ -562,6 +565,7 @@ class GraphWorkflowRunner:
                     'cost_usd': self._computeNodeCost(output.get('provider'), inputTokens, outputTokens),
                     # A dispatcher's choice, so a viewer of the run log (the live overlay) can fade the other links.
                     'route': output.get('route'),
+                    **self._billing(),
                 })
 
                 # Phase 0: record an execution trace for agent nodes.
@@ -1271,7 +1275,8 @@ class GraphWorkflowRunner:
             'invocation_mode': 'workflow_node',
             'workflow_id': self.currentWorkflowId,
             'node_id': nodeId,
-            'provider': provider,
+            # Through GitHub Copilot the call went to the bridge, whatever provider the node names.
+            'provider': CopilotAccess.PROVIDER if self._copilotActive() else provider,
             'model': model,
             'skill_dir': skillDir,
             'script': sr.get('script'),
@@ -1286,6 +1291,7 @@ class GraphWorkflowRunner:
             'tokens_in': inTok,
             'tokens_out': outTok,
             'cost_usd': self._computeNodeCost(provider, inTok, outTok),
+            **self._billing(),
         })
         # Mirror the skill stdout/logs into the per-run event log.
         self._emitNodeEvent('node_trace', node, {
@@ -1309,14 +1315,22 @@ class GraphWorkflowRunner:
             return
         raise RuntimeError(f'Skill "{d}" can only run from the editor or in a compiled program: this run has no browser to run it.')
 
+    def _copilotActive(self) -> bool:
+        """Whether this run's model calls go through GitHub Copilot (the config the runner was built on)."""
+        return CopilotAccess.isActive(self.config)
+
+    def _billing(self) -> dict:
+        """{'billing': 'copilot_plan'} when the Copilot plan pays this run's calls, else nothing (keys runs unchanged)."""
+        return {'billing': 'copilot_plan'} if self._copilotActive() else {}
+
     def _computeNodeCost(self, provider: str | None, inputTokens: int, outputTokens: int) -> float | None:
         """Compute USD cost for a node from its token usage and provider pricing (PHP 1134-1140).
         Returns None when pricing is unknown so the UI can show "—" rather than a misleading $0.00."""
+        # The Copilot plan pays: no price is shown, never one of the named provider's (None, not 0.0 = "$0.00").
+        if self._copilotActive():
+            return None
         if php_empty(provider):
             return None
-        # The Copilot plan pays: a node run through it costs nothing per token.
-        if provider.lower() == CopilotAccess.PROVIDER:
-            return 0.0
         priceIn, priceOut = self._getProviderPricing(provider)
         if priceIn is None and priceOut is None:
             return None
@@ -1918,7 +1932,8 @@ class GraphWorkflowRunner:
         }
 
         if success:
-            self._nodeLog(state['node'], 'info', 'done', NodeLogFormat.completed(inputTokens + outputTokens, cost))
+            self._nodeLog(state['node'], 'info', 'done',
+                          NodeLogFormat.completed(inputTokens + outputTokens, cost, self._billing().get('billing')))
 
         self._emitNodeEvent('node_complete', state['node'], {
             'agent_name': agent.getName(),
@@ -1927,6 +1942,7 @@ class GraphWorkflowRunner:
             'input_tokens': inputTokens,
             'output_tokens': outputTokens,
             'cost_usd': cost,
+            **self._billing(),
         })
 
         self._recordExecutionTrace(

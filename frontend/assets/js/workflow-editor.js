@@ -23198,6 +23198,8 @@ Based on the analysis...
                 nd.outputTokens = event.output_tokens || 0;
                 nd.totalTokens = nd.inputTokens + nd.outputTokens;
                 nd.costUsd = (event.cost_usd !== undefined && event.cost_usd !== null) ? Number(event.cost_usd) : null;
+                // 'copilot_plan': the GitHub Copilot plan paid this node (no price is shown).
+                nd.billing = event.billing || null;
                 nd.agentName = event.agent_name || nd.agentName || null;
                 nd.success = event.success !== false;
                 break;
@@ -24115,6 +24117,7 @@ Based on the analysis...
         if (data.executionTime) meta.push(`${tl('duration')}: ${(data.executionTime / 1000).toFixed(1)}s`);
         if (data.totalTokens) meta.push(`${tl('tokens')}: ${data.totalTokens}`);
         if (data.costUsd != null) meta.push(`${tl('cost')}: $${Number(data.costUsd).toFixed(4)}`);
+        else if (data.billing === 'copilot_plan') meta.push(`${tl('cost')}: ${this.t('infoBar.copilotPlan')}`);
         if (meta.length) html += `<div class="mt-2 text-[11px] text-gray-400">${esc(meta.join(' · '))}</div>`;
 
         return html;
@@ -24223,7 +24226,9 @@ Based on the analysis...
         const agentName = execData.agentName || 'Agent';
         const success = execData.success !== false;
         const costUsd = (execData.costUsd !== undefined && execData.costUsd !== null) ? execData.costUsd : null;
-        const formatCost = (c) => c == null ? '—' : (c < 0.01 ? `$${c.toFixed(5)}` : `$${c.toFixed(4)}`);
+        const copilotPlan = costUsd == null && execData.billing === 'copilot_plan';
+        const formatCost = (c) => copilotPlan ? this.escapeHtml(this.t('infoBar.copilotPlan'))
+            : (c == null ? '—' : (c < 0.01 ? `$${c.toFixed(5)}` : `$${c.toFixed(4)}`));
 
         // Format execution time
         const formatTime = (ms) => {
@@ -24288,7 +24293,9 @@ Based on the analysis...
                             <span class="text-sm font-medium text-gray-600">${tf('estimatedCost') || 'Estimated Cost'}</span>
                         </div>
                         <div class="text-2xl font-bold text-gray-900">${formatCost(costUsd)}</div>
-                        <div class="text-xs text-gray-500 mt-1">${costUsd == null
+                        <div class="text-xs text-gray-500 mt-1">${copilotPlan
+                            ? tf('copilotPlanBasis')
+                            : costUsd == null
                             ? (tf('costUnavailable') || 'Pricing not set for this provider')
                             : (tf('costBasis') || 'Based on centralized per-token pricing')}</div>
                     </div>

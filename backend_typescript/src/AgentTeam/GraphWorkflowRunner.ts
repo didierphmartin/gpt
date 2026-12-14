@@ -109,7 +109,9 @@ const NodeLogFormat = {
   modelRequestedTool(tool: string): string {
     return `model requested ${tool}`;
   },
-  completed(tokens: number, costUsd: number | null): string {
+  /** billing 'copilot_plan': the GitHub Copilot plan paid the call, no price is shown. */
+  completed(tokens: number, costUsd: number | null, billing: string | null = null): string {
+    if (costUsd === null && billing === 'copilot_plan') return `completed (${tokens} tok, Copilot plan)`;
     return costUsd !== null
       ? `completed (${tokens} tok, $${costUsd.toFixed(4)})`
       : `completed (${tokens} tok)`;
@@ -219,6 +221,11 @@ export class GraphWorkflowRunner {
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
   private pricingCache: Record<string, [number | null, number | null]> = {};
+  /**
+   * Whether this run's user reaches the models through GitHub Copilot: read once at run start (one choice read
+   * per run, the same for every node). PHP reads it off the config the runner was built on (CopilotAccess::isActive).
+   */
+  private copilot = false;
 
   private runId = '';
   private currentWorkflowId: number | null = null;
@@ -361,6 +368,7 @@ export class GraphWorkflowRunner {
     }
     this.totalInputTokens = 0;
     this.totalOutputTokens = 0;
+    this.copilot = await CopilotAccess.isRouted(userId);
     const startTime = Date.now();
 
     const userPrompt: string = inputVariables.prompt ?? inputVariables.input ?? '';
@@ -498,6 +506,7 @@ export class GraphWorkflowRunner {
           cost_usd: await this.computeNodeCost(output.provider ?? null, inputTokens, outputTokens),
           // A dispatcher's choice, so a viewer of the run log (the live overlay) can fade the other links.
           route: output.route ?? null,
+          ...this.billing(),
         });
 
         if ((output.type ?? '') === 'agent') {
@@ -2249,7 +2258,7 @@ export class GraphWorkflowRunner {
     };
 
     if (success) {
-      this.nodeLog(state.node, 'info', 'done', NodeLogFormat.completed(inputTokens + outputTokens, cost));
+      this.nodeLog(state.node, 'info', 'done', NodeLogFormat.completed(inputTokens + outputTokens, cost, this.billing().billing ?? null));
     }
 
     this.emitNodeEvent('node_complete', state.node, {
@@ -2259,6 +2268,7 @@ export class GraphWorkflowRunner {
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       cost_usd: cost,
+      ...this.billing(),
     });
 
     // Phase 0: record an execution trace for this parallel agent node (mirrors PHP finalizeParallelNode).
@@ -2287,10 +2297,15 @@ export class GraphWorkflowRunner {
     return pair;
   }
 
+  /** { billing: 'copilot_plan' } when the Copilot plan pays this run's calls, else nothing (keys runs unchanged). */
+  private billing(): { billing?: string } {
+    return this.copilot ? { billing: 'copilot_plan' } : {};
+  }
+
   private async computeNodeCost(provider: string | null, inputTokens: number, outputTokens: number): Promise<number | null> {
+    // The Copilot plan pays: no price is shown, never one of the named provider's (null, not 0 = "$0.00").
+    if (this.copilot) return null;
     if (!provider) return null;
-    // The Copilot plan pays: a node run through it costs nothing per token.
-    if (provider.toLowerCase() === CopilotAccess.PROVIDER) return 0;
     const [priceIn, priceOut] = await this.getProviderPricing(provider);
     if (priceIn === null && priceOut === null) return null;
     return (inputTokens * (priceIn ?? 0) + outputTokens * (priceOut ?? 0)) / 1_000_000;
@@ -2434,7 +2449,8 @@ export class GraphWorkflowRunner {
         invocation_mode: 'workflow_node',
         workflow_id: this.currentWorkflowId,
         node_id: nodeId,
-        provider,
+        // Through GitHub Copilot the call went to the bridge, whatever provider the node names.
+        provider: this.copilot ? CopilotAccess.PROVIDER : provider,
         model,
         skill_dir: config.bound_skill?.dir_name ?? null,
         script: sr.script ?? null,
@@ -2449,6 +2465,7 @@ export class GraphWorkflowRunner {
         tokens_in: inTok,
         tokens_out: outTok,
         cost_usd: await this.computeNodeCost(provider, inTok, outTok),
+        ...this.billing(),
       });
     } catch (e: any) {
       console.error('[GraphWorkflowRunner] recordExecutionTrace insert failed: ' + (e?.message ?? e));

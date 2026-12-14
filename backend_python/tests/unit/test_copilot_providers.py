@@ -1,7 +1,7 @@
 """Port of backend/tests/Unit/CopilotProvidersTest.php.
 
 Model pickers and cost under GitHub Copilot: /providers offers a Copilot user one provider, "GitHub Copilot", with
-the bridge's models; Copilot has no per-token price (the plan pays), so a workflow node costs 0.
+the bridge's models; Copilot has no per-token price (the plan pays), so a workflow node shows no price.
 """
 from __future__ import annotations
 
@@ -156,5 +156,13 @@ def test_copilot_has_no_price():
         PricingResolver(db).resolve('copilot')
     assert 'Copilot' in str(e.value)
 
+    # A node through Copilot shows no price at all (None, not "$0.00"), whatever provider it names
+    # (test_copilot_node_cost covers the events and the trace).
     runner = GraphWorkflowRunner.__new__(GraphWorkflowRunner)
-    assert runner._computeNodeCost('copilot', 1200, 300) == 0.0
+    runner.db = db
+    runner.pricingCache = {}
+    runner.config = {'llm_access': 'copilot', 'providers': {'copilot': {'base_url': 'http://b/v1'}}}
+    assert runner._computeNodeCost('copilot', 1200, 300) is None
+    assert runner._computeNodeCost('claude', 1200, 300) is None
+    runner.config = {}
+    assert runner._computeNodeCost('copilot', 1200, 300) is None

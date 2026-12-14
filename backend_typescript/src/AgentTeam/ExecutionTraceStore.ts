@@ -116,6 +116,8 @@ export class ExecutionTraceStore {
         round_limit_hit: !phpEmpty(t.round_limit_hit),
         loop_detected: !phpEmpty(t.loop_detected),
       };
+      // Who paid: 'copilot_plan' for a call through GitHub Copilot (no price); absent for provider keys.
+      if (t.billing !== undefined && t.billing !== null) (payload as any).billing = t.billing;
 
       // Queryable columns (NOT user_action — its DEFAULT 'none' applies).
       const runId = this.coerce('run_id', t.run_id ?? null);

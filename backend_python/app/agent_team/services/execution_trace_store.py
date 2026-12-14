@@ -130,6 +130,9 @@ class ExecutionTraceStore:
                 'round_limit_hit': not php_empty(t.get('round_limit_hit')),
                 'loop_detected': not php_empty(t.get('loop_detected')),
             }
+            # Who paid: 'copilot_plan' for a call through GitHub Copilot (no price); absent for provider keys.
+            if t.get('billing') is not None:
+                payload['billing'] = t['billing']
 
             cols = kept + ['payload']
             placeholders = ', '.join(':' + c for c in cols)

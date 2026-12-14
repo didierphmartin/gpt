@@ -117,6 +117,10 @@ SQL;
                 'round_limit_hit'    => !empty($t['round_limit_hit']),
                 'loop_detected'      => !empty($t['loop_detected']),
             ];
+            // Who paid: 'copilot_plan' for a call through GitHub Copilot (no price); absent for provider keys.
+            if (isset($t['billing'])) {
+                $payload['billing'] = $t['billing'];
+            }
 
             $cols = array_merge($kept, ['payload']);
             $placeholders = implode(', ', array_map(fn($c) => ':' . $c, $cols));

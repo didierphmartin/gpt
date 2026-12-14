@@ -44,8 +44,12 @@ final class NodeLogFormat
         return "skill timed out after {$seconds}s";
     }
 
-    public static function completed(int $tokens, ?float $costUsd): string
+    /** $billing 'copilot_plan': the GitHub Copilot plan paid the call, no price is shown. */
+    public static function completed(int $tokens, ?float $costUsd, ?string $billing = null): string
     {
+        if ($costUsd === null && $billing === 'copilot_plan') {
+            return sprintf('completed (%d tok, Copilot plan)', $tokens);
+        }
         return $costUsd !== null
             ? sprintf('completed (%d tok, $%.4f)', $tokens, $costUsd)
             : sprintf('completed (%d tok)', $tokens);

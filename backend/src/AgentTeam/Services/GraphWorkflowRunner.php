@@ -490,7 +490,7 @@ class GraphWorkflowRunner
                     'cost_usd' => $this->computeNodeCost($output['provider'] ?? null, $inputTokens, $outputTokens),
                     // A dispatcher's choice, so a viewer of the run log (the live overlay) can fade the other links.
                     'route' => $output['route'] ?? null,
-                ]);
+                ] + $this->billing());
 
                 // Phase 0: record an execution trace for agent nodes.
                 if (($output['type'] ?? '') === 'agent') {
@@ -1433,7 +1433,8 @@ class GraphWorkflowRunner
             'invocation_mode'    => 'workflow_node',
             'workflow_id'        => $this->currentWorkflowId,
             'node_id'            => $nodeId,
-            'provider'           => $provider,
+            // Through GitHub Copilot the call went to the bridge, whatever provider the node names.
+            'provider'           => $this->copilotActive() ? \Quantis\AIPortfolioAssistant\Services\CopilotAccess::PROVIDER : $provider,
             'model'              => $model,
             'skill_dir'          => self::primarySkill($config)['dir_name'] ?? null,
             'script'             => $sr['script'] ?? null,
@@ -1448,7 +1449,7 @@ class GraphWorkflowRunner
             'tokens_in'          => $inTok,
             'tokens_out'         => $outTok,
             'cost_usd'           => $this->computeNodeCost($provider, $inTok, $outTok),
-        ]);
+        ] + $this->billing());
         // Mirror the skill stdout/logs into the per-run event log so the node
         // form can show them after the fact (the DB trace isn't read back by
         // the frontend). emitNodeEvent persists + streams.
@@ -1463,11 +1464,23 @@ class GraphWorkflowRunner
         ]);
     }
 
+    /** Whether this run's model calls go through GitHub Copilot (the config the runner was built on). */
+    private function copilotActive(): bool
+    {
+        return \Quantis\AIPortfolioAssistant\Services\CopilotAccess::isActive($this->config);
+    }
+
+    /** ['billing' => 'copilot_plan'] when the Copilot plan pays this run's calls, else nothing (keys runs unchanged). */
+    private function billing(): array
+    {
+        return $this->copilotActive() ? ['billing' => 'copilot_plan'] : [];
+    }
+
     private function computeNodeCost(?string $provider, int $inputTokens, int $outputTokens): ?float
     {
+        // The Copilot plan pays: no price is shown, never one of the named provider's (null, not 0.0 = "$0.00").
+        if ($this->copilotActive()) return null;
         if (!$provider) return null;
-        // The Copilot plan pays: a node run through it costs nothing per token.
-        if (strtolower($provider) === \Quantis\AIPortfolioAssistant\Services\CopilotAccess::PROVIDER) return 0.0;
         [$priceIn, $priceOut] = $this->getProviderPricing($provider);
         if ($priceIn === null && $priceOut === null) return null;
         return ($inputTokens * ($priceIn ?? 0) + $outputTokens * ($priceOut ?? 0)) / 1_000_000;
@@ -2230,7 +2243,7 @@ class GraphWorkflowRunner
 
         if ($success) {
             $this->nodeLog($state['node'], 'info', 'done',
-                \AgentTeam\Services\NodeLogFormat::completed($inputTokens + $outputTokens, $cost));
+                \AgentTeam\Services\NodeLogFormat::completed($inputTokens + $outputTokens, $cost, $this->billing()['billing'] ?? null));
         }
 
         $this->emitNodeEvent('node_complete', $state['node'], [
@@ -2240,7 +2253,7 @@ class GraphWorkflowRunner
             'input_tokens' => $inputTokens,
             'output_tokens' => $outputTokens,
             'cost_usd' => $cost,
-        ]);
+        ] + $this->billing());
 
         $this->recordExecutionTrace($state['node'], $agent->getProvider(),
             method_exists($agent, 'getModel') ? $agent->getModel() : null,

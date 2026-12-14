@@ -117,10 +117,15 @@ test('a Copilot verifier with another model is another LLM', () => {
   assert.equal(other('claude', null, 'claude', 'x'), false);
 });
 
-test('Copilot has no price; a node run through it costs 0', async () => {
+test('Copilot has no price; a node run through it shows none', async () => {
   // Even a stray catalog row does not give Copilot a price.
   d.exec(`INSERT INTO system_llm_settings (provider_key, display_name, enabled, price_input_per_1m, price_output_per_1m) VALUES ('copilot', 'x', 0, 1, 1)`);
   await assert.rejects(resolvePricing('copilot'), (e: any) => e instanceof PricingUnavailableError && /Copilot/.test(e.message));
+  // Null, not 0 ("$0.00"), whatever provider the node names (CopilotNodeCost covers the events and the trace).
   const runner: any = new GraphWorkflowRunner({});
-  assert.equal(await runner.computeNodeCost('copilot', 1200, 300), 0);
+  runner.copilot = true;
+  assert.equal(await runner.computeNodeCost('copilot', 1200, 300), null);
+  assert.equal(await runner.computeNodeCost('claude', 1200, 300), null);
+  runner.copilot = false;
+  assert.equal(await runner.computeNodeCost('copilot', 1200, 300), null);
 });

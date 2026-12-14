@@ -15,7 +15,7 @@ use Quantis\AIPortfolioAssistant\Services\PricingResolver;
 /**
  * Model pickers and cost under GitHub Copilot: /providers offers a Copilot
  * user one provider, "GitHub Copilot", with the bridge's models; Copilot has
- * no per-token price (the plan pays), so a workflow node costs 0.
+ * no per-token price (the plan pays), so a workflow node shows no price (the Copilot plan pays).
  */
 final class CopilotProvidersTest extends TestCase
 {
@@ -198,8 +198,17 @@ final class CopilotProvidersTest extends TestCase
             $this->assertStringContainsString('Copilot', $e->getMessage());
         }
 
-        $runner = (new \ReflectionClass(GraphWorkflowRunner::class))->newInstanceWithoutConstructor();
+        // A node through Copilot shows no price at all (null, not "$0.00"), whatever provider it names
+        // (AgentTeam/CopilotNodeCostTest covers the events and the trace).
+        $ref = new \ReflectionClass(GraphWorkflowRunner::class);
+        $runner = $ref->newInstanceWithoutConstructor();
+        $ref->getProperty('db')->setValue($runner, $db);
+        $ref->getProperty('pricingCache')->setValue($runner, []);
         $cost = new \ReflectionMethod(GraphWorkflowRunner::class, 'computeNodeCost');
-        $this->assertSame(0.0, $cost->invoke($runner, 'copilot', 1200, 300));
+        $ref->getProperty('config')->setValue($runner, ['llm_access' => 'copilot', 'providers' => ['copilot' => ['base_url' => 'http://b/v1']]]);
+        $this->assertNull($cost->invoke($runner, 'copilot', 1200, 300));
+        $this->assertNull($cost->invoke($runner, 'claude', 1200, 300));
+        $ref->getProperty('config')->setValue($runner, []);
+        $this->assertNull($cost->invoke($runner, 'copilot', 1200, 300));
     }
 }
