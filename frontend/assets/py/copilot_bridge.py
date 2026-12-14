@@ -169,12 +169,18 @@ def _declared_tools(tools: list[dict] | None) -> list[dict]:
     return out
 
 
+def _tool_names(tools: list[dict] | None) -> list[str]:
+    """The declared tools' names, sorted: a live session keeps the tools it was opened with."""
+    return sorted(str(t.get("function", t).get("name") or "") for t in tools or [])
+
+
 # --- Sessions and the bridge ----------------------------------------------------------------------------------------
 
 @dataclass
 class _Held:
     session: LiveSession
     model: str
+    tools: list[str] = field(default_factory=list)  # the declared tool names it was opened with, sorted
     fingerprint: str = ""
     pending: list[str] = field(default_factory=list)
     last_used: float = field(default_factory=time.monotonic)
@@ -215,13 +221,16 @@ class Bridge:
             except Exception:  # noqa: BLE001 - the old sign-in is dropped anyway
                 pass
 
-    def _claim(self, model: str, messages: list[dict]) -> tuple[_Held, dict] | None:
-        """The idle session this request continues, removed from the pool, with what to play; else None."""
+    def _claim(self, model: str, messages: list[dict], tools: list[str] | None = None) -> tuple[_Held, dict] | None:
+        """The idle session this request continues, removed from the pool, with what to play; else None. A session
+        is continued only with the same declared tools (``tools``: sorted names): a session's tools are fixed when
+        it opens, so a turn that declares others (a named tool_choice, then auto) opens a new session."""
+        tools = tools or []
         k = 0
         while k < len(messages) and messages[len(messages) - 1 - k].get("role") == "tool":
             k += 1
         for h in self._sessions:
-            if h.model != model:
+            if h.model != model or h.tools != tools:
                 continue
             if k and h.pending:
                 trailing = messages[len(messages) - k:]
@@ -242,14 +251,14 @@ class Bridge:
         messages = list(request.get("messages") or [])
         await self.sweep()
         async with self._lock:
-            claimed = self._claim(model, messages)
+            claimed = self._claim(model, messages, _tool_names(request.get("tools")))
         try:
             if claimed:
                 held, play = claimed
             else:
                 system = "\n\n".join(_text(m.get("content")) for m in messages if m.get("role") == "system")
                 session = await self.backend.open(model, system, _declared_tools(request.get("tools")))
-                held = _Held(session, model)
+                held = _Held(session, model, _tool_names(request.get("tools")))
                 play = {"prompt": transcript_prompt([m for m in messages if m.get("role") != "system"])}
         except BridgeError:
             raise

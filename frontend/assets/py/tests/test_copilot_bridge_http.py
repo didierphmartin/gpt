@@ -235,6 +235,40 @@ def test_tool_choice_auto_declares_every_tool():
     assert [t["name"] for t in backend.sessions[0].tools] == ["lookup_order", "cancel_order"]
 
 
+def test_other_declared_tools_open_a_new_session():
+    """Review I4: a session's tools are fixed when it opens. Turn 1 names one tool and gets a tool call; turn 2 sends
+    the result with tool_choice auto and both tools: a new session with both, not the one that knows only one."""
+    backend = FakeBackend([[cb.ToolRequest("req-1", "lookup_order", {"order_id": "A-1042"})]],
+                          [[cb.Done("Order A-1042 ships today.")]])
+    client = client_for(backend)
+    r1 = client.post("/v1/chat/completions", json={
+        "model": "gpt-5", "messages": [USER], "tools": TOOLS,
+        "tool_choice": {"type": "function", "function": {"name": "lookup_order"}}})
+    message = r1.json()["choices"][0]["message"]
+    assert message["tool_calls"][0]["id"] == "req-1"
+    r2 = client.post("/v1/chat/completions", json={
+        "model": "gpt-5", "tools": TOOLS, "tool_choice": "auto",
+        "messages": [USER, message, {"role": "tool", "tool_call_id": "req-1", "content": "shipped"}]})
+    assert r2.json()["choices"][0]["message"]["content"] == "Order A-1042 ships today."
+    assert len(backend.sessions) == 2  # backend.open called twice
+    assert [t["name"] for t in backend.sessions[0].tools] == ["lookup_order"]
+    assert [t["name"] for t in backend.sessions[1].tools] == ["lookup_order", "cancel_order"]
+    assert backend.sessions[0].resolved == []
+
+
+def test_same_declared_tools_resume_the_session():
+    backend = FakeBackend([[cb.ToolRequest("req-1", "lookup_order", {"order_id": "A-1042"})],
+                           [cb.Done("Order A-1042 ships today.")]])
+    client = client_for(backend)
+    r1 = client.post("/v1/chat/completions", json={"model": "gpt-5", "messages": [USER], "tools": TOOLS})
+    message = r1.json()["choices"][0]["message"]
+    client.post("/v1/chat/completions", json={
+        "model": "gpt-5", "tools": list(reversed(TOOLS)),
+        "messages": [USER, message, {"role": "tool", "tool_call_id": "req-1", "content": "shipped"}]})
+    assert len(backend.sessions) == 1
+    assert backend.sessions[0].resolved == [{"req-1": "shipped"}]
+
+
 # --- SdkBackend, with a fake SDK client --------------------------------------------------------------------------
 
 class FakeSdkClient:
