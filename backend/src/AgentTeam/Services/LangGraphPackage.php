@@ -569,6 +569,9 @@ final class LangGraphPackage
         }
         array_push($req, ...self::skillRequirementNames($skillFiles));
         array_push($req, ...PythonRequirements::documentNames($facts['startDocuments'] ?? []));
+        if (CopilotCompile::isCopilot($facts)) {
+            array_push($req, ...CopilotCompile::REQUIREMENTS);
+        }
         return $req;
     }
 
@@ -601,12 +604,16 @@ final class LangGraphPackage
 
     private static function docFiles(array $facts, string $layout, array $skillFiles, string $folder, string $entry): array
     {
-        return [
+        $out = [
             ['path' => 'requirements.txt', 'code' => PythonRequirements::txt(self::requirementNames($facts, $layout, $skillFiles))],
             ['path' => '.env.example', 'code' => PackageDocs::envExample((string) $facts['wfName'], self::envVariables($facts),
                 self::optionalEnv($facts, $layout))],
             ['path' => 'README.md', 'code' => self::readme($facts, $layout, $folder, $entry)],
         ];
+        if (CopilotCompile::isCopilot($facts)) {
+            $out[] = CopilotCompile::bridgeFile();   // the program starts it to reach the models (GitHub Copilot)
+        }
+        return $out;
     }
 
     /** The environment the program reads that .env must provide (PackageDocs' $vars). */
@@ -627,7 +634,7 @@ final class LangGraphPackage
         }
         // Every LangGraph program reads MODEL_NAME: its model factory is in the script, common.py or each agent server.
         return ['keys' => $keys, 'decision' => $decision, 'mcp' => $facts['serverSlugs'] ?? [],
-            'model' => 'One model for every node, instead of each node\'s own'];
+            'model' => 'One model for every node, instead of each node\'s own', 'copilot' => CopilotCompile::isCopilot($facts)];
     }
 
     /** The optional variables a $layout program reads, as .env.example lists them: [what it does, KEY=example]. */

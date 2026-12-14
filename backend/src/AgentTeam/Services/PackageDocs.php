@@ -12,7 +12,8 @@ namespace AgentTeam\Services;
  * envVariables()), so .env.example and the README name the same ones.
  *
  * $vars, the environment a program reads: ['keys' => [KEY => list<provider>], 'decision' => [KEY => URL_KEY],
- * 'mcp' => [url => slug], 'model' => what MODEL_NAME does, or null when the program does not read it].
+ * 'mcp' => [url => slug], 'model' => what MODEL_NAME does, or null when the program does not read it,
+ * 'copilot' => true when the program reaches its models through GitHub Copilot (CopilotCompile), absent or false else].
  */
 final class PackageDocs
 {
@@ -33,7 +34,12 @@ final class PackageDocs
         $L[] = '# The program reads .env from its own folder only, never from the runner .env.';
         $L[] = '# A variable already set in the environment is never overridden.';
         $L[] = '';
-        if ($vars['keys']) {
+        if (!empty($vars['copilot'])) {
+            $L[] = '# GitHub Copilot: every model call goes through copilot_bridge.py, which the program starts itself.';
+            $L[] = '# A GitHub token with Copilot access (GitHub Copilot\'s own sign-in, or a fine-grained token with';
+            $L[] = '# "Copilot Requests"; a classic ghp_ token is ignored). Not set: the GitHub login of this machine (gh).';
+            $L[] = '# ' . CopilotCompile::TOKEN_ENV . '=';
+        } elseif ($vars['keys']) {
             $L[] = '# API keys of the LLM providers this workflow uses';
             foreach ($vars['keys'] as $k => $provs) {
                 $L[] = '# ' . implode(', ', $provs);
@@ -84,7 +90,8 @@ final class PackageDocs
      */
     public static function head(string $name, array $intro, string $folder, array $vars, array $about = []): array
     {
-        $L = ["# {$name}", '', ...self::about((string) ($about['description'] ?? ''), (array) ($about['steps'] ?? []))];
+        $L = ["# {$name}", '', ...(!empty($vars['copilot']) ? self::reachingTheModels() : []),
+            ...self::about((string) ($about['description'] ?? ''), (array) ($about['steps'] ?? []))];
         $L[] = '## This folder';
         $L[] = '';
         array_push($L, ...$intro);
@@ -93,7 +100,10 @@ final class PackageDocs
         $L[] = '';
         $L[] = '- Python 3.10 or newer (the code uses `match` statements). Check with `python3 --version`';
         $L[] = '  (Windows: `py --version`).';
-        if ($vars['keys']) {
+        if (!empty($vars['copilot'])) {
+            $L[] = '- A GitHub account with a Copilot plan, and Python 3.11 or newer for `copilot_bridge.py` (see';
+            $L[] = '  **Reaching the models** above).';
+        } elseif ($vars['keys']) {
             $L[] = '- An API key for each LLM provider the workflow uses: '
                 . implode(', ', array_map(fn($k, $p) => implode(', ', $p) . " (`{$k}`)", array_keys($vars['keys']), $vars['keys'])) . '.';
         }
@@ -146,7 +156,10 @@ final class PackageDocs
         $L[] = '(Windows: `copy .env.example .env`.) Then edit `.env`: remove the `# ` in front of each variable you';
         $L[] = 'set, and write its value after the `=`.';
         $L[] = '';
-        if ($vars['keys']) {
+        if (!empty($vars['copilot'])) {
+            $L[] = '- `' . CopilotCompile::TOKEN_ENV . '` -- the GitHub token the models are reached with; leave it out to use';
+            $L[] = '  the GitHub login of this machine (see **Reaching the models** above).';
+        } elseif ($vars['keys']) {
             foreach ($vars['keys'] as $k => $provs) {
                 $L[] = "- `{$k}` -- required: the API key for " . implode(', ', $provs) . '.';
             }
@@ -172,6 +185,33 @@ final class PackageDocs
         array_push($L, ...self::mcpServers($vars['mcp']));
         array_push($L, ...self::serverSettings((array) ($about['servers'] ?? [])));
         return $L;
+    }
+
+    /**
+     * "Reaching the models", the first section of a Copilot-mode README (essential setup first): how the program
+     * reaches the models and signs in. Never a token: only where one goes.
+     */
+    private static function reachingTheModels(): array
+    {
+        $t = CopilotCompile::TOKEN_ENV;
+        return [
+            '## Reaching the models',
+            '',
+            'This program reaches its models through GitHub Copilot: each node uses its own model from your Copilot',
+            'plan, with no provider API key. It starts `' . CopilotCompile::BRIDGE_FILE . '` (in this folder) by itself, on a free',
+            'local port, and stops it when it exits. The bridge needs Python 3.11 or newer.',
+            '',
+            'It signs in to GitHub with, in this order:',
+            '',
+            "1. `{$t}` in this folder's `.env` (the editor writes it there when it compiles the program): a GitHub",
+            '   token with Copilot access -- GitHub Copilot\'s own sign-in, or a fine-grained personal access token with',
+            '   the "Copilot Requests" permission (github.com > Settings > Developer settings > Personal access tokens).',
+            '   A classic token (`ghp_...`) is ignored.',
+            '2. Else the GitHub account signed in on this machine with the GitHub CLI (`gh auth login`).',
+            '',
+            'The bridge keeps its state in `.copilot/` in this folder.',
+            '',
+        ];
     }
 
     /**

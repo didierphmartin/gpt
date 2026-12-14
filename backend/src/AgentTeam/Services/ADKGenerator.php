@@ -22,6 +22,7 @@ use PDO;
 class ADKGenerator
 {
     use CompiledServerSettings;   // the README's "MCP server settings"
+    use CompiledLlmAccess;        // keys or GitHub Copilot (CopilotCompile)
 
     public function __construct(
         private PDO $db,
@@ -108,8 +109,8 @@ class ADKGenerator
                 PlaybookEmit::nodeData($pnode, $analyzer->availableToolsById($userId), $defaults, $userId);
         }
 
-        return CompiledRuntimeEmit::analyzeRuntime($analyzed, $analyzer, $this->db, $this->agentRepo,
-            $this->graphRepo->getGraph($workflowId), $workflowId, $userId);
+        return $this->withLlmAccessApplied(CompiledRuntimeEmit::analyzeRuntime($analyzed, $analyzer, $this->db, $this->agentRepo,
+            $this->graphRepo->getGraph($workflowId), $workflowId, $userId));
     }
 
     /**

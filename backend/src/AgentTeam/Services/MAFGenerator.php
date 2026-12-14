@@ -14,6 +14,7 @@ use PDO;
 class MAFGenerator
 {
     use CompiledServerSettings;   // the README's "MCP server settings"
+    use CompiledLlmAccess;        // keys or GitHub Copilot (CopilotCompile)
 
     /** The package's framework requirements (CompiledPackage adds the MCP client, .env and the run server). */
     public const FRAMEWORK = ['agent-framework'];
@@ -101,8 +102,8 @@ class MAFGenerator
         }
 
         // Code nodes, MCP server slugs (headers), decision routing, the Start's mode: CompiledRuntimeEmit's rules.
-        return CompiledRuntimeEmit::analyzeRuntime($analyzed, $analyzer, $this->db, $this->agentRepo,
-            $this->graphRepo->getGraph($workflowId), $workflowId, $userId);
+        return $this->withLlmAccessApplied(CompiledRuntimeEmit::analyzeRuntime($analyzed, $analyzer, $this->db, $this->agentRepo,
+            $this->graphRepo->getGraph($workflowId), $workflowId, $userId));
     }
 
     /**

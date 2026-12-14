@@ -84,12 +84,16 @@ final class CompiledPackage
 
     private static function docFiles(array $analyzed, array $target, string $layout, array $skillFiles, string $folder, string $entry): array
     {
-        return [
+        $out = [
             ['path' => 'requirements.txt', 'code' => PythonRequirements::txt(self::requirementNames($analyzed, $target, $layout, $skillFiles))],
             ['path' => '.env.example', 'code' => PackageDocs::envExample((string) $analyzed['workflow']['name'], self::envVariables($analyzed),
                 self::optionalEnv($analyzed, $layout))],
             ['path' => 'README.md', 'code' => self::readme($analyzed, $target, $layout, $folder, $entry)],
         ];
+        if (CopilotCompile::isCopilot($analyzed)) {
+            $out[] = CopilotCompile::bridgeFile();   // the program starts it to reach the models (GitHub Copilot)
+        }
+        return $out;
     }
 
     /** code/<file> of a code node, as files() writes it. */
@@ -139,6 +143,9 @@ final class CompiledPackage
         array_push($req, ...PlaybookEmit::requirementNames($analyzed));
         array_push($req, ...LangGraphPackage::skillRequirementNames($skillFiles));
         array_push($req, ...PythonRequirements::documentNames($analyzed['startDocuments'] ?? []));
+        if (CopilotCompile::isCopilot($analyzed)) {
+            array_push($req, ...CopilotCompile::REQUIREMENTS);
+        }
         return $req;
     }
 
@@ -166,7 +173,8 @@ final class CompiledPackage
         }
         // Only a playbook node reads MODEL_NAME (PlaybookEmit::supportBlock(), emitted with the playbook nodes).
         return ['keys' => $keys, 'decision' => $decision, 'mcp' => $analyzed['serverSlugs'] ?? [],
-            'model' => !empty($analyzed['playbooks']) ? 'One model for every playbook node, instead of each node\'s own' : null];
+            'model' => !empty($analyzed['playbooks']) ? 'One model for every playbook node, instead of each node\'s own' : null,
+            'copilot' => CopilotCompile::isCopilot($analyzed)];
     }
 
     /** The optional variables a $layout program reads, as .env.example lists them: [what it does, KEY=example]. */

@@ -26,6 +26,7 @@ use RuntimeException;
 class LangGraphGenerator
 {
     use CompiledServerSettings;   // the README's "MCP server settings"
+    use CompiledLlmAccess;        // keys or GitHub Copilot (CopilotCompile)
 
     private PDO $db;
     private WorkflowRepository $workflowRepo;
@@ -1403,11 +1404,11 @@ class LangGraphGenerator
         // The plan the program's Flow runs on (readiness, loops, skips): only the nodes a Start reaches.
         $flowPlan = WorkflowGraphAnalyzer::flowPlan($gdata, $graph['edges'] ?? []);
         $startOptionLabel = $startTrigger !== null ? (string) ($startTrigger['label'] ?? 'Start option') : null;
-        return compact('workflow', 'workflowId', 'userId', 'wfName', 'safeName', 'gdata', 'byId', 'order', 'edges',
+        return $this->withLlmAccessApplied(compact('workflow', 'workflowId', 'userId', 'wfName', 'safeName', 'gdata', 'byId', 'order', 'edges',
             'startPrompt', 'startDocuments', 'providerDefaults', 'serverRegistry', 'toolCatalog', 'availableById',
             'dispatchTargets', 'routedBy', 'agentData', 'playbookData', 'publishedPlaybooks', 'publishedSkipped', 'codeData', 'codeSlugs', 'serverSlugs', 'usedCatalog', 'usedServers', 'missing', 'edgeList',
             'orchestration', 'mlflowTracing', 'serverSettings', 'defaultCron', 'defaultWatch', 'startMode', 'triggerNodeId', 'workExit', 'startOptionLabel',
-            'flowPlan');
+            'flowPlan'));
     }
 
     /** The workflow's active cron schedule (newest scheduled_workflows row), baked as DEFAULT_CRON for --cron. */

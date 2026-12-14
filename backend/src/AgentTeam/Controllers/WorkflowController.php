@@ -418,6 +418,8 @@ class WorkflowController
             }
             // POST: the editor sends the MCP servers' settings for the README (only it can read them).
             $gen->withServerSettings($request['body']['server_settings'] ?? []);
+            // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
+            $gen->withLlmAccess(\AgentTeam\Services\CopilotCompile::mode($this->db, $this->config, $workflowId, (int) $userId));
             $result = $gen->generate($workflowId, (string) $userId, ['a2a' => $a2a, 'modular' => $modular]);
             if ($zip) {
                 return self::langGraphZipResponse($result, $a2a ? 'a2a' : ($modular ? 'modular' : 'single'));
@@ -564,6 +566,8 @@ class WorkflowController
                 )
             );
             $gen->withServerSettings($request['body']['server_settings'] ?? []);   // POST: the README's MCP server settings
+            // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
+            $gen->withLlmAccess(\AgentTeam\Services\CopilotCompile::mode($this->db, $this->config, $workflowId, (int) $userId));
             $result = match ($mode) {
                 'a2a' => $gen->generateA2A($workflowId, (string) $userId),
                 'modular' => $gen->generatePackage($workflowId, (string) $userId),
