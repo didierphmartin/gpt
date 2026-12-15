@@ -248,6 +248,12 @@ class WorkflowController:
     # GET /api/v1/workflows
     # ========================================================================
 
+    @staticmethod
+    def _kindFilter(request) -> str:
+        """GET /workflows?kind=twin lists twins; no (or an unknown) kind lists workflows only."""
+        q = request.get('query') or {}
+        return 'twin' if php_strval(q.get('kind') if q.get('kind') is not None else 'workflow') == 'twin' else 'workflow'
+
     def index(self, request) -> dict:
         """PHP 78-122."""
         userId = request['user_id'] if request.get('user_id') is not None else 0
@@ -257,7 +263,7 @@ class WorkflowController:
 
         try:
             robotFor = self._ownership().robotFor(php_intval(userId))
-            workflows = self.workflowRepository.findByUser(userId, False, robotFor)
+            workflows = self.workflowRepository.findByUser(userId, False, robotFor, self._kindFilter(request))
 
             ids = [w.getId() for w in workflows]
             realtimeIds = self.graphRepository.findRealtimeWorkflowIds(ids)
@@ -343,7 +349,8 @@ class WorkflowController:
                     .setWorkspaceId(body.get('workspace_id')) \
                     .setOutputStorageEnabled(php_bool(body.get('output_storage_enabled'))) \
                     .setOutputFolder(body.get('output_folder')) \
-                    .setOrchestration(php_strval(body['orchestration'] if body.get('orchestration') is not None else 'workflow'))
+                    .setOrchestration(php_strval(body['orchestration'] if body.get('orchestration') is not None else 'workflow')) \
+                    .setKind(php_strval(body['kind'] if body.get('kind') is not None else 'workflow'))
 
             if hasSteps:
                 workflow.setSteps(body['steps'])
@@ -681,6 +688,9 @@ class WorkflowController:
             # the live interpreter and every compile target read the same value.
             if body.get('orchestration') is not None:
                 workflow.setOrchestration(php_strval(body['orchestration']))
+            # Kind stays as stored unless the payload names one (an editor save may omit it).
+            if body.get('kind') is not None:
+                workflow.setKind(php_strval(body['kind']))
 
             hasGraph = (not php_empty(_nested_get(body, 'definition', 'nodes'))
                         or not php_empty(_nested_get(body, 'graph', 'nodes')))

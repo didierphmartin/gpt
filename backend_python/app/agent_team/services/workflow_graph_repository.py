@@ -5,6 +5,7 @@ Works alongside WorkflowRepository for the parent workflow entity.
 """
 from __future__ import annotations
 
+import json
 import os
 
 import time
@@ -287,8 +288,8 @@ class WorkflowGraphRepository:
         """PHP 191-208."""
         sql = (
             "INSERT INTO workflow_edges\n"
-            "                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)\n"
-            "                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr)"
+            "                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)\n"
+            "                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr, :meta)"
         )
 
         from_port = edge_data.get('from_port')
@@ -301,6 +302,7 @@ class WorkflowGraphRepository:
             'from_port': from_port if from_port is not None else 'output_1',
             'to_port': to_port if to_port is not None else 'input_1',
             'condition_expr': edge_data.get('condition_expr'),
+            'meta': php_json_encode(edge_data['meta']) if isinstance(edge_data.get('meta'), dict) else None,
         })
 
     def deleteEdge(self, edge_id: int) -> bool:
@@ -389,6 +391,7 @@ class WorkflowGraphRepository:
                         'from_port': from_port if from_port is not None else 'output_1',
                         'to_port': to_port if to_port is not None else 'input_1',
                         'condition_expr': condition_expr,
+                        'meta': edge.get('meta'),
                     })
 
             self.db.commit()
@@ -431,18 +434,30 @@ class WorkflowGraphRepository:
 
         frontend_edges = []
         for edge in edges:
-            frontend_edges.append({
-                'id': str(edge['id']),
-                'from': str(edge['from_node_id']),
-                'to': str(edge['to_node_id']),
-                'from_port': edge.get('from_port'),
-                'to_port': edge.get('to_port'),
-                'condition': edge.get('condition_expr'),
-            })
+            frontend_edges.append(self.edgeForFrontend(edge))
 
         return {
             'nodes': frontend_nodes,
             'edges': frontend_edges,
+        }
+
+    @staticmethod
+    def edgeForFrontend(edge: dict) -> dict:
+        """One workflow_edges row as the editor reads it; meta (JSON column) is decoded to a dict or None."""
+        meta = edge.get('meta')
+        if isinstance(meta, (str, bytes)):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = None
+        return {
+            'id': str(edge['id']),
+            'from': str(edge['from_node_id']),
+            'to': str(edge['to_node_id']),
+            'from_port': edge.get('from_port'),
+            'to_port': edge.get('to_port'),
+            'condition': edge.get('condition_expr'),
+            'meta': meta if isinstance(meta, dict) else None,
         }
 
     def findStartNode(self, workflow_id: int) -> dict | None:

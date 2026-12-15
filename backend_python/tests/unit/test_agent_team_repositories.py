@@ -875,7 +875,7 @@ def test_workflow_find_by_id_include_graph():
 def test_workflow_find_by_user():
     db = FakeDb(all_=[[WORKFLOW_ROW]])
     WorkflowRepository(db).findByUser(1)
-    assert db.calls[0] == ('fetch_all', "SELECT * FROM agent_workflows WHERE user_id = ? ORDER BY name ASC", [1])
+    assert db.calls[0] == ('fetch_all', "SELECT * FROM agent_workflows WHERE user_id = ? AND kind = ? ORDER BY name ASC", [1, 'workflow'])
 
 
 def test_workflow_find_enabled_by_user():
@@ -908,14 +908,15 @@ def test_workflow_create():
     insert_call = [c for c in db.calls if c[0] == 'insert'][0]
     assert norm(insert_call[1]) == norm(
         "INSERT INTO agent_workflows (user_id, workspace_id, name, description, steps, triggers,"
-        " variables, enabled, output_storage_enabled, output_folder, orchestration)"
+        " variables, enabled, output_storage_enabled, output_folder, orchestration, kind)"
         " VALUES (:user_id, :workspace_id, :name, :description, :steps, :triggers,"
-        " :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration)"
+        " :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration, :kind)"
     )
     assert insert_call[2]['steps'] == '[]'
     assert insert_call[2]['enabled'] == 1
     assert insert_call[2]['output_storage_enabled'] == 0
     assert insert_call[2]['orchestration'] == 'workflow'
+    assert insert_call[2]['kind'] == 'workflow'
 
 
 def test_workflow_update():
@@ -927,10 +928,11 @@ def test_workflow_update():
         "UPDATE agent_workflows SET name = :name, description = :description, steps = :steps,"
         " triggers = :triggers, variables = :variables, enabled = :enabled,"
         " workspace_id = :workspace_id, output_storage_enabled = :output_storage_enabled,"
-        " output_folder = :output_folder, orchestration = :orchestration WHERE id = :id"
+        " output_folder = :output_folder, orchestration = :orchestration, kind = :kind WHERE id = :id"
     )
     assert update_call[2]['id'] == 1
     assert update_call[2]['orchestration'] == 'workflow'
+    assert update_call[2]['kind'] == 'workflow'
 
 
 def test_workflow_delete():
@@ -1172,12 +1174,12 @@ def test_graph_create_edge():
     call = db.calls[0]
     assert norm(call[1]) == norm(
         "INSERT INTO workflow_edges"
-        " (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)"
-        " VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr)"
+        " (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)"
+        " VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr, :meta)"
     )
     assert call[2] == {
         'workflow_id': 10, 'from_node_id': 1, 'to_node_id': 2,
-        'from_port': 'output_1', 'to_port': 'input_1', 'condition_expr': None,
+        'from_port': 'output_1', 'to_port': 'input_1', 'condition_expr': None, 'meta': None,
     }
 
 
@@ -1261,7 +1263,7 @@ def test_graph_get_graph_for_frontend_shape():
         }],
         'edges': [{
             'id': '1', 'from': '1', 'to': '2', 'from_port': 'output_1', 'to_port': 'input_1',
-            'condition': None,
+            'condition': None, 'meta': None,
         }],
     }
 
