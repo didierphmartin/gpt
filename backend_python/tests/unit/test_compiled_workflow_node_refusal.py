@@ -64,3 +64,33 @@ def test_each_generator_refuses(target, cls):
     with pytest.raises(RuntimeError) as e:
         gen.generate(44, '3')
     assert str(e.value) == message(target)
+
+
+def test_documentation_steps_are_refused_by_name():
+    """A twin's documentation steps (lowered to twin-pause) are done by a person: every target refuses, naming them."""
+    gr = g([(1, 'start', 'Start'), (2, 'twin-pause', 'Review'), (3, 'code', 'Load'), (4, 'twin-pause', 'Sign off'),
+            (5, 'output', 'Out')], [(1, 2), (2, 3), (3, 4), (4, 5)])
+    for target, _ in TARGETS:
+        with pytest.raises(RuntimeError) as e:
+            A.refuseWorkflowNodes(gr, target)
+        assert str(e.value) == 'Not automated yet: Review, Sign off'
+
+
+def test_file_and_trigger_links_are_refused_by_name():
+    """A twin link tagged File or Trigger: no target reads the tags yet, so each refuses, naming the links."""
+    gr = g([(1, 'start', 'Start'), (2, 'code', 'Load'), (3, 'code', 'Store'), (4, 'output', 'Out')], [(1, 2), (2, 3), (3, 4)])
+    gr['edges'][0]['meta'] = {'tag': 'data'}
+    gr['edges'][1]['meta'] = {'tag': 'file'}
+    gr['edges'][2]['meta'] = '{"tag":"trigger"}'   # a row as stored: JSON text
+    for target, _ in TARGETS:
+        with pytest.raises(RuntimeError) as e:
+            A.refuseWorkflowNodes(gr, target)
+        assert str(e.value) == 'Link tags are not compiled yet: Load → Store (file), Store → Out (trigger)'
+    gr['edges'][1]['meta'] = gr['edges'][2]['meta'] = {'tag': 'data'}
+    A.refuseWorkflowNodes(gr, 'LangGraph')   # Data links pass whole: they compile
+
+
+def test_a_documentation_step_is_refused_before_a_workflow_node():
+    gr = g([(1, 'start', 'Start'), (2, 'twin-pause', 'Review'), (3, 'passthrough', 'W', {'role': 'entry', 'workflow_name': 'B'})], [(1, 2), (2, 3)])
+    with pytest.raises(RuntimeError, match='Not automated yet: Review'):
+        A.refuseWorkflowNodes(gr, 'LangGraph')

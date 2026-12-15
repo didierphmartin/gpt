@@ -91,3 +91,80 @@ def test_a_graph_whose_host_row_is_missing_is_returned_unexpanded(db):
     db.conn.execute('DELETE FROM agent_workflows WHERE id = 60')
     gr = WorkflowGraphRepository(db).getGraph(60)
     assert 'workflow' in [n['node_type'] for n in gr['nodes']]
+
+
+# ---- twin lowering (PHP 06f94ccd): the run path lowers Steps and decodes edge meta; the editor graph is untouched.
+
+def _node(db, id_, wf_, type_, cfg):
+    db.conn.execute('INSERT INTO workflow_nodes (id, workflow_id, node_type, config) VALUES (?, ?, ?, ?)', [id_, wf_, type_, json.dumps(cfg)])
+
+
+def _edge(db, id_, wf_, f, t, meta):
+    db.conn.execute('INSERT INTO workflow_edges (id, workflow_id, from_node_id, to_node_id, meta) VALUES (?, ?, ?, ?, ?)', [id_, wf_, f, t, meta])
+
+
+def test_a_twin_get_graph_lowers_its_steps_and_decodes_edge_meta(db):
+    db.conn.execute("INSERT INTO agent_workflows (id, user_id, name, steps, kind) VALUES (70, 3, 'T', '[]', 'twin')")
+    _node(db, 701, 70, 'start', {'type': 'start', 'name': 'Start'})
+    _node(db, 702, 70, 'step', {'name': 'Doc', 'doc': 'x', 'run': None})
+    _node(db, 703, 70, 'step', {'name': 'Tool', 'run': {'kind': 'tool', 'server': 'SQL Server', 'tool': 'call_proc', 'args': {'p': 1}}})
+    _node(db, 704, 70, 'step', {'name': 'Code', 'run': {'kind': 'code', 'code': 'x', 'exits': ['a', 'b']}})
+    _node(db, 705, 70, 'step', {'name': 'Odd', 'run': {'kind': 'tool'}})
+    _edge(db, 7001, 70, 701, 702, None)
+    _edge(db, 7002, 70, 702, 703, '{"tag":"file"}')
+    _edge(db, 7003, 70, 703, 704, 'not json')
+    _edge(db, 7004, 70, 704, 705, '[1,2]')
+    db.conn.commit()
+    r = WorkflowGraphRepository(db)
+    gr = r.getGraph(70)
+    assert [n['node_type'] for n in gr['nodes']] == ['start', 'twin-pause', 'code', 'code', 'code']
+    assert gr['nodes'][2]['config']['mcp_servers'] == ['SQL Server']
+    assert gr['nodes'][3]['config']['exits'] == ['done']
+    assert [e['meta'] for e in gr['edges']] == [None, {'tag': 'file'}, None, None]
+    fe = r.getGraphForFrontend(70)
+    assert [n['type'] for n in fe['nodes']] == ['start', 'step', 'step', 'step', 'step']
+    assert fe['edges'][1]['meta'] == {'tag': 'file'}
+
+
+def test_a_process_step_expands_the_twin_it_uses_whose_own_steps_are_lowered_too(db):
+    db.conn.execute("INSERT INTO agent_workflows (id, user_id, name, steps, kind) VALUES (80, 3, 'Inner', '[]', 'twin')")
+    db.conn.execute("INSERT INTO agent_workflows (id, user_id, name, steps, kind) VALUES (90, 3, 'Outer', '[]', 'twin')")
+    _node(db, 801, 80, 'start', {'type': 'start', 'name': 'Start'})
+    _node(db, 802, 80, 'step', {'name': 'Inner doc', 'run': None})
+    _node(db, 803, 80, 'output', {'type': 'output', 'name': 'Out'})
+    _node(db, 901, 90, 'start', {'type': 'start', 'name': 'Start'})
+    _node(db, 902, 90, 'step', {'name': 'P', 'run': {'kind': 'process', 'workflow_id': 80}})
+    _node(db, 903, 90, 'output', {'type': 'output', 'name': 'Out'})
+    _edge(db, 8001, 80, 801, 802, '{"tag":"data"}')
+    _edge(db, 8002, 80, 802, 803, None)
+    _edge(db, 9001, 90, 901, 902, None)
+    _edge(db, 9002, 90, 902, 903, None)
+    db.conn.commit()
+    gr = WorkflowGraphRepository(db).getGraph(90)
+    types = [n['node_type'] for n in gr['nodes']]
+    assert 'step' not in types and 'workflow' not in types
+    assert 'twin-pause' in types
+    assert len([t for t in types if t == 'passthrough']) == 2
+    assert any(e.get('meta') and e['meta'].get('tag') == 'data' for e in gr['edges'])
+
+
+def test_a_component_step_gets_one_exit_after_the_component_resolves():
+    from app.code_component.code_component_store import CodeComponentStore
+    from tests.unit.code_component_schema import POLL, schema_db
+    cdb = schema_db()
+    cid = CodeComponentStore(cdb).save(3, None, POLL)['id']
+    cdb.conn.execute("INSERT INTO agent_workflows (id, user_id, name) VALUES (70, 3, 'T')")
+    for id_, type_, cfg in [(701, 'start', {'type': 'start', 'name': 'Start'}),
+                            (702, 'step', {'name': 'Poll', 'run': {'kind': 'component', 'code_component_id': cid, 'args': {'a': 1}}})]:
+        cdb.conn.execute('INSERT INTO workflow_nodes (id, workflow_id, node_type, config) VALUES (?, 70, ?, ?)', [id_, type_, json.dumps(cfg)])
+    cdb.conn.commit()
+    assert POLL['exits'] == ['new_mail', 'no_mail', 'error']
+    cfg = WorkflowGraphRepository(cdb).getGraph(70)['nodes'][1]['config']
+    assert cfg['code'] == POLL['code']          # the component's body is filled in
+    assert cfg['exits'] == ['done']             # but a Step has one output port
+    assert cfg['args'] == {'a': 1}
+    # a linked code node (not a step) keeps the component's exits
+    cdb.conn.execute('INSERT INTO workflow_nodes (id, workflow_id, node_type, config) VALUES (703, 70, ?, ?)',
+                     ['code', json.dumps({'type': 'code', 'name': 'L', 'code_component_id': cid})])
+    cdb.conn.commit()
+    assert WorkflowGraphRepository(cdb).getGraph(70)['nodes'][2]['config']['exits'] == ['new_mail', 'no_mail', 'error']

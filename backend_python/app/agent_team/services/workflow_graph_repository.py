@@ -13,6 +13,7 @@ import time
 import pymysql
 
 from app.agent_team.services.start_option_graph import StartOptionGraph
+from app.agent_team.services.twin_step import TwinStep
 from app.agent_team.services.workflow_node_graph import WorkflowNodeGraph
 from app.code_component.code_component_store import CodeComponentStore
 from app.playbook.playbook_store import PlaybookStore
@@ -71,8 +72,10 @@ class WorkflowGraphRepository:
     def getNodes(self, workflow_id: int) -> list[dict]:
         return self._nodesIn(workflow_id, self._linkScope(workflow_id))
 
-    def _nodesIn(self, workflow_id: int, scope) -> list[dict]:
-        """getNodes, with the links resolved in `scope` (_linkScope)."""
+    def _nodesIn(self, workflow_id: int, scope, lower: bool = False) -> list[dict]:
+        """getNodes, with the links resolved in `scope` (_linkScope). lower (the run path only, never the editor): a
+        twin's Step rows are lowered first (TwinStep.lower), so a component step's component is resolved as a linked
+        code node's is."""
         rows = self.db.fetch_all(
             "SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id", [workflow_id]
         )
@@ -80,7 +83,7 @@ class WorkflowGraphRepository:
         for row in rows:
             row = dict(row)
             row['config'] = _decode_config(row.get('config'))
-            result.append(row)
+            result.append(TwinStep.lower(row) if lower else row)
 
         # Linked nodes are filled for the workflow's owner, so every reader (compilers, docs) keeps
         # receiving the node's own fields: playbook text, and a code component's body.
@@ -113,6 +116,10 @@ class WorkflowGraphRepository:
             else:
                 cfg.update({'code': c['code'], 'exits': c['exits'], 'mcp_servers': c['mcp_servers'], 'timeout_s': c['timeout_s'],
                             'arg_decls': c['args'], 'provides': c['provides']})
+            # A lowered component step: a Step has one output port, so one exit (the browser's _wfTwinComponents).
+            run = cfg.get('run')
+            if isinstance(run, dict) and run.get('kind') == 'component':
+                cfg['exits'] = ['done']
             row['config'] = cfg
 
         # A Start on a Start option shows the option's exits as its ports: read like a linked code node's.
@@ -144,8 +151,8 @@ class WorkflowGraphRepository:
         workflow it uses (WorkflowNodeGraph)."""
         scope = self._linkScope(workflow_id)   # one owner and robot lookup for the nodes and the expansion
         graph = self._withStartOptions({
-            'nodes': self._nodesIn(workflow_id, scope),
-            'edges': self.getEdges(workflow_id),
+            'nodes': self._nodesIn(workflow_id, scope, True),
+            'edges': self._runEdges(workflow_id),
         }, scope)
         # Workflow nodes are replaced by the workflow they use, for runners and compilers only.
         # No Workflow node, no extra query (the CONTEXTS database is remote).
@@ -160,9 +167,21 @@ class WorkflowGraphRepository:
             if b is None:
                 return None
             bScope = self._linkScope(id)
-            b['graph'] = self._withStartOptions({'nodes': self._nodesIn(id, bScope), 'edges': self.getEdges(id)}, bScope)
+            b['graph'] = self._withStartOptions({'nodes': self._nodesIn(id, bScope, True), 'edges': self._runEdges(id)}, bScope)
             return b
         return WorkflowNodeGraph.expand(graph, row, load)
+
+    def _runEdges(self, workflow_id: int) -> list[dict]:
+        """getEdges, with each edge's meta (JSON column) decoded to an object or None, as the runner reads it."""
+        out = []
+        for e in self.getEdges(workflow_id):
+            e = dict(e)
+            m = e.get('meta')
+            if isinstance(m, str):
+                m = php_json_decode(m)
+            e['meta'] = m if isinstance(m, dict) else None
+            out.append(e)
+        return out
 
     def _withStartOptions(self, graph: dict, scope) -> dict:
         codeStore = CodeComponentStore(self.db)
