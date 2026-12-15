@@ -88,6 +88,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 'This workflow is set to swarm orchestration, which MAF cannot compile. '
                 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             )
+        WorkflowGraphAnalyzer.refuseWorkflowNodes(self.graphRepo.getGraph(workflowId), loopTarget)
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
         WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)

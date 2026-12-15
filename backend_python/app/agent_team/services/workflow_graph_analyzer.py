@@ -88,6 +88,20 @@ class WorkflowGraphAnalyzer:
         return n if n >= 1 else WorkflowGraphAnalyzer.DEFAULT_MAX_LOOP_RUNS
 
     @staticmethod
+    def refuseWorkflowNodes(graph: dict, target: str) -> None:
+        """Refuse a graph holding a workflow used as a step (WorkflowNodeGraph's entry node), for a target that cannot
+        compile Workflow nodes yet. graph: the expanded {nodes, edges} getGraph() returns."""
+        for n in graph.get('nodes') or []:
+            cfg = n.get('config') if n.get('config') is not None else {}
+            if not isinstance(cfg, dict):
+                cfg = {}
+            if (n.get('node_type') if n.get('node_type') is not None else '') == 'passthrough' \
+                    and (cfg.get('role') if cfg.get('role') is not None else '') == 'entry':
+                raise RuntimeError('This workflow uses workflow "' + php_strval(cfg.get('workflow_name') if cfg.get('workflow_name') is not None else '')
+                                   + '" (node "' + php_strval(cfg.get('name') if cfg.get('name') is not None else '') + '"). ' + target
+                                   + ' programs cannot run Workflow nodes yet: run it in the editor or on the server.')
+
+    @staticmethod
     def refuseLoops(analyzed: dict, target: str) -> None:
         """Refuse a workflow with a loop, for a target that cannot run loops yet. analyzed is analyzeGraph()'s
         result (or analyze()'s, which carries it); the loop is named by its members in order from the head."""

@@ -13,6 +13,7 @@ import time
 import pymysql
 
 from app.agent_team.services.start_option_graph import StartOptionGraph
+from app.agent_team.services.workflow_node_graph import WorkflowNodeGraph
 from app.code_component.code_component_store import CodeComponentStore
 from app.playbook.playbook_store import PlaybookStore
 from app.support.logger import error_log
@@ -139,17 +140,45 @@ class WorkflowGraphRepository:
 
     def getGraph(self, workflow_id: int) -> dict:
         """Full graph (nodes + edges) for a workflow, as runners and compilers read it: a Start on a Start
-        option is expanded into Start -> the option's code node (StartOptionGraph)."""
+        option is expanded into Start -> the option's code node (StartOptionGraph), and a Workflow node into the
+        workflow it uses (WorkflowNodeGraph)."""
         scope = self._linkScope(workflow_id)   # one owner and robot lookup for the nodes and the expansion
-        graph = {
+        graph = self._withStartOptions({
             'nodes': self._nodesIn(workflow_id, scope),
             'edges': self.getEdges(workflow_id),
-        }
+        }, scope)
+        # Workflow nodes are replaced by the workflow they use, for runners and compilers only.
+        # No Workflow node, no extra query (the CONTEXTS database is remote).
+        if 'workflow' not in [n.get('node_type') for n in graph['nodes']]:
+            return graph
+        row = self._workflowRow(workflow_id)
+        if row is None:
+            return graph
+
+        def load(id: int):
+            b = self._workflowRow(id)
+            if b is None:
+                return None
+            bScope = self._linkScope(id)
+            b['graph'] = self._withStartOptions({'nodes': self._nodesIn(id, bScope), 'edges': self.getEdges(id)}, bScope)
+            return b
+        return WorkflowNodeGraph.expand(graph, row, load)
+
+    def _withStartOptions(self, graph: dict, scope) -> dict:
         codeStore = CodeComponentStore(self.db)
 
         def componentFor(id: int):
             return codeStore.get(scope()[0], id, scope()[1])
         return StartOptionGraph.expand(graph, componentFor)
+
+    def _workflowRow(self, workflow_id: int) -> dict | None:
+        """id, name, user_id, orchestration of a workflow, or None."""
+        r = self.db.fetch_one('SELECT id, name, user_id, orchestration FROM agent_workflows WHERE id = ?', [workflow_id])
+        if r is None:
+            return None
+        return {'id': php_intval(r['id']), 'name': str(r['name'] if r['name'] is not None else ''),
+                'user_id': php_intval(r['user_id']),
+                'orchestration': str(r['orchestration'] if r.get('orchestration') is not None else 'workflow')}
 
     def createNode(self, workflow_id: int, node_data: dict) -> int:
         """PHP 90-132."""
