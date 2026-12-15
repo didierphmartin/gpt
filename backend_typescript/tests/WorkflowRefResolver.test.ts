@@ -99,7 +99,7 @@ function controllerDb(): void {
   d.exec('DROP TABLE agent_workflows');
   d.exec(`CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, workspace_id INTEGER, name TEXT,
     description TEXT, steps TEXT, triggers TEXT, variables TEXT, enabled INTEGER DEFAULT 1, output_storage_enabled INTEGER DEFAULT 0,
-    output_folder TEXT, orchestration TEXT DEFAULT 'workflow', automation_id INTEGER, created_at TEXT, updated_at TEXT)`);
+    output_folder TEXT, orchestration TEXT DEFAULT 'workflow', kind TEXT NOT NULL DEFAULT 'workflow', automation_id INTEGER, created_at TEXT, updated_at TEXT)`);
   // the controller asks whether the caller may use the robot (RobotOwnership): a person without use_robot, no robot
   d.exec(`INSERT INTO users (id, role) VALUES (3, 'user');
     INSERT INTO packages (role, name, builtin, capabilities) VALUES ('user', 'User', 1, '{}');`);

@@ -26,7 +26,7 @@ function schema(d: SqliteDb): void {
   d.exec('CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, name TEXT, url TEXT, headers TEXT, enabled INTEGER DEFAULT 1)');
   d.exec(`CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, workspace_id INTEGER, name TEXT,
     description TEXT, steps TEXT, triggers TEXT, variables TEXT, enabled INTEGER DEFAULT 1, output_storage_enabled INTEGER DEFAULT 0,
-    output_folder TEXT, orchestration TEXT DEFAULT 'workflow', created_at TEXT, updated_at TEXT, automation_id INTEGER)`);
+    output_folder TEXT, orchestration TEXT DEFAULT 'workflow', kind TEXT NOT NULL DEFAULT 'workflow', created_at TEXT, updated_at TEXT, automation_id INTEGER)`);
   d.exec(`CREATE TABLE playbooks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, pkey TEXT, title TEXT, text TEXT, created_at TEXT,
     updated_at TEXT, published_by INTEGER NULL, published_at TEXT NULL, source_id INTEGER NULL, automation_id INTEGER, UNIQUE (user_id, pkey))`);
   d.exec('CREATE TABLE agents (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, name TEXT NOT NULL, playbook_id INTEGER)');
