@@ -7,7 +7,7 @@ use PHPUnit\Framework\TestCase;
 
 final class TwinStepTest extends TestCase
 {
-    private const TOOL_CODE = "def run(input, call_tool):\n    return call_tool(\"sql\", \"call_proc\", ARGS)\n";
+    private const TOOL_CODE = "def run(input, call_tool):\n    return call_tool(\"sql_server\", \"call_proc\", ARGS)\n";
 
     private function step(array $config): array
     {
@@ -57,10 +57,10 @@ final class TwinStepTest extends TestCase
 
     public function testToolKind(): void
     {
-        $n = TwinStep::lower($this->step(['run' => ['kind' => 'tool', 'server' => 'sql', 'tool' => 'call_proc', 'args' => ['p' => 1]]]));
+        $n = TwinStep::lower($this->step(['run' => ['kind' => 'tool', 'server' => 'SQL Server', 'tool' => 'call_proc', 'args' => ['p' => 1]]]));
         $this->assertSame('code', $n['node_type']);
         $this->assertSame(self::TOOL_CODE, $n['config']['code']);
-        $this->assertSame(['sql'], $n['config']['mcp_servers']);
+        $this->assertSame(['SQL Server'], $n['config']['mcp_servers']);
         $this->assertSame(['p' => 1], $n['config']['args']);
         $this->assertSame(['done'], $n['config']['exits']);
     }
@@ -84,7 +84,7 @@ final class TwinStepTest extends TestCase
 
     public function testToolCodeParity(): void
     {
-        $this->assertSame(self::TOOL_CODE, TwinStep::toolCode(['server' => 'sql', 'tool' => 'call_proc']));
+        $this->assertSame(self::TOOL_CODE, TwinStep::toolCode(['server' => 'SQL Server', 'tool' => 'call_proc']));
     }
 
     public function testTagEnvelope(): void

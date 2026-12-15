@@ -16,10 +16,16 @@
         return !!data && data.type === 'step' && data.run != null;
     }
 
+    /** The server slug call_tool uses: twin of CodeNode.slug and CodeNodeEmit::slug. */
+    function slug(serverName) {
+        return String(serverName).replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+    }
+
     // Python source for a tool step: the harness injects the filled args as the global ARGS.
+    // call_tool takes the server's slug; mcp_servers keeps its name.
     function toolCode(run) {
         return 'def run(input, call_tool):\n    return call_tool('
-            + JSON.stringify(run.server) + ', ' + JSON.stringify(run.tool) + ', ARGS)\n';
+            + JSON.stringify(slug(run.server ?? '')) + ', ' + JSON.stringify(run.tool) + ', ARGS)\n';
     }
 
     function lower(data) {

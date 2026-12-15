@@ -10,12 +10,15 @@ namespace AgentTeam\Services;
  */
 final class TwinStep
 {
-    /** Python source for a tool step: the harness injects the filled args as the global ARGS. */
+    /**
+     * Python source for a tool step: the harness injects the filled args as the global ARGS.
+     * call_tool takes the server's slug; mcp_servers keeps its name.
+     */
     public static function toolCode(array $run): string
     {
         $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
         return "def run(input, call_tool):\n    return call_tool("
-            . json_encode($run['server'] ?? null, $flags) . ', ' . json_encode($run['tool'] ?? null, $flags)
+            . json_encode(CodeNodeEmit::slug((string) ($run['server'] ?? '')), $flags) . ', ' . json_encode($run['tool'] ?? null, $flags)
             . ", ARGS)\n";
     }
 

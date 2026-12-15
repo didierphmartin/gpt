@@ -14,10 +14,11 @@ assert.deepStrictEqual(T.lower({ type: 'step', run: { kind: 'code', code: 'x' } 
 assert.ok(!('kind' in T.lower({ type: 'step', run: { kind: 'code', code: 'x' } })));
 const comp = T.lower({ type: 'step', name: 'K', run: { kind: 'component', code_component_id: 7, args: { a: 1 } } });
 assert.strictEqual(comp.type, 'code'); assert.strictEqual(comp.code_component_id, 7); assert.deepStrictEqual(comp.args, { a: 1 });
-const tool = T.lower({ type: 'step', run: { kind: 'tool', server: 'sql', tool: 'call_proc', args: { p: 1 } } });
+const tool = T.lower({ type: 'step', run: { kind: 'tool', server: 'SQL Server', tool: 'call_proc', args: { p: 1 } } });
 assert.strictEqual(tool.type, 'code');
-assert.strictEqual(tool.code, 'def run(input, call_tool):\n    return call_tool("sql", "call_proc", ARGS)\n');
-assert.deepStrictEqual(tool.mcp_servers, ['sql']);
+// call_tool takes the slug (PHP twin: TwinStepTest::TOOL_CODE, byte for byte); mcp_servers keeps the name.
+assert.strictEqual(tool.code, 'def run(input, call_tool):\n    return call_tool("sql_server", "call_proc", ARGS)\n');
+assert.deepStrictEqual(tool.mcp_servers, ['SQL Server']);
 assert.deepStrictEqual(tool.args, { p: 1 });
 assert.deepStrictEqual(tool.exits, ['done']);
 for (const k of ['workflow', 'process']) {
@@ -26,7 +27,8 @@ for (const k of ['workflow', 'process']) {
 }
 
 // toolCode
-assert.ok(T.toolCode({ server: 'sql', tool: 'call_proc' }).includes('call_tool("sql", "call_proc", '));
+assert.ok(T.toolCode({ server: 'SQL Server', tool: 'call_proc' }).includes('call_tool("sql_server", "call_proc", '));
+assert.ok(T.toolCode({ server: 'PubMed MCP', tool: 'search' }).includes('call_tool("pubmed_mcp", "search", '));
 
 // tagEnvelope
 assert.deepStrictEqual(T.tagEnvelope({ text: 't', data: 1, files: [1] }, 'file'), { text: '', data: null, files: [1] });
