@@ -307,6 +307,14 @@ class WorkflowEditor {
             const b = document.getElementById(id);
             if (b) b.style.display = twin ? 'none' : '';
         }
+        // Workflow Settings: a twin keeps name, description, Debug mode, Save and Delete. Schedule, swarm, MLflow,
+        // Prompt & schedule and Import / Export are workflow settings.
+        const settingsRows = [
+            ...document.querySelectorAll('.workflow-schedule-toggle'),
+            ...[...document.querySelectorAll('.wf-swarm-toggle, .wf-mlflow-toggle')].map((el) => el.closest('label')),
+            ...[...document.querySelectorAll('#workflow-schedule-btn, #workflow-import-btn')].map((el) => el.closest('.workflow-btn-group')),
+        ];
+        for (const el of settingsRows) if (el) el.style.display = twin ? 'none' : '';
         if (!this.agentsPanel) return;
         const keep = new Set(['start', 'step', 'output']);
         this.agentsPanel.querySelectorAll('.workflow-agent-card').forEach(card => {
