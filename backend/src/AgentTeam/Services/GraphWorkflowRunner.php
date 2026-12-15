@@ -68,6 +68,7 @@ class GraphWorkflowRunner
     private ExecutionTraceStore $traceStore;
     private string $runId = '';
     private ?int $currentWorkflowId = null;
+    private ?string $outputFolder = null;
     /** @var array<int,array> skill round-trip result (output/script/argv) keyed by node id */
     private array $skillResultByNode = [];
     /** @var array<int,bool> parallel nodes already finalized/emitted this run */
@@ -281,6 +282,7 @@ class GraphWorkflowRunner
         // Phase 0: one run_id correlates all node traces of this workflow run.
         $this->runId = bin2hex(random_bytes(16));
         $this->currentWorkflowId = method_exists($workflow, 'getId') ? $workflow->getId() : null;
+        $this->outputFolder = method_exists($workflow, 'getOutputFolder') ? $workflow->getOutputFolder() : null;
         $this->skillResultByNode = [];
         $this->parallelEmitted = [];
         $this->currentUserId = $userId;
@@ -1011,8 +1013,19 @@ class GraphWorkflowRunner
             $docs = $this->buildDocumentsContext($node);
             $out = ['output' => $docs !== '' ? $docs . "\n\n---\n\n" . $text : $text, 'prompt' => $text];
         }
+        // The exit passes on its lone parent's envelope (its files and data too), as the Output rule passes its text.
+        $envelope = [];
+        if (($cfg['role'] ?? '') === 'exit') {
+            $from = array_values(array_unique(array_map(fn($e) => (int) $e['from_node_id'],
+                array_filter($edges, fn($e) => (int) $e['to_node_id'] === (int) $node['id']))));
+            $env = count($from) === 1 ? ($this->nodeOutputs[$from[0]]['envelope'] ?? null) : null;
+            if (is_array($env)) {
+                $envelope = ['envelope' => ['text' => (string) ($out['output'] ?? ''), 'data' => $env['data'] ?? null,
+                    'files' => is_array($env['files'] ?? null) ? array_values($env['files']) : []]];
+            }
+        }
         return ['type' => 'passthrough', 'output' => $out['output'] ?? '', 'agent_name' => (string) ($cfg['name'] ?? 'Workflow'),
-            'success' => true] + (isset($out['prompt']) ? ['prompt' => $out['prompt']] : []);
+            'success' => true] + (isset($out['prompt']) ? ['prompt' => $out['prompt']] : []) + $envelope;
     }
 
     /**
@@ -1902,7 +1915,8 @@ class GraphWorkflowRunner
         }
         $parents = CodeNodeStep::harnessParents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
         $run = (new CodeNodeExecutor($this->db, $this->config))
-            ->run($node, $edges, array_keys($this->graphNodes), (string) $userId, $parents, $userPrompt);
+            ->run($node, $edges, array_keys($this->graphNodes), (string) $userId, $parents, $userPrompt,
+                CodeNodeExecutor::runFolder($this->outputFolder, $this->runId));
         $res = $run['result'];
         foreach ($res['tool_calls'] ?? [] as $c) {
             $this->nodeLog($node, 'info', 'tool', "{$c['server']}.{$c['tool']} ok=" . ($c['ok'] ? 'true' : 'false') . " ({$c['ms']} ms)");

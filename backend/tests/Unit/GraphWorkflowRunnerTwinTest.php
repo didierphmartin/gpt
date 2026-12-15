@@ -76,7 +76,7 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
      * Runs a twin whose steps are lowered as the repository lowers them (getGraph). $answer: what the browser posts
      * back for a twin_pause call (null: nobody answers).
      */
-    private function runTwin(array $nodes, array $edges, array $config = [], ?array $answer = null): array
+    private function runTwin(array $nodes, array $edges, array $config = [], ?array $answer = null, array $wf = []): array
     {
         $graphRows = TwinStep::lowerGraph(['nodes' => $nodes, 'edges' => $edges]);
         $graph = Mockery::mock(WorkflowGraphRepository::class);
@@ -95,7 +95,7 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
         }));
         $prev = ini_set('error_log', $this->runsDir . '/php.log');
         try {
-            return $runner->run(new Workflow(['id' => 71, 'name' => 'Twin test']), 3, ['prompt' => 'go']);
+            return $runner->run(new Workflow(['id' => 71, 'name' => 'Twin test'] + $wf), 3, ['prompt' => 'go']);
         } finally {
             ini_set('error_log', (string) $prev);
         }
@@ -316,5 +316,27 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
         self::assertSame('code', $s1['node_type']);
         self::assertStringContainsString('return 1', $s1['config']['code']);
         self::assertSame(['done'], $s1['config']['exits'], 'a Step has one output port');
+    }
+
+    public function test_a_file_ref_reaches_the_next_code_step_as_a_path_through_a_workflow_exit(): void
+    {
+        mkdir($this->runsDir . '/r1');
+        file_put_contents($this->runsDir . '/r1/a.csv', "col1,col2\n1,2\n");
+        $make = "def run(input, call_tool):\n    return {'route': 'done', 'text': 't', "
+            . "'files': [{'name': 'a.csv', 'ref': 'node-output:/r1/a.csv', 'type': 'text/csv'}]}\n";
+        $read = "def run(input, call_tool):\n    f = input['files'][0]\n    return open(f['path']).readline().strip()\n";
+        $nodes = [['id' => 1, 'node_type' => 'start', 'config' => []], self::step(2, 'Make', self::code($make)),
+            ['id' => 5, 'node_type' => 'passthrough', 'config' => ['type' => 'passthrough', 'role' => 'exit', 'name' => 'W']],
+            self::step(3, 'Read', self::code($read)), ['id' => 4, 'node_type' => 'output', 'config' => []]];
+        $edges = [self::edge(1, 2), self::edge(2, 5), self::edge(5, 3), self::edge(3, 4)];
+        try {
+            $out = $this->runTwin($nodes, $edges, [], null, ['output_folder' => $this->runsDir]);
+        } finally {
+            @unlink($this->runsDir . '/r1/a.csv');
+            @rmdir($this->runsDir . '/r1');
+        }
+        self::assertTrue($out['success'], $out['error'] ?? '');
+        self::assertSame('col1,col2', $out['output']);
+        self::assertSame('node-output:/r1/a.csv', $out['node_outputs'][5]['envelope']['files'][0]['ref']);
     }
 }

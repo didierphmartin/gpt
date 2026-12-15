@@ -26,8 +26,52 @@ final class CodeNodeExecutor
         return (bool) ($config['code_nodes']['server_side'] ?? true);
     }
 
-    public function run(array $node, array $edges, array $nodeIds, string $userId, array $parents, string $userPrompt): array
+    private const REF_PREFIX = 'node-output:/';
+
+    /**
+     * The absolute path of a `node-output:/<run>/<name>` file ref under the run folder; null for any other ref and for
+     * a path that leaves the folder (a `..` segment, or an absolute path after the prefix). A guard on the run
+     * folder's own layout, not a sandbox.
+     */
+    public static function resolveFileRef(string $ref, string $runFolder): ?string
     {
+        if (!str_starts_with($ref, self::REF_PREFIX)) {
+            return null;
+        }
+        $rest = substr($ref, strlen(self::REF_PREFIX));
+        if ($rest === '' || str_starts_with($rest, '/') || in_array('..', explode('/', $rest), true)) {
+            return null;
+        }
+        return rtrim($runFolder, '/') . '/' . $rest;
+    }
+
+    /** The workflow's output folder when set, else a per-run temp folder. */
+    public static function runFolder(?string $outputFolder, string $runId): string
+    {
+        return ($outputFolder !== null && $outputFolder !== '')
+            ? $outputFolder
+            : sys_get_temp_dir() . '/synergyai-runs/' . $runId;
+    }
+
+    /** $parents with an absolute `path` added to each file whose ref resolves under $runFolder (the ref stays). */
+    public static function withFilePaths(array $parents, string $runFolder): array
+    {
+        foreach ($parents as &$p) {
+            foreach ($p['files'] ?? [] as $i => $f) {
+                $path = is_array($f) && is_string($f['ref'] ?? null) ? self::resolveFileRef($f['ref'], $runFolder) : null;
+                if ($path !== null) {
+                    $p['files'][$i]['path'] = $path;
+                }
+            }
+        }
+        return $parents;
+    }
+
+    public function run(array $node, array $edges, array $nodeIds, string $userId, array $parents, string $userPrompt, ?string $runFolder = null): array
+    {
+        if ($runFolder !== null) {
+            $parents = self::withFilePaths($parents, $runFolder);
+        }
         $servers = $this->servers($userId);
         $slugToUrl = [];
         foreach ($servers as $slug => $s) {

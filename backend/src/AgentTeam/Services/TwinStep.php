@@ -62,6 +62,18 @@ final class TwinStep
         return $graph;
     }
 
+    /** Names of the Step rows with no run (documentation steps: a person does them), in graph order. */
+    public static function undocumentedSteps(array $graph): array
+    {
+        $names = [];
+        foreach ($graph['nodes'] ?? [] as $n) {
+            if (($n['node_type'] ?? null) === 'step' && !is_array(($n['config'] ?? [])['run'] ?? null)) {
+                $names[] = trim((string) ($n['config']['name'] ?? '')) ?: "node {$n['id']}";
+            }
+        }
+        return $names;
+    }
+
     public static function tagEnvelope(?array $env, string $tag): array
     {
         $e = $env ?? [];
