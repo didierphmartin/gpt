@@ -34,11 +34,15 @@
                 pos_x: n.position?.x ?? n.pos_x ?? 0, pos_y: n.position?.y ?? n.pos_y ?? 0 };
         }
         const edges = (graph?.edges || []).map((e) => ({ id: e.id == null ? null : Number(e.id), from: String(e.from ?? e.from_node_id),
-            to: String(e.to ?? e.to_node_id), from_port: e.from_port || 'output_1', to_port: e.to_port || 'input_1' }));
+            to: String(e.to ?? e.to_node_id), from_port: e.from_port || 'output_1', to_port: e.to_port || 'input_1',
+            meta: e.meta ?? null }));
         return wire(nodes, edges);
     }
 
-    /** Empty ports every node has (a code node: one per exit), then the edges' connections on both sides. */
+    /**
+     * Empty ports every node has (a code node: one per exit), then the edges' connections on both sides. A twin
+     * link's meta (its tag) rides on the sender's connection, so it survives the expansion of a used twin.
+     */
     function wire(nodes, edges) {
         for (const [id, n] of Object.entries(nodes)) {
             const k = kindOf(n);
@@ -50,20 +54,22 @@
         for (const e of edges) {
             const a = nodes[e.from], b = nodes[e.to];
             if (!a || !b) continue;
-            (a.outputs[e.from_port] = a.outputs[e.from_port] || { connections: [] }).connections.push({ node: e.to, output: e.to_port, edge_id: e.id });
+            (a.outputs[e.from_port] = a.outputs[e.from_port] || { connections: [] }).connections
+                .push({ node: e.to, output: e.to_port, edge_id: e.id, ...(e.meta ? { meta: e.meta } : {}) });
             (b.inputs[e.to_port] = b.inputs[e.to_port] || { connections: [] }).connections.push({ node: e.from, input: e.from_port });
         }
         return nodes;
     }
 
-    /** Rows (the PHP shape) from nodes: {nodes: [{id, kind, node}], edges: [{id, from, to, from_port, to_port}]}. */
+    /** Rows (the PHP shape) from nodes: {nodes: [{id, kind, node}], edges: [{id, from, to, from_port, to_port, meta}]}. */
     function rows(nodes, kind) {
         const list = Object.keys(nodes).map((id) => ({ id: String(id), kind: kind(id, nodes), node: nodes[id] }));
         const edges = [];
         for (const r of list) {
             for (const [port, out] of Object.entries(r.node.outputs || {})) {
                 for (const c of out?.connections || []) {
-                    edges.push({ id: c.edge_id ?? null, from: r.id, to: String(c.node), from_port: port, to_port: c.output || 'input_1' });
+                    edges.push({ id: c.edge_id ?? null, from: r.id, to: String(c.node), from_port: port, to_port: c.output || 'input_1',
+                        meta: c.meta ?? null });
                 }
             }
         }

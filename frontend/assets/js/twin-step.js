@@ -121,6 +121,16 @@
         return out;
     }
 
+    // The tag a connection u -> id carries itself (a link inside a used twin, kept by WorkflowNode.toNodes), else null.
+    function connectionTag(nodes, u, id) {
+        for (const out of Object.values((nodes || {})[u]?.outputs || {})) {
+            for (const c of out?.connections || []) {
+                if (String(c.node) === String(id) && c.meta && c.meta.tag) return c.meta.tag;
+            }
+        }
+        return null;
+    }
+
     // The meta of an exported edge: nodesById is Drawflow's node map ({id: {data}}), metaMap the editor's Map.
     function edgeMeta(nodesById, edge, metaMap) {
         const nm = (id) => nodeKeyName((nodesById || {})[id] && nodesById[id].data);
@@ -176,5 +186,5 @@
         };
     }
 
-    return { serial, pauseData, runProblem, lowerNodes, pauseFields, edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
+    return { connectionTag, serial, pauseData, runProblem, lowerNodes, pauseFields, edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
 });

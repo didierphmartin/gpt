@@ -160,4 +160,32 @@ console.log('twin-step: ok');
     assert.deepStrictEqual(log, ['start a', 'end a', 'start b', 'end b', 'start c', 'end c']);
     console.log('twin-step serial: ok');
 })().catch((e) => { console.error(e); process.exit(1); });
-
+// Tags inside a used twin (a process step): the browser keeps each link's meta through WorkflowNode.toNodes and the
+// expansion, and connectionTag reads it on the copied ids, as the server applies every edge's meta.
+(async () => {
+    const WN = require('../workflow-node.js');
+    const meta = (tag) => ({ tag, detail: '', transport: { name: '', note: '', driver: null } });
+    const code = { kind: 'code', code: 'def run(input, call_tool):\n    return input\n' };
+    const b = { id: 9, name: 'Sub', user_id: 3, orchestration: 'workflow', nodes: WN.toNodes({
+        nodes: [{ id: 10, type: 'start', config: {} },
+            { id: 11, type: 'step', config: { type: 'step', name: 'S1', run: code } },
+            { id: 12, type: 'step', config: { type: 'step', name: 'S2', run: code } },
+            { id: 13, type: 'output', config: {} }],
+        edges: [{ id: 1, from: 10, to: 11, meta: meta('data') }, { id: 2, from: 11, to: 12, meta: meta('trigger') },
+            { id: 3, from: 12, to: 13 }] }) };
+    const host = WN.toNodes({ nodes: [{ id: 1, type: 'start', config: {} },
+        { id: 2, type: 'workflow', config: { type: 'workflow', name: 'Process', workflow_id: 9 } },
+        { id: 3, type: 'output', config: {} }], edges: [{ id: 5, from: 1, to: 2 }, { id: 6, from: 2, to: 3 }] });
+    const out = await WN.expand(host, { id: 1, name: 'Twin', user_id: 3 }, async () => ({ ...b, nodes: T.lowerNodes(b.nodes) }));
+    assert.ok(out.nodes, out.error);
+    const byName = (name) => Object.keys(out.nodes).find((id) => out.nodes[id].data.name === name && out.nodes[id].data.host_id != null);
+    const s1 = byName('S1'), s2 = byName('S2');
+    assert.strictEqual(out.nodes[s1].data.type, 'code');   // lowered before the expansion
+    assert.strictEqual(T.connectionTag(out.nodes, s1, s2), 'trigger');
+    const entry = Object.keys(out.nodes).find((id) => out.nodes[id].data.role === 'entry');
+    assert.strictEqual(T.connectionTag(out.nodes, entry, s1), 'data');   // B's Start link, now from the entry
+    const exit = Object.keys(out.nodes).find((id) => out.nodes[id].data.role === 'exit');
+    assert.strictEqual(T.connectionTag(out.nodes, s2, exit), null);       // untagged
+    assert.strictEqual(T.connectionTag(out.nodes, '1', entry), null);     // the host's own link: no meta on the connection
+    console.log('twin-step tags inside a process step: ok');
+})().catch((e) => { console.error(e); process.exit(1); });

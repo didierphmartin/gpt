@@ -20466,11 +20466,14 @@ class WorkflowEditor {
     }
 
     /**
-     * The tag of the twin link u -> id ('file' | 'data' | 'trigger'), or null when it has none (not a twin, or a link
-     * inside a used workflow). The twin's own links only: both ends on this canvas, or a used workflow's outermost
-     * entry (as the link's target) or exit (as its source), which carry the Workflow step's name.
+     * The tag of the twin link u -> id ('file' | 'data' | 'trigger'), or null when it has none. A link inside a used
+     * twin (a process step) carries its meta on the connection (WorkflowNode.toNodes keeps it through the expansion),
+     * as the server applies every edge's meta. Else the twin's own links: both ends on this canvas, or a used
+     * workflow's outermost entry (as the link's target) or exit (as its source), which carry the Workflow step's name.
      */
     _wfLinkTag(u, id, nodes) {
+        const inner = window.TwinStep?.connectionTag?.(nodes, u, id);
+        if (inner) return inner;
         if (!this._twinMode || !this._wfLinkMeta?.size || !window.TwinStep) return null;
         const own = (n, role) => { const d = n?.data || {};
             return d.host_id == null || (d.type === 'passthrough' && d.role === role && (d.path || []).length === 1); };
