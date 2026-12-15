@@ -99,7 +99,32 @@ class DigitalTwinLibrary {
     }
 
     /** Opens the twin in the workflow editor: editor.loadWorkflow(id, { twin: true }). */
+    /** The twin the Digital Twin button opens: the one open last, else the first listed; null when there are none. */
+    static pickTwin(rows, lastId) {
+        if (!Array.isArray(rows) || !rows.length) return null;
+        return rows.find(r => Number(r.id) === Number(lastId)) || rows[0];
+    }
+
+    /**
+     * The Digital Twin button: the twin canvas and its palette, like the Workflows button shows the editor.
+     * A twin already on the canvas stays; else the last one opened (or the first); with none, the New name field.
+     */
+    async showCanvas() {
+        await this.loadTree();
+        const ed = window.workflowEditor;
+        const shown = ed?._twinMode && this.rows.some(r => Number(r.id) === Number(ed.currentWorkflowId));
+        if (shown) {
+            const panel = window.agentTeamsPanel;
+            if (panel && !panel.isActive && typeof panel.show === 'function') panel.show();
+            return;
+        }
+        const row = DigitalTwinLibrary.pickTwin(this.rows, localStorage.getItem('twin:last'));
+        if (!row) { this.toggleForm(true); return; }
+        await this.open(Number(row.id));
+    }
+
     async open(id) {
+        try { localStorage.setItem('twin:last', String(id)); } catch (_) { /* storage off: no memory of the last twin */ }
         const panel = window.agentTeamsPanel;
         if (panel && !panel.isActive && typeof panel.show === 'function') panel.show();
         let ed = window.workflowEditor;
