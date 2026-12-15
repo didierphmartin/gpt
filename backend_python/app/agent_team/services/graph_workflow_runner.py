@@ -322,6 +322,14 @@ class GraphWorkflowRunner:
             'agent_name': extra.get('agent_name') if extra else None,
             'timestamp': time.time(),
         }
+        # A node copied from a workflow used as a step: the Workflow node it shows on, and the way there.
+        ncfg = node.get('config') if isinstance(node.get('config'), dict) else {}
+        if ncfg.get('host_id') is not None:
+            data['host_id'] = php_intval(ncfg['host_id'])
+            data['path'] = _coalesce(ncfg.get('path'), [])
+            # Its entry and exit: when the Workflow node starts and ends on A's canvas (WorkflowNode.liveEvents).
+            if ncfg.get('role') is not None:
+                data['role'] = php_strval(ncfg['role'])
 
         if extra:
             data.update(extra)
@@ -474,6 +482,9 @@ class GraphWorkflowRunner:
                     startParallelAgents, userId, userPrompt, edges, executedNodes
                 )
 
+                # Start's other children (code, playbook, a Workflow node's entry) still run, as after any other
+                # node -- dropped, a node merging them waited forever.
+                startOthers = [i for i in queue if _coalesce((nodes.get(i) or {}).get('node_type'), '') != 'agent']
                 queue = []
                 error_log(f"[GraphWorkflowRunner] Storing {len(parallelResults)} parallel results")
                 for nodeId, result in parallelResults.items():
@@ -497,6 +508,10 @@ class GraphWorkflowRunner:
                     for nextId in agentNextIds:
                         if nextId not in queue and nextId not in executedNodes:
                             queue.append(nextId)
+
+                for id_ in startOthers:
+                    if id_ not in executedNodes and id_ not in queue:
+                        queue.append(id_)
 
                 self._ensureDbConnection()
 
@@ -533,11 +548,12 @@ class GraphWorkflowRunner:
                     cfg = cfg if isinstance(cfg, dict) else {}
                     mergeStrategy = _coalesce(cfg.get('merge_strategy'), 'labeled')
                     context = self._buildContextForNode(node['id'], edges, executedNodes, mergeStrategy)
-                    nodeInput = f"Do your job on the following input:\n\n{context}" if not php_empty(context) else userPrompt
-                elif node.get('node_type') in ('code', 'playbook', 'output'):
+                    nodeInput = (f"Do your job on the following input:\n\n{context}" if not php_empty(context)
+                                 else self._promptFor(node, userPrompt))
+                elif node.get('node_type') in ('code', 'playbook', 'output', 'passthrough'):
                     # what the node receives: its parents' output, as its run reads it (the form's Input tab)
                     parents = CodeNodeStep.parents(php_intval(node.get('id')), edges, self.graphNodes, self.nodeOutputs)
-                    nodeInput = '\n\n'.join(str(p['text']) for p in parents) if parents else userPrompt
+                    nodeInput = '\n\n'.join(str(p['text']) for p in parents) if parents else self._promptFor(node, userPrompt)
 
                 self._emitNodeEvent('node_start', node, {'input': nodeInput})
 
@@ -684,6 +700,8 @@ class GraphWorkflowRunner:
             error_log(f"[GraphWorkflowRunner] Traversal complete, executed {len(executedNodes)} nodes")
 
             responseTime = (time.time() - startTime) * 1000
+            if runFailure is None:
+                runFailure = self._unreachedExit(nodes, executedNodes)
 
             # A failed node ends the run as an error: the result names the node and its error line.
             if runFailure is not None:
@@ -861,7 +879,31 @@ class GraphWorkflowRunner:
         cfg = node.get('config') if isinstance(node.get('config'), dict) else {}
         name = (php_trim(php_strval(_coalesce(cfg.get('name'), ''))) or php_trim(php_strval(_coalesce(cfg.get('agent_name'), '')))
                 or php_trim(php_strval(_coalesce(output.get('agent_name'), ''))) or php_strval(_coalesce(node.get('node_type'), 'Node')))
+        wf = php_strval(_coalesce(cfg.get('workflow_name'), ''))
+        if wf != '':   # a node of a workflow used as a step
+            return f'Workflow "{wf}" failed at "{name}"' + (f": {line}" if line != '' else '')
         return f"{name} failed: {line}" if line != '' else f"{name} failed"
+
+    def _unreachedExit(self, nodes: dict, executedNodes: list) -> str | None:
+        """'Workflow "<B>" ended at "<node>" without reaching its Output' for the first workflow used as a step whose
+        entry ran but whose exit did not (a dispatcher inside it chose a branch that ends elsewhere); else None."""
+        for id_, n in nodes.items():
+            cfg = n.get('config') if isinstance(n.get('config'), dict) else {}
+            if (_coalesce(n.get('node_type'), '') != 'passthrough' or _coalesce(cfg.get('role'), '') != 'exit'
+                    or php_intval(id_) in self.nodeOutputs):
+                continue
+            entry = php_intval(_coalesce(cfg.get('entry_id'), 0))
+            if entry not in self.nodeOutputs:
+                continue
+            last = php_strval(_coalesce(cfg.get('name'), 'Workflow'))
+            for ran in reversed(executedNodes):
+                rn = nodes.get(ran)
+                rc = rn.get('config') if isinstance(rn, dict) and isinstance(rn.get('config'), dict) else {}
+                if php_intval(ran) in self.nodeOutputs and php_intval(_coalesce(rc.get('prompt_from'), 0)) == entry:
+                    last = php_strval(_coalesce(rc.get('name'), '') or _coalesce(rc.get('agent_name'), '') or ran)
+                    break
+            return 'Workflow "' + php_strval(_coalesce(cfg.get('workflow_name'), '')) + f'" ended at "{last}" without reaching its Output'
+        return None
 
     def _skipAfterFailure(self, failedId: int, edges: list, executedNodes: list) -> None:
         """Every node reachable from a failed node that has not run yet is skipped (marked executed, never queued).
@@ -948,6 +990,7 @@ class GraphWorkflowRunner:
         nodeType = node.get('node_type')
         config = node.get('config')
         config = config if isinstance(config, dict) else {}
+        userPrompt = self._promptFor(node, userPrompt)
 
         # Disabled node: a debugging no-op.
         if not php_empty(config.get('disabled')):
@@ -966,7 +1009,41 @@ class GraphWorkflowRunner:
             return self._executeCodeNode(node, userId, userPrompt, edges)
         if nodeType == 'output':
             return self._executeOutputNode(node, edges, executedNodes)
+        if nodeType == 'passthrough':
+            return self._executePassthroughNode(node, edges, executedNodes, userPrompt)
+        if nodeType == 'workflow':
+            raise RuntimeError('Workflow node "' + php_strval(_coalesce(config.get('name'), node.get('id'))) + '" was not expanded.')
         return {'type': nodeType, 'output': None}
+
+    def _promptFor(self, node: dict, userPrompt: str) -> str:
+        """The user prompt as node sees it: a node copied from a workflow used as a step sees what its Workflow node
+        received (config.prompt_from = that copy's entry), never the outer workflow's prompt."""
+        cfg = node.get('config') if isinstance(node.get('config'), dict) else {}
+        from_ = cfg.get('prompt_from')
+        if from_ is None or php_intval(from_) not in self.nodeOutputs:
+            return userPrompt
+        out = self.nodeOutputs[php_intval(from_)]
+        # What the entry received (its 'prompt'), not its output, which starts with the used workflow's Start documents.
+        text = _coalesce(out.get('prompt'), out.get('output'), '')
+        return text if isinstance(text, str) else php_json_encode(text)
+
+    def _executePassthroughNode(self, node: dict, edges: list, executedNodes: list, userPrompt: str) -> dict:
+        """The two ends of a workflow used as a step (WorkflowNodeGraph). The entry passes on what the Workflow node
+        received, after the used workflow's Start documents, as its Start would. The exit passes on what the used
+        workflow's Output produced (the Output rule)."""
+        cfg = node.get('config') if isinstance(node.get('config'), dict) else {}
+        if _coalesce(cfg.get('role'), '') == 'exit':
+            out = self._executeOutputNode(node, edges, executedNodes)
+        else:
+            parents = CodeNodeStep.parents(php_intval(node.get('id')), edges, self.graphNodes, self.nodeOutputs)
+            text = '\n\n'.join(str(p['text']) for p in parents) if parents else userPrompt
+            docs = self._buildDocumentsContext(node)
+            out = {'output': docs + "\n\n---\n\n" + text if docs != '' else text, 'prompt': text}
+        result = {'type': 'passthrough', 'output': _coalesce(out.get('output'), ''),
+                  'agent_name': php_strval(_coalesce(cfg.get('name'), 'Workflow')), 'success': True}
+        if out.get('prompt') is not None:
+            result['prompt'] = out['prompt']
+        return result
 
     @staticmethod
     def configuredTemplatesAsAgents(graph: dict) -> dict:
@@ -1020,6 +1097,7 @@ class GraphWorkflowRunner:
             'agent_name': _coalesce(config.get('agent_name'), config.get('name'), ''),
             'node_id': node.get('id'),
             'node_name': _coalesce(config.get('name'), f"Node {node.get('id')}"),
+            'user_prompt': userPrompt,
         }
 
         # Node-level skill content resolution.
@@ -2104,7 +2182,8 @@ class GraphWorkflowRunner:
             # Build initial context and task BEFORE emitting node_start (with merge strategy from config)
             mergeStrategy = _coalesce(config.get('merge_strategy'), 'labeled')
             context = self._buildContextForNode(nodeId, edges, executedNodes, mergeStrategy)
-            task = f"Do your job on the following input:\n\n{context}" if not php_empty(context) else userPrompt
+            nodePrompt = self._promptFor(node, userPrompt)
+            task = f"Do your job on the following input:\n\n{context}" if not php_empty(context) else nodePrompt
 
             self._emitNodeEvent('node_start', node, {'input': task})
 
@@ -2112,6 +2191,7 @@ class GraphWorkflowRunner:
                 'agent_name': _coalesce(config.get('agent_name'), config.get('name'), ''),
                 'node_id': node.get('id'),
                 'node_name': _coalesce(config.get('name'), f"Node {node.get('id')}"),
+                'user_prompt': nodePrompt,
             }
 
             agent = None
@@ -2451,7 +2531,8 @@ class GraphWorkflowRunner:
 
             mergeStrategy = _coalesce(config.get('merge_strategy'), 'labeled')
             context = self._buildContextForNode(nodeId, edges, executedNodes, mergeStrategy)
-            task = f"Do your job on the following input:\n\n{context}" if not php_empty(context) else userPrompt
+            task = (f"Do your job on the following input:\n\n{context}" if not php_empty(context)
+                    else self._promptFor(node, userPrompt))
 
             self._emitNodeEvent('node_start', node, {'input': task})
 

@@ -52,15 +52,18 @@ class DispatchRouting:
 
     @staticmethod
     def targets(nodeId: int, edges: list, nodes: dict) -> list:
-        """Downstream agent and code nodes of nodeId as [{'id': int, 'name': str}, …] in edge order."""
+        """Downstream agent, code and Workflow nodes of nodeId as [{'id': int, 'name': str}, …] in edge order."""
         out = []
         for edge in edges:
             if php_intval(edge.get('from_node_id')) != nodeId:
                 continue
             toId = php_intval(edge.get('to_node_id'))
             node = nodes.get(toId)
-            # Agents and code nodes are branches (as in the editor run and compiled scripts).
-            if not node or node.get('node_type', '') not in ('agent', 'code'):
+            # Agents and code nodes are branches (as in the editor run and compiled scripts), and so is a Workflow node:
+            # its entry (WorkflowNodeGraph) carries the node's name.
+            ncfg = node.get('config') if node and isinstance(node.get('config'), dict) else {}
+            isEntry = bool(node) and (node.get('node_type') or '') == 'passthrough' and (ncfg.get('role') or '') == 'entry'
+            if not node or (not isEntry and (node.get('node_type') or '') not in ('agent', 'code')):
                 continue
             cfg = node.get('config')
             cfg = cfg if isinstance(cfg, dict) else {}
