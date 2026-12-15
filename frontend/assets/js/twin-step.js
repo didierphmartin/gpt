@@ -72,7 +72,10 @@
     function tagMismatch(parentData, tag) {
         if (tag !== 'file' || !isActive(parentData)) return null;
         const run = parentData.run;
-        if (run.kind === 'tool' || run.kind === 'component') return null;   // code unknown at edit time / a call
+        // A tool step returns the tool's result only: the files a tool declares (TOOL_FILES) are not handed on yet
+        // (data must be an object, and server runs refuse code that reads TOOL_FILES).
+        if (run.kind === 'tool') return 'twin.warn.toolNoFiles';
+        if (run.kind === 'component') return null;   // its code is in the library, unknown at edit time
         if (!/['"]files['"]/.test(run.code || '')) return 'twin.warn.noFiles';
         return null;
     }

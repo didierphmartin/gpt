@@ -72,7 +72,8 @@
       "edit": "Editar este enlace"
     },
     "warn": {
-      "noFiles": "El código de este paso no devuelve archivos, pero el enlace transporta un archivo"
+      "noFiles": "El código de este paso no devuelve archivos, pero el enlace transporta un archivo",
+      "toolNoFiles": "Un paso de herramienta aún no transmite archivos, pero el enlace transporta un archivo"
     },
     "pause": {
       "title": "Paso: {{name}}",

@@ -52,7 +52,8 @@ assert.strictEqual(T.isActive({ type: 'step', run: { kind: 'code' } }), true);
 assert.strictEqual(T.isActive({ type: 'agent', run: {} }), false);
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'code', code: 'return {"text":1}' } }, 'file'), 'twin.warn.noFiles');
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'code', code: 'return {"files":[]}' } }, 'file'), null);
-assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'tool', server: 's', tool: 't' } }, 'file'), null);
+assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'tool', server: 's', tool: 't' } }, 'file'), 'twin.warn.toolNoFiles');
+assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'tool', server: 's', tool: 't' } }, 'data'), null);
 assert.strictEqual(T.tagMismatch({ type: 'step', run: null }, 'file'), null);
 // a component's code is unknown at edit time: no warning
 assert.strictEqual(T.tagMismatch({ type: 'step', run: { kind: 'component', code_component_id: 3 } }, 'file'), null);

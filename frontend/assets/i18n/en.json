@@ -72,7 +72,8 @@
       "edit": "Edit this link"
     },
     "warn": {
-      "noFiles": "This step's code does not return files, but the link carries a file"
+      "noFiles": "This step's code does not return files, but the link carries a file",
+      "toolNoFiles": "A tool step does not hand on files yet, but the link carries a file"
     },
     "pause": {
       "title": "Step: {{name}}",

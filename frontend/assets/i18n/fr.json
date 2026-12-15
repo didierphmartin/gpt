@@ -72,7 +72,8 @@
       "edit": "Modifier ce lien"
     },
     "warn": {
-      "noFiles": "Le code de cette étape ne renvoie pas de fichiers, mais le lien transporte un fichier"
+      "noFiles": "Le code de cette étape ne renvoie pas de fichiers, mais le lien transporte un fichier",
+      "toolNoFiles": "Une étape outil ne transmet pas encore de fichiers, mais le lien transporte un fichier"
     },
     "pause": {
       "title": "Étape : {{name}}",
