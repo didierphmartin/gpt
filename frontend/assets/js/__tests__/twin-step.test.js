@@ -145,3 +145,17 @@ assert.deepStrictEqual(T.pauseData('approved by Ann'), { text: 'approved by Ann'
 assert.deepStrictEqual(T.pauseData('  '), { text: '', data: null });
 assert.deepStrictEqual(T.pauseData(undefined), { text: '', data: null });
 console.log('twin-step: ok');
+// serial: jobs run one after the other, in call order; a failed job does not block the next
+(async () => {
+    const run = T.serial();
+    const log = [];
+    const job = (name, ms) => () => new Promise((r) => { log.push('start ' + name); setTimeout(() => { log.push('end ' + name); r(name); }, ms); });
+    const a = run(job('a', 30)), b = run(job('b', 1));
+    const bad = run(() => Promise.reject(new Error('x'))), c = run(job('c', 1));
+    assert.deepStrictEqual(await Promise.all([a, b]), ['a', 'b']);
+    await assert.rejects(bad, /x/);
+    assert.strictEqual(await c, 'c');
+    assert.deepStrictEqual(log, ['start a', 'end a', 'start b', 'end b', 'start c', 'end c']);
+    console.log('twin-step serial: ok');
+})().catch((e) => { console.error(e); process.exit(1); });
+

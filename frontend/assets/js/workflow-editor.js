@@ -18286,6 +18286,7 @@ class WorkflowEditor {
     /** One progress line in the run conversation: a node started (what it uses) or ended (how long it took). */
     _pbNodeLine(ev) {
         if (!ev || ev.kind === 'start' || ev.kind === 'output') return null;
+        if (ev.cancelled) return null;   // a cancelled pause: the run's answer bubble says so, not a "failed" line
         const name = ev.agent_name || '';
         let text, color = '#6b7280';
         if (ev.type === 'node_start') {
@@ -18834,9 +18835,21 @@ class WorkflowEditor {
      * its outgoing links (TwinStep.pauseFields): files for `file` (handed on by `node-output:/<name>` refs, as the
      * files a node declares), a text for `data` (JSON that parses is data), nothing for `trigger`. The node waits
      * as a playbook gate waits (active, a "waiting" Activity line). Resolves {cancelled:true} on Cancel, else
-     * {cancelled:false, envelope:{text, data, files}}.
+     * {cancelled:false, envelope:{text, data, files}}. Pauses run one at a time (TwinStep.serial): two parallel
+     * documentation steps open one after the other; one queued behind a Cancel resolves {cancelled:true, skipped:true}.
      */
     _wfTwinPause(node, tags) {
+        if (!this._wfPauseQueue) this._wfPauseQueue = window.TwinStep.serial();
+        return this._wfPauseQueue(async () => {
+            if (this._wfRunCancelled) return { cancelled: true, skipped: true };   // the run was cancelled meanwhile
+            const res = await this._wfTwinPauseModal(node, tags);
+            if (res.cancelled) this._wfRunCancelled = true;
+            return res;
+        });
+    }
+
+    /** One pause's modal (see _wfTwinPause, which queues them). */
+    _wfTwinPauseModal(node, tags) {
         const id = String(node.id);
         const d = node.data || {};
         const name = d.name || `node ${id}`;
@@ -20664,6 +20677,9 @@ class WorkflowEditor {
         const loopRuns = new Map();   // loop head id -> its runs this run
         const kindUI = (id) => ['agent', 'playbook', 'code', 'twin-pause'].includes(this._wfNodeKind(id, nodes));
         let cancelledAt = null;   // the documentation step whose pause was cancelled: the run ends there, cancelled
+        // Pauses open one at a time (a person does one step at a time); one queued behind a Cancel does not open.
+        this._wfPauseQueue = window.TwinStep ? window.TwinStep.serial() : null;
+        this._wfRunCancelled = false;
 
         // Seed Start node(s) with the prompt; reset agent node UI.
         for (const id of (refused ? [] : ids)) {
@@ -20690,7 +20706,7 @@ class WorkflowEditor {
 
         let guard = 0;
         const maxRounds = WL ? WL.guardLimit(p, (h) => this._nodeLoopRuns(h)) : 100;
-        while (remaining.size && guard++ < maxRounds) {
+        while (remaining.size && cancelledAt == null && guard++ < maxRounds) {
             // Parents outside the workflow never run: only reached ones are waited for; a loop link is not waited for.
             // A loop head's child also waits for the head to choose it: taking the exit into the loop skips nothing,
             // so the nodes behind its exit out stay waiting until it takes that exit.
@@ -20700,7 +20716,8 @@ class WorkflowEditor {
             if (!ready.length) break; // cycle or orphan — stop
             await Promise.allSettled(ready.map(async (id) => {
                 const node = { id, data: nodes[id].data || {} };
-                let succeeded = false;   // finished without failing: only then does a loop it closes run again
+                let succeeded = false;
+                let pauseCancelled = false;   // a documentation step's pause ended by Cancel   // finished without failing: only then does a loop it closes run again
                 try {
                     const head = p.heads.get(String(id));
                     if (head) {
@@ -20781,14 +20798,21 @@ class WorkflowEditor {
                         const tags = this._wfDownstreamIds(id, nodes).map((c) => this._wfLinkTag(id, c, nodes) || 'data');
                         const res = await this._wfTwinPause(node, tags);
                         if (res.cancelled) {
-                            cancelledAt = agentName;
+                            // Not a failure: no failure report on a used workflow's host (finally), no loop re-arm.
+                            pauseCancelled = true;
+                            cancelledAt = cancelledAt ?? agentName;   // a pause queued behind the cancelled one: the first names it
                             this._wfOutputs[id] = '';
+                            if (res.skipped) this.highlightNode(id, 'skipped', id, 'agent');
+                            // What has not started is skipped now; this layer's other nodes are still running: they
+                            // finish, and what is left after them is skipped once the walk stops (below the loop).
+                            const running = new Set(ready.map(String));
                             for (const s of [...remaining]) {
-                                if (String(s) === String(id)) continue;
+                                if (running.has(String(s))) continue;
                                 this._wfOutputs[s] = '';
                                 done.add(s); remaining.delete(s);
                                 this.highlightNode(s, 'skipped', s, 'agent');
                             }
+                            try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: false, cancelled: true }); } catch (_) {}
                         } else {
                             const env = res.envelope;
                             this._wfEnvelopes[id] = env;
@@ -20975,14 +20999,21 @@ class WorkflowEditor {
                 } finally {
                     done.add(id);
                     remaining.delete(id);
-                    this._wfHostReport(id, nodes, succeeded, lastIn);
+                    if (!pauseCancelled) this._wfHostReport(id, nodes, succeeded, lastIn);
                 }
-                // The node closed a loop: the loop's nodes run again (a failed node never re-arms).
-                if (succeeded && WL) for (const m of WL.rearm(p, id)) {
+                // The node closed a loop: the loop's nodes run again (a failed node never re-arms; a cancelled run stops).
+                if (succeeded && WL && cancelledAt == null) for (const m of WL.rearm(p, id)) {
                     done.delete(m); remaining.add(m);
                     if (kindUI(m)) this.highlightNode(m, 'idle', m, 'agent');
                 }
             }));
+        }
+
+        // A cancelled run: what the nodes still running at Cancel would have led to never runs.
+        if (cancelledAt != null) for (const s of [...remaining]) {
+            this._wfOutputs[s] = '';
+            done.add(s); remaining.delete(s);
+            this.highlightNode(s, 'skipped', s, 'agent');
         }
 
         // Restore the Start node's ▶ play button so the workflow can be re-run.

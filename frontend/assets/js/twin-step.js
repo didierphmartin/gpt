@@ -159,5 +159,16 @@
         try { return { text: '', data: JSON.parse(text) }; } catch (_) { return { text, data: null }; }
     }
 
-    return { pauseData, runProblem, lowerNodes, pauseFields, edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
+    // A queue of async jobs: the function it returns runs each job (a function returning a promise) after the ones
+    // before it have settled, and resolves or rejects as that job does. Pauses use it: a person does one step at a time.
+    function serial() {
+        let tail = Promise.resolve();
+        return (job) => {
+            const res = tail.then(() => job());
+            tail = res.catch(() => {});
+            return res;
+        };
+    }
+
+    return { serial, pauseData, runProblem, lowerNodes, pauseFields, edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
 });
