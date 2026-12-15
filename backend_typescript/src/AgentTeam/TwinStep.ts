@@ -23,7 +23,7 @@ export const TwinStep = {
     const run = config.run ?? null;
     let type = 'twin-pause';
     let extra: any = {};
-    if (run !== null && typeof run === 'object' && !Array.isArray(run)) {
+    if (run !== null && typeof run === 'object') {
       switch (run.kind ?? null) {
         case 'code': {
           const { kind: _kind, ...rest } = run;
@@ -55,7 +55,7 @@ export const TwinStep = {
     const names: string[] = [];
     for (const n of graph?.nodes ?? []) {
       const run = (n.config ?? {}).run ?? null;
-      if (n.node_type === 'step' && !(run !== null && typeof run === 'object' && !Array.isArray(run))) {
+      if (n.node_type === 'step' && !(run !== null && typeof run === 'object')) {
         const nm = String(n.config?.name ?? '').trim();
         names.push(nm === '' || nm === '0' ? `node ${n.id}` : nm);
       }

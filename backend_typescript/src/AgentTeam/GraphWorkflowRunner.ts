@@ -867,7 +867,7 @@ export class GraphWorkflowRunner {
    */
   static stopLine(text: string | null | undefined): string | null {
     if (text === null || text === undefined) return null;
-    const lines = text.split(/\r\n|\n|\r/);
+    const lines = text.split(/\r\n|[\n\x0b\x0c\r]/);
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i].trim();
       if (line === '') continue;
@@ -891,7 +891,7 @@ export class GraphWorkflowRunner {
     if (line === null) {
       const source = String(text ?? '').trim() !== '' ? String(text) : String(output.error ?? '');
       line = '';
-      for (const l of source.split(/\r\n|\n|\r/)) {
+      for (const l of source.split(/\r\n|[\n\x0b\x0c\r]/)) {
         if (l.trim() !== '') {
           line = l.trim();
           break;

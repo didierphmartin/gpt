@@ -327,3 +327,15 @@ test('test_a_file_ref_reaches_the_next_code_step_as_a_path_through_a_workflow_ex
   assert.equal(out.output, 'col1,col2');
   assert.equal(out.node_outputs[5].envelope.files[0].ref, 'node-output:/r1/a.csv');
 });
+
+test('harnessParents compares a text and data as PHP arrays: {} equals [], a list equals its 0..n-1 object', () => {
+  const nodes: Record<number, any> = { 2: { id: 2, node_type: 'code', config: { name: 'S1' } }, 3: { id: 3, node_type: 'code', config: {} } };
+  const edges = [edge(2, 3)];
+  const textOf = (text: string, data: any) => CodeNodeStep.harnessParents(3, edges, nodes,
+    { 2: { type: 'code', output: text, envelope: { text, data, files: [] } } })[0].text;
+  assert.equal(textOf('[]', {}), '', 'text "[]" with data {} is dropped');
+  assert.equal(textOf('{}', []), '', 'text "{}" with data [] is dropped');
+  assert.equal(textOf('{"0":"a","1":"b"}', ['a', 'b']), '');
+  assert.equal(textOf('["a","b"]', { 0: 'a', 1: 'b' }), '');
+  assert.equal(textOf('[1]', {}), '[1]');
+});

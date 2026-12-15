@@ -85,3 +85,9 @@ test('undocumentedSteps names the null-run steps in graph order', () => {
     { id: 3, node_type: 'step', config: { run: null } }, { id: 4, node_type: 'agent', config: {} }] };
   assert.deepEqual(TwinStep.undocumentedSteps(g), ['Review', 'node 3']);
 });
+
+test('undocumentedSteps counts a list-valued run as documented, as PHP is_array does; lower still pauses on it', () => {
+  const g = { nodes: [{ id: 1, node_type: 'step', config: { name: 'L', run: [1, 2] } }] };
+  assert.deepEqual(TwinStep.undocumentedSteps(g), []);
+  assert.equal(TwinStep.lower(g.nodes[0]).node_type, 'twin-pause');
+});

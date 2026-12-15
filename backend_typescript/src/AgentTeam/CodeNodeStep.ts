@@ -58,19 +58,21 @@ function jsonDecode(s: string): any {
   }
 }
 
-/** PHP === on decoded JSON values: same types, same keys in the same order, same values. */
+/** A decoded JSON container as PHP holds it: ordered key => value pairs, a numeric string key cast to int ({} and [] are both the empty array). */
+function phpArrayPairs(v: any): Array<[string | number, any]> {
+  if (Array.isArray(v)) return v.map((x, i) => [i, x]);
+  return Object.keys(v).map((k) => [/^-?(0|[1-9][0-9]*)$/.test(k) ? Number(k) : k, v[k]]);
+}
+
+/** PHP === on decoded JSON values: same types, same key => value pairs in the same order (a list equals its 0..n-1 object, {} equals []). */
 function phpStrictEqual(a: any, b: any): boolean {
   if (a === b) return true;
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
-  if (Array.isArray(a) !== Array.isArray(b)) {
-    // A PHP list and an assoc array with keys 0..n-1 compare equal; JSON gives lists as arrays on both sides here.
-    return false;
-  }
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  for (let i = 0; i < ka.length; i++) {
-    if (ka[i] !== kb[i] || !phpStrictEqual(a[ka[i]], b[kb[i]])) return false;
+  const pa = phpArrayPairs(a);
+  const pb = phpArrayPairs(b);
+  if (pa.length !== pb.length) return false;
+  for (let i = 0; i < pa.length; i++) {
+    if (pa[i][0] !== pb[i][0] || !phpStrictEqual(pa[i][1], pb[i][1])) return false;
   }
   return true;
 }

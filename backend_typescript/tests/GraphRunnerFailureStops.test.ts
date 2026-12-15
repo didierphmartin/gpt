@@ -92,3 +92,16 @@ test('testEveryNodeReachableFromTheFailedNodeIsSkipped', () => {
   executed.sort((a, b) => a - b);
   assert.deepEqual(executed, [1, 2, 3, 4, 5, 6]);
 });
+
+test('stopLine splits lines as PHP \\R: a form feed or vertical tab ends a line', () => {
+  assert.equal(GraphWorkflowRunner.stopLine('looked\fSTOP: x'), 'STOP: x');
+  assert.equal(GraphWorkflowRunner.stopLine('looked\vSTOP: x'), 'STOP: x');
+  assert.equal(GraphWorkflowRunner.stopLine('STOP: x\fmore'), null);
+});
+
+test('a STOP line after a form feed stops the run', async () => {
+  const r = await run_({ A: { success: true, output: 'looked around\fSTOP: index: folder not found' } });
+  assert.deepEqual(r.ran, ['A']);
+  assert.equal(r.success, false);
+  assert.equal(r.output, 'A failed: STOP: index: folder not found');
+});

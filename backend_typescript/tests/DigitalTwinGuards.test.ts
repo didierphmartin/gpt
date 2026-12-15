@@ -83,3 +83,28 @@ test('testProcessCycleNamesBothTwins', async () => {
     },
   );
 });
+
+test('Review Focus 5: the schedule runner is built unattended, so a documentation step fails at once', async () => {
+  const { config } = await import('../src/config/env');
+  const { GraphWorkflowRunner } = await import('../src/AgentTeam/GraphWorkflowRunner');
+  const { makeRunnerHarness } = await import('./support/runnerHarness');
+  // The scheduler builds `new GraphWorkflowRunner(config)` (bin/scheduler.ts, SchedulerController): never attended.
+  assert.ok(!(config as any).attended);
+  assert.ok(!((new GraphWorkflowRunner(config) as any).config.attended));
+  // And a runner so configured stops a twin's documentation step without asking anyone.
+  const lowered = TwinStep.lowerGraph({ nodes: [{ id: 1, node_type: 'start', config: {} },
+    { id: 2, node_type: 'step', config: { type: 'step', name: 'Review', doc: '', run: null } }, { id: 3, node_type: 'output', config: {} }],
+  edges: [{ from_node_id: 1, to_node_id: 2, from_port: 'output_1' }, { from_node_id: 2, to_node_id: 3, from_port: 'output_1' }] });
+  const h = makeRunnerHarness({ nodes: lowered.nodes, edges: lowered.edges, config: { twin_pause_timeout_ms: 60000 } });
+  h.runner.archiveRunToConversationContexts = async () => {};
+  const events: any[] = [];
+  h.runner.setStreamContext({ emit: (e: any) => events.push(e) } as any);
+  try {
+    const out = await h.runner.run({ id: 71, name: 'T' }, 3, { prompt: 'go' });
+    assert.equal(out.success, false);
+    assert.equal(out.error, "Step 'Review' is not automated yet");
+    assert.deepEqual(events.filter((e) => e.type === 'client_tool_call'), []);
+  } finally {
+    h.cleanup();
+  }
+});
