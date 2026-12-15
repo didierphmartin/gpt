@@ -62,7 +62,8 @@ test('a poll that found work runs the exit and asks to drain', async () => {
   assert.equal(out.quiet, false);
   assert.equal(out.drain, true);
   assert.equal(out.output, 'job 1');
-  assert.deepEqual(out.node_outputs[2], { type: 'code', output: 'job 1', exit: 'work', success: true });
+  assert.deepEqual(out.node_outputs[2], { type: 'code', output: 'job 1', exit: 'work', success: true,
+    envelope: { text: 'job 1', data: null, files: [] } });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, 'completed');
   assert.equal(logs.length, 1);

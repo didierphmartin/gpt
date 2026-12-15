@@ -1132,6 +1132,14 @@ export class WorkflowController {
   }
 
   /**
+   * A run-stream run is attended only when the request body sets `attended: true`: the caller can answer a twin's
+   * documentation step (client_tool_call twin_pause). Otherwise such a step stops the run at once.
+   */
+  static runIsAttended(body: Record<string, any>): boolean {
+    return (body?.attended ?? false) === true;
+  }
+
+  /**
    * POST /api/v1/workflows/{id}/run-stream — execute a workflow with SSE streaming.
    * Raw Express handler (mirrors WorkflowController::runStream). Sets SSE headers, emits node/workflow
    * frames through a StreamContext whose callback writes plain `data: <json>\n\n`, and terminates with
@@ -1239,6 +1247,8 @@ export class WorkflowController {
         // the editor answers its client tools.
         const streamContext = new StreamContext(sseCallback, userId);
         const runner = new GraphWorkflowRunner().setStreamContext(streamContext);
+        // Unattended unless the caller says it can answer a twin_pause (GraphWorkflowRunner.setAttended).
+        runner.setAttended(WorkflowController.runIsAttended(body));
         await runner.run(workflow, await this.ownership().runAs(userId, workflowId), inputVariables, clientSkills, inlineDocuments, scratchFiles);
       } else {
         // Old-style (steps) workflow — no streaming support.

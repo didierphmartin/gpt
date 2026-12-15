@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { sql } from 'kysely';
 import { db } from '../db/pools';
@@ -38,14 +39,55 @@ export class CodeNodeExecutor {
     return (process.env.CODE_NODES_SERVER_SIDE ?? '1') !== '0';
   }
 
+  private static readonly REF_PREFIX = 'node-output:/';
+
+  /**
+   * The absolute path of a `node-output:/<run>/<name>` file ref under the run folder; null for any other ref and for
+   * a path that leaves the folder (a `..` segment, or an absolute path after the prefix). A guard on the run
+   * folder's own layout, not a sandbox.
+   */
+  static resolveFileRef(ref: string, runFolder: string): string | null {
+    if (!ref.startsWith(CodeNodeExecutor.REF_PREFIX)) return null;
+    const rest = ref.slice(CodeNodeExecutor.REF_PREFIX.length);
+    // A backslash or NUL is refused too: Windows takes a backslash as a separator, and NUL cuts a path short.
+    if (rest === '' || rest.startsWith('/') || /[\\\0]/.test(rest) || rest.split('/').includes('..')) {
+      return null;
+    }
+    return runFolder.replace(/\/+$/, '') + '/' + rest;
+  }
+
+  /** The workflow's output folder when set, else a per-run temp folder (PHP: sys_get_temp_dir()). */
+  static runFolder(outputFolder: string | null | undefined, runId: string): string {
+    return outputFolder !== null && outputFolder !== undefined && outputFolder !== ''
+      ? outputFolder
+      : os.tmpdir() + '/synergyai-runs/' + runId;
+  }
+
+  /** parents with an absolute `path` added to each file whose ref resolves under runFolder (the ref stays). */
+  static withFilePaths(parents: CodeParent[], runFolder: string): CodeParent[] {
+    return parents.map((p) => {
+      if (!Array.isArray(p.files)) return p;
+      const files = p.files.map((f: any) => {
+        const resolved = f !== null && typeof f === 'object' && typeof f.ref === 'string'
+          ? CodeNodeExecutor.resolveFileRef(f.ref, runFolder) : null;
+        return resolved !== null ? { ...f, path: resolved } : f;
+      });
+      return { ...p, files };
+    });
+  }
+
   async run(
     node: any,
     edges: any[],
     nodeIds: Array<string | number>,
     userId: string,
     parents: CodeParent[],
-    userPrompt: string
+    userPrompt: string,
+    runFolder: string | null = null
   ): Promise<{ data: CodeNodeData; result: CodeNodeResult }> {
+    if (runFolder !== null) {
+      parents = CodeNodeExecutor.withFilePaths(parents, runFolder);
+    }
     const servers = await this.servers(userId);
     const slugToUrl: Record<string, string> = {};
     for (const [slug, s] of Object.entries(servers)) slugToUrl[slug] = s.url;

@@ -4,10 +4,16 @@
  * Mirrors backend/src/AgentTeam/Services/CodeNodeStep.php.
  */
 
+import { TwinStep } from './TwinStep';
+
 export interface CodeParent {
   name: string;
   text: string;
   start: boolean;
+  /** The sender's envelope data (a code node's run() data, a twin pause's), when it has an envelope. */
+  data?: any;
+  /** The sender's envelope files ({name, ref, type}; `path` added by CodeNodeExecutor.withFilePaths), when some. */
+  files?: any[];
 }
 
 export interface CodeRoute {
@@ -26,6 +32,48 @@ const intval = (v: any): number => {
   const n = parseInt(String(v), 10);
   return Number.isNaN(n) ? 0 : n;
 };
+
+/** A PHP associative array as JSON gives it: a plain object (is_array in PHP, here not a list). */
+const isAssoc = (v: any): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * A parents entry with its sender's envelope (CodeNode.withEnvelopes): the envelope's text, its data, and its files
+ * when there are some. The text stays as it is (a code node's: its output), for every reader of parents().
+ */
+function withEnvelope(entry: CodeParent, env: Record<string, any>): CodeParent {
+  const out: CodeParent = { ...entry, text: env.text === null || env.text === undefined ? '' : String(env.text) };
+  if (Object.hasOwn(env, 'data')) out.data = env.data ?? null;
+  const files = env.files;
+  const list = Array.isArray(files) ? files : isAssoc(files) ? Object.values(files) : [];
+  if (list.length > 0) out.files = [...list];
+  return out;
+}
+
+/** json_decode($s, true): null when it is not JSON. */
+function jsonDecode(s: string): any {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return null;
+  }
+}
+
+/** PHP === on decoded JSON values: same types, same keys in the same order, same values. */
+function phpStrictEqual(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) {
+    // A PHP list and an assoc array with keys 0..n-1 compare equal; JSON gives lists as arrays on both sides here.
+    return false;
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    if (ka[i] !== kb[i] || !phpStrictEqual(a[ka[i]], b[kb[i]])) return false;
+  }
+  return true;
+}
 
 /** Iterate a nodeOutputs map in run (insertion) order when given, else by key. */
 function entries(nodeOutputs: Record<number, any>): Array<[number, any]> {
@@ -62,13 +110,37 @@ export const CodeNodeStep = {
       if (text === null || text === '') continue;
       const start = (nodes[u]?.node_type ?? '') === 'start';
       const cfg = nodes[u]?.config ?? {};
-      out.push({
+      const entry: CodeParent = {
         name: start ? 'start' : String(cfg.agent_name || cfg.name || `node_${u}`),
         text: typeof text === 'string' ? text : JSON.stringify(text),
         start,
-      });
+      };
+      // A twin link passes only what its tag carries (TwinStep.tagEnvelope; a trigger: an empty input).
+      let env = o?.envelope ?? null;
+      const meta = e.meta;
+      const tag = isAssoc(meta) ? (meta.tag ?? null) : null;
+      if (typeof tag === 'string' && tag !== '') {
+        env = TwinStep.tagEnvelope(isAssoc(env) ? env : { text: entry.text }, tag);
+      }
+      out.push(isAssoc(env) ? withEnvelope(entry, env) : entry);
     }
     return out;
+  },
+
+  /**
+   * parents() as the code harness receives them (decode_input). A text that only renders the data (a run() that
+   * passed data alone: its output is the data's JSON) is not passed beside it, as the browser's envelope has no text
+   * then; else the input would become {text, data} instead of the data. Only the harness input: passthrough,
+   * playbook and the Input tab keep the text.
+   */
+  harnessParents(nodeId: number, edges: any[], nodes: Record<number, any>, nodeOutputs: Record<number, any>): CodeParent[] {
+    return CodeNodeStep.parents(nodeId, edges, nodes, nodeOutputs).map((p) => {
+      const data = p.data ?? null;
+      if (data !== null && p.text !== '' && phpStrictEqual(jsonDecode(p.text), data)) {
+        return { ...p, text: '' };
+      }
+      return p;
+    });
   },
 
   /**
