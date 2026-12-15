@@ -105,6 +105,16 @@ class GraphWorkflowRunner
     }
 
     /**
+     * Someone watches this run at the editor (its run-stream): a twin's documentation step then asks them through the
+     * client-tool bridge. Off by default: a scheduled, API or robot run stops at such a step.
+     */
+    public function setAttended(bool $attended): self
+    {
+        $this->config['attended'] = $attended;
+        return $this;
+    }
+
+    /**
      * Set stream context for SSE events
      */
     public function setStreamContext(?StreamContext $context): self
@@ -444,7 +454,7 @@ class GraphWorkflowRunner
                     $mergeStrategy = $config['merge_strategy'] ?? 'labeled';
                     $context = $this->buildContextForNode($node['id'], $edges, $executedNodes, $mergeStrategy);
                     $nodeInput = !empty($context) ? "Do your job on the following input:\n\n{$context}" : $this->promptFor($node, $userPrompt);
-                } elseif (in_array($node['node_type'], ['code', 'playbook', 'output', 'passthrough'], true)) {
+                } elseif (in_array($node['node_type'], ['code', 'playbook', 'output', 'passthrough', 'twin-pause'], true)) {
                     // what the node receives: its parents' output, as its run reads it (the form's Input tab)
                     $parents = CodeNodeStep::parents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
                     $nodeInput = $parents ? implode("\n\n", array_column($parents, 'text')) : $this->promptFor($node, $userPrompt);
@@ -964,6 +974,7 @@ class GraphWorkflowRunner
             'code' => $this->executeCodeNode($node, $userId, $userPrompt, $edges),
             'output' => $this->executeOutputNode($node, $edges, $executedNodes),
             'passthrough' => $this->executePassthroughNode($node, $edges, $executedNodes, $userPrompt),
+            'twin-pause' => $this->executeTwinPause($node, $edges),
             'workflow' => throw new \RuntimeException('Workflow node "' . ($node['config']['name'] ?? $node['id']) . '" was not expanded.'),
             default => ['type' => $nodeType, 'output' => null],
         };
@@ -1904,8 +1915,54 @@ class GraphWorkflowRunner
         if ($route['exit'] === 'error') {
             $this->nodeLog($node, 'error', 'done', "code node '{$run['data']['display']}' took its error exit: " . CodeNodeStep::reason($route['output']));
         }
+        // What it passes on (spec call 1): the text is its output; data and files when run() passed them.
+        $env = is_array($res['envelope'] ?? null) ? $res['envelope'] : [];
         return ['type' => 'code', 'output' => $route['output'], 'exit' => $route['exit'], 'success' => true,
+            'envelope' => ['text' => $route['output'], 'data' => $env['data'] ?? null,
+                'files' => is_array($env['files'] ?? null) ? array_values($env['files']) : []],
             'code_route' => $route];
+    }
+
+    /**
+     * A twin's documentation step: a person does it. Unattended (schedule, API, robot), the run stops here. Attended,
+     * the editor's pause modal asks through the client-tool bridge (as a browser skill runs) and the run waits for
+     * Done, whose {text, data, files} the step hands on, or Cancel. A cancel or no answer in time ends the run.
+     */
+    private function executeTwinPause(array $node, array $edges): array
+    {
+        $cfg = is_array($node['config'] ?? null) ? $node['config'] : [];
+        $name = trim((string) ($cfg['name'] ?? '')) ?: "node {$node['id']}";
+        if (empty($this->config['attended'])) {
+            throw new \RuntimeException("Step '{$name}' is not automated yet");
+        }
+        // One field per tag of its outgoing links (TwinStep.pauseFields); an untagged link counts as data.
+        $tags = [];
+        foreach ($edges as $e) {
+            if ((int) $e['from_node_id'] === (int) $node['id']) {
+                $tags[] = (string) ((is_array($e['meta'] ?? null) ? ($e['meta']['tag'] ?? '') : '') ?: 'data');
+            }
+        }
+        $toolCallId = SkillToolBridge::generateToolCallId();
+        $this->nodeLog($node, 'info', 'skill', 'waiting on a person');
+        $this->emitNodeEvent('client_tool_call', $node, [
+            'agent_name' => $name,
+            'tool_call_id' => $toolCallId,
+            'tool_calls' => [['id' => $toolCallId, 'function' => ['name' => 'twin_pause',
+                'arguments' => ['node_id' => $node['id'], 'name' => $name, 'doc' => (string) ($cfg['doc'] ?? ''), 'tags' => $tags]]]],
+        ]);
+        $answer = (new SkillToolBridge())->awaitResult($toolCallId, (int) ($this->config['twin_pause_timeout_ms'] ?? 1800000));
+        if ($answer === null || !empty($answer['cancelled'])) {
+            throw new \RuntimeException("Run cancelled at step '{$name}'");
+        }
+        $got = is_array($answer['envelope'] ?? null) ? $answer['envelope'] : [];
+        $env = ['text' => (string) ($got['text'] ?? ''), 'data' => $got['data'] ?? null,
+            'files' => is_array($got['files'] ?? null) ? array_values($got['files']) : []];
+        // The node's output, as the browser's pause shows it: the text, else the data, else the file names.
+        $output = $env['text'] !== '' ? $env['text']
+            : ($env['data'] !== null ? (string) json_encode($env['data'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)
+            : (implode(', ', array_map(fn($f) => (string) ($f['name'] ?? ''), $env['files'])) ?: "Step '{$name}' done"));
+        $this->nodeLog($node, 'info', 'done', 'done by a person');
+        return ['type' => 'twin-pause', 'output' => $output, 'success' => true, 'agent_name' => $name, 'envelope' => $env];
     }
 
     /**

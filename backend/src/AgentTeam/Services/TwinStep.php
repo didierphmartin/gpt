@@ -32,7 +32,8 @@ final class TwinStep
             ? match ($run['kind'] ?? null) {
                 'code' => (function () use ($run): array {
                     unset($run['kind']);
-                    $run['exits'] = $run['exits'] ?? ['done'];
+                    // A Step has one output port: one exit, whatever run.exits says.
+                    $run['exits'] = ['done'];
                     return ['code', $run];
                 })(),
                 'component' => ['code', [

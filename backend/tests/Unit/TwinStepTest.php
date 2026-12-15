@@ -40,7 +40,8 @@ final class TwinStepTest extends TestCase
         $this->assertSame('code', $n['node_type']);
         $this->assertSame('code', $n['config']['type']);
         $this->assertSame('x', $n['config']['code']);
-        $this->assertSame(['a', 'b'], $n['config']['exits']);
+        // A Step has one output port: one exit, whatever run.exits says (twin-step.js lower).
+        $this->assertSame(['done'], $n['config']['exits']);
         $this->assertArrayNotHasKey('kind', $n['config']);
         $d = TwinStep::lower($this->step(['run' => ['kind' => 'code', 'code' => 'x']]));
         $this->assertSame(['done'], $d['config']['exits']);

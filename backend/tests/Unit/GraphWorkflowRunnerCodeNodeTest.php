@@ -109,7 +109,8 @@ final class GraphWorkflowRunnerCodeNodeTest extends TestCase
         self::assertTrue($out['drain']);
         self::assertSame('job 1', $out['output']);
         $code = $out['node_outputs'][2];
-        self::assertSame(['type' => 'code', 'output' => 'job 1', 'exit' => 'work', 'success' => true], $code);
+        self::assertSame(['type' => 'code', 'output' => 'job 1', 'exit' => 'work', 'success' => true,
+            'envelope' => ['text' => 'job 1', 'data' => null, 'files' => []]], $code);
         $rows = $this->rows();
         self::assertCount(1, $rows);
         self::assertSame('completed', $rows[0]['status']);

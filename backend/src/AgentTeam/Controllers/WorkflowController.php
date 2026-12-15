@@ -1246,6 +1246,8 @@ class WorkflowController
                 // Create StreamContext for SSE events
                 $streamContext = new StreamContext($sseCallback, $userId);
                 $this->graphWorkflowRunner->setStreamContext($streamContext);
+                // Someone watches this run: a twin's documentation step asks them (GraphWorkflowRunner::setAttended).
+                $this->graphWorkflowRunner->setAttended(true);
 
                 // Run the graph workflow with streaming; a robot workflow runs (and is recorded) as the robot.
                 // The stream context keeps the caller: the browser at the editor answers its client tools.
