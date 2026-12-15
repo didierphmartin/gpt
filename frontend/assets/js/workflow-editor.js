@@ -20716,8 +20716,8 @@ class WorkflowEditor {
             if (!ready.length) break; // cycle or orphan — stop
             await Promise.allSettled(ready.map(async (id) => {
                 const node = { id, data: nodes[id].data || {} };
-                let succeeded = false;
-                let pauseCancelled = false;   // a documentation step's pause ended by Cancel   // finished without failing: only then does a loop it closes run again
+                let succeeded = false;        // finished without failing: only then does a loop it closes run again
+                let pauseCancelled = false;   // a documentation step's pause ended by Cancel
                 try {
                     const head = p.heads.get(String(id));
                     if (head) {
@@ -20814,6 +20814,8 @@ class WorkflowEditor {
                             }
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: false, cancelled: true }); } catch (_) {}
                         } else {
+                            // The person handed on new data: in debug mode what comes after must not reuse a kept output.
+                            this._wfRanThisRun.add(String(id));
                             const env = res.envelope;
                             this._wfEnvelopes[id] = env;
                             this._wfOutputs[id] = env.text || (env.data != null ? JSON.stringify(env.data) : '')
