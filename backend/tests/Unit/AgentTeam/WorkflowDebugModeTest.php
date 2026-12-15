@@ -20,7 +20,8 @@ final class WorkflowDebugModeTest extends TestCase
         $this->db->exec("CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, workspace_id INTEGER,
             name TEXT, description TEXT, steps TEXT, triggers TEXT, variables TEXT, enabled INTEGER DEFAULT 1,
             output_storage_enabled INTEGER DEFAULT 0, output_folder TEXT, orchestration TEXT DEFAULT 'workflow',
-            mlflow_tracing INTEGER DEFAULT 0, debug_mode INTEGER NOT NULL DEFAULT 0, automation_id INTEGER, created_at TEXT, updated_at TEXT)");
+            mlflow_tracing INTEGER DEFAULT 0, debug_mode INTEGER NOT NULL DEFAULT 0, automation_id INTEGER, kind TEXT NOT NULL DEFAULT 'workflow',
+            created_at TEXT, updated_at TEXT)");
         $this->repo = new WorkflowRepository($this->db);
     }
 

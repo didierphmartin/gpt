@@ -14,7 +14,7 @@ final class WorkflowRepositoryRobotTest extends TestCase
     protected function setUp(): void
     {
         $db = new PDO('sqlite::memory:');
-        $db->exec('CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, description TEXT, enabled INTEGER DEFAULT 1)');
+        $db->exec('CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, description TEXT, enabled INTEGER DEFAULT 1, kind TEXT NOT NULL DEFAULT \'workflow\')');
         $db->exec("INSERT INTO agent_workflows (id, user_id, name) VALUES (75, 120, 'Robot wf'), (9, 3, 'Mine')");
         $this->repo = new WorkflowRepository($db);
     }
