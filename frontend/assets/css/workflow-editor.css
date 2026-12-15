@@ -1621,6 +1621,14 @@ svg.connection.wf-edge-loop-error .main-path {
     color: #0d9488;
     background: rgba(13, 148, 136, 0.15);
 }
+/* An active step whose run is code (inline, component, tool): the Code node's yellow. */
+.workflow-node.step-node .node-header.step-active.step-code {
+    background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+}
+.workflow-node.step-node .node-header.step-active.step-code .node-icon {
+    color: #d97706;
+    background: rgba(245, 158, 11, 0.15);
+}
 .workflow-node.step-node .step-body {
     display: block;
     font-size: 14px;
@@ -3556,3 +3564,5 @@ svg.connection g.wf-link-label tspan.wf-link-warn { font-weight: 700; fill: #b45
 #step-node-overlay .code-editor-wrap.code-editor-cm { border: 0; border-radius: 0; }
 #step-node-overlay .code-editor-wrap.code-editor-cm > [data-se="code"] { flex: 1 1 auto; min-width: 0; }
 #step-node-overlay .code-editor-cm .CodeMirror { font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 18px; }
+/* a definite height: the editor inside is h-full (in the Code node window a flex column gives it one) */
+#step-node-overlay .code-editor-wrap { height: 320px; }

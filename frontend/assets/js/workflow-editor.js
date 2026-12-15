@@ -10700,6 +10700,8 @@ class WorkflowEditor {
         const header = root.querySelector('.node-header');
         header.classList.toggle('step-active', active);
         header.classList.toggle('step-doc', !active);
+        // Code inside (inline, a component, a tool call): the Code node's yellow header.
+        header.classList.toggle('step-code', active && ['code', 'component', 'tool'].includes(d.run?.kind));
         root.querySelector('.node-icon').textContent = active ? '⚙️' : '📄';
         root.querySelector('.node-title').textContent = d.name || this.t('twin.step.paletteName');
         const text = active ? `${d.run.kind} · ${this._stepRunName(d.run)}` : window.TwinStep.previewLines(d.doc, 3).join('\n');
@@ -10863,6 +10865,32 @@ class WorkflowEditor {
             ta.addEventListener('input', sync);
             ta.addEventListener('change', sync);
             readCode = () => { if (run?.kind === 'code' && f('step-code')) run.code = f('step-code').value; };
+            // The Code node's AI Assistant, under the editor: it writes the code (a step has one exit, 'done').
+            const servers = () => (Array.isArray(run?.mcp_servers) ? run.mcp_servers : []);
+            const box2 = document.createElement('div');
+            box2.className = 'step-code-assist';
+            box2.style.marginTop = '12px';
+            box.appendChild(box2);
+            window.CodeNodeAssist?.mountAssistBox(box2, {
+                t: (k, p) => this.t(k, p),
+                tickedCount: () => servers().length,
+                listServers: async () => {
+                    const metas = await this._loadMcpServersMeta(true);
+                    return Promise.all(metas.filter((m) => servers().includes(m.name)).map(async (m) => {
+                        const r = await this._mcpProxyListToolEntries(m).catch((e) => ({ error: String(e?.message || e) }));
+                        return { name: m.name, slug: CN.slug(m.name), tools: r?.tools || [], error: r?.error || (Array.isArray(r?.tools) ? undefined : 'tools/list failed') };
+                    }));
+                },
+                models: () => this._codeAssistModels(),
+                ask: (o) => this._codeAssistAsk(o),
+                checkPython: (code) => this._codeNodeCheck(code),
+                getCode: () => ta.value,
+                getExits: () => ['done'],
+                wiredExits: () => new Set(),
+                wiring: () => ({ done: [] }),
+                getSample: () => '',
+                apply: ({ code }) => { ta.value = code; sync(); },
+            });
         };
 
         const renderComponent = async (box, my) => {
@@ -11575,17 +11603,7 @@ class WorkflowEditor {
             listServers: listChecked,
             // One entry per provider, labelled with the model the user settings say runs: on the package key the
             // admin's default_model, with the user's own key their saved choice. /chat applies that model itself.
-            models: async () => {
-                await this.loadProviders();
-                let s = {};
-                try { s = await (await fetch(`${this.apiBase}/settings/keys`, { headers: this.getAuthHeaders(), credentials: 'include' })).json(); }
-                catch (_) { s = {}; }
-                return (this.providers || []).map((p) => {
-                    // GitHub Copilot has no provider default: the model /providers gives (the user's pick, else the plan's first).
-                    const model = (p.name === 'copilot' ? p.model : '') || (!s.locked?.[p.name] && s.models?.[p.name]) || s.package_models?.[p.name] || '';
-                    return { provider: p.name, model, label: model ? `${p.name} · ${model}` : this.t('workflow.codeAssist.providerDefault', { provider: p.name }) };
-                });
-            },
+            models: () => this._codeAssistModels(),
             ask: (o) => this._codeAssistAsk(o),
             checkPython: (code) => this._codeNodeCheck(code),
             getCode: () => f('code').value,
@@ -17527,6 +17545,22 @@ class WorkflowEditor {
     }
 
     /** The harness's static check of `source`: its message, or null when the code is acceptable. */
+    /**
+     * The code assistant's model list: one entry per provider, labelled with the model the user settings say runs:
+     * on the package key the admin's default_model, with the user's own key their saved choice. /chat applies it.
+     */
+    async _codeAssistModels() {
+        await this.loadProviders();
+        let s = {};
+        try { s = await (await fetch(`${this.apiBase}/settings/keys`, { headers: this.getAuthHeaders(), credentials: 'include' })).json(); }
+        catch (_) { s = {}; }
+        return (this.providers || []).map((p) => {
+            // GitHub Copilot has no provider default: the model /providers gives (the user's pick, else the plan's first).
+            const model = (p.name === 'copilot' ? p.model : '') || (!s.locked?.[p.name] && s.models?.[p.name]) || s.package_models?.[p.name] || '';
+            return { provider: p.name, model, label: model ? `${p.name} · ${model}` : this.t('workflow.codeAssist.providerDefault', { provider: p.name }) };
+        });
+    }
+
     async _codeNodeCheck(source) {
         const r = await this._codeWorkerJob('checkCode', { code: source, harness: await this._codeHarness() },
             10000, 'code check timed out');
