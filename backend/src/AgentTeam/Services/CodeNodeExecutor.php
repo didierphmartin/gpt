@@ -39,7 +39,9 @@ final class CodeNodeExecutor
             return null;
         }
         $rest = substr($ref, strlen(self::REF_PREFIX));
-        if ($rest === '' || str_starts_with($rest, '/') || in_array('..', explode('/', $rest), true)) {
+        // A backslash or NUL is refused too: Windows takes a backslash as a separator, and NUL cuts a path short.
+        if ($rest === '' || str_starts_with($rest, '/') || strpbrk($rest, "\\\0") !== false
+            || in_array('..', explode('/', $rest), true)) {
             return null;
         }
         return rtrim($runFolder, '/') . '/' . $rest;

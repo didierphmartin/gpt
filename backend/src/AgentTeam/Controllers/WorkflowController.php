@@ -1112,6 +1112,15 @@ class WorkflowController
     }
 
     /**
+     * A run-stream run is attended only when the request body sets `attended: true`: the caller can answer a twin's
+     * documentation step (client_tool_call twin_pause). Otherwise such a step stops the run at once.
+     */
+    public static function runIsAttended(array $body): bool
+    {
+        return ($body['attended'] ?? false) === true;
+    }
+
+    /**
      * POST /api/v1/workflows/{id}/run-stream
      * Execute a workflow with SSE streaming for real-time node updates
      */
@@ -1246,8 +1255,8 @@ class WorkflowController
                 // Create StreamContext for SSE events
                 $streamContext = new StreamContext($sseCallback, $userId);
                 $this->graphWorkflowRunner->setStreamContext($streamContext);
-                // Someone watches this run: a twin's documentation step asks them (GraphWorkflowRunner::setAttended).
-                $this->graphWorkflowRunner->setAttended(true);
+                // Unattended unless the caller says it can answer a twin_pause (GraphWorkflowRunner::setAttended).
+                $this->graphWorkflowRunner->setAttended(self::runIsAttended($body));
 
                 // Run the graph workflow with streaming; a robot workflow runs (and is recorded) as the robot.
                 // The stream context keeps the caller: the browser at the editor answers its client tools.

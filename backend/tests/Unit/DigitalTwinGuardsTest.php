@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace Quantis\AIPortfolioAssistant\Tests\Unit;
 
+use AgentTeam\Controllers\WorkflowController;
 use AgentTeam\Services\CodeNodeExecutor;
 use AgentTeam\Services\TwinStep;
 use AgentTeam\Services\WorkflowNodeError;
@@ -26,6 +27,21 @@ final class DigitalTwinGuardsTest extends TestCase
         $this->assertNull(CodeNodeExecutor::resolveFileRef('node-output:/../etc/passwd', '/tmp/x'));
         $this->assertNull(CodeNodeExecutor::resolveFileRef('node-output:/r1/../../etc/passwd', '/tmp/x'));
         $this->assertNull(CodeNodeExecutor::resolveFileRef('node-output://etc/passwd', '/tmp/x'));
+    }
+
+    public function testBackslashesAndNulBytesAreRefused(): void
+    {
+        $this->assertNull(CodeNodeExecutor::resolveFileRef('node-output:/r1\\..\\..\\etc\\passwd', '/tmp/x'));
+        $this->assertNull(CodeNodeExecutor::resolveFileRef('node-output:/r1\\a.csv', '/tmp/x'));
+        $this->assertNull(CodeNodeExecutor::resolveFileRef("node-output:/r1/a.csv\0.png", '/tmp/x'));
+    }
+
+    public function testRunStreamIsUnattendedUnlessTheBodyOptsIn(): void
+    {
+        $this->assertFalse(WorkflowController::runIsAttended([]));
+        $this->assertFalse(WorkflowController::runIsAttended(['attended' => 'true']));
+        $this->assertFalse(WorkflowController::runIsAttended(['attended' => 1]));
+        $this->assertTrue(WorkflowController::runIsAttended(['attended' => true]));
     }
 
     public function testParentFilesGetAnAbsolutePath(): void
