@@ -301,8 +301,13 @@ class WorkflowEditor {
      * section is hidden. A normal workflow shows them all, except the Step card (twins only).
      */
     _applyTwinPalette() {
-        if (!this.agentsPanel) return;
         const twin = !!this._twinMode;
+        // Workflow-only toolbar buttons: a twin is not promoted to a skill, nor compiled (yet).
+        for (const id of ['wf-promote-skill', 'wf-compile']) {
+            const b = document.getElementById(id);
+            if (b) b.style.display = twin ? 'none' : '';
+        }
+        if (!this.agentsPanel) return;
         const keep = new Set(['start', 'step', 'output']);
         this.agentsPanel.querySelectorAll('.workflow-agent-card').forEach(card => {
             const type = card.dataset.nodeType;
