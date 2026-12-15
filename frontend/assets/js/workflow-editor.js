@@ -15361,6 +15361,9 @@ class WorkflowEditor {
                 // Legacy: import raw Drawflow data
                 console.log('[WorkflowEditor] Importing legacy raw Drawflow data');
                 this.editor.import(workflowData.raw);
+            } else if (this._twinMode) {
+                // A new twin has no graph yet: it starts as a canvas with a Start node.
+                this.addStartNode(100, 200);
             } else {
                 // No graph data - workflow was created before graph feature
                 console.log('[WorkflowEditor] No graph data found for workflow. Workflow may need to be re-created.');

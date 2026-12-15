@@ -25,7 +25,7 @@ class ChatApp {
     /** The views under Libraries and the label the Libraries entry shows for each. */
     static LIBRARY_LABELS = {
         prompts: 'sidebar.libPrompts', skills: 'sidebar.libSkills', agents: 'sidebar.libAgents',
-        playbooks: 'sidebar.libPlaybooks', twins: 'nav.twins', 'code-library': 'sidebar.libCode', 'mcp-servers': 'sidebar.libMcpServers',
+        playbooks: 'sidebar.libPlaybooks', 'code-library': 'sidebar.libCode', 'mcp-servers': 'sidebar.libMcpServers',
         'file-storage': 'sidebar.fileStorage',
     };
 

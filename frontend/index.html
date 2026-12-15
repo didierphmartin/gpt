@@ -2352,6 +2352,9 @@
                         <button id="nav-agent-teams" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                             🔀 <span data-i18n="sidebar.workflows">Workflows</span>
                         </button>
+                        <button id="nav-twins" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
+                            🪞 <span data-i18n="nav.twins">Digital Twin</span>
+                        </button>
                         <!-- Libraries: one entry that opens the list of libraries; choosing one closes it (chat.js switchView). -->
                         <button id="nav-libraries" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all" aria-expanded="false" aria-controls="nav-libraries-menu">
                             📚 <span data-i18n="sidebar.libraries">Libraries</span><span id="nav-libraries-current"></span>
@@ -2369,9 +2372,6 @@
                             </button>
                             <button id="nav-playbooks" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                                 📖 <span data-i18n="sidebar.libPlaybooks">Playbooks</span>
-                            </button>
-                            <button id="nav-twins" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
-                                🪞 <span data-i18n="nav.twins">Digital Twin</span>
                             </button>
                             <button id="nav-code-library" class="sidebar-nav-btn text-left px-3 py-2 text-xs font-semibold rounded-md shadow-sm border transition-all">
                                 ⚙️ <span data-i18n="sidebar.libCode">Code</span>
@@ -4520,14 +4520,14 @@
     <script src="assets/js/workflow-loops.js?v=20261208-loop-progress"></script>
     <script src="assets/js/workflow-node.js?v=20261214-twin-fix2"></script>
     <script src="assets/js/skill-views.js?v=20261205-node-view"></script>
-    <script src="assets/js/workflow-editor.js?v=20261214-twin-fix2"></script>
+    <script src="assets/js/workflow-editor.js?v=20261214-twin-blank"></script>
     <script src="assets/js/agents-library.js?v=20260903-playbook-agent"></script>
     <script src="assets/js/mcp-tool-tester.js?v=20261105-functions"></script>
     <script src="assets/js/mcp-protocol-validator.js?v=20261105-mcptest"></script>
     <script src="assets/js/mcp-protocol-test.js?v=20261105-mcptest2"></script>
     <script src="assets/js/mcp-library.js?v=20261111-readme-first"></script>
     <script src="assets/js/file-storage.js?v=20260610-fileselect2"></script>
-    <script src="assets/js/chat.js?v=20261214-twin-pane"></script>
+    <script src="assets/js/chat.js?v=20261214-twin-nav"></script>
     <script>
       (function initVoiceDictation() {
         const input = document.getElementById('user-input');
