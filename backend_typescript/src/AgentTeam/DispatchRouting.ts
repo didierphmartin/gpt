@@ -50,15 +50,17 @@ export const DispatchRouting = {
     return null;
   },
 
-  /** Downstream agent and code nodes of nodeId as [{id, name}, …] in edge order. */
+  /** Downstream agent, code and Workflow nodes of nodeId as [{id, name}, …] in edge order. */
   targets(nodeId: number, edges: any[], nodes: Record<number, any>): DispatchTarget[] {
     const out: DispatchTarget[] = [];
     for (const edge of edges) {
       if (intval(edge.from_node_id) !== nodeId) continue;
       const toId = intval(edge.to_node_id);
       const node = nodes[toId] ?? null;
-      // Agents and code nodes are branches (as in the editor run and compiled scripts).
-      if (!node || !['agent', 'code'].includes(node.node_type ?? '')) continue;
+      // Agents and code nodes are branches (as in the editor run and compiled scripts), and so is a Workflow node:
+      // its entry (WorkflowNodeGraph) carries the node's name.
+      const isEntry = (node?.node_type ?? '') === 'passthrough' && (node?.config?.role ?? '') === 'entry';
+      if (!node || (!isEntry && !['agent', 'code'].includes(node.node_type ?? ''))) continue;
       const cfg = node.config ?? {};
       const name = String(cfg.agent_name ?? cfg.name ?? `Agent ${toId}`);
       out.push({ id: toId, name });
