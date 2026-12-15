@@ -11022,7 +11022,8 @@ class ChatApp {
                 window.digitalTwinLibrary = new window.DigitalTwinLibrary((k, p) => (window.i18n?.t ? window.i18n.t(k, p) : k));
                 window.digitalTwinLibrary.init();
             }
-            window.digitalTwinLibrary?.loadTree();
+            // Like Workflows: the canvas with the twin palette (the twin open last, else the first; none → New).
+            window.digitalTwinLibrary?.showCanvas();
             if (window.i18n && window.i18n.updateAllTranslations) window.i18n.updateAllTranslations();
         } else if (view === 'automations') {
             if (this.automationsView) this.automationsView.classList.remove('hidden');
