@@ -11,8 +11,7 @@ import { NOOAGenerator } from '../src/AgentTeam/NOOAGenerator';
 import { g, loader, simpleB } from './support/workflowNodeFixtures';
 
 /**
- * Twin of backend/tests/Unit/CompiledWorkflowNodeRefusalTest.php (its Workflow-node cases; the twin-pause and link-tag
- * cases come with Task 7). Until each target compiles Workflow nodes, it names the node and says where it runs.
+ * Twin of backend/tests/Unit/CompiledWorkflowNodeRefusalTest.php (Workflow-node, twin-pause and link-tag cases). Until each target compiles Workflow nodes, it names the node and says where it runs.
  */
 const MESSAGE = (target: string) => `This workflow uses workflow "B" (node "W"). ${target} programs cannot run Workflow nodes yet: run it in the editor or on the server.`;
 const TARGETS = ['LangGraph', 'Google ADK', 'Microsoft Agent Framework', 'NVIDIA OO Agents'];
@@ -28,6 +27,29 @@ for (const target of TARGETS) {
 
 test('testAGraphWithoutWorkflowNodesPasses', () => {
   A.refuseWorkflowNodes(g([[1, 'start', 'Start'], [2, 'output', 'Out']], [[1, 2]]), 'LangGraph');
+});
+
+/** A twin's documentation steps (lowered to twin-pause) are done by a person: every target refuses, naming them. */
+test('testDocumentationStepsAreRefusedByName', () => {
+  const gr = g([[1, 'start', 'Start'], [2, 'twin-pause', 'Review'], [3, 'code', 'Load'], [4, 'twin-pause', 'Sign off'], [5, 'output', 'Out']],
+    [[1, 2], [2, 3], [3, 4], [4, 5]]);
+  for (const target of TARGETS) {
+    assert.throws(() => A.refuseWorkflowNodes(gr, target), (e: any) => e instanceof Error && e.message === 'Not automated yet: Review, Sign off');
+  }
+});
+
+/** A twin link tagged File or Trigger: no target reads the tags yet, so each refuses, naming the links. */
+test('testFileAndTriggerLinksAreRefusedByName', () => {
+  const gr: any = g([[1, 'start', 'Start'], [2, 'code', 'Load'], [3, 'code', 'Store'], [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]]);
+  gr.edges[0].meta = { tag: 'data' };
+  gr.edges[1].meta = { tag: 'file' };
+  gr.edges[2].meta = '{"tag":"trigger"}'; // a row as stored: JSON text
+  for (const target of TARGETS) {
+    assert.throws(() => A.refuseWorkflowNodes(gr, target),
+      (e: any) => e instanceof Error && e.message === 'Link tags are not compiled yet: Load \u2192 Store (file), Store \u2192 Out (trigger)');
+  }
+  gr.edges[1].meta = gr.edges[2].meta = { tag: 'data' };
+  A.refuseWorkflowNodes(gr, 'LangGraph'); // Data links pass whole: they compile
 });
 
 /** Each generator reads getGraph (expanded as the repository does) and refuses before it analyzes anything else. */

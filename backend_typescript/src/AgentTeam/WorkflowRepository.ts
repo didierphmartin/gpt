@@ -4,6 +4,7 @@ import { PlaybookStore } from '../Playbook/PlaybookStore';
 import { CodeComponentStore } from '../CodeComponent/CodeComponentStore';
 import { RobotOwnership } from '../Services/RobotOwnership';
 import { config as appConfig } from '../config/env';
+import { TwinStep } from './TwinStep';
 import { StartOptionGraph } from './StartOptionGraph';
 import { WorkflowNodeGraph, type WorkflowRow } from './WorkflowNodeGraph';
 
@@ -328,14 +329,18 @@ export class WorkflowGraphRepository {
     return this.nodesIn(workflowId, this.linkScope(workflowId));
   }
 
-  /** getNodes, with the links resolved in scope (linkScope). */
-  private async nodesIn(workflowId: number, scope: () => Promise<[number, number | null]>): Promise<any[]> {
+  /**
+   * getNodes, with the links resolved in scope (linkScope). lower (the run path only, never the editor): a twin's Step
+   * rows are lowered first (TwinStep.lower), so a component step's component is resolved as a linked code node's is.
+   */
+  private async nodesIn(workflowId: number, scope: () => Promise<[number, number | null]>, lower = false): Promise<any[]> {
     const rows = (
       await sql<any>`SELECT * FROM workflow_nodes WHERE workflow_id = ${workflowId} ORDER BY id`.execute(db)
     ).rows;
-    rows.forEach((row) => {
-      row.config = decodeNodeConfig(row.config);
-    });
+    for (let i = 0; i < rows.length; i++) {
+      rows[i].config = decodeNodeConfig(rows[i].config);
+      if (lower) rows[i] = TwinStep.lower(rows[i]);
+    }
 
     // Linked nodes are filled for the workflow's owner, so every reader (runners, compilers, docs) keeps
     // receiving the node's own fields: playbook text, and a code component's body.
@@ -374,6 +379,8 @@ export class WorkflowGraphRepository {
         Object.assign(cfg, { code: c.code, exits: c.exits, mcp_servers: c.mcp_servers, timeout_s: c.timeout_s,
           arg_decls: c.args, provides: c.provides });
       }
+      // A lowered component step: a Step has one output port, so one exit (the browser's _wfTwinComponents).
+      if (cfg.run?.kind === 'component') cfg.exits = ['done'];
     }
 
     // A Start on a Start option shows the option's exits as its ports: read like a linked code node's.
@@ -527,8 +534,8 @@ export class WorkflowGraphRepository {
   async getGraph(workflowId: number): Promise<{ nodes: any[]; edges: any[] }> {
     const scope = this.linkScope(workflowId); // one owner and robot lookup for the nodes and the expansion
     const graph = await this.withStartOptions({
-      nodes: await this.nodesIn(workflowId, scope),
-      edges: await this.getEdges(workflowId),
+      nodes: await this.nodesIn(workflowId, scope, true),
+      edges: await this.runEdges(workflowId),
     }, scope);
     // Workflow nodes are replaced by the workflow they use (WorkflowNodeGraph), for runners and compilers only.
     // No Workflow node, no extra query (the CONTEXTS database is remote).
@@ -539,8 +546,19 @@ export class WorkflowGraphRepository {
       const b = await this.workflowRow(id);
       if (b === null) return null;
       const bScope = this.linkScope(id);
-      b.graph = await this.withStartOptions({ nodes: await this.nodesIn(id, bScope), edges: await this.getEdges(id) }, bScope);
+      b.graph = await this.withStartOptions({ nodes: await this.nodesIn(id, bScope, true), edges: await this.runEdges(id) }, bScope);
       return b;
+    });
+  }
+
+  /** getEdges, with each edge's meta (JSON column) decoded to an object or null, as the runner reads it. */
+  private async runEdges(workflowId: number): Promise<any[]> {
+    return (await this.getEdges(workflowId)).map((e) => {
+      let m = e.meta ?? null;
+      if (typeof m === 'string') {
+        try { m = JSON.parse(m); } catch { m = null; }
+      }
+      return { ...e, meta: m !== null && typeof m === 'object' && !Array.isArray(m) ? m : null };
     });
   }
 

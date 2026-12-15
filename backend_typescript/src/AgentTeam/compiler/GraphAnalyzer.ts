@@ -65,6 +65,9 @@ function serverSlug(name: string): string {
   return strtolower(preg_replace('/[^a-z0-9]+/i', '_', name));
 }
 
+/** PHP `$a ?: $b` for strings: '' and '0' are falsy. */
+const phpOr = (a: string, b: string): string => (a === '' || a === '0' ? b : a);
+
 export class GraphAnalyzer {
   constructor(
     private readonly workflowRepo: GraphAnalyzerWorkflowRepo,
@@ -126,6 +129,35 @@ export class GraphAnalyzer {
    * compile Workflow nodes yet. `graph` is the expanded {nodes, edges} getGraph() returns.
    */
   static refuseWorkflowNodes(graph: any, target: string): void {
+    // A twin's documentation steps (TwinStep: twin-pause) are done by a person: no program can run them.
+    const pauses: string[] = [];
+    for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
+      if (coalesce(dig(n, 'node_type'), '') === 'twin-pause') {
+        pauses.push(phpOr(trim(strval(coalesce(dig(coalesce(dig(n, 'config'), []), 'name'), ''))), `node ${strval(dig(n, 'id'))}`));
+      }
+    }
+    if (pauses.length) throw new Error('Not automated yet: ' + pauses.join(', '));
+    // A twin link tagged File or Trigger cuts what the next step receives; no emitter reads the tags yet.
+    const names: Record<string, string> = {};
+    for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
+      const cfg = coalesce(dig(n, 'config'), []);
+      const id = strval(coalesce(dig(n, 'id'), ''));
+      names[id] = phpOr(trim(strval(coalesce(dig(cfg, 'name'), coalesce(dig(cfg, 'agent_name'), '')))), `node ${id}`);
+    }
+    const tagged: string[] = [];
+    for (const e of values(coalesce(dig(graph, 'edges'), []))) {
+      let meta: any = coalesce(dig(e, 'meta'), null);
+      if (typeof meta === 'string') {
+        try { meta = JSON.parse(meta); } catch { meta = null; }
+      }
+      const tag = meta !== null && typeof meta === 'object' && !Array.isArray(meta) ? (meta.tag ?? null) : null;
+      if (tag === 'file' || tag === 'trigger') {
+        const from = strval(coalesce(dig(e, 'from_node_id'), coalesce(dig(e, 'from'), '')));
+        const to = strval(coalesce(dig(e, 'to_node_id'), coalesce(dig(e, 'to'), '')));
+        tagged.push((names[from] ?? `node ${from}`) + ' \u2192 ' + (names[to] ?? `node ${to}`) + ` (${tag})`);
+      }
+    }
+    if (tagged.length) throw new Error('Link tags are not compiled yet: ' + tagged.join(', '));
     for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
       const cfg = coalesce(dig(n, 'config'), []);
       if (coalesce(dig(n, 'node_type'), '') === 'passthrough' && coalesce(dig(cfg, 'role'), '') === 'entry') {

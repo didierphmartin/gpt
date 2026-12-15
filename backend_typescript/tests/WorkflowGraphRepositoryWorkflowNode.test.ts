@@ -65,3 +65,50 @@ test('the workflow row is read only when the graph has a Workflow node', async (
   await new WorkflowGraphRepository().getGraph(60);
   assert.equal(rowReads(mark), 2);   // A's row, then B's
 });
+
+// ---- twin lowering (PHP 06f94ccd): the run path lowers Steps and decodes edge meta; the editor graph is untouched.
+
+test('a twin getGraph lowers its steps and decodes edge meta; getGraphForFrontend keeps step nodes', async () => {
+  d.exec("INSERT INTO agent_workflows (id, user_id, name, steps, kind) VALUES (70, 3, 'T', '[]', 'twin')");
+  const node = d.prepare('INSERT INTO workflow_nodes (id, workflow_id, node_type, config) VALUES (?, ?, ?, ?)');
+  node.run(701, 70, 'start', JSON.stringify({ type: 'start', name: 'Start' }));
+  node.run(702, 70, 'step', JSON.stringify({ name: 'Doc', doc: 'x', run: null }));
+  node.run(703, 70, 'step', JSON.stringify({ name: 'Tool', run: { kind: 'tool', server: 'SQL Server', tool: 'call_proc', args: { p: 1 } } }));
+  node.run(704, 70, 'step', JSON.stringify({ name: 'Code', run: { kind: 'code', code: 'x', exits: ['a', 'b'] } }));
+  const edge = d.prepare('INSERT INTO workflow_edges (id, workflow_id, from_node_id, to_node_id, meta) VALUES (?, ?, ?, ?, ?)');
+  edge.run(7001, 70, 701, 702, null);
+  edge.run(7002, 70, 702, 703, '{"tag":"file"}');
+  edge.run(7003, 70, 703, 704, 'not json');
+  const r = new WorkflowGraphRepository();
+  const gr = await r.getGraph(70);
+  assert.deepEqual(gr.nodes.map((n) => n.node_type), ['start', 'twin-pause', 'code', 'code']);
+  assert.equal(gr.nodes[2].config.mcp_servers[0], 'SQL Server');
+  assert.deepEqual(gr.nodes[3].config.exits, ['done']);
+  assert.deepEqual(gr.edges.map((e) => e.meta), [null, { tag: 'file' }, null]);
+  const fe = await r.getGraphForFrontend(70);
+  assert.deepEqual(fe.nodes.map((n) => n.type), ['start', 'step', 'step', 'step']);
+  assert.deepEqual(fe.edges.map((e) => e.meta), [null, { tag: 'file' }, null]);
+});
+
+test('a process step expands the twin it uses, whose own steps are lowered too', async () => {
+  d.exec("INSERT INTO agent_workflows (id, user_id, name, steps, kind) VALUES (80, 3, 'Inner', '[]', 'twin')");
+  const node = d.prepare('INSERT INTO workflow_nodes (id, workflow_id, node_type, config) VALUES (?, ?, ?, ?)');
+  node.run(801, 80, 'start', JSON.stringify({ type: 'start', name: 'Start' }));
+  node.run(802, 80, 'step', JSON.stringify({ name: 'Inner doc', run: null }));
+  node.run(803, 80, 'output', JSON.stringify({ type: 'output', name: 'Out' }));
+  node.run(901, 90, 'start', JSON.stringify({ type: 'start', name: 'Start' }));
+  d.exec("INSERT INTO agent_workflows (id, user_id, name, steps, kind) VALUES (90, 3, 'Outer', '[]', 'twin')");
+  node.run(902, 90, 'step', JSON.stringify({ name: 'P', run: { kind: 'process', workflow_id: 80 } }));
+  node.run(903, 90, 'output', JSON.stringify({ type: 'output', name: 'Out' }));
+  const edge = d.prepare('INSERT INTO workflow_edges (id, workflow_id, from_node_id, to_node_id, meta) VALUES (?, ?, ?, ?, ?)');
+  edge.run(8001, 80, 801, 802, '{"tag":"data"}');
+  edge.run(8002, 80, 802, 803, null);
+  edge.run(9001, 90, 901, 902, null);
+  edge.run(9002, 90, 902, 903, null);
+  const gr = await new WorkflowGraphRepository().getGraph(90);
+  const types = gr.nodes.map((n) => n.node_type);
+  assert.ok(!types.includes('step') && !types.includes('workflow'));
+  assert.ok(types.includes('twin-pause'));
+  assert.equal(gr.nodes.filter((n) => n.node_type === 'passthrough').length, 2);
+  assert.ok(gr.edges.some((e) => e.meta && e.meta.tag === 'data'));
+});
