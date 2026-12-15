@@ -113,6 +113,7 @@ class FakeGraphRunner:
         self.calls = []
         self.stream_calls = []
         self.stream_context = None
+        self.attended = []
         self.result = result if result is not None else {'success': True, 'node_outputs': {}}
 
     def run(self, wf, user_id, input_variables=None, client_skills=None, inline_documents=None, scratch_files=None):
@@ -121,6 +122,10 @@ class FakeGraphRunner:
 
     def setStreamContext(self, sc):
         self.stream_context = sc
+
+    def setAttended(self, attended):
+        self.attended.append(attended)
+        return self
 
 
 class FakeSse:
@@ -443,6 +448,7 @@ def test_runStream_graph_success_sets_stream_context_and_runs():
     request['sse'] = sse
     c.runStream(request, 1)
     assert fake_graph.stream_context is not None
+    assert fake_graph.attended == [False], 'a run-stream without attended: true is unattended'
     assert len(fake_graph.calls) == 1
     _, user_id, input_variables, client_skills, inline_documents, scratch_files = fake_graph.calls[0]
     assert user_id == 3

@@ -120,7 +120,7 @@ from app.support.phpcompat import (
     php_strval,
     php_trim,
 )
-from app.support.phpjson import dumps_pretty, php_json_decode, php_json_encode
+from app.support.phpjson import dumps, dumps_pretty, php_json_decode, php_json_encode
 
 # Mirrors ClientSideToolsTrait::getClientSideToolNames() (PHP 2173-2176).
 _CLIENT_SIDE_TOOL_NAMES = ('run_skill_script', 'discover_skill', 'Task')
@@ -150,6 +150,13 @@ def _pc(providerConfig, key: str):
     return providerConfig.get(key) if isinstance(providerConfig, dict) else None
 
 
+
+
+def _listOf(v) -> list:
+    """`is_array($v) ? array_values($v) : []`: an envelope's file list."""
+    if isinstance(v, list):
+        return list(v)
+    return list(v.values()) if isinstance(v, dict) else []
 
 
 def _json_encode_unescaped_unicode(value) -> str:
@@ -256,6 +263,8 @@ class GraphWorkflowRunner:
         self.pricingCache: dict = {}
         self.runId: str = ''
         self.currentWorkflowId: int | None = None
+        # The workflow's output folder (None: none), for the code nodes' run folder (CodeNodeExecutor.runFolder).
+        self.outputFolder: str | None = None
         # skill round-trip result (output/script/argv) keyed by node id
         self.skillResultByNode: dict = {}
         # parallel nodes already finalized/emitted this run
@@ -263,6 +272,13 @@ class GraphWorkflowRunner:
 
         self.templateProcessor: PromptTemplateProcessor | None = None
         self.workflowContext: dict = {}
+
+    def setAttended(self, attended: bool) -> 'GraphWorkflowRunner':
+        """Someone watches this run at the editor (its run-stream): a twin's documentation step then asks them through the
+        client-tool bridge. Off by default: a scheduled, API or robot run stops at such a step. A copy of the config,
+        as PHP's array: the caller's dict is not changed."""
+        self.config = {**self.config, 'attended': attended}
+        return self
 
     def setStreamContext(self, context) -> 'GraphWorkflowRunner':
         self.streamContext = context
@@ -391,6 +407,7 @@ class GraphWorkflowRunner:
         # Phase 0: one run_id correlates all node traces of this workflow run.
         self.runId = secrets.token_hex(16)
         self.currentWorkflowId = workflow.getId() if hasattr(workflow, 'getId') else None
+        self.outputFolder = workflow.getOutputFolder() if hasattr(workflow, 'getOutputFolder') else None
         self.skillResultByNode = {}
         self.parallelEmitted = {}
         self.currentUserId = userId
@@ -550,7 +567,7 @@ class GraphWorkflowRunner:
                     context = self._buildContextForNode(node['id'], edges, executedNodes, mergeStrategy)
                     nodeInput = (f"Do your job on the following input:\n\n{context}" if not php_empty(context)
                                  else self._promptFor(node, userPrompt))
-                elif node.get('node_type') in ('code', 'playbook', 'output', 'passthrough'):
+                elif node.get('node_type') in ('code', 'playbook', 'output', 'passthrough', 'twin-pause'):
                     # what the node receives: its parents' output, as its run reads it (the form's Input tab)
                     parents = CodeNodeStep.parents(php_intval(node.get('id')), edges, self.graphNodes, self.nodeOutputs)
                     nodeInput = '\n\n'.join(str(p['text']) for p in parents) if parents else self._promptFor(node, userPrompt)
@@ -1011,6 +1028,8 @@ class GraphWorkflowRunner:
             return self._executeOutputNode(node, edges, executedNodes)
         if nodeType == 'passthrough':
             return self._executePassthroughNode(node, edges, executedNodes, userPrompt)
+        if nodeType == 'twin-pause':
+            return self._executeTwinPause(node, edges)
         if nodeType == 'workflow':
             raise RuntimeError('Workflow node "' + php_strval(_coalesce(config.get('name'), node.get('id'))) + '" was not expanded.')
         return {'type': nodeType, 'output': None}
@@ -1043,6 +1062,15 @@ class GraphWorkflowRunner:
                   'agent_name': php_strval(_coalesce(cfg.get('name'), 'Workflow')), 'success': True}
         if out.get('prompt') is not None:
             result['prompt'] = out['prompt']
+        # The exit passes on its lone parent's envelope (its files and data too), as the Output rule passes its text.
+        if _coalesce(cfg.get('role'), '') == 'exit':
+            from_ = list(dict.fromkeys(php_intval(e.get('from_node_id')) for e in edges
+                                       if php_intval(e.get('to_node_id')) == php_intval(node.get('id'))))
+            parent = self.nodeOutputs.get(from_[0]) if len(from_) == 1 else None
+            env = parent.get('envelope') if isinstance(parent, dict) else None
+            if isinstance(env, dict):
+                result['envelope'] = {'text': php_strval(_coalesce(out.get('output'), '')), 'data': env.get('data'),
+                                      'files': _listOf(env.get('files'))}
         return result
 
     @staticmethod
@@ -1822,8 +1850,9 @@ class GraphWorkflowRunner:
         if msg:
             raise RuntimeError(msg)
         nodeId = php_intval(node.get('id'))
-        parents = CodeNodeStep.parents(nodeId, edges, self.graphNodes, self.nodeOutputs)
-        run = self._makeCodeNodeExecutor().run(node, edges, list(self.graphNodes.keys()), str(userId), parents, userPrompt)
+        parents = CodeNodeStep.harnessParents(nodeId, edges, self.graphNodes, self.nodeOutputs)
+        run = self._makeCodeNodeExecutor().run(node, edges, list(self.graphNodes.keys()), str(userId), parents, userPrompt,
+                                               CodeNodeExecutor.runFolder(self.outputFolder, self.runId))
         res = run['result']
         for c in res.get('tool_calls') or []:
             self._nodeLog(node, 'info', 'tool',
@@ -1837,8 +1866,54 @@ class GraphWorkflowRunner:
         if route['exit'] == 'error':
             self._nodeLog(node, 'error', 'done',
                           f"code node '{run['data']['display']}' took its error exit: " + CodeNodeStep.reason(route['output']))
+        # What it passes on (spec call 1): the text is its output; data and files when run() passed them.
+        env = res.get('envelope') if isinstance(res.get('envelope'), dict) else {}
         return {'type': 'code', 'output': route['output'], 'exit': route['exit'], 'success': True,
+                'envelope': {'text': route['output'], 'data': env.get('data'), 'files': _listOf(env.get('files'))},
                 'code_route': route}
+
+    def _executeTwinPause(self, node: dict, edges: list) -> dict:
+        """A twin's documentation step: a person does it. Unattended (schedule, API, robot), the run stops here. Attended,
+        the editor's pause modal asks through the client-tool bridge (as a browser skill runs) and the run waits for
+        Done, whose {text, data, files} the step hands on, or Cancel. A cancel or no answer in time ends the run."""
+        cfg = node.get('config') if isinstance(node.get('config'), dict) else {}
+        name = php_trim(php_strval(_coalesce(cfg.get('name'), '')))
+        if php_empty(name):
+            name = f"node {php_strval(node.get('id'))}"
+        if php_empty(self.config.get('attended')):
+            raise RuntimeError(f"Step '{name}' is not automated yet")
+        # One field per tag of its outgoing links (TwinStep.pauseFields); an untagged link counts as data.
+        tags = []
+        for e in edges:
+            if php_intval(e.get('from_node_id')) == php_intval(node.get('id')):
+                meta = e.get('meta')
+                tag = _coalesce(meta.get('tag'), '') if isinstance(meta, dict) else ''
+                tags.append(php_strval(tag if not php_empty(tag) else 'data'))
+        toolCallId = SkillToolBridge.generateToolCallId()
+        self._nodeLog(node, 'info', 'skill', 'waiting on a person')
+        self._emitNodeEvent('client_tool_call', node, {
+            'agent_name': name,
+            'tool_call_id': toolCallId,
+            'tool_calls': [{'id': toolCallId, 'function': {'name': 'twin_pause',
+                            'arguments': {'node_id': node.get('id'), 'name': name,
+                                          'doc': php_strval(_coalesce(cfg.get('doc'), '')), 'tags': tags}}}],
+        })
+        answer = SkillToolBridge().awaitResult(toolCallId, php_intval(_coalesce(self.config.get('twin_pause_timeout_ms'), 1800000)))
+        if answer is None or (answer.get('cancelled', False) if isinstance(answer, dict) else False) is True:
+            raise RuntimeError(f"Run cancelled at step '{name}'")
+        got = answer.get('envelope') if isinstance(answer, dict) else None
+        got = got if isinstance(got, dict) else {}
+        env = {'text': php_strval(_coalesce(got.get('text'), '')), 'data': got.get('data'), 'files': _listOf(got.get('files'))}
+        # The node's output, as the browser's pause shows it: the text, else the data, else the file names.
+        if env['text'] != '':
+            output = env['text']
+        elif env['data'] is not None:
+            output = dumps(env['data'])
+        else:
+            names = ', '.join(php_strval(_coalesce(f.get('name'), '')) if isinstance(f, dict) else '' for f in env['files'])
+            output = names if not php_empty(names) else f"Step '{name}' done"
+        self._nodeLog(node, 'info', 'done', 'done by a person')
+        return {'type': 'twin-pause', 'output': output, 'success': True, 'agent_name': name, 'envelope': env}
 
     def _makeCodeNodeExecutor(self) -> CodeNodeExecutor:
         """`new CodeNodeExecutor($this->db, $this->config)` (a seam only in name: production builds the real one)."""

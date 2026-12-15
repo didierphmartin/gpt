@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 
 from app.agent_team.services.code_node_emit import CodeNodeEmit
 from app.config import PHP_BACKEND
@@ -42,7 +43,53 @@ class CodeNodeExecutor:
         v = cn.get('server_side')
         return php_bool(v if v is not None else True)
 
-    def run(self, node: dict, edges: list, nodeIds: list, userId: str, parents: list, userPrompt: str) -> dict:
+    REF_PREFIX = 'node-output:/'
+
+    @staticmethod
+    def resolveFileRef(ref: str, runFolder: str) -> str | None:
+        """The absolute path of a `node-output:/<run>/<name>` file ref under the run folder; None for any other ref and
+        for a path that leaves the folder (a `..` segment, or an absolute path after the prefix). A guard on the run
+        folder's own layout, not a sandbox."""
+        if not ref.startswith(CodeNodeExecutor.REF_PREFIX):
+            return None
+        rest = ref[len(CodeNodeExecutor.REF_PREFIX):]
+        # A backslash or NUL is refused too: Windows takes a backslash as a separator, and NUL cuts a path short.
+        if rest == '' or rest.startswith('/') or '\\' in rest or '\0' in rest or '..' in rest.split('/'):
+            return None
+        return runFolder.rstrip('/') + '/' + rest
+
+    @staticmethod
+    def runFolder(outputFolder: str | None, runId: str) -> str:
+        """The workflow's output folder when set, else a per-run temp folder (PHP: sys_get_temp_dir())."""
+        return outputFolder if outputFolder is not None and outputFolder != '' else (
+            tempfile.gettempdir() + '/synergyai-runs/' + runId)
+
+    @staticmethod
+    def withFilePaths(parents: list, runFolder: str) -> list:
+        """parents with an absolute `path` added to each file whose ref resolves under runFolder (the ref stays).
+        The input is not changed (PHP arrays are values)."""
+        out = []
+        for p in parents:
+            files = p.get('files') if isinstance(p, dict) else None
+            if isinstance(files, (list, dict)):
+                items = files.items() if isinstance(files, dict) else enumerate(files)
+                newFiles = {} if isinstance(files, dict) else []
+                for i, f in items:
+                    ref = f.get('ref') if isinstance(f, dict) else None
+                    path = CodeNodeExecutor.resolveFileRef(ref, runFolder) if isinstance(ref, str) else None
+                    f = {**f, 'path': path} if path is not None else f
+                    if isinstance(newFiles, dict):
+                        newFiles[i] = f
+                    else:
+                        newFiles.append(f)
+                p = {**p, 'files': newFiles}
+            out.append(p)
+        return out
+
+    def run(self, node: dict, edges: list, nodeIds: list, userId: str, parents: list, userPrompt: str,
+            runFolder: str | None = None) -> dict:
+        if runFolder is not None:
+            parents = CodeNodeExecutor.withFilePaths(parents, runFolder)
         servers = self._servers(userId)
         slugToUrl = {slug: s['url'] for slug, s in servers.items()}
         data = CodeNodeEmit.nodeData(node, edges, slugToUrl, nodeIds)

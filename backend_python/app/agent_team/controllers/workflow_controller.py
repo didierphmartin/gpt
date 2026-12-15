@@ -944,6 +944,12 @@ class WorkflowController:
     # POST /api/v1/workflows/{id}/run-stream — PHP 855-970
     # ========================================================================
 
+    @staticmethod
+    def runIsAttended(body: dict) -> bool:
+        """A run-stream run is attended only when the request body sets `attended: true`: the caller can answer a twin's
+        documentation step (client_tool_call twin_pause). Otherwise such a step stops the run at once."""
+        return (body.get('attended', False) if isinstance(body, dict) else False) is True
+
     def runStream(self, request, id: int = 0) -> None:
         """PHP 855-970. SSE headers/output-buffering/flush are handled by
         the shared bridge (`request['sse']` — see app/support/sse.py and
@@ -1055,6 +1061,8 @@ class WorkflowController:
 
                 streamContext = StreamContext(sseCallback, userId)
                 self.graphWorkflowRunner.setStreamContext(streamContext)
+                # Unattended unless the caller says it can answer a twin_pause (GraphWorkflowRunner.setAttended).
+                self.graphWorkflowRunner.setAttended(WorkflowController.runIsAttended(body))
 
                 # Run the graph workflow with streaming; a robot workflow runs (and is recorded) as the robot.
                 # The stream context keeps the caller: the browser at the editor answers its client tools.
