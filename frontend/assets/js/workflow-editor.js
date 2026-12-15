@@ -12001,6 +12001,13 @@ class WorkflowEditor {
         }
         const t = (k) => this.t(`workflow.startOptions.${k}`);
         const esc = (v) => this.escapeHtml(String(v ?? ''));
+        // A twin starts from a prompt only: no schedule, no trigger.
+        if (this._twinMode) {
+            const only = `<div class="start-opt-row"><input type="radio" name="start-option" data-start="prompt" checked>
+                <span class="start-opt-open" data-start-open="prompt">${esc(t('enterPrompt'))}</span></div>`;
+            boxes.forEach((box) => { box.innerHTML = only; box.title = ''; });
+            return;
+        }
         const on = window.StartOptions.active(this.currentSchedule);
         const options = (CC?.cache.all() || []).filter((c) => c.start_trigger);
         const html = `
