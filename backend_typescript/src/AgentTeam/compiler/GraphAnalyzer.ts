@@ -122,6 +122,20 @@ export class GraphAnalyzer {
   }
 
   /**
+   * Refuse a graph holding a workflow used as a step (WorkflowNodeGraph's entry node), for a target that cannot
+   * compile Workflow nodes yet. `graph` is the expanded {nodes, edges} getGraph() returns.
+   */
+  static refuseWorkflowNodes(graph: any, target: string): void {
+    for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
+      const cfg = coalesce(dig(n, 'config'), []);
+      if (coalesce(dig(n, 'node_type'), '') === 'passthrough' && coalesce(dig(cfg, 'role'), '') === 'entry') {
+        throw new Error('This workflow uses workflow "' + coalesce(dig(cfg, 'workflow_name'), '') + '" (node "'
+          + coalesce(dig(cfg, 'name'), '') + '"). ' + target + ' programs cannot run Workflow nodes yet: run it in the editor or on the server.');
+      }
+    }
+  }
+
+  /**
    * Refuse a workflow with a loop, for a target that cannot run loops yet. `analyzed` is analyzeGraph()'s
    * result (or analyze()'s, which carries it); the loop is named by its members in order from the head.
    */

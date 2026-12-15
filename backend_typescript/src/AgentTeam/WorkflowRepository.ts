@@ -5,6 +5,7 @@ import { CodeComponentStore } from '../CodeComponent/CodeComponentStore';
 import { RobotOwnership } from '../Services/RobotOwnership';
 import { config as appConfig } from '../config/env';
 import { StartOptionGraph } from './StartOptionGraph';
+import { WorkflowNodeGraph, type WorkflowRow } from './WorkflowNodeGraph';
 
 /**
  * Faithful mirror of:
@@ -525,15 +526,36 @@ export class WorkflowGraphRepository {
    */
   async getGraph(workflowId: number): Promise<{ nodes: any[]; edges: any[] }> {
     const scope = this.linkScope(workflowId); // one owner and robot lookup for the nodes and the expansion
-    const graph = {
+    const graph = await this.withStartOptions({
       nodes: await this.nodesIn(workflowId, scope),
       edges: await this.getEdges(workflowId),
-    };
+    }, scope);
+    // Workflow nodes are replaced by the workflow they use (WorkflowNodeGraph), for runners and compilers only.
+    // No Workflow node, no extra query (the CONTEXTS database is remote).
+    if (!graph.nodes.some((n) => n.node_type === 'workflow')) return graph;
+    const row = await this.workflowRow(workflowId);
+    if (row === null) return graph;
+    return WorkflowNodeGraph.expand(graph, row, async (id) => {
+      const b = await this.workflowRow(id);
+      if (b === null) return null;
+      const bScope = this.linkScope(id);
+      b.graph = await this.withStartOptions({ nodes: await this.nodesIn(id, bScope), edges: await this.getEdges(id) }, bScope);
+      return b;
+    });
+  }
+
+  private async withStartOptions(graph: { nodes: any[]; edges: any[] }, scope: () => Promise<[number, number | null]>): Promise<{ nodes: any[]; edges: any[] }> {
     const codeStore = new CodeComponentStore();
     return StartOptionGraph.expand(graph, async (id) => {
       const [owner, robot] = await scope();
       return codeStore.get(owner, id, robot);
     });
+  }
+
+  /** ['id', 'name', 'user_id', 'orchestration'] of a workflow, or null. */
+  private async workflowRow(workflowId: number): Promise<WorkflowRow | null> {
+    const r = (await sql<any>`SELECT id, name, user_id, orchestration FROM agent_workflows WHERE id = ${workflowId}`.execute(db)).rows[0];
+    return r ? { id: phpIntval(r.id), name: String(r.name ?? ''), user_id: phpIntval(r.user_id), orchestration: String(r.orchestration ?? 'workflow') } : null;
   }
 
   /** Mirrors edgeForFrontend(): one workflow_edges row as the editor reads it; meta (JSON column, an object or a string by driver) is an object or null. */
