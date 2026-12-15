@@ -189,5 +189,31 @@
         };
     }
 
-    return { connectionTag, serial, pauseData, runProblem, lowerNodes, pauseFields, edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
+    // A twin of documentation steps only is shown, not run: its steps [{id, name, doc}] in process order (from Start,
+    // each step after all the steps that lead to it; steps not reached that way follow, in id order). null when a step
+    // is active (the twin runs) or there is no step.
+    function walkthrough(nodes) {
+        const all = nodes || {};
+        const steps = Object.keys(all).filter((id) => all[id]?.data?.type === 'step');
+        if (!steps.length || steps.some((id) => isActive(all[id].data))) return null;
+        const next = (id) => Object.values(all[id]?.outputs || {})
+            .flatMap((o) => (o?.connections || []).map((c) => String(c.node))).filter((t) => t in all);
+        const indeg = {};
+        for (const id of Object.keys(all)) for (const t of next(id)) indeg[t] = (indeg[t] || 0) + 1;
+        const queue = Object.keys(all).filter((id) => all[id]?.data?.type === 'start');
+        const order = [], seen = new Set(queue);
+        while (queue.length) {
+            const id = queue.shift();
+            order.push(id);
+            for (const t of next(id)) {
+                indeg[t] -= 1;
+                if (indeg[t] <= 0 && !seen.has(t)) { seen.add(t); queue.push(t); }
+            }
+        }
+        const listed = order.filter((id) => steps.includes(id));
+        for (const id of steps) if (!listed.includes(id)) listed.push(id);
+        return listed.map((id) => ({ id, name: String(all[id].data.name || ''), doc: String(all[id].data.doc || '') }));
+    }
+
+    return { walkthrough, connectionTag, serial, pauseData, runProblem, lowerNodes, pauseFields, edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
 });

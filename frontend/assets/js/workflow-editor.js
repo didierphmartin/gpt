@@ -20615,6 +20615,13 @@ class WorkflowEditor {
             }
             return { output: '', success: true, node_outputs: {}, nodes_executed: 0, response_time_ms: 0 };
         }
+        // A twin of documentation steps only is a walkthrough: the run shows each step (name, then its text) in
+        // process order, and nothing pauses. One active step and the twin runs instead (below).
+        const docWalk = this._twinMode && window.TwinStep ? window.TwinStep.walkthrough(this.editor.drawflow.drawflow.Home.data) : null;
+        if (docWalk) {
+            const output = docWalk.map((s, i) => `### ${i + 1}. ${s.name}\n\n${s.doc.trim() || `*${this.t('twin.step.noDoc')}*`}`).join('\n\n');
+            return { output, success: true, node_outputs: {}, nodes_executed: 0, response_time_ms: 0 };
+        }
         // Clear any artifact from a prior run so the Output node never shows a
         // stale file (the SSE path resets this on 'workflow_start'; the
         // browser-driven path must do it here).

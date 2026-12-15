@@ -190,3 +190,37 @@ console.log('twin-step: ok');
     assert.strictEqual(T.connectionTag(out.nodes, '1', entry), null);     // the host's own link: no meta on the connection
     console.log('twin-step tags inside a process step: ok');
 })().catch((e) => { console.error(e); process.exit(1); });
+
+// walkthrough: a twin of documentation steps only is shown, not run: its steps in process order
+{
+    const link = (to) => ({ connections: [{ node: String(to), output: 'input_1' }] });
+    const doc3 = {
+        1: { id: 1, data: { type: 'start' }, outputs: { output_1: link(3) } },
+        3: { id: 3, data: { type: 'step', name: 'Receive', doc: 'Check the **form**.', run: null }, outputs: { output_1: link(2) } },
+        2: { id: 2, data: { type: 'step', name: 'Ship', doc: '', run: null }, outputs: { output_1: link(9) } },
+        9: { id: 9, data: { type: 'output' }, outputs: {} },
+    };
+    const w = T.walkthrough(doc3);
+    assert.deepStrictEqual(w.map((s) => s.id), ['3', '2']);              // process order, not id order
+    assert.deepStrictEqual(w[0], { id: '3', name: 'Receive', doc: 'Check the **form**.' });
+    assert.strictEqual(w[1].doc, '');
+    // one active step: the twin runs (pauses and all), no walkthrough
+    const mixed = { ...doc3, 2: { ...doc3[2], data: { ...doc3[2].data, run: { kind: 'code', code: 'x' } } } };
+    assert.strictEqual(T.walkthrough(mixed), null);
+    // no step at all: nothing to show
+    assert.strictEqual(T.walkthrough({ 1: doc3[1], 9: doc3[9] }), null);
+    // parallel branches: each step once; a step not reached from Start still listed, at the end
+    const par = {
+        1: { id: 1, data: { type: 'start' }, outputs: { output_1: { connections: [{ node: '4' }, { node: '5' }] } } },
+        4: { id: 4, data: { type: 'step', name: 'S1', run: null }, outputs: { output_1: link(6) } },
+        5: { id: 5, data: { type: 'step', name: 'S2', run: null }, outputs: { output_1: link(6) } },
+        6: { id: 6, data: { type: 'step', name: 'Join', run: null }, outputs: {} },
+        7: { id: 7, data: { type: 'step', name: 'Loose', run: null }, outputs: {} },
+    };
+    assert.deepStrictEqual(T.walkthrough(par).map((s) => s.name), ['S1', 'S2', 'Join', 'Loose']);
+    // a loop does not hang
+    const loop = { 1: { id: 1, data: { type: 'step', name: 'A', run: null }, outputs: { output_1: link(2) } },
+                   2: { id: 2, data: { type: 'step', name: 'B', run: null }, outputs: { output_1: link(1) } } };
+    assert.deepStrictEqual(T.walkthrough(loop).map((s) => s.name).sort(), ['A', 'B']);
+}
+console.log('walkthrough ok');
