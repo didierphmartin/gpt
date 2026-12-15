@@ -1900,7 +1900,7 @@ class GraphWorkflowRunner
         if ($msg = self::unsupportedNodeMessage('code', $this->config)) {
             throw new \RuntimeException($msg);
         }
-        $parents = CodeNodeStep::parents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
+        $parents = CodeNodeStep::harnessParents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
         $run = (new CodeNodeExecutor($this->db, $this->config))
             ->run($node, $edges, array_keys($this->graphNodes), (string) $userId, $parents, $userPrompt);
         $res = $run['result'];
@@ -1951,7 +1951,7 @@ class GraphWorkflowRunner
                 'arguments' => ['node_id' => $node['id'], 'name' => $name, 'doc' => (string) ($cfg['doc'] ?? ''), 'tags' => $tags]]]],
         ]);
         $answer = (new SkillToolBridge())->awaitResult($toolCallId, (int) ($this->config['twin_pause_timeout_ms'] ?? 1800000));
-        if ($answer === null || !empty($answer['cancelled'])) {
+        if ($answer === null || ($answer['cancelled'] ?? false) === true) {
             throw new \RuntimeException("Run cancelled at step '{$name}'");
         }
         $got = is_array($answer['envelope'] ?? null) ? $answer['envelope'] : [];

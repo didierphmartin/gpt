@@ -168,6 +168,34 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
         self::assertSame('{"n": 1}', $out['output']);
     }
 
+    public function test_a_data_only_code_node_still_hands_its_json_text_to_a_workflow_step(): void
+    {
+        // Not a twin: Code (run() passes data alone) -> the entry of a Workflow node (B's prompt) -> Output.
+        $nodes = [['id' => 1, 'node_type' => 'start', 'config' => []],
+            ['id' => 2, 'node_type' => 'code', 'config' => ['name' => 'S1', 'exits' => ['done'], 'mcp_servers' => [], 'timeout_s' => 10,
+                'code' => "def run(input, call_tool):\n    return {'route': 'done', 'data': {'n': 1}}\n"]],
+            ['id' => 3, 'node_type' => 'passthrough', 'config' => ['type' => 'passthrough', 'role' => 'entry', 'name' => 'W', 'documents' => []]],
+            ['id' => 4, 'node_type' => 'output', 'config' => []]];
+        $out = $this->runTwin($nodes, [self::edge(1, 2), self::edge(2, 3), self::edge(3, 4)]);
+        self::assertTrue($out['success'], $out['error'] ?? '');
+        self::assertSame('{"n": 1}', $out['node_outputs'][3]['output'], 'B receives the JSON, not an empty prompt');
+        self::assertSame('{"n": 1}', $out['output']);
+    }
+
+    public function test_parents_keep_the_text_and_only_the_harness_input_drops_a_text_that_renders_the_data(): void
+    {
+        $nodes = [2 => ['id' => 2, 'node_type' => 'code', 'config' => ['name' => 'S1']], 3 => ['id' => 3, 'node_type' => 'code', 'config' => []]];
+        $outputs = [2 => ['type' => 'code', 'output' => '{"n": 1}', 'envelope' => ['text' => '{"n": 1}', 'data' => ['n' => 1], 'files' => []]]];
+        $edges = [self::edge(2, 3)];
+        self::assertSame('{"n": 1}', CodeNodeStep::parents(3, $edges, $nodes, $outputs)[0]['text']);
+        $h = CodeNodeStep::harnessParents(3, $edges, $nodes, $outputs)[0];
+        self::assertSame('', $h['text']);
+        self::assertSame(['n' => 1], $h['data']);
+        // Text and data both given: the harness receives both ({text, data}), as in the browser.
+        $outputs[2]['envelope']['text'] = $outputs[2]['output'] = 'own';
+        self::assertSame('own', CodeNodeStep::harnessParents(3, $edges, $nodes, $outputs)[0]['text']);
+    }
+
     public function test_trigger_link_passes_empty_input(): void
     {
         $nodes = [2 => ['id' => 2, 'node_type' => 'code', 'config' => ['name' => 'S1']],

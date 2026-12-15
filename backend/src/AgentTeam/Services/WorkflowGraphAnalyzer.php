@@ -89,6 +89,16 @@ class WorkflowGraphAnalyzer
      */
     public static function refuseWorkflowNodes(array $graph, string $target): void
     {
+        // A twin's documentation steps (TwinStep: twin-pause) are done by a person: no program can run them.
+        $pauses = [];
+        foreach ($graph['nodes'] ?? [] as $n) {
+            if (($n['node_type'] ?? '') === 'twin-pause') {
+                $pauses[] = trim((string) (($n['config'] ?? [])['name'] ?? '')) ?: "node {$n['id']}";
+            }
+        }
+        if ($pauses !== []) {
+            throw new \RuntimeException('Not automated yet: ' . implode(', ', $pauses));
+        }
         foreach ($graph['nodes'] ?? [] as $n) {
             $cfg = $n['config'] ?? [];
             if (($n['node_type'] ?? '') === 'passthrough' && ($cfg['role'] ?? '') === 'entry') {

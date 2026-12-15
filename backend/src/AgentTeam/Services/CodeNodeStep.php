@@ -61,18 +61,13 @@ final class CodeNodeStep
     }
 
     /**
-     * A parents entry with its sender's envelope, as the harness's decode_input reads it (CodeNode.withEnvelopes):
-     * the envelope's text, its data, and its files when there are some. A text that only renders the data (a run()
-     * that passed data alone: its output is the data's JSON) is not passed beside it, as the browser's envelope has
-     * no text then; else the input would become {text, data} instead of the data.
+     * A parents entry with its sender's envelope (CodeNode.withEnvelopes): the envelope's text, its data, and its files
+     * when there are some. The text stays as it is (a code node's: its output), for every reader of parents().
      */
     private static function withEnvelope(array $entry, array $env): array
     {
         $data = $env['data'] ?? null;
         $text = (string) ($env['text'] ?? '');
-        if ($data !== null && $text !== '' && json_decode($text, true) === $data) {
-            $text = '';
-        }
         $entry['text'] = $text;
         if (array_key_exists('data', $env)) {
             $entry['data'] = $data;
@@ -81,6 +76,23 @@ final class CodeNodeStep
             $entry['files'] = array_values($env['files']);
         }
         return $entry;
+    }
+
+    /**
+     * parents() as the code harness receives them (decode_input). A text that only renders the data (a run() that
+     * passed data alone: its output is the data's JSON) is not passed beside it, as the browser's envelope has no text
+     * then; else the input would become {text, data} instead of the data. Only the harness input: passthrough,
+     * playbook and the Input tab keep the text.
+     */
+    public static function harnessParents(int $nodeId, array $edges, array $nodes, array $nodeOutputs): array
+    {
+        return array_map(function (array $p): array {
+            $data = $p['data'] ?? null;
+            if ($data !== null && $p['text'] !== '' && json_decode($p['text'], true) === $data) {
+                $p['text'] = '';
+            }
+            return $p;
+        }, self::parents($nodeId, $edges, $nodes, $nodeOutputs));
     }
 
     /**

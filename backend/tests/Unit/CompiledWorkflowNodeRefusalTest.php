@@ -40,6 +40,21 @@ final class CompiledWorkflowNodeRefusalTest extends TestCase
         A::refuseWorkflowNodes($graph, $target);
     }
 
+    /** A twin's documentation steps (lowered to twin-pause) are done by a person: every target refuses, naming them. */
+    public function testDocumentationStepsAreRefusedByName(): void
+    {
+        $g = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'twin-pause', 'Review'], [3, 'code', 'Load'],
+            [4, 'twin-pause', 'Sign off'], [5, 'output', 'Out']], [[1, 2], [2, 3], [3, 4], [4, 5]]);
+        foreach (self::targets() as [$target]) {
+            try {
+                A::refuseWorkflowNodes($g, $target);
+                self::fail("{$target} accepted a documentation step");
+            } catch (\RuntimeException $e) {
+                self::assertSame('Not automated yet: Review, Sign off', $e->getMessage());
+            }
+        }
+    }
+
     public function testAGraphWithoutWorkflowNodesPasses(): void
     {
         A::refuseWorkflowNodes(WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'output', 'Out']], [[1, 2]]), 'LangGraph');
