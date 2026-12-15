@@ -73,6 +73,21 @@
     },
     "warn": {
       "noFiles": "Le code de cette étape ne renvoie pas de fichiers, mais le lien transporte un fichier"
+    },
+    "pause": {
+      "title": "Étape : {{name}}",
+      "instructions": "Une personne effectue cette étape. Faites-la, puis cliquez sur Terminé.",
+      "file": "Fichiers à transmettre",
+      "data": "Données à transmettre",
+      "trigger": "Confirmez que l'étape est faite",
+      "dataHint": "Le JSON est transmis comme données ; tout autre texte, comme texte.",
+      "done": "Terminé",
+      "cancel": "Annuler",
+      "waiting": "en attente d'une personne",
+      "doneLog": "fait par une personne",
+      "doneOutput": "Étape « {{name}} » faite",
+      "cancelledNode": "exécution annulée à cette étape",
+      "cancelled": "Exécution annulée à l'étape « {{name}} »."
     }
   },
   "heal": {

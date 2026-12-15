@@ -73,6 +73,21 @@
     },
     "warn": {
       "noFiles": "This step's code does not return files, but the link carries a file"
+    },
+    "pause": {
+      "title": "Step: {{name}}",
+      "instructions": "A person does this step. Do it, then press Done.",
+      "file": "Files to hand on",
+      "data": "Data to hand on",
+      "trigger": "Confirm the step is done",
+      "dataHint": "JSON is handed on as data; any other text as text.",
+      "done": "Done",
+      "cancel": "Cancel",
+      "waiting": "waiting on a person",
+      "doneLog": "done by a person",
+      "doneOutput": "Step '{{name}}' done",
+      "cancelledNode": "run cancelled at this step",
+      "cancelled": "Run cancelled at step '{{name}}'."
     }
   },
   "heal": {

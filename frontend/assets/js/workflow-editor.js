@@ -10821,17 +10821,8 @@ class WorkflowEditor {
             }
         };
 
-        // What a run still needs before Save: the tool kind needs a server AND a tool (toolCode would emit undefined).
-        const runProblem = () => {
-            switch (run?.kind) {
-                case 'code': return String(run.code || '').trim() ? '' : t('codeRequired');
-                case 'component': return run.code_component_id ? '' : t('pickComponent');
-                case 'workflow':
-                case 'process': return run.workflow_id ? '' : t('pickWorkflow');
-                case 'tool': return run.server && run.tool ? '' : t('toolNeedsBoth');
-                default: return '';
-            }
-        };
+        // What a run still needs before Save (TwinStep.runProblem, also read by validateWorkflow).
+        const runProblem = () => { const k = window.TwinStep.runProblem(run); return k ? t(k) : ''; };
         const refreshState = () => {
             const p = runProblem();
             f('run-msg').textContent = p;
@@ -16046,8 +16037,16 @@ class WorkflowEditor {
             }
         });
 
-        // Check for at least one processing node (agent)
-        const processingNodes = steps.filter(s => s.type === 'agent');
+        // A twin's Step (spec 2026-12-14 §4): a documentation step is always valid (the run pauses there); an active
+        // step is valid once its run is complete. The run lowers it into the node it becomes (TwinStep.lower).
+        const stepNodes = steps.filter(s => s.type === 'step');
+        for (const s of stepNodes) {
+            const problem = window.TwinStep?.runProblem(s.config?.run ?? s.run);
+            if (problem) errors.push(`Step "${s.config?.name || s.name || s.id}": ${this.t(`twin.step.${problem}`)}`);
+        }
+
+        // Check for at least one processing node (agent, or a twin's step)
+        const processingNodes = steps.filter(s => s.type === 'agent' || s.type === 'step');
         if (processingNodes.length === 0) {
             errors.push('Workflow must have at least one Agent node');
         }
@@ -17443,8 +17442,11 @@ class WorkflowEditor {
         const allParents = window.CodeNode.parentsFor(id, nodes, this._wfOutputs, (u) => this._wfNodeKind(u, nodes),
             (u) => nodes[u]?.data?.agent_type === 'dispatcher');
         // The loop link's sender is not a parent: it arrives as LOOP.
+        // A twin link passes only what its tag carries (a trigger: an empty input).
+        const envs = { ...(this._wfEnvelopes || {}) };
+        for (const p of allParents) if (this._wfLinkTag(p.id, id, nodes)) envs[p.id] = this._wfTaggedEnvelope(p.id, id, nodes);
         const { parents, inputFiles } = window.CodeNode.withEnvelopes(
-            loopFrom == null ? allParents : allParents.filter((p) => p.id !== String(loopFrom)), this._wfEnvelopes || {});
+            loopFrom == null ? allParents : allParents.filter((p) => p.id !== String(loopFrom)), envs);
         const loop = loopFrom == null ? null
             : window.CodeNode.loopOf(this._wfNodeKind(String(loopFrom), nodes) === 'start' ? 'start'
                 : (nodes[loopFrom]?.data?.agent_name || nodes[loopFrom]?.data?.name || `node_${loopFrom}`),
@@ -18826,6 +18828,103 @@ class WorkflowEditor {
         });
     }
 
+    /**
+     * A twin's documentation step during a run (spec 2026-12-14 §4): a person does it. The playbook gate's modal
+     * (markup and CSS of _showPlaybookGateModal) shows the step's name, its doc as Markdown, and one field per tag of
+     * its outgoing links (TwinStep.pauseFields): files for `file` (handed on by `node-output:/<name>` refs, as the
+     * files a node declares), a text for `data` (JSON that parses is data), nothing for `trigger`. The node waits
+     * as a playbook gate waits (active, a "waiting" Activity line). Resolves {cancelled:true} on Cancel, else
+     * {cancelled:false, envelope:{text, data, files}}.
+     */
+    _wfTwinPause(node, tags) {
+        const id = String(node.id);
+        const d = node.data || {};
+        const name = d.name || `node ${id}`;
+        const tp = (k, p) => this.t(`twin.pause.${k}`, p);
+        const nd = this.nodeExecutionData[id] = { input: this._wfRunNodes ? this._wfBuildContext(id, this._wfRunNodes) : '',
+            output: null, activity: [], agentName: name, startTime: Date.now(), success: null, error: null };
+        try { this.startNodeTimer(id, id); } catch (_) {}
+        this.highlightNode(id, 'active', id, 'agent');
+        this._wfNodeLog(id, 'skill', tp('waiting'));
+        const fields = window.TwinStep.pauseFields(tags);
+        const label = (f, extra = '') => `<label style="font-size:14px;">${this.escapeHtml(this.t(f.label_key))}${extra}</label>`;
+        const optional = ` <span style="font-weight:400;">(${this.escapeHtml(this.t('twin.step.optional'))})</span>`;
+        const rows = fields.map((f) => {
+            if (f.tag === 'file') {
+                return `<div class="storage-config-folder full">${label(f, optional)}
+                    <input type="file" multiple data-twin-field="file" style="font-size:14px;"></div>`;
+            }
+            if (f.tag === 'data') {
+                return `<div class="storage-config-folder full">${label(f, optional)}
+                    <textarea data-twin-field="data" rows="5" style="width:100%;min-height:110px;resize:vertical;font-size:14px;"></textarea>
+                    <small style="display:block;font-size:14px;color:#6b7280;margin-top:4px;">${this.escapeHtml(tp('dataHint'))}</small></div>`;
+            }
+            return '';
+        }).join('');
+        const doc = String(d.doc || '').trim();
+        const docHtml = doc ? this._pbRenderBody(doc) : `<em>${this.escapeHtml(this.t('twin.step.noDoc'))}</em>`;
+        const btn = 'border:1px solid;font-size:14px;';
+        return new Promise((resolve) => {
+            document.getElementById('twin-pause-modal')?.remove();
+            document.body.insertAdjacentHTML('beforeend', `
+                <div id="twin-pause-modal" class="storage-config-overlay">
+                    <div class="storage-config-modal">
+                        <div class="storage-config-header">
+                            <h3><span>🧭</span> ${this.escapeHtml(tp('title', { name }))}</h3>
+                        </div>
+                        <div class="storage-config-body">
+                            <div class="storage-config-grid">
+                                <div class="storage-config-folder full markdown-content" style="font-size:14px;">${docHtml}</div>
+                                <p class="storage-config-folder full" style="font-size:14px;">${this.escapeHtml(tp('instructions'))}</p>
+                                ${rows}
+                            </div>
+                        </div>
+                        <div class="storage-config-footer">
+                            <button class="storage-config-btn cancel twin-pause-cancel" style="${btn}border-color:#d1d5db;">${this.escapeHtml(tp('cancel'))}</button>
+                            <button class="storage-config-btn save twin-pause-done" style="${btn}border-color:#1d4ed8;">${this.escapeHtml(tp('done'))}</button>
+                        </div>
+                    </div>
+                </div>`);
+            const modal = document.getElementById('twin-pause-modal');
+            let used = false;
+            const finish = (res) => {
+                if (used) return;
+                used = true;
+                modal.remove();
+                try { this.stopNodeTimer(id); } catch (_) {}
+                nd.endTime = Date.now();
+                if (res.cancelled) {
+                    nd.success = false;
+                    nd.output = tp('cancelledNode');
+                    this._wfNodeLog(id, 'skill', tp('cancelledNode'));
+                    this.highlightNode(id, 'skipped', id, 'agent');
+                } else {
+                    nd.success = true;
+                    nd.envelope = res.envelope;
+                    nd.output = res.envelope.text || (res.envelope.data != null ? JSON.stringify(res.envelope.data, null, 2) : '')
+                        || (res.envelope.files || []).map((f) => f.name).join(', ') || tp('doneOutput', { name });
+                    this._wfNodeLog(id, 'done', tp('doneLog'));
+                    this.highlightNode(id, 'completed', id, 'agent');
+                }
+                this.updateModalInputOutput(id);
+                resolve(res);
+            };
+            modal.querySelector('.twin-pause-cancel').addEventListener('click', () => finish({ cancelled: true }));
+            const doneBtn = modal.querySelector('.twin-pause-done');
+            doneBtn.addEventListener('click', async () => {
+                if (used) return;
+                doneBtn.disabled = true;
+                const { text, data } = window.TwinStep.pauseData(modal.querySelector('[data-twin-field="data"]')?.value);
+                const picked = [...(modal.querySelector('[data-twin-field="file"]')?.files || [])];
+                const contents = {};
+                for (const f of picked) contents[f.name] = new Uint8Array(await f.arrayBuffer());
+                // Files as a node declares them (NodeEnvelope.fromDeclared): ref node-output:/<name>, with their content.
+                const files = window.NodeEnvelope.fromDeclared({ files: contents }).files;
+                finish({ cancelled: false, envelope: { text, data, files } });
+            });
+        });
+    }
+
     // ---- Browser-driven concurrent orchestrator ---------------------------
     // Runs the whole graph as N chat-units: seed Start with the prompt, then
     // run each node when all its upstream are done (allSettled per ready layer,
@@ -19535,6 +19634,7 @@ class WorkflowEditor {
         if (t === 'code') return 'code';
         if (t === 'workflow') return 'workflow';
         if (t === 'passthrough') return 'passthrough';
+        if (t === 'twin-pause') return 'twin-pause';
         return 'agent';
     }
 
@@ -19588,7 +19688,8 @@ class WorkflowEditor {
         for (const u of ups) {
             const name = nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`;
             // A sender that passed data or files: the explicit block (NodeEnvelope.inputBlock), written by the app.
-            const env = this._wfEnvelopes?.[u];
+            // A twin link passes only what its tag carries.
+            const env = this._wfTaggedEnvelope(u, nodeId, nodes);
             if (window.NodeEnvelope?.carriesParts(env)) {
                 const dec = this._wfDeclared?.[u];
                 const view = (dec && plainAgent) ? window.NodeOutput.viewFor(dec) : null;
@@ -19884,6 +19985,10 @@ class WorkflowEditor {
         // A captured skill artifact wins over the raw text: it has a filename
         // and the real bytes, where the text is only the end node's copy of it.
         this._pbPendingClear();
+        if (res?.status === 'cancelled') {
+            this._pbBubble('agent', this.t('twin.pause.cancelled', { name: res.cancelled_at || '' }), { label: this._batchAnswerLabel() });
+            return res;
+        }
         const out = String(res?.output ?? '');
         let artifact = this.lastProducedArtifact;
         if (!artifact) {
@@ -20314,10 +20419,65 @@ class WorkflowEditor {
         if (!WN || !Object.values(nodes || {}).some((n) => (n?.data?.type || n?.name) === 'workflow')) return { nodes };
         this._wfNodeBCache = null;   // a run reads every used workflow as it is now
         try {
-            return await WN.expand(nodes, this._wfNodeHost(), (wid) => this._wfNodeB(wid), { kind: (i, ns) => this._wfNodeKind(i, ns) });
+            // A used twin (a process step) has Steps too: lowered as this run's own are.
+            const load = async (wid) => {
+                const b = await this._wfNodeB(wid);
+                return b && window.TwinStep ? { ...b, nodes: window.TwinStep.lowerNodes(b.nodes) } : b;
+            };
+            return await WN.expand(nodes, this._wfNodeHost(), load, { kind: (i, ns) => this._wfNodeKind(i, ns) });
         } catch (e) {
             return { error: `Workflow node: ${e?.message || e}` };
         }
+    }
+
+    /**
+     * A lowered component step names its component only (TwinStep.lower): it runs as a code node linked to it does,
+     * with the component's code and servers from the library and the step's own args. A Step has one output port, so
+     * one exit: 'done', as every lowered code step. One the library does not have fails as a linked code node's does
+     * (code_component_missing). `nodes` is the run's copy: changed in place.
+     */
+    async _wfTwinComponents(nodes) {
+        const ids = Object.keys(nodes || {}).filter((id) => nodes[id]?.data?.type === 'code' && nodes[id].data.run?.kind === 'component');
+        if (!ids.length) return;
+        const CC = window.CodeComponents;
+        if (CC && ids.some((id) => !CC.cache.get(nodes[id].data.code_component_id))) {
+            try { await CC.cache.load(CC.api()); } catch (_) { /* each missing one fails below */ }
+        }
+        for (const id of ids) {
+            const d = nodes[id].data;
+            const row = CC?.cache.get(d.code_component_id);
+            nodes[id] = { ...nodes[id], data: row
+                ? { ...d, ...CC.linkedNodeConfig(row, d.name), args: d.args, exits: ['done'], code_component_missing: false }
+                : { ...d, exits: ['done'], code_component_missing: true } };
+        }
+    }
+
+    /**
+     * The tag of the twin link u -> id ('file' | 'data' | 'trigger'), or null when it has none (not a twin, or a link
+     * inside a used workflow). The twin's own links only: both ends on this canvas, or a used workflow's outermost
+     * entry (as the link's target) or exit (as its source), which carry the Workflow step's name.
+     */
+    _wfLinkTag(u, id, nodes) {
+        if (!this._twinMode || !this._wfLinkMeta?.size || !window.TwinStep) return null;
+        const own = (n, role) => { const d = n?.data || {};
+            return d.host_id == null || (d.type === 'passthrough' && d.role === role && (d.path || []).length === 1); };
+        if (!own(nodes[u], 'exit') || !own(nodes[id], 'entry')) return null;
+        for (const [port, out] of Object.entries(nodes[u]?.outputs || {})) {
+            for (const c of out?.connections || []) {
+                if (String(c.node) !== String(id)) continue;
+                const meta = window.TwinStep.edgeMeta(nodes, { from: String(u), to: String(id), from_port: port, to_port: c.output || 'input_1' }, this._wfLinkMeta);
+                if (meta?.tag) return meta.tag;
+            }
+        }
+        return null;
+    }
+
+    /** What u passes to id: its envelope (or its output text), cut to the link's tag (TwinStep.tagEnvelope); untagged as it is. */
+    _wfTaggedEnvelope(u, id, nodes) {
+        const env = this._wfEnvelopes?.[u];
+        const tag = this._wfLinkTag(u, id, nodes);
+        if (!tag) return env;
+        return window.TwinStep.tagEnvelope(env || { text: String(this._wfOutputs?.[u] ?? '') }, tag);
     }
 
     /** The prompt a node sees: in a used workflow, what its Workflow node received (spec: option 1); else the run's. */
@@ -20341,13 +20501,16 @@ class WorkflowEditor {
      */
     _wfRunPassthrough(id, nodes) {
         const d = nodes[id]?.data || {};
-        const value = this._wfOutputValue(id, nodes);
-        this._wfOutputs[id] = value;
+        let value = this._wfOutputValue(id, nodes);
         const routed = this._wfRoutedTo || {};
         const ups = [...new Set(this._wfUpstreamIds(id, nodes))]
             .filter((u) => !routed[u] || routed[u].includes(String(id)))
             .filter((u) => { const o = this._wfOutputs?.[u]; return o != null && o !== ''; });
-        this._wfEnvelopes[id] = (ups.length === 1 && this._wfEnvelopes?.[ups[0]]) || { text: value };
+        // A twin link into a Workflow step passes only what its tag carries: B receives that (a trigger: nothing).
+        const tagged = ups.length === 1 && this._wfLinkTag(ups[0], id, nodes) ? this._wfTaggedEnvelope(ups[0], id, nodes) : null;
+        if (tagged) value = tagged.text || (tagged.data != null ? JSON.stringify(tagged.data) : '');
+        this._wfOutputs[id] = value;
+        this._wfEnvelopes[id] = tagged || (ups.length === 1 && this._wfEnvelopes?.[ups[0]]) || { text: value };
         this._wfDeclared[id] = ups.length === 1 ? (this._wfDeclared?.[ups[0]] || null) : null;
         if ((d.path || []).length !== 1) return;   // a nested workflow's entry/exit: the node shows the outer one only
         const host = String(d.host_id);
@@ -20438,11 +20601,16 @@ class WorkflowEditor {
         let _wfHadError = false;
         const _wfEndedByRoute = new Set(); // Output ids a code node's exit cut off (an unwired exit)
         let nodes = this.editor.drawflow.drawflow.Home.data;
+        // A twin's Steps run as the nodes they lower into (TwinStep.lower): code, a Workflow node, or a pause. Lowered
+        // on the run's copy, before expansion (a workflow or process step is expanded as a Workflow node is); the
+        // canvas keeps its Steps, under the same ids, so the run's highlights and logs land on them.
+        if (window.TwinStep) nodes = window.TwinStep.lowerNodes(nodes);
         // A Workflow node runs as the workflow it uses (spec 2026-12-12-workflow-node-design): the run walks a copy of
         // the canvas where each one is replaced by entry -> B's nodes -> exit (WorkflowNode.expand, the server's twin).
         // The canvas keeps the node; everything B's nodes do shows on it (_wfRunPassthrough, _wfHostReport).
         const expansion = await this._wfExpandForRun(nodes);
         if (expansion.nodes) nodes = expansion.nodes;
+        await this._wfTwinComponents(nodes);
         const ids = Object.keys(nodes);
         // Every node_start carries the node's kind and what it uses (MCP servers, skills); every node_complete the
         // time it took. Added here, once, so each place that reports a node keeps reporting only id and name.
@@ -20494,7 +20662,8 @@ class WorkflowEditor {
         const refused = expansion.error || p.error || '';
         if (refused) _wfHadError = true;
         const loopRuns = new Map();   // loop head id -> its runs this run
-        const kindUI = (id) => ['agent', 'playbook', 'code'].includes(this._wfNodeKind(id, nodes));
+        const kindUI = (id) => ['agent', 'playbook', 'code', 'twin-pause'].includes(this._wfNodeKind(id, nodes));
+        let cancelledAt = null;   // the documentation step whose pause was cancelled: the run ends there, cancelled
 
         // Seed Start node(s) with the prompt; reset agent node UI.
         for (const id of (refused ? [] : ids)) {
@@ -20503,10 +20672,10 @@ class WorkflowEditor {
             if (kind === 'start' && !nodes[id].data?.start_option) { this._wfOutputs[id] = userPrompt; done.add(id); }
             else if (kind === 'start') { remaining.add(id); this.nodeExecutionData[id] = {}; }
             else if (!reached.has(String(id))) {
-                if (kind === 'agent' || kind === 'playbook' || kind === 'code') this.highlightNode(id, 'idle', id, 'agent');
+                if (kindUI(id)) this.highlightNode(id, 'idle', id, 'agent');
             } else {
                 remaining.add(id);
-                if (kind === 'agent' || kind === 'playbook' || kind === 'code') { this.nodeExecutionData[id] = {}; this.highlightNode(id, 'idle', id, 'agent'); }
+                if (kindUI(id)) { this.nodeExecutionData[id] = {}; this.highlightNode(id, 'idle', id, 'agent'); }
             }
             this._wfMarkReused(id, false);
         }
@@ -20604,6 +20773,30 @@ class WorkflowEditor {
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
                         succeeded = true;
+                    } else if (this._wfNodeKind(id, nodes) === 'twin-pause') {
+                        // A documentation step: a person does it. The run waits for Done (what they hand on, per the
+                        // tags of its outgoing links) or Cancel (the run ends, cancelled, not failed).
+                        const agentName = node.data.name || `node ${id}`;
+                        try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
+                        const tags = this._wfDownstreamIds(id, nodes).map((c) => this._wfLinkTag(id, c, nodes) || 'data');
+                        const res = await this._wfTwinPause(node, tags);
+                        if (res.cancelled) {
+                            cancelledAt = agentName;
+                            this._wfOutputs[id] = '';
+                            for (const s of [...remaining]) {
+                                if (String(s) === String(id)) continue;
+                                this._wfOutputs[s] = '';
+                                done.add(s); remaining.delete(s);
+                                this.highlightNode(s, 'skipped', s, 'agent');
+                            }
+                        } else {
+                            const env = res.envelope;
+                            this._wfEnvelopes[id] = env;
+                            this._wfOutputs[id] = env.text || (env.data != null ? JSON.stringify(env.data) : '')
+                                || (env.files || []).map((f) => f.name).join(', ') || this.t('twin.pause.doneOutput', { name: agentName });
+                            try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: true }); } catch (_) {}
+                            succeeded = true;
+                        }
                     } else {
                         // It runs: its output is new, so a kept output below it is stale.
                         // Nodes that are never reused (Start, ingestion steps, ...) count like Start: they do not.
@@ -20807,9 +21000,11 @@ class WorkflowEditor {
             _wfHadError = true;
             break;
         }
-        const finalOutput = refused || unreached || (outId ? this._wfOutputs[outId] : '');
+        // A cancelled pause ends the run as cancelled: no answer, not a failure (its status says so).
+        const cancelled = cancelledAt != null && !refused;
+        const finalOutput = cancelled ? '' : (refused || unreached || (outId ? this._wfOutputs[outId] : ''));
         console.log('[wf-browser] run complete. outputs:', this._wfOutputs);
-        const success = window.CodeNode
+        const success = cancelled ? false : window.CodeNode
             ? window.CodeNode.runSucceeded({ finalOutput, hadError: _wfHadError, remaining: remaining.size,
                 outputEndedByRoute: !!outId && _wfEndedByRoute.has(String(outId)) })
             : !!finalOutput && !_wfHadError && remaining.size === 0;
@@ -20830,6 +21025,7 @@ class WorkflowEditor {
             success,
             nodes_executed: done.size,
             response_time_ms: Date.now() - _wfStartedAt,
+            ...(cancelled ? { status: 'cancelled', cancelled_at: cancelledAt } : {}),
         };
         // Only a run that produced something is worth re-opening. Before
         // conversation mode this was set by showWorkflowResults alone, and so
@@ -20843,6 +21039,7 @@ class WorkflowEditor {
         // conversation mode nothing else was advertising it: the indicator
         // lived only inside showWorkflowResults, which this mode skips.
         this.updateOutputNodeIndicator?.(!!finalOutput);
+        if (cancelled && !conversation && !headless) this.showNotification(this.t('twin.pause.cancelled', { name: cancelledAt }), 'info');
         if (!conversation && typeof this.showWorkflowResults === 'function' && finalOutput) {
             // Pass real run metadata — without success/nodes_executed/response_time_ms
             // the results modal defaulted to "❌ Workflow Failed / 0 nodes / 0.0s"

@@ -121,5 +121,43 @@
         return (metaMap && metaMap.get(linkKey(nm(edge.from), edge.from_port, nm(edge.to), edge.to_port))) || null;
     }
 
-    return { edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
+    // The fields of a documentation step's pause: one per distinct outgoing tag, in the order file, data,
+    // trigger. No outgoing tag (a last step) still asks for a confirmation: one trigger field.
+    function pauseFields(tags) {
+        const set = new Set(tags || []);
+        const out = ['file', 'data', 'trigger'].filter(t => set.has(t))
+            .map(tag => ({ tag, label_key: 'twin.pause.' + tag }));
+        return out.length ? out : [{ tag: 'trigger', label_key: 'twin.pause.trigger' }];
+    }
+
+    // What an attached run still needs before it can run: '' when complete, else an i18n key under twin.step.
+    // The tool kind needs a server AND a tool (toolCode would emit undefined).
+    function runProblem(run) {
+        switch (run?.kind) {
+            case 'code': return String(run.code || '').trim() ? '' : 'codeRequired';
+            case 'component': return run.code_component_id ? '' : 'pickComponent';
+            case 'workflow':
+            case 'process': return run.workflow_id ? '' : 'pickWorkflow';
+            case 'tool': return run.server && run.tool ? '' : 'toolNeedsBoth';
+            default: return '';
+        }
+    }
+
+    // A run's copy of a Drawflow node map ({id: node}) with every Step lowered. The live map is never changed (the
+    // canvas keeps its Steps); a lowered node keeps its id and ports, so the run's highlights land on the Step.
+    function lowerNodes(nodes) {
+        if (!Object.values(nodes || {}).some((n) => n?.data?.type === 'step')) return nodes;
+        const out = {};
+        for (const [id, n] of Object.entries(nodes)) out[id] = n?.data?.type === 'step' ? { ...n, data: lower(n.data) } : n;
+        return out;
+    }
+
+    // What a pause's data field hands on: JSON that parses is data, any other text is text, blank is nothing.
+    function pauseData(raw) {
+        const text = String(raw ?? '').trim();
+        if (!text) return { text: '', data: null };
+        try { return { text: '', data: JSON.parse(text) }; } catch (_) { return { text, data: null }; }
+    }
+
+    return { pauseData, runProblem, lowerNodes, pauseFields, edgeMeta, nodeKeyName, defaultMeta, remapMeta, lower, toolCode, tagEnvelope, linkKey, labelText, tagMismatch, isActive, uniqueName, previewLines };
 });

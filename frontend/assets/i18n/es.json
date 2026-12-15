@@ -73,6 +73,21 @@
     },
     "warn": {
       "noFiles": "El código de este paso no devuelve archivos, pero el enlace transporta un archivo"
+    },
+    "pause": {
+      "title": "Paso: {{name}}",
+      "instructions": "Una persona realiza este paso. Hágalo y pulse Hecho.",
+      "file": "Archivos para transmitir",
+      "data": "Datos para transmitir",
+      "trigger": "Confirme que el paso está hecho",
+      "dataHint": "El JSON se transmite como datos; cualquier otro texto, como texto.",
+      "done": "Hecho",
+      "cancel": "Cancelar",
+      "waiting": "esperando a una persona",
+      "doneLog": "hecho por una persona",
+      "doneOutput": "Paso '{{name}}' hecho",
+      "cancelledNode": "ejecución cancelada en este paso",
+      "cancelled": "Ejecución cancelada en el paso '{{name}}'."
     }
   },
   "heal": {

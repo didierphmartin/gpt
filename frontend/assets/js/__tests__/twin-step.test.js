@@ -106,4 +106,42 @@ const mm = new Map([['start|output_1|Load|input_1', meta]]);
 assert.deepStrictEqual(T.edgeMeta(nodesById, { from: '1', to: '2', from_port: 'output_1', to_port: 'input_1' }, mm), meta);
 assert.strictEqual(T.edgeMeta(nodesById, { from: '2', to: '1', from_port: 'output_1', to_port: 'input_1' }, mm), null);
 assert.strictEqual(T.edgeMeta({ drawflow: { Home: { data: nodesById } } }, { from: '1', to: '2', from_port: 'output_1', to_port: 'input_1' }, mm), null);
+// pauseFields: one field per distinct outgoing tag, in the order file, data, trigger
+assert.deepStrictEqual(T.pauseFields(['data', 'file', 'data']),
+    [{ tag: 'file', label_key: 'twin.pause.file' }, { tag: 'data', label_key: 'twin.pause.data' }]);
+// a last step with no outgoing link still asks for confirmation
+assert.deepStrictEqual(T.pauseFields([]), [{ tag: 'trigger', label_key: 'twin.pause.trigger' }]);
+assert.deepStrictEqual(T.pauseFields(null), [{ tag: 'trigger', label_key: 'twin.pause.trigger' }]);
+assert.deepStrictEqual(T.pauseFields(['trigger', 'file', 'bogus']).map(f => f.tag), ['file', 'trigger']);
+// runProblem: what an attached run still needs ('' when complete), an i18n key under twin.step
+assert.strictEqual(T.runProblem(null), '');
+assert.strictEqual(T.runProblem({ kind: 'code', code: '  ' }), 'codeRequired');
+assert.strictEqual(T.runProblem({ kind: 'code', code: 'x' }), '');
+assert.strictEqual(T.runProblem({ kind: 'component' }), 'pickComponent');
+assert.strictEqual(T.runProblem({ kind: 'component', code_component_id: 3 }), '');
+assert.strictEqual(T.runProblem({ kind: 'workflow' }), 'pickWorkflow');
+assert.strictEqual(T.runProblem({ kind: 'process', workflow_id: 4 }), '');
+assert.strictEqual(T.runProblem({ kind: 'tool', server: 's' }), 'toolNeedsBoth');
+assert.strictEqual(T.runProblem({ kind: 'tool', server: 's', tool: 't' }), '');
+
+// lowerNodes: a copy of a Drawflow node map with every Step lowered; ids, ports and the input map untouched
+const live = {
+    1: { id: 1, name: 'start', data: { type: 'start' }, outputs: { output_1: { connections: [{ node: '2', output: 'input_1' }] } } },
+    2: { id: 2, name: 'step', data: { type: 'step', name: 'Ask', doc: 'd', run: null }, inputs: { input_1: { connections: [{ node: '1', input: 'output_1' }] } } },
+};
+const lowered = T.lowerNodes(live);
+assert.notStrictEqual(lowered, live);
+assert.strictEqual(lowered[2].data.type, 'twin-pause');
+assert.strictEqual(lowered[2].id, 2);
+assert.strictEqual(lowered[2].inputs, live[2].inputs);
+assert.strictEqual(live[2].data.type, 'step');   // the canvas keeps its Step
+assert.strictEqual(lowered[1], live[1]);          // not a step: the same node
+const plain = { 1: { data: { type: 'start' } } };
+assert.strictEqual(T.lowerNodes(plain), plain);   // nothing to lower: the same map
+// pauseData: the pause's data field: JSON that parses is data, anything else text, blank nothing
+assert.deepStrictEqual(T.pauseData('{"n": 1}'), { text: '', data: { n: 1 } });
+assert.deepStrictEqual(T.pauseData('[1,2]'), { text: '', data: [1, 2] });
+assert.deepStrictEqual(T.pauseData('approved by Ann'), { text: 'approved by Ann', data: null });
+assert.deepStrictEqual(T.pauseData('  '), { text: '', data: null });
+assert.deepStrictEqual(T.pauseData(undefined), { text: '', data: null });
 console.log('twin-step: ok');
