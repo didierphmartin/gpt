@@ -10944,6 +10944,8 @@ class ChatApp {
             if (window.agentTeamsPanel) {
                 window.agentTeamsPanel.show();
             }
+            // A twin is not a workflow: Workflows leaves it for an empty workflow canvas.
+            window.workflowEditor?.leaveTwin?.();
 
             // Refresh translations for agent teams view
             if (window.i18n && window.i18n.updateAllTranslations) {

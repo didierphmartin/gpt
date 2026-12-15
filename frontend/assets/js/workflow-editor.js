@@ -21595,6 +21595,13 @@ class WorkflowEditor {
         } catch (_) { /* keep "#id" */ }
     }
 
+    /** The Workflows button with a twin on the canvas: save its pending edits, then an empty workflow canvas. */
+    async leaveTwin() {
+        if (!this._twinMode) return;
+        await this._persistIfDirty();
+        this.clearWorkflow(true);
+    }
+
     clearWorkflow(skipConfirm = false, { keepSession = false } = {}) {
         // Check if there are any nodes
         const data = this.editor.export();
