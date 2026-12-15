@@ -316,11 +316,11 @@ class WorkflowEditor {
         ];
         for (const el of settingsRows) if (el) el.style.display = twin ? 'none' : '';
         if (!this.agentsPanel) return;
-        const keep = new Set(['start', 'step', 'output']);
+        const keep = new Set(['start', 'step', 'step-code', 'output']);
         this.agentsPanel.querySelectorAll('.workflow-agent-card').forEach(card => {
             const type = card.dataset.nodeType;
             // the Step card exists only in a twin; a twin keeps Start, Step and Output
-            const hide = twin ? !keep.has(type) : type === 'step';
+            const hide = twin ? !keep.has(type) : (type === 'step' || type === 'step-code');
             card.style.display = hide ? 'none' : '';
         });
         this.agentsPanel.querySelectorAll('.workflow-section').forEach(sec => {
@@ -404,8 +404,18 @@ class WorkflowEditor {
                              data-node-type="step">
                             <div class="agent-icon">📄</div>
                             <div class="agent-info">
-                                <div class="agent-name">${this.escapeHtml(this.t('twin.step.paletteName'))}</div>
-                                <div class="agent-type">${this.escapeHtml(this.t('twin.step.paletteDesc'))}</div>
+                                <div class="agent-name">${this.escapeHtml(this.t('twin.step.paletteText'))}</div>
+                                <div class="agent-type">${this.escapeHtml(this.t('twin.step.paletteTextDesc'))}</div>
+                            </div>
+                        </div>
+                        <!-- Code step (Digital Twin only): a step holding code, yellow like a Code node -->
+                        <div class="workflow-agent-card special step-card step-code-card"
+                             draggable="true"
+                             data-node-type="step-code">
+                            <div class="agent-icon">⚙️</div>
+                            <div class="agent-info">
+                                <div class="agent-name">${this.escapeHtml(this.t('twin.step.paletteCode'))}</div>
+                                <div class="agent-type">${this.escapeHtml(this.t('twin.step.paletteCodeDesc'))}</div>
                             </div>
                         </div>
                         <!-- Agent Template Node -->
@@ -10123,6 +10133,15 @@ class WorkflowEditor {
             case 'step': {
                 // A twin's Step: documentation first (run null); its form opens at once for the name and text.
                 const sid = this.addStepNode(x, y, { name: this._stepDefaultName(), doc: '', run: null });
+                this._workflowDirty = true;
+                this.showStepNodeModal(String(sid));
+                break;
+            }
+            case 'step-code': {
+                // A twin's Step holding code (the Code node's template); its form opens at once on the code.
+                const c = this._defaultCodeConfig();
+                const sid = this.addStepNode(x, y, { name: this._stepDefaultName(), doc: '',
+                    run: { kind: 'code', code: c.code, exits: ['done'], mcp_servers: [], timeout_s: c.timeout_s } });
                 this._workflowDirty = true;
                 this.showStepNodeModal(String(sid));
                 break;

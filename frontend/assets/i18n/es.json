@@ -10,7 +10,10 @@
     "editorUnavailable": "El editor de flujos no está disponible",
     "step": {
       "paletteName": "Paso",
-      "paletteDesc": "Un paso del proceso: documentado, luego automatizado",
+      "paletteText": "Texto",
+      "paletteTextDesc": "Un paso descrito en texto",
+      "paletteCode": "Código",
+      "paletteCodeDesc": "Un paso que ejecuta código",
       "title": "Paso",
       "name": "Nombre",
       "mandatory": "obligatorio",

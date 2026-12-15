@@ -10,7 +10,10 @@
     "editorUnavailable": "Workflow editor not available",
     "step": {
       "paletteName": "Step",
-      "paletteDesc": "A step of the process: documented, then automated",
+      "paletteText": "Text",
+      "paletteTextDesc": "A step described in text",
+      "paletteCode": "Code",
+      "paletteCodeDesc": "A step that runs code",
       "title": "Step",
       "name": "Name",
       "mandatory": "mandatory",

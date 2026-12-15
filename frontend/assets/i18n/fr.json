@@ -10,7 +10,10 @@
     "editorUnavailable": "L’éditeur de flux n’est pas disponible",
     "step": {
       "paletteName": "Étape",
-      "paletteDesc": "Une étape du processus : documentée, puis automatisée",
+      "paletteText": "Texte",
+      "paletteTextDesc": "Une étape décrite en texte",
+      "paletteCode": "Code",
+      "paletteCodeDesc": "Une étape qui exécute du code",
       "title": "Étape",
       "name": "Nom",
       "mandatory": "obligatoire",
