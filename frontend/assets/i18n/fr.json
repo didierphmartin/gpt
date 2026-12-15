@@ -31,8 +31,6 @@
         "tool": "Appel d’outil MCP"
       },
       "inlineCode": "Python intégré",
-      "editCode": "Modifier le code…",
-      "codeSummary": "{{lines}} lignes · sorties : {{exits}} · serveurs : {{servers}}",
       "codeRequired": "Écrivez le code ou choisissez Aucun",
       "component": "Composant",
       "chooseComponent": "Choisissez un composant…",

@@ -31,8 +31,6 @@
         "tool": "Llamada a herramienta MCP"
       },
       "inlineCode": "Python en línea",
-      "editCode": "Editar código…",
-      "codeSummary": "{{lines}} líneas · salidas: {{exits}} · servidores: {{servers}}",
       "codeRequired": "Escriba el código o elija Ninguno",
       "component": "Componente",
       "chooseComponent": "Elija un componente…",

@@ -3515,3 +3515,44 @@ svg.connection g.wf-link-label { pointer-events: all; cursor: pointer; }
 svg.connection g.wf-link-label rect { fill: #ffffff; stroke: #1d4ed8; stroke-width: 1.5px; }
 svg.connection g.wf-link-label text { font-size: 14px; font-weight: 500; fill: #1e293b; user-select: none; }
 svg.connection g.wf-link-label tspan.wf-link-warn { font-weight: 700; fill: #b45309; }
+
+/* A Digital Twin step's inline code: the Code node's code editor, in the step form */
+#step-node-overlay .code-editor-wrap {
+    min-height: 240px;
+    display: flex;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    overflow: hidden;
+    background: white;
+}
+#step-node-overlay .code-gutter,
+#step-node-overlay .code-editor-wrap textarea {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 12px;
+    line-height: 18px;
+    margin: 0;
+}
+#step-node-overlay .code-gutter {
+    flex: 0 0 auto;
+    min-width: 3ch;
+    padding: 8px 8px 40px;
+    text-align: right;
+    color: #9ca3af;
+    background: #f3f4f6;
+    border-right: 1px solid #e5e7eb;
+    overflow: hidden;
+    user-select: none;
+}
+#step-node-overlay .code-editor-wrap textarea {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 0;
+    outline: none;
+    resize: none;
+    white-space: pre;
+    overflow: auto;
+}
+#step-node-overlay .code-editor-wrap.code-editor-cm { border: 0; border-radius: 0; }
+#step-node-overlay .code-editor-wrap.code-editor-cm > [data-se="code"] { flex: 1 1 auto; min-width: 0; }
+#step-node-overlay .code-editor-cm .CodeMirror { font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 18px; }

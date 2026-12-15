@@ -10834,6 +10834,7 @@ class WorkflowEditor {
             }
         };
 
+        let readCode = () => {};   // the inline code editor's text into run.code (set by renderCode)
         // What a run still needs before Save (TwinStep.runProblem, also read by validateWorkflow).
         const runProblem = () => { const k = window.TwinStep.runProblem(run); return k ? t(k) : ''; };
         const refreshState = () => {
@@ -10850,15 +10851,18 @@ class WorkflowEditor {
             f('icon').textContent = run ? '⚙️' : '📄';
         };
 
+        // Inline code: the Code node's code editor (Python, line numbers), in the form itself. The step stays a step:
+        // one exit, no Code node window.
         const renderCode = (box) => {
-            box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <span data-f="code-sum" style="font-size:14px;"></span>
-                <button type="button" class="storage-config-btn" data-act="edit-code">${esc(t('editCode'))}</button></div>`;
-            f('code-sum').textContent = t('codeSummary', {
-                lines: String(run.code || '').split('\n').length,
-                exits: (Array.isArray(run.exits) && run.exits.length ? run.exits : ['done']).join(', '),
-                servers: (run.mcp_servers || []).join(', ') || '—',
-            });
+            box.innerHTML = `<div class="step-code-editor"><label style="font-size:14px;">Code — def run(input, call_tool)</label>
+                <div class="code-editor-wrap"><pre class="code-gutter" aria-hidden="true"></pre><textarea data-f="step-code" rows="14" wrap="off" spellcheck="false"></textarea></div></div>`;
+            const ta = f('step-code');
+            this._numberCodeLines(ta);
+            ta.value = String(run.code || '');
+            const sync = () => { if (run?.kind === 'code') { run.code = ta.value; refreshState(); } };
+            ta.addEventListener('input', sync);
+            ta.addEventListener('change', sync);
+            readCode = () => { if (run?.kind === 'code' && f('step-code')) run.code = f('step-code').value; };
         };
 
         const renderComponent = async (box, my) => {
@@ -11010,6 +11014,7 @@ class WorkflowEditor {
             f('result').textContent = '';
             showName();
             if (nameProblem()) { f('name').focus(); return false; }
+            readCode();
             const p = runProblem();
             if (p) { f('result').textContent = p; return false; }
             const missing = argFields.filter((a) => a.required && (run?.args?.[a.name] ?? '') === '').map((a) => a.name);
@@ -11031,20 +11036,6 @@ class WorkflowEditor {
             if (act === 'close') { close(); return; }
             if (act === 'save') { if (save()) close(); return; }
             if (act === 'detach') { run = null; renderRun(); return; }
-            if (act === 'edit-code' && run?.kind === 'code') {
-                // The Code node's own window, on this step's code: its Save comes back here (the step's Save writes the node).
-                const cur = this.editor.getNodeFromId(nodeId)?.data || {};
-                this.showCodeNodeModal(nodeId, {
-                    data: { name: f('name').value.trim() || cur.name, code: run.code, exits: run.exits, mcp_servers: run.mcp_servers,
-                        timeout_s: run.timeout_s, args: run.args },
-                    onApply: (cfg) => {
-                        run = { kind: 'code', code: cfg.code, mcp_servers: cfg.mcp_servers,
-                            timeout_s: cfg.timeout_s, ...(cfg.args && Object.keys(cfg.args).length ? { args: cfg.args } : {}) };
-                        renderRun();
-                    },
-                });
-                return;
-            }
             if (act === 'open' && run?.workflow_id) {
                 // Drill down as the Workflow node's ↗ Open does; a sub-process opens as a twin. The step is saved first.
                 if (!save()) return;

@@ -31,8 +31,6 @@
         "tool": "MCP tool call"
       },
       "inlineCode": "inline Python",
-      "editCode": "Edit code…",
-      "codeSummary": "{{lines}} lines · exits: {{exits}} · servers: {{servers}}",
       "codeRequired": "Write the code, or choose None",
       "component": "Component",
       "chooseComponent": "Choose a component…",
