@@ -190,7 +190,7 @@ class WorkflowController
             // batch-detect it with a single extra query and override
             // the toApiArray()'s fallback 'batch' result below.
             $robotFor = $this->ownership()->robotFor((int) $userId);
-            $workflows = $this->workflowRepository->findByUser($userId, false, $robotFor);
+            $workflows = $this->workflowRepository->findByUser($userId, false, $robotFor, $this->kindFilter($request));
 
             $ids = array_map(fn($w) => $w->getId(), $workflows);
             $realtimeIds = $this->graphRepository->findRealtimeWorkflowIds($ids);
@@ -286,6 +286,7 @@ class WorkflowController
                      ->setOutputStorageEnabled((bool) ($body['output_storage_enabled'] ?? false))
                      ->setOutputFolder($body['output_folder'] ?? null)
                      ->setOrchestration((string) ($body['orchestration'] ?? 'workflow'))
+                     ->setKind((string) ($body['kind'] ?? 'workflow'))
                      ->setMlflowTracing(!empty($body['mlflow_tracing']))
                      ->setDebugMode(!empty($body['debug_mode']));
 
@@ -671,6 +672,13 @@ class WorkflowController
         }
     }
 
+    /** GET /workflows?kind=twin lists twins; no (or an unknown) kind lists workflows only. */
+    private function kindFilter(array $request): string
+    {
+        $k = (string) ($request['query']['kind'] ?? 'workflow');
+        return $k === 'twin' ? 'twin' : 'workflow';
+    }
+
     /**
      * PUT /api/v1/workflows/{id}
      * Update a workflow
@@ -751,6 +759,10 @@ class WorkflowController
             // the live interpreter and every compile target read the same value.
             if (isset($body['orchestration'])) {
                 $workflow->setOrchestration((string) $body['orchestration']);
+            }
+            // Kind stays as stored unless the payload names one (an editor save may omit it).
+            if (isset($body['kind'])) {
+                $workflow->setKind((string) $body['kind']);
             }
             // Like orchestration: every compile target reads it from the workflow.
             if (array_key_exists('mlflow_tracing', $body)) {
@@ -1100,6 +1112,15 @@ class WorkflowController
     }
 
     /**
+     * A run-stream run is attended only when the request body sets `attended: true`: the caller can answer a twin's
+     * documentation step (client_tool_call twin_pause). Otherwise such a step stops the run at once.
+     */
+    public static function runIsAttended(array $body): bool
+    {
+        return ($body['attended'] ?? false) === true;
+    }
+
+    /**
      * POST /api/v1/workflows/{id}/run-stream
      * Execute a workflow with SSE streaming for real-time node updates
      */
@@ -1234,6 +1255,8 @@ class WorkflowController
                 // Create StreamContext for SSE events
                 $streamContext = new StreamContext($sseCallback, $userId);
                 $this->graphWorkflowRunner->setStreamContext($streamContext);
+                // Unattended unless the caller says it can answer a twin_pause (GraphWorkflowRunner::setAttended).
+                $this->graphWorkflowRunner->setAttended(self::runIsAttended($body));
 
                 // Run the graph workflow with streaming; a robot workflow runs (and is recorded) as the robot.
                 // The stream context keeps the caller: the browser at the editor answers its client tools.

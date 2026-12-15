@@ -89,6 +89,36 @@ class WorkflowGraphAnalyzer
      */
     public static function refuseWorkflowNodes(array $graph, string $target): void
     {
+        // A twin's documentation steps (TwinStep: twin-pause) are done by a person: no program can run them.
+        $pauses = [];
+        foreach ($graph['nodes'] ?? [] as $n) {
+            if (($n['node_type'] ?? '') === 'twin-pause') {
+                $pauses[] = trim((string) (($n['config'] ?? [])['name'] ?? '')) ?: "node {$n['id']}";
+            }
+        }
+        if ($pauses !== []) {
+            throw new \RuntimeException('Not automated yet: ' . implode(', ', $pauses));
+        }
+        // A twin link tagged File or Trigger cuts what the next step receives; no emitter reads the tags yet.
+        $names = [];
+        foreach ($graph['nodes'] ?? [] as $n) {
+            $cfg = $n['config'] ?? [];
+            $names[(string) ($n['id'] ?? '')] = trim((string) ($cfg['name'] ?? $cfg['agent_name'] ?? '')) ?: "node {$n['id']}";
+        }
+        $tagged = [];
+        foreach ($graph['edges'] ?? [] as $e) {
+            $meta = $e['meta'] ?? null;
+            $meta = is_string($meta) ? json_decode($meta, true) : $meta;
+            $tag = is_array($meta) ? ($meta['tag'] ?? null) : null;
+            if ($tag === 'file' || $tag === 'trigger') {
+                $from = (string) ($e['from_node_id'] ?? $e['from'] ?? '');
+                $to = (string) ($e['to_node_id'] ?? $e['to'] ?? '');
+                $tagged[] = ($names[$from] ?? "node {$from}") . ' → ' . ($names[$to] ?? "node {$to}") . " ({$tag})";
+            }
+        }
+        if ($tagged !== []) {
+            throw new \RuntimeException('Link tags are not compiled yet: ' . implode(', ', $tagged));
+        }
         foreach ($graph['nodes'] ?? [] as $n) {
             $cfg = $n['config'] ?? [];
             if (($n['node_type'] ?? '') === 'passthrough' && ($cfg['role'] ?? '') === 'entry') {

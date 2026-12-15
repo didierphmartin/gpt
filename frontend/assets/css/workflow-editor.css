@@ -129,6 +129,16 @@
     width: auto;
     height: auto;
 }
+/* The Code node's ⚙️ (a colour emoji) sits on yellow, like its node on the canvas. */
+.workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.code-card .agent-icon {
+    background: #fde68a !important;
+    border-radius: 8px;
+    padding: 2px 4px;
+}
+/* The Workflow node's ⧉ is purple, like its node on the canvas. */
+.workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.subworkflow-card .agent-icon {
+    color: #9333ea !important;
+}
 /* Start's ▶ is green, so it is not mistaken for the rail's ◀ expand toggle. */
 .workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.start-node .agent-icon {
     color: #16a34a !important;
@@ -459,6 +469,31 @@
 .workflow-agent-card.ingestion-node .agent-icon {
     background: #e0f2fe;
     color: #0284c7;
+}
+
+.workflow-agent-card.code-card .agent-icon {
+    background: #fef3c7;
+    color: #d97706;
+}
+
+.workflow-agent-card.subworkflow-card .agent-icon {
+    background: #f3e8ff;
+    color: #9333ea;
+}
+
+/* Twin palette: Text (a documentation step) grey, Code (a step holding code) yellow, as on the canvas. */
+.workflow-agent-card.step-card .agent-icon {
+    background: #e2e8f0;
+    color: #475569;
+}
+.workflow-agent-card.step-card.step-code-card .agent-icon {
+    background: #fef3c7;
+    color: #d97706;
+}
+.workflow-agents-panel.collapsed:not(.peek) .workflow-agent-card.step-code-card .agent-icon {
+    background: #fde68a !important;
+    border-radius: 8px;
+    padding: 2px 4px;
 }
 
 /* Pipeline order badge (1·2·3) on the ingestion palette cards — a hint that
@@ -1573,6 +1608,48 @@ svg.connection.wf-edge-loop-error .main-path {
     color: #d97706;
     background: rgba(245, 158, 11, 0.15);
 }
+
+/* Workflow node (uses another workflow): a purple header. */
+.workflow-node.subworkflow-node .node-header {
+    background: linear-gradient(135deg, #f3e8ff 0%, #e9d5ff 100%);
+}
+
+.workflow-node.subworkflow-node .node-icon {
+    color: #9333ea;
+    background: rgba(168, 85, 247, 0.15);
+}
+
+/* Step node (Digital Twin): a documentation step is muted grey (📄), an active one teal (⚙️). */
+.workflow-node.step-node .node-header.step-doc {
+    background: linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 100%);
+}
+.workflow-node.step-node .node-header.step-doc .node-title { color: #475569; }
+.workflow-node.step-node .node-header.step-active {
+    background: linear-gradient(135deg, #ccfbf1 0%, #99f6e4 100%);
+}
+.workflow-node.step-node .node-header.step-active .node-icon {
+    color: #0d9488;
+    background: rgba(13, 148, 136, 0.15);
+}
+/* An active step whose run is code (inline, component, tool): the Code node's yellow. */
+.workflow-node.step-node .node-header.step-active.step-code {
+    background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+}
+.workflow-node.step-node .node-header.step-active.step-code .node-icon {
+    color: #d97706;
+    background: rgba(245, 158, 11, 0.15);
+}
+.workflow-node.step-node .step-body {
+    display: block;
+    font-size: 14px;
+    line-height: 1.35;
+    color: #334155;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-width: 220px;
+    padding: 6px 8px;
+}
+.workflow-node.step-node .step-body.step-empty { color: #94a3b8; font-style: italic; }
 
 /* Exits: one per line on every code node, never broken inside a name. */
 .workflow-node.code-node .node-config-display {
@@ -3450,3 +3527,52 @@ body.collab-guest #workflows-list { display: none !important; }
    The choice is made in the node's form; the editor sets each class only in its own mode. */
 .workflow-node.node-reuse-on { outline: 1px dashed #3b82f6; outline-offset: 2px; }
 .workflow-node.node-run-again-on { outline: 1px dashed #f97316; outline-offset: 2px; }
+
+/* Twin link label: a solid-bordered pill on the link (workflow-editor.js _updateLinkLabels). */
+svg.connection g.wf-link-label { pointer-events: all; cursor: pointer; }
+svg.connection g.wf-link-label rect { fill: #ffffff; stroke: #1d4ed8; stroke-width: 1.5px; }
+svg.connection g.wf-link-label text { font-size: 14px; font-weight: 500; fill: #1e293b; user-select: none; }
+svg.connection g.wf-link-label tspan.wf-link-warn { font-weight: 700; fill: #b45309; }
+
+/* A Digital Twin step's inline code: the Code node's code editor, in the step form */
+#step-node-overlay .code-editor-wrap {
+    min-height: 240px;
+    display: flex;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    overflow: hidden;
+    background: white;
+}
+#step-node-overlay .code-gutter,
+#step-node-overlay .code-editor-wrap textarea {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 12px;
+    line-height: 18px;
+    margin: 0;
+}
+#step-node-overlay .code-gutter {
+    flex: 0 0 auto;
+    min-width: 3ch;
+    padding: 8px 8px 40px;
+    text-align: right;
+    color: #9ca3af;
+    background: #f3f4f6;
+    border-right: 1px solid #e5e7eb;
+    overflow: hidden;
+    user-select: none;
+}
+#step-node-overlay .code-editor-wrap textarea {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 0;
+    outline: none;
+    resize: none;
+    white-space: pre;
+    overflow: auto;
+}
+#step-node-overlay .code-editor-wrap.code-editor-cm { border: 0; border-radius: 0; }
+#step-node-overlay .code-editor-wrap.code-editor-cm > [data-se="code"] { flex: 1 1 auto; min-width: 0; }
+#step-node-overlay .code-editor-cm .CodeMirror { font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 18px; }
+/* a definite height: the editor inside is h-full (in the Code node window a flex column gives it one) */
+#step-node-overlay .code-editor-wrap { height: 320px; }

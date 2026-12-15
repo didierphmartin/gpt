@@ -155,7 +155,7 @@ class WorkflowEditor {
         const drawflowRedraw = this.editor.updateConnectionNodes.bind(this.editor);
         this.editor.updateConnectionNodes = (id) => { drawflowRedraw(id); this._wfDrawLoops(); };
         this.editor.on('connectionRemoved', () => this._wfDrawLoops());
-        this.editor.on('nodeRemoved', () => this._wfDrawLoops());
+        this.editor.on('nodeRemoved', () => { this._wfDrawLoops(); this._wfPruneLinkMeta(); });
 
         console.log('[WorkflowEditor] Drawflow editor mode:', this.editor.editor_mode);
 
@@ -297,6 +297,45 @@ class WorkflowEditor {
     }
 
     /**
+     * Twin mode (this._twinMode): the palette shows only Start, Step and Output; every other card and
+     * section is hidden. A normal workflow shows them all, except the Step card (twins only).
+     */
+    _applyTwinPalette() {
+        const twin = !!this._twinMode;
+        // Workflow-only toolbar buttons: a twin is not promoted to a skill, nor compiled (yet).
+        for (const id of ['wf-promote-skill', 'wf-compile']) {
+            const b = document.getElementById(id);
+            if (b) b.style.display = twin ? 'none' : '';
+        }
+        // Workflow Settings: a twin keeps name, description, Debug mode, Save and Delete. Schedule, swarm, MLflow,
+        // Prompt & schedule and Import / Export are workflow settings.
+        const settingsRows = [
+            ...document.querySelectorAll('.workflow-schedule-toggle'),
+            ...[...document.querySelectorAll('.wf-swarm-toggle, .wf-mlflow-toggle')].map((el) => el.closest('label')),
+            ...[...document.querySelectorAll('#workflow-schedule-btn, #workflow-import-btn')].map((el) => el.closest('.workflow-btn-group')),
+        ];
+        for (const el of settingsRows) if (el) el.style.display = twin ? 'none' : '';
+        if (!this.agentsPanel) return;
+        const keep = new Set(['start', 'step', 'step-code', 'output']);
+        this.agentsPanel.querySelectorAll('.workflow-agent-card').forEach(card => {
+            const type = card.dataset.nodeType;
+            // the Step card exists only in a twin; a twin keeps Start, Step and Output
+            const hide = twin ? !keep.has(type) : (type === 'step' || type === 'step-code');
+            card.style.display = hide ? 'none' : '';
+        });
+        this.agentsPanel.querySelectorAll('.workflow-section').forEach(sec => {
+            const header = sec.querySelector('.workflow-section-header');
+            const hide = twin && header?.dataset.section !== 'essentials';
+            sec.style.display = hide ? 'none' : '';
+        });
+        const count = this.agentsPanel.querySelector('.workflow-section-header[data-section="essentials"] .section-count');
+        if (count) {
+            const cards = this.agentsPanel.querySelectorAll('.workflow-section-content[data-section="essentials"] .workflow-agent-card');
+            count.textContent = String([...cards].filter(c => c.style.display !== 'none').length);
+        }
+    }
+
+    /**
      * Render the agents panel (right side).
      * In realtime mode, shows a different palette: Start (with Play), Agent (with mic), End.
      */
@@ -359,6 +398,26 @@ class WorkflowEditor {
                                 <div class="agent-type">${this.t('workflow.nodes.startDesc')}</div>
                             </div>
                         </div>
+                        <!-- Step Node (Digital Twin only: _applyTwinPalette hides it in a workflow) -->
+                        <div class="workflow-agent-card special step-card"
+                             draggable="true"
+                             data-node-type="step">
+                            <div class="agent-icon">📄</div>
+                            <div class="agent-info">
+                                <div class="agent-name">${this.escapeHtml(this.t('twin.step.paletteText'))}</div>
+                                <div class="agent-type">${this.escapeHtml(this.t('twin.step.paletteTextDesc'))}</div>
+                            </div>
+                        </div>
+                        <!-- Code step (Digital Twin only): a step holding code, yellow like a Code node -->
+                        <div class="workflow-agent-card special step-card step-code-card"
+                             draggable="true"
+                             data-node-type="step-code">
+                            <div class="agent-icon">⚙️</div>
+                            <div class="agent-info">
+                                <div class="agent-name">${this.escapeHtml(this.t('twin.step.paletteCode'))}</div>
+                                <div class="agent-type">${this.escapeHtml(this.t('twin.step.paletteCodeDesc'))}</div>
+                            </div>
+                        </div>
                         <!-- Agent Template Node -->
                         <div class="workflow-agent-card template"
                              draggable="true"
@@ -418,11 +477,13 @@ class WorkflowEditor {
                     <div class="workflow-section-header" data-section="logic">
                         <span class="section-toggle">${collapsedSections.logic ? '▶' : '▼'}</span>
                         <span class="section-title">Logic</span>
-                        <span class="section-count">1</span>
+                        <span class="section-count">2</span>
                     </div>
                     <div class="workflow-section-content ${collapsedSections.logic ? 'collapsed' : ''}" data-section="logic">
-                        <div class="workflow-agent-card special ingestion-node" draggable="true" data-node-type="code">
+                        <div class="workflow-agent-card special ingestion-node code-card" draggable="true" data-node-type="code">
                             <div class="agent-icon">⚙️</div><div class="agent-info"><div class="agent-name">Code</div><div class="agent-type">Python run(input, call_tool)</div></div></div>
+                        <div class="workflow-agent-card special ingestion-node subworkflow-card" draggable="true" data-node-type="workflow">
+                            <div class="agent-icon">⧉</div><div class="agent-info"><div class="agent-name">${this.escapeHtml(this.t('workflow.workflowNode.paletteName'))}</div><div class="agent-type">${this.escapeHtml(this.t('workflow.workflowNode.paletteDesc'))}</div></div></div>
                     </div>
                 </div>
             </div>
@@ -444,6 +505,8 @@ class WorkflowEditor {
                 this.toggleSection(e.currentTarget);
             });
         });
+
+        this._applyTwinPalette();
 
         // Panel collapse/expand toggle. The .collapsed class lives on the
         // panel container (not rebuilt by innerHTML), so its state survives
@@ -679,7 +742,7 @@ class WorkflowEditor {
 
         try {
             // Add cache-busting parameter to prevent stale data
-            const response = await fetch(`${this.apiBase}/workflows?_=${Date.now()}`, {
+            const response = await fetch(`${this.apiBase}/workflows?kind=workflow&_=${Date.now()}`, {
                 headers: this.getAuthHeaders(),
                 cache: 'no-store'
             });
@@ -2711,12 +2774,14 @@ class WorkflowEditor {
             this.refreshOutputNodeVariant();
             this.refreshStartNodeVariant();
             this._updateForkBadges();
+            this._wfLinkCreated(connection);
             this._scheduleStructureSave();
         });
 
         // Connection removed — graph changed, refresh the Output node variant.
         this.editor.on('connectionRemoved', (connection) => {
             console.log('[WorkflowEditor] Connection removed:', connection);
+            this._wfPruneLinkMeta();
             this.refreshOutputNodeVariant();
             this.refreshStartNodeVariant();
             this._updateForkBadges();
@@ -2911,6 +2976,18 @@ class WorkflowEditor {
                     return;
                 }
 
+                // Step nodes (Digital Twin): name, text and the attached runnable.
+                if (editBtn.dataset.step === 'true' && nodeId) {
+                    this.showStepNodeModal(nodeId);
+                    return;
+                }
+
+                // Workflow nodes: name and the workflow it uses.
+                if (editBtn.dataset.subworkflow === 'true' && nodeId) {
+                    this.showWorkflowNodeModal(nodeId);
+                    return;
+                }
+
                 // Check if this is a realtime agent node
                 if (editBtn.dataset.rtNode === 'true' && nodeId) {
                     this.showRealtimeAgentEditForm(nodeId);
@@ -2980,6 +3057,27 @@ class WorkflowEditor {
                     const nodeId = drawflowNode.id.replace('node-', '');
                     this.showAgentEditForm(this.editor.getNodeFromId(nodeId)?.data?.agent_id || null, nodeId);
                 }
+                return;
+            }
+
+            // Step nodes: a click opens the step form.
+            const stepNode = e.target.closest('.workflow-node.step-node');
+            if (stepNode && !e.target.closest('.node-delete-btn')) {
+                e.stopPropagation();
+                const drawflowNode = stepNode.closest('.drawflow-node');
+                if (drawflowNode) this.showStepNodeModal(drawflowNode.id.replace('node-', ''));
+                return;
+            }
+
+            // Workflow nodes: ↗ Open loads the workflow it uses; a click elsewhere opens its window.
+            const subNode = e.target.closest('.workflow-node.subworkflow-node');
+            if (subNode && !e.target.closest('.node-delete-btn')) {
+                e.stopPropagation();
+                const drawflowNode = subNode.closest('.drawflow-node');
+                const nid = drawflowNode ? drawflowNode.id.replace('node-', '') : null;
+                const wfId = nid ? this.editor.getNodeFromId(nid)?.data?.workflow_id : null;
+                if (e.target.closest('[data-wf-open]') && wfId) this.loadWorkflow(parseInt(wfId, 10));
+                else if (nid) this.showWorkflowNodeModal(nid);
                 return;
             }
 
@@ -3669,6 +3767,8 @@ class WorkflowEditor {
     /** One server run event: on the canvas while it follows the runs, in the feed while the live overlay is open. */
     _liveApply(ev) {
         if (!this._monitoring && !this._following) return;
+        // A node of a used workflow is not on the canvas: its events become its Workflow node's (WorkflowNode.liveEvents).
+        if (ev?.host_id != null && window.WorkflowNode) { for (const e of window.WorkflowNode.liveEvents(ev)) this._liveApply(e); return; }
         this._liveNodeData(ev);
         const a = window.StartOptions.liveAction(ev, this._startNodeId());
         if (!a) return;
@@ -10023,6 +10123,29 @@ class WorkflowEditor {
                 this.addCodeNode(x, y, row ? window.CodeComponents.linkedNodeConfig(row) : null);
                 break;
             }
+            case 'workflow': {
+                // A Workflow node uses another workflow (spec 2026-12-12-workflow-node-design): pick it at once.
+                const wid = this.addWorkflowNode(x, y, { name: this.t('workflow.workflowNode.paletteName'), workflow_id: null });
+                this._workflowDirty = true;
+                this.showWorkflowNodeModal(String(wid));
+                break;
+            }
+            case 'step': {
+                // A twin's Step: documentation first (run null); its form opens at once for the name and text.
+                const sid = this.addStepNode(x, y, { name: this._stepDefaultName(), doc: '', run: null });
+                this._workflowDirty = true;
+                this.showStepNodeModal(String(sid));
+                break;
+            }
+            case 'step-code': {
+                // A twin's Step holding code (the Code node's template); its form opens at once on the code.
+                const c = this._defaultCodeConfig();
+                const sid = this.addStepNode(x, y, { name: this._stepDefaultName(), doc: '',
+                    run: { kind: 'code', code: c.code, exits: ['done'], mcp_servers: [], timeout_s: c.timeout_s } });
+                this._workflowDirty = true;
+                this.showStepNodeModal(String(sid));
+                break;
+            }
             case 'realtime-start':
                 this.addRealtimeStartNode(x, y);
                 break;
@@ -10274,6 +10397,776 @@ class WorkflowEditor {
     }
 
     /**
+     * A Workflow node: workflow B used as one step of this one, by reference (spec 2026-12-12-workflow-node-design).
+     * The canvas shows the node only; a run expands it (WorkflowNode.expand) into B's nodes.
+     */
+    addWorkflowNode(x, y, config = {}) {
+        const name = String(config.name || this.t('workflow.workflowNode.paletteName'));
+        const html = `
+            <div class="workflow-node subworkflow-node configurable">
+                <div class="node-header">
+                    <span class="node-icon">⧉</span>
+                    <span class="node-title">${this.escapeHtml(name)}</span>
+                    <button class="node-delete-btn" title="Delete node">×</button>
+                </div>
+                <div class="node-body" style="display:block;">
+                    <div class="node-config-display wf-node-uses" style="font-size:14px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;max-width:200px;"></div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;">
+                        <span class="wf-node-open" data-wf-open="true" style="font-size:14px;color:#2563eb;cursor:pointer;white-space:nowrap;"></span>
+                        <button class="node-edit-btn" data-subworkflow="true" title="Edit">✏️</button>
+                    </div>
+                </div>
+                <div class="wf-node-warning" style="display:none;padding:0 8px 6px;font-size:14px;font-weight:700;color:#b91c1c;max-width:260px;"></div>
+            </div>`;
+        const id = this.editor.addNode('workflow', 1, 1, x, y, 'workflow', {
+            ...config, type: 'workflow', node_type: 'workflow', name,
+            workflow_id: config.workflow_id ? Number(config.workflow_id) : null,
+        }, html);
+        this.hideHelpOverlay();
+        this._refreshWorkflowNode(String(id));
+        return id;
+    }
+
+    /** B as a Workflow node reads it: {id, name, user_id, orchestration, nodes (interpreter shape)}, or null when it is gone. Cached until another workflow loads. */
+    _wfNodeB(id) {
+        const wid = Number(id || 0);
+        if (!wid) return Promise.resolve(null);
+        this._wfNodeBCache = this._wfNodeBCache || new Map();
+        if (!this._wfNodeBCache.has(wid)) {
+            this._wfNodeBCache.set(wid, (async () => {
+                const r = await fetch(`${this.apiBase}/workflows/${wid}`, { headers: this.getAuthHeaders(), cache: 'no-store' });
+                if (!r.ok) {
+                    if (r.status === 404 || r.status === 403) return null;
+                    this._wfNodeBCache.delete(wid);   // a passing failure is not "gone": read it again next time
+                    throw new Error(`HTTP ${r.status}`);
+                }
+                const d = (await r.json())?.data;
+                if (!d) return null;
+                const b = { id: Number(d.id), name: String(d.name || ''), user_id: d.user_id, orchestration: d.orchestration || 'workflow',
+                    nodes: window.WorkflowNode.toNodes(d.graph || {}) };
+                (this._wfNodeBReady = this._wfNodeBReady || new Map()).set(wid, b);   // read without waiting (_wfUsedNeedFolder)
+                return b;
+            })());
+        }
+        return this._wfNodeBCache.get(wid);
+    }
+
+    /** This workflow as a Workflow node's host: the owner check needs its user (unknown for a workflow never saved). */
+    _wfNodeHost() {
+        return { id: this.currentWorkflowId, name: this.currentWorkflowName || '', user_id: this.currentWorkflowUserId ?? null };
+    }
+
+    async _refreshWorkflowNode(nodeId) {
+        const d = this.editor.getNodeFromId(nodeId)?.data || {};
+        const root = document.querySelector(`#node-${nodeId} .subworkflow-node`);
+        if (!root) return;
+        const t = (k, p) => this.t(`workflow.workflowNode.${k}`, p);
+        root.querySelector('.node-title').textContent = d.name || t('paletteName');
+        const uses = root.querySelector('.wf-node-uses'), open = root.querySelector('.wf-node-open'), warn = root.querySelector('.wf-node-warning');
+        const show = (text) => { warn.textContent = text || ''; warn.style.display = text ? '' : 'none'; };
+        open.textContent = '';
+        if (!d.workflow_id) { uses.textContent = t('none'); show(t('pick')); return; }
+        let b;
+        try { b = await this._wfNodeB(d.workflow_id); } catch (_) { uses.textContent = `#${d.workflow_id}`; show(''); return; }
+        uses.textContent = `${t('uses')} ${b ? b.name : '#' + d.workflow_id}`;
+        uses.title = uses.textContent;
+        if (b) open.textContent = `↗ ${t('open')}`;
+        const w = window.WorkflowNode.warning(b, this._wfNodeHost());
+        show(w ? t(`warn.${w.key}`, { ...w.vars, kind: w.vars.kind ? t(`kinds.${w.vars.kind}`) : '' }) : '');
+    }
+
+    // ---- Digital Twin link labels: what moves over a link (tag, transport, detail, note) ----
+
+    /** A link's Map key, by the end names (never ids): TwinStep.linkKey over nodeKeyName. `as` swaps one node's data. */
+    _wfLinkKey(all, fromId, fromPort, toId, toPort, as = null) {
+        const nm = (id) => window.TwinStep.nodeKeyName(as && String(as.id) === String(id) ? as.data : all[id]?.data);
+        return window.TwinStep.linkKey(nm(fromId), fromPort, nm(toId), toPort);
+    }
+
+    /** The links on the canvas: [{fromId, fromPort, toId, toPort}]. */
+    _wfLiveLinks() {
+        const all = this.editor?.drawflow?.drawflow?.Home?.data || {};
+        const out = [];
+        for (const [fromId, n] of Object.entries(all)) {
+            for (const [fromPort, o] of Object.entries(n.outputs || {})) {
+                for (const c of o.connections || []) out.push({ fromId, fromPort, toId: String(c.node), toPort: c.output });
+            }
+        }
+        return out;
+    }
+
+    /** A new link in a twin starts as a plain data link. */
+    _wfLinkCreated(connection) {
+        if (!this._twinMode) return;
+        if (!this._wfLinkMeta) this._wfLinkMeta = new Map();
+        const all = this.editor.drawflow.drawflow.Home.data;
+        this._wfLinkMeta.set(this._wfLinkKey(all, connection.output_id, connection.output_class, connection.input_id, connection.input_class),
+            window.TwinStep.defaultMeta());
+        this._updateLinkLabels();
+    }
+
+    /** Drop the entries of links that are gone (a link deleted, or a node with its links). */
+    _wfPruneLinkMeta() {
+        if (!this._twinMode || !this._wfLinkMeta?.size) { this._updateLinkLabels(); return; }
+        const all = this.editor.drawflow.drawflow.Home.data;
+        const live = new Set(this._wfLiveLinks().map((l) => this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort)));
+        for (const k of [...this._wfLinkMeta.keys()]) if (!live.has(k)) this._wfLinkMeta.delete(k);
+        this._updateLinkLabels();
+    }
+
+    /** A step was renamed (oldData is its data before): its links' entries move to the new keys. */
+    _wfRekeyLinkMeta(nodeId, oldData) {
+        if (!this._twinMode || !this._wfLinkMeta) return;
+        const all = this.editor.drawflow.drawflow.Home.data;
+        const as = { id: nodeId, data: oldData };
+        for (const l of this._wfLiveLinks()) {
+            if (String(l.fromId) !== String(nodeId) && String(l.toId) !== String(nodeId)) continue;
+            const before = this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort, as);
+            if (!this._wfLinkMeta.has(before)) continue;
+            const meta = this._wfLinkMeta.get(before);
+            this._wfLinkMeta.delete(before);
+            this._wfLinkMeta.set(this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort), meta);
+        }
+        this._updateLinkLabels();
+    }
+
+    /**
+     * The label on every twin link: a solid-bordered pill (SVG, inside the link's own <svg>, so pan and zoom carry it)
+     * at the path's middle, like the exit tags; one MutationObserver on the paths' "d" moves them when a node is
+     * dragged (rAF-throttled). A click opens the link form. A bold warning sign when the tag does not fit the step.
+     */
+    _updateLinkLabels() {
+        if (!this.container || !window.TwinStep) return;
+        const live = new Set();
+        if (this._twinMode) {
+            if (!this._linkLabelObserver) {
+                let queued = false;
+                this._linkLabelObserver = new MutationObserver(() => {
+                    if (queued) return;
+                    queued = true;
+                    requestAnimationFrame(() => { queued = false; this._updateLinkLabels(); });
+                });
+                this._linkLabelObserver.observe(this.container, { subtree: true, attributes: true, attributeFilter: ['d'] });
+            }
+            const all = this.editor.drawflow.drawflow.Home.data;
+            const NS = 'http://www.w3.org/2000/svg';
+            for (const l of this._wfLiveLinks()) {
+                if (!all[l.fromId] || !all[l.toId]) continue;
+                const key = this._wfLinkKey(all, l.fromId, l.fromPort, l.toId, l.toPort);
+                const meta = this._wfLinkMeta?.get(key);
+                const svg = this.container.querySelector(`svg.connection.node_out_node-${l.fromId}.node_in_node-${l.toId}.${l.fromPort}.${l.toPort}`);
+                const path = svg?.querySelector('path.main-path');
+                if (!meta || !path) continue;
+                let g = svg.querySelector('g.wf-link-label');
+                if (!g) {
+                    g = document.createElementNS(NS, 'g');
+                    g.setAttribute('class', 'wf-link-label');
+                    g.appendChild(document.createElementNS(NS, 'rect'));
+                    const text = document.createElementNS(NS, 'text');
+                    text.setAttribute('text-anchor', 'middle');
+                    g.appendChild(text);
+                    g.appendChild(document.createElementNS(NS, 'title'));
+                    // mousedown must not start a drag of the canvas or select the link; the click opens the form
+                    g.addEventListener('mousedown', (ev) => ev.stopPropagation());
+                    g.addEventListener('click', (ev) => { ev.stopPropagation(); this.showLinkForm(g.dataset.key); });
+                    svg.appendChild(g);
+                }
+                g.dataset.key = key;
+                const warnKey = window.TwinStep.tagMismatch(all[l.fromId].data, meta.tag);
+                const warn = warnKey ? this.t(warnKey) : '';
+                const text = g.querySelector('text');
+                const label = window.TwinStep.labelText(meta);
+                const sig = label + '\u0000' + warn;
+                if (g.dataset.sig !== sig) {
+                    g.dataset.sig = sig;
+                    text.textContent = label;
+                    if (warn) {
+                        const w = document.createElementNS(NS, 'tspan');
+                        w.setAttribute('class', 'wf-link-warn');
+                        w.textContent = ' ⚠';
+                        text.appendChild(w);
+                    }
+                    g.querySelector('title').textContent = warn || this.t('twin.link.edit');
+                }
+                const p = path.getPointAtLength(path.getTotalLength() / 2);
+                text.setAttribute('x', String(p.x));
+                text.setAttribute('y', String(p.y + 5));
+                const rect = g.querySelector('rect');
+                try {
+                    const b = text.getBBox();
+                    rect.setAttribute('x', String(b.x - 8)); rect.setAttribute('y', String(b.y - 3));
+                    rect.setAttribute('width', String(b.width + 16)); rect.setAttribute('height', String(b.height + 6));
+                    rect.setAttribute('rx', String((b.height + 6) / 2));
+                } catch (_) { /* not laid out yet: the next pass sizes it */ }
+                live.add(g);
+            }
+        }
+        for (const g of this.container.querySelectorAll('g.wf-link-label')) if (!live.has(g)) g.remove();
+    }
+
+    /** The link form: tag (mandatory), transport, detail, note (optional), one Save. */
+    showLinkForm(key) {
+        const t = (k, p) => this.t(`twin.link.${k}`, p);
+        const meta = this._wfLinkMeta?.get(key);
+        if (!meta) return;
+        const esc = (x) => this.escapeHtml(x);
+        const opt = () => `<span style="font-weight:400;color:#475569;">(${esc(this.t('twin.step.optional'))})</span>`;
+        const overlay = document.createElement('div');
+        overlay.className = 'storage-config-overlay';
+        overlay.innerHTML = `
+            <div class="storage-config-modal" style="width:min(520px,95vw);">
+                <div class="storage-config-header"><h3>${esc(t('title'))}</h3>
+                    <button class="storage-config-close" data-act="close">×</button></div>
+                <div class="storage-config-body"><div class="storage-config-grid">
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('tag'))} <span style="color:#dc2626;">*</span> (${esc(this.t('twin.step.mandatory'))})</label>
+                        <select data-f="tag" style="font-size:14px;">
+                            <option value="file">${esc(t('tagFile'))}</option><option value="data">${esc(t('tagData'))}</option><option value="trigger">${esc(t('tagTrigger'))}</option></select></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('transport'))} ${opt()}</label>
+                        <input data-f="transport" type="text" list="wf-link-transports" placeholder="${esc(t('transportHint'))}" style="font-size:14px;">
+                        <datalist id="wf-link-transports"><option value="MFT"><option value="Kafka"><option value="SFTP"><option value="S3"><option value="HTTP"><option value="RabbitMQ"><option value="Azure Service Bus"></datalist></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('detail'))} ${opt()}</label><input data-f="detail" type="text" style="font-size:14px;"></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('note'))} ${opt()}</label><input data-f="note" type="text" style="font-size:14px;"></div>
+                </div></div>
+                <div class="storage-config-footer">
+                    <button class="storage-config-btn cancel" data-act="close">${esc(this.t('common.cancel'))}</button>
+                    <button class="storage-config-btn save" data-act="save">${esc(t('save'))}</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const f = (k) => overlay.querySelector(`[data-f="${k}"]`);
+        f('tag').value = meta.tag || 'data';
+        f('transport').value = meta.transport?.name || '';
+        f('detail').value = meta.detail || '';
+        f('note').value = meta.transport?.note || '';
+        const close = () => overlay.remove();
+        overlay.querySelectorAll('[data-act="close"]').forEach((b) => { b.onclick = close; });
+        overlay.querySelector('[data-act="save"]').onclick = () => {
+            const cur = this._wfLinkMeta.get(key) || meta;
+            this._wfLinkMeta.set(key, {
+                ...cur, tag: f('tag').value, detail: f('detail').value.trim(),
+                transport: { ...(cur.transport || {}), name: f('transport').value.trim(), note: f('note').value.trim(), driver: cur.transport?.driver ?? null },
+            });
+            this._workflowDirty = true;
+            this._scheduleStructureSave?.();
+            this._updateLinkLabels();
+            close();
+        };
+    }
+
+    /** The names of this canvas's Step nodes, one node left out (the one being edited). */
+    _stepNames(exceptId = null) {
+        const all = this.editor.export().drawflow.Home.data;
+        return Object.entries(all)
+            .filter(([id, n]) => n.data?.type === 'step' && String(id) !== String(exceptId))
+            .map(([, n]) => n.data.name);
+    }
+
+    /** "Step", else "Step 2", "Step 3", ...: the first name no Step on the canvas has. */
+    _stepDefaultName() {
+        const base = this.t('twin.step.paletteName');
+        const names = this._stepNames();
+        for (let i = 1; ; i++) {
+            const c = i === 1 ? base : `${base} ${i}`;
+            if (window.TwinStep.uniqueName(names, c)) return c;
+        }
+    }
+
+    /**
+     * A Digital Twin Step node: data {type:'step', name, doc, run}. run null = a documentation step (📄);
+     * a runnable attached = an active step (⚙️). Spec 2026-12-14-process-panel-design §2.
+     */
+    addStepNode(x, y, config = {}) {
+        const name = String(config.name || this.t('twin.step.paletteName'));
+        const html = `
+            <div class="workflow-node step-node configurable">
+                <div class="node-header step-doc">
+                    <span class="node-icon">📄</span>
+                    <span class="node-title">${this.escapeHtml(name)}</span>
+                    <button class="node-delete-btn" title="Delete node">×</button>
+                </div>
+                <div class="node-body" style="display:block;">
+                    <div class="step-body"></div>
+                    <div style="display:flex;justify-content:flex-end;"><button class="node-edit-btn" data-step="true" title="Edit">✏️</button></div>
+                </div>
+            </div>`;
+        const run = config.run && typeof config.run === 'object' ? config.run : null;
+        const id = this.editor.addNode('step', 1, 1, x, y, 'step', {
+            ...config, type: 'step', node_type: 'step', name, doc: String(config.doc || ''), run,
+        }, html);
+        this.hideHelpOverlay();
+        this.updateStepNodeDisplay(String(id));
+        return id;
+    }
+
+    /** What a step's run is attached to, for the node body: "<kind> · <this>". */
+    _stepRunName(run) {
+        switch (run?.kind) {
+            case 'code': return this.t('twin.step.inlineCode');
+            case 'component': return run.component_name || window.CodeComponents?.cache.get(run.code_component_id)?.name || `#${run.code_component_id}`;
+            case 'workflow':
+            case 'process': return run.workflow_name || `#${run.workflow_id}`;
+            case 'tool': return `${run.server}.${run.tool}`;
+            default: return '';
+        }
+    }
+
+    /** The node's look from its data: header step-doc (📄, muted) or step-active (⚙️), and its body text. */
+    updateStepNodeDisplay(nodeId) {
+        const d = this.editor.getNodeFromId(nodeId)?.data || {};
+        const root = document.querySelector(`#node-${nodeId} .step-node`);
+        if (!root) return;
+        const active = window.TwinStep.isActive(d);
+        const header = root.querySelector('.node-header');
+        header.classList.toggle('step-active', active);
+        header.classList.toggle('step-doc', !active);
+        // Code inside (inline, a component, a tool call): the Code node's yellow header.
+        header.classList.toggle('step-code', active && ['code', 'component', 'tool'].includes(d.run?.kind));
+        root.querySelector('.node-icon').textContent = active ? '⚙️' : '📄';
+        root.querySelector('.node-title').textContent = d.name || this.t('twin.step.paletteName');
+        const text = active ? `${d.run.kind} · ${this._stepRunName(d.run)}` : window.TwinStep.previewLines(d.doc, 3).join('\n');
+        const body = root.querySelector('.step-body');
+        body.textContent = text || this.t('twin.step.noDoc');
+        body.classList.toggle('step-empty', !text);
+    }
+
+    /**
+     * The Step form: name (unique among the twin's steps), the documentation (WYSIWYG, SkillMdEditor), and an
+     * optional runnable: code (the Code node's window), a code component, a workflow, a sub-process (another
+     * twin) or an MCP tool call. Detach keeps the text. One Save writes the node.
+     */
+    async showStepNodeModal(nodeId) {
+        const node = this.editor.getNodeFromId(nodeId);
+        if (!node || document.getElementById('step-node-overlay')) return;
+        const t = (k, p) => this.t(`twin.step.${k}`, p);
+        const esc = (v) => this.escapeHtml(String(v ?? ''));
+        const CN = window.CodeNode, SO = window.StartOptions, CC = window.CodeComponents, TS = window.TwinStep;
+        const d = node.data || {};
+        // The run being edited: written to the node only by Save. Each kind remembers its choice while the form is open.
+        let run = d.run && typeof d.run === 'object' ? JSON.parse(JSON.stringify(d.run)) : null;
+        const byKind = {};
+        const mark = (mandatory) => (mandatory
+            ? ` <span style="color:#dc2626;">*</span> <span style="font-weight:400;">(${esc(t('mandatory'))})</span>`
+            : ` <span style="font-weight:400;color:#64748b;">(${esc(t('optional'))})</span>`);
+        const overlay = document.createElement('div');
+        overlay.id = 'step-node-overlay';
+        overlay.className = 'storage-config-overlay';
+        overlay.innerHTML = `
+            <div class="storage-config-modal" style="width:min(760px,95vw);max-height:92vh;display:flex;flex-direction:column;">
+                <div class="storage-config-header"><h3><span data-f="icon"></span> <span data-f="title"></span></h3>
+                    <button class="storage-config-close" data-act="close">×</button></div>
+                <div class="storage-config-body" style="overflow:auto;flex:1;font-size:14px;">
+                    <div class="storage-config-grid">
+                        <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('name'))}${mark(true)}</label>
+                            <div style="display:flex;align-items:center;gap:10px;">
+                                <input data-f="name" type="text" maxlength="80" style="font-size:14px;flex:1;">
+                                <span data-f="name-err" style="font-size:14px;font-weight:700;color:#b91c1c;"></span></div></div>
+                        <div class="storage-config-folder full"><label style="font-size:14px;">${esc(t('doc'))}${mark(false)}</label>
+                            <div data-f="doc-host" style="border:1px solid #cbd5e1;border-radius:6px;min-height:180px;"></div>
+                            <textarea data-f="doc" rows="8" style="font-size:14px;display:none;"></textarea></div>
+                        <div class="storage-config-folder full" style="border-top:1px solid #e2e8f0;padding-top:10px;">
+                            <label style="font-size:14px;">${esc(t('attach'))}${mark(false)}</label>
+                            <div style="display:flex;align-items:center;gap:10px;">
+                                <select data-f="kind" style="font-size:14px;"></select>
+                                <button type="button" class="storage-config-btn" data-act="detach">${esc(t('detach'))}</button></div>
+                            <div data-f="runbox" style="margin-top:10px;"></div>
+                            <div data-f="run-msg" style="font-size:14px;font-weight:700;color:#b91c1c;margin-top:8px;display:none;"></div>
+                        </div>
+                    </div>
+                </div>
+                <div data-f="result" style="font-size:14px;font-weight:700;margin:0;padding:0 16px;color:#b91c1c;"></div>
+                <div class="storage-config-footer">
+                    <button class="storage-config-btn cancel" data-act="close">${esc(this.t('common.cancel'))}</button>
+                    <button class="storage-config-btn save" data-act="save">${esc(t('save'))}</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const f = (k) => overlay.querySelector(`[data-f="${k}"]`);
+
+        // Name: checked as typed, beside the field.
+        const nameProblem = () => {
+            const name = f('name').value.trim();
+            if (!name) return t('nameRequired');
+            return TS.uniqueName(this._stepNames(nodeId), name) ? '' : t('nameTaken');
+        };
+        f('name').value = d.name || '';
+        const showName = () => {
+            f('title').textContent = `${t('title')} — ${f('name').value.trim()}`;
+            f('name-err').textContent = nameProblem();
+        };
+        f('name').addEventListener('input', showName);
+        showName();
+
+        // Documentation: the formatted markdown editor; the textarea when it cannot load.
+        f('doc').value = String(d.doc || '');
+        let docEd = null, closed = false;
+        const plainDoc = () => { f('doc-host').replaceChildren(); f('doc-host').style.display = 'none'; f('doc').style.display = ''; };
+        (async () => {
+            const SME = window.SkillMdEditor;
+            if (!SME) { plainDoc(); return; }
+            let ed = null;
+            try {
+                ed = SME.formattedAdapter();
+                await ed.mount(f('doc-host'), f('doc').value);
+                if (closed) { ed.destroy(); return; }
+                ed.onChange(() => { f('doc').value = ed.getText(); });
+                docEd = ed;
+            } catch (e) {
+                console.warn('[workflow] step text editor unavailable, plain text box kept:', e);
+                try { ed?.destroy(); } catch (_) { /* gone */ }
+                if (!closed) plainDoc();
+            }
+        })();
+        const readDoc = () => (docEd ? docEd.getText() : f('doc').value);
+        const close = () => {
+            closed = true;
+            try { docEd?.destroy(); } catch (_) { /* gone */ }
+            docEd = null;
+            overlay.remove();
+        };
+
+        // Arguments (component, tool): one field per argument; a value may hold {name} placeholders filled from the step's input.
+        let argFields = [];
+        const mountArgs = (box, fields) => {
+            argFields = fields;
+            box.replaceChildren();
+            const p = (text, style) => { const el = document.createElement('p'); el.textContent = text; el.style.cssText = `font-size:14px;margin:0 0 6px;${style || ''}`; return el; };
+            if (!fields.length) { box.appendChild(p(t('noArgs'), 'color:#94a3b8;font-style:italic;')); return; }
+            box.appendChild(p(t('argsHint'), 'color:#475569;'));
+            const inputs = {};
+            const sync = () => { run.args = SO.startArgs(run.args, fields, Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value]))); };
+            for (const { name, description, required, default: dflt } of fields) {
+                const row = document.createElement('div');
+                row.className = 'storage-config-folder full';
+                const lab = document.createElement('label');
+                lab.style.fontSize = '14px';
+                lab.textContent = name;
+                if (required) lab.insertAdjacentHTML('beforeend', ' <span style="color:#dc2626;">*</span>');
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.style.fontSize = '14px';
+                const v = run.args?.[name];
+                input.value = v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+                if (dflt !== undefined && dflt !== '') input.placeholder = String(dflt);
+                input.addEventListener('input', sync);
+                inputs[name] = input;
+                row.append(lab, input);
+                if (description) { const s = document.createElement('small'); s.style.fontSize = '14px'; s.textContent = description; row.appendChild(s); }
+                box.appendChild(row);
+            }
+        };
+
+        let readCode = () => {};   // the inline code editor's text into run.code (set by renderCode)
+        // What a run still needs before Save (TwinStep.runProblem, also read by validateWorkflow).
+        const runProblem = () => { const k = window.TwinStep.runProblem(run); return k ? t(k) : ''; };
+        const refreshState = () => {
+            const p = runProblem();
+            f('run-msg').textContent = p;
+            f('run-msg').style.display = p ? '' : 'none';
+            const saveBtn = overlay.querySelector('[data-act="save"]');
+            saveBtn.disabled = !!p;
+            saveBtn.style.opacity = p ? '0.5' : '';
+            saveBtn.style.cursor = p ? 'not-allowed' : '';
+            overlay.querySelector('[data-act="detach"]').style.display = run ? '' : 'none';
+            const open = overlay.querySelector('[data-act="open"]');
+            if (open) open.disabled = !run?.workflow_id;
+            f('icon').textContent = run ? '⚙️' : '📄';
+        };
+
+        // Inline code: the Code node's code editor (Python, line numbers), in the form itself. The step stays a step:
+        // one exit, no Code node window.
+        const renderCode = (box) => {
+            box.innerHTML = `<div class="step-code-editor"><label style="font-size:14px;">Code — def run(input, call_tool)</label>
+                <div class="code-editor-wrap"><pre class="code-gutter" aria-hidden="true"></pre><textarea data-f="step-code" rows="14" wrap="off" spellcheck="false"></textarea></div></div>`;
+            const ta = f('step-code');
+            this._numberCodeLines(ta);
+            ta.value = String(run.code || '');
+            const sync = () => { if (run?.kind === 'code') { run.code = ta.value; refreshState(); } };
+            ta.addEventListener('input', sync);
+            ta.addEventListener('change', sync);
+            readCode = () => { if (run?.kind === 'code' && f('step-code')) run.code = f('step-code').value; };
+            // The Code node's AI Assistant, under the editor: it writes the code (a step has one exit, 'done').
+            const servers = () => (Array.isArray(run?.mcp_servers) ? run.mcp_servers : []);
+            const box2 = document.createElement('div');
+            box2.className = 'step-code-assist';
+            box2.style.marginTop = '12px';
+            box.appendChild(box2);
+            window.CodeNodeAssist?.mountAssistBox(box2, {
+                t: (k, p) => this.t(k, p),
+                tickedCount: () => servers().length,
+                listServers: async () => {
+                    const metas = await this._loadMcpServersMeta(true);
+                    return Promise.all(metas.filter((m) => servers().includes(m.name)).map(async (m) => {
+                        const r = await this._mcpProxyListToolEntries(m).catch((e) => ({ error: String(e?.message || e) }));
+                        return { name: m.name, slug: CN.slug(m.name), tools: r?.tools || [], error: r?.error || (Array.isArray(r?.tools) ? undefined : 'tools/list failed') };
+                    }));
+                },
+                models: () => this._codeAssistModels(),
+                ask: (o) => this._codeAssistAsk(o),
+                checkPython: (code) => this._codeNodeCheck(code),
+                getCode: () => ta.value,
+                getExits: () => ['done'],
+                wiredExits: () => new Set(),
+                wiring: () => ({ done: [] }),
+                getSample: () => '',
+                apply: ({ code }) => { ta.value = code; sync(); },
+            });
+        };
+
+        const renderComponent = async (box, my) => {
+            if (!CC.cache.all().length) { try { await CC.cache.load(CC.api()); } catch (_) { /* the list stays empty */ } }
+            if (my !== seq) return;
+            const rows = CC.cache.all().slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+            box.innerHTML = `<label style="font-size:14px;">${esc(t('component'))}${mark(true)}</label>
+                <select data-f="comp" style="font-size:14px;width:100%;"></select>
+                ${rows.length ? '' : `<p style="font-size:14px;color:#475569;margin:4px 0 0;">${esc(t('noComponents'))}</p>`}
+                <div data-f="args" style="margin-top:10px;"></div>`;
+            const sel = f('comp');
+            sel.add(new Option(t('chooseComponent'), ''));
+            for (const r of rows) sel.add(new Option(r.name || `#${r.id}`, String(r.id)));
+            if (run.code_component_id && !rows.some((r) => Number(r.id) === Number(run.code_component_id))) {
+                sel.add(new Option(run.component_name || `#${run.code_component_id}`, String(run.code_component_id)));
+            }
+            sel.value = run.code_component_id ? String(run.code_component_id) : '';
+            const showArgs = () => {
+                const row = run.code_component_id ? CC.cache.get(run.code_component_id) : null;
+                mountArgs(f('args'), row ? CN.argFieldsFor({ arg_decls: row.args, code: row.code }) : []);
+            };
+            sel.addEventListener('change', () => {
+                const row = sel.value ? CC.cache.get(sel.value) : null;
+                run = { kind: 'component', code_component_id: row ? Number(row.id) : null, ...(row ? { component_name: row.name } : {}), args: {} };
+                showArgs();
+                refreshState();
+            });
+            showArgs();
+        };
+
+        const renderWorkflow = async (box, my) => {
+            const kind = run.kind;
+            const list = await this._workflowPickList(kind === 'process' ? 'twin' : 'workflow');
+            if (my !== seq) return;
+            box.innerHTML = `<label style="font-size:14px;">${esc(t(kind))}${mark(true)}</label>
+                <div style="display:flex;align-items:center;gap:10px;">
+                    <select data-f="wf" style="font-size:14px;flex:1;"></select>
+                    <button type="button" class="storage-config-btn" data-act="open">↗ ${esc(t('open'))}</button></div>`;
+            const sel = f('wf');
+            this._fillWorkflowSelect(sel, list, run.workflow_id, t('choose'));
+            sel.addEventListener('change', () => {
+                const id = Number(sel.value || 0);
+                const w = list.find((x) => Number(x.id) === id);
+                run = { kind, workflow_id: id || null, ...(w ? { workflow_name: w.name } : {}) };
+                refreshState();
+            });
+        };
+
+        const renderTool = async (box, my) => {
+            const servers = await this._loadMcpServersMeta(true);
+            if (my !== seq) return;
+            box.innerHTML = `<label style="font-size:14px;">${esc(t('server'))}${mark(true)}</label><div data-f="srv"></div>
+                <label style="font-size:14px;display:block;margin-top:10px;">${esc(t('tool'))}${mark(true)}</label>
+                <select data-f="tool" style="font-size:14px;width:100%;"></select>
+                <div data-f="tool-info" style="font-size:14px;color:#475569;margin-top:4px;"></div>
+                <label style="font-size:14px;display:block;margin-top:10px;">${esc(t('args'))}</label><div data-f="args"></div>`;
+            const known = new Set(servers.map((m) => m.name));
+            const rows = servers.map((m) => ({ key: m.name, label: m.name, meta: m }))
+                .concat(run.server && !known.has(run.server) ? [{ key: run.server, label: run.server, meta: null }] : []);
+            f('srv').innerHTML = window.McpServerPick.gridHtml(rows, run.server ? [run.server] : [], {
+                esc, slug: CN.slug,
+                labels: { notYours: esc(t('notYours')), disabled: esc(t('disabled')), mock: 'mock', empty: esc(t('noServers')) },
+            });
+            let tools = [];
+            const toolArgs = (name) => {
+                const tool = tools.find((x) => x.name === name);
+                f('tool-info').textContent = tool?.description || '';
+                const fields = (window.CodeNodeAssist?.schemaLines(tool?.inputSchema) || []).filter((l) => l.depth === 0)
+                    .map((l) => ({ name: l.name, description: l.description, required: l.required, default: '' }));
+                mountArgs(f('args'), fields);
+            };
+            const listTools = async () => {
+                const sel = f('tool');
+                sel.replaceChildren();
+                tools = [];
+                mountArgs(f('args'), []);
+                f('tool-info').textContent = '';
+                const meta = servers.find((m) => m.name === run.server);
+                if (!meta) { sel.add(new Option(t('chooseServerFirst'), '')); sel.disabled = true; return; }
+                sel.disabled = true;
+                sel.add(new Option(t('listingTools'), ''));
+                const server = run.server;
+                const r = await this._mcpProxyListToolEntries(meta);
+                if (my !== seq || run?.kind !== 'tool' || run.server !== server) return;
+                sel.replaceChildren();
+                if (r.error) { sel.add(new Option(t('toolsFailed', { error: r.error }), '')); return; }
+                tools = r.tools;
+                sel.disabled = false;
+                sel.add(new Option(t('chooseTool'), ''));
+                for (const x of tools) sel.add(new Option(x.name, x.name));
+                if (run.tool && !tools.some((x) => x.name === run.tool)) sel.add(new Option(run.tool, run.tool));
+                sel.value = run.tool || '';
+                if (run.tool) toolArgs(run.tool);
+            };
+            f('srv').querySelectorAll('input[data-server]').forEach((cb) => cb.addEventListener('change', () => {
+                // One server: checking one unchecks the others.
+                f('srv').querySelectorAll('input[data-server]').forEach((o) => { if (o !== cb) o.checked = false; });
+                run = { kind: 'tool', server: cb.checked ? cb.dataset.server : '', tool: '', args: {} };
+                refreshState();
+                listTools();
+            }));
+            f('tool').addEventListener('change', () => {
+                run = { kind: 'tool', server: run.server, tool: f('tool').value, args: {} };
+                toolArgs(run.tool);
+                refreshState();
+            });
+            await listTools();
+        };
+
+        let seq = 0;
+        const renderRun = async () => {
+            const my = ++seq;
+            argFields = [];
+            const box = f('runbox');
+            box.replaceChildren();
+            f('kind').value = run?.kind || '';
+            refreshState();
+            if (!run) return;
+            try {
+                if (run.kind === 'code') renderCode(box);
+                else if (run.kind === 'component') await renderComponent(box, my);
+                else if (run.kind === 'workflow' || run.kind === 'process') await renderWorkflow(box, my);
+                else if (run.kind === 'tool') await renderTool(box, my);
+            } catch (e) {
+                if (my === seq) box.textContent = String(e?.message || e);
+            }
+            if (my === seq) refreshState();
+        };
+
+        const fresh = (kind) => {
+            if (kind === 'code') {
+                const c = this._defaultCodeConfig();
+                return { kind, code: c.code, exits: c.exits, mcp_servers: [], timeout_s: c.timeout_s };
+            }
+            if (kind === 'component') return { kind, code_component_id: null, args: {} };
+            if (kind === 'workflow' || kind === 'process') return { kind, workflow_id: null };
+            if (kind === 'tool') return { kind, server: '', tool: '', args: {} };
+            return null;
+        };
+        for (const k of ['', 'code', 'component', 'workflow', 'process', 'tool']) f('kind').add(new Option(t(`kinds.${k || 'none'}`), k));
+        f('kind').addEventListener('change', () => {
+            if (run) byKind[run.kind] = run;
+            const k = f('kind').value;
+            run = k ? (byKind[k] || fresh(k)) : null;
+            renderRun();
+        });
+
+        const save = () => {
+            f('result').textContent = '';
+            showName();
+            if (nameProblem()) { f('name').focus(); return false; }
+            readCode();
+            const p = runProblem();
+            if (p) { f('result').textContent = p; return false; }
+            const missing = argFields.filter((a) => a.required && (run?.args?.[a.name] ?? '') === '').map((a) => a.name);
+            if (missing.length) { f('result').textContent = t('argsMissing', { names: missing.join(', ') }); return false; }
+            const cur = this.editor.getNodeFromId(nodeId)?.data || {};
+            this.editor.updateNodeDataFromId(nodeId, {
+                ...cur, type: 'step', node_type: 'step', name: f('name').value.trim(), doc: readDoc(), run: run ? { ...run } : null,
+            });
+            this._workflowDirty = true;
+            this.updateStepNodeDisplay(nodeId);
+            if (cur.name !== f('name').value.trim()) this._wfRekeyLinkMeta(nodeId, cur);
+            return true;
+        };
+
+        overlay.addEventListener('click', (ev) => {
+            const btn = ev.target.closest('[data-act]');
+            if (!btn || btn.disabled) return;
+            const act = btn.dataset.act;
+            if (act === 'close') { close(); return; }
+            if (act === 'save') { if (save()) close(); return; }
+            if (act === 'detach') { run = null; renderRun(); return; }
+            if (act === 'open' && run?.workflow_id) {
+                // Drill down as the Workflow node's ↗ Open does; a sub-process opens as a twin. The step is saved first.
+                if (!save()) return;
+                const id = Number(run.workflow_id);
+                const twin = run.kind === 'process';
+                close();
+                if (twin) this.loadWorkflow(id, { twin: true }); else this.loadWorkflow(id);
+            }
+        });
+
+        renderRun();
+    }
+
+    /**
+     * The workflows a picker offers, this one excluded, by name: kind 'workflow' (the editor's list) or
+     * 'twin' (GET /workflows?kind=twin, for a Step's sub-process).
+     */
+    async _workflowPickList(kind = 'workflow') {
+        let rows = [];
+        if (kind === 'twin') {
+            try {
+                const r = await fetch(`${this.apiBase}/workflows?kind=twin&_=${Date.now()}`, { headers: this.getAuthHeaders(), cache: 'no-store' });
+                if (r.ok) { const j = await r.json(); rows = j.data || j.workflows || []; }
+            } catch (_) { /* list stays empty */ }
+        } else {
+            if (!Array.isArray(this.workflows) || !this.workflows.length) { try { await this.loadWorkflowsList(); } catch (_) { /* list stays empty */ } }
+            rows = this.workflows || [];
+        }
+        return rows.filter((w) => String(w.id) !== String(this.currentWorkflowId))
+            .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    }
+
+    /** A workflow <select>: the "choose" row, the list, and a linked id the list lacks (gone or not listed: the link is kept). */
+    _fillWorkflowSelect(sel, list, selectedId, chooseLabel) {
+        sel.add(new Option(chooseLabel, '', false, !selectedId));
+        for (const w of list) sel.add(new Option(w.name || `#${w.id}`, String(w.id), false, String(w.id) === String(selectedId)));
+        if (selectedId && !list.some((w) => String(w.id) === String(selectedId))) {
+            sel.add(new Option(`#${selectedId}`, String(selectedId), true, true));
+        }
+    }
+
+    /** The Workflow node's window: its name and the workflow it uses (the user's workflows, this one excluded). */
+    async showWorkflowNodeModal(nodeId) {
+        const t = (k, p) => this.t(`workflow.workflowNode.${k}`, p);
+        const d = this.editor.getNodeFromId(nodeId)?.data || {};
+        const list = await this._workflowPickList('workflow');
+        const overlay = document.createElement('div');
+        overlay.className = 'storage-config-overlay';
+        overlay.innerHTML = `
+            <div class="storage-config-modal" style="width:min(520px,95vw);">
+                <div class="storage-config-header"><h3>⧉ ${this.escapeHtml(t('pickTitle'))}</h3>
+                    <button class="storage-config-close" data-act="close">×</button></div>
+                <div class="storage-config-body"><div class="storage-config-grid">
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${this.escapeHtml(t('name'))} <span style="color:#dc2626;">*</span></label><input data-f="name" type="text" maxlength="80" style="font-size:14px;"></div>
+                    <div class="storage-config-folder full"><label style="font-size:14px;">${this.escapeHtml(t('workflow'))} <span style="color:#dc2626;">*</span></label><select data-f="wf" style="font-size:14px;"></select></div>
+                    <p style="grid-column:1/-1;margin:0;font-size:14px;color:#475569;">${this.escapeHtml(t('byReference'))}</p>
+                </div></div>
+                <div data-f="result" style="font-size:14px;font-weight:700;margin:0;padding:0 16px;color:#b91c1c;"></div>
+                <div class="storage-config-footer">
+                    <button class="storage-config-btn cancel" data-act="close">${this.escapeHtml(this.t('common.cancel'))}</button>
+                    <button class="storage-config-btn save" data-act="save">${this.escapeHtml(t('save'))}</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const f = (k) => overlay.querySelector(`[data-f="${k}"]`);
+        f('name').value = d.name || t('paletteName');
+        const sel = f('wf');
+        this._fillWorkflowSelect(sel, list, d.workflow_id, t('choose'));
+        const close = () => overlay.remove();
+        overlay.querySelectorAll('[data-act="close"]').forEach((b) => { b.onclick = close; });
+        overlay.querySelector('[data-act="save"]').onclick = () => {
+            const name = f('name').value.trim(), wf = Number(sel.value || 0);
+            if (!name || !wf) { f('result').textContent = t('required'); return; }
+            const picked = list.find((w) => Number(w.id) === wf);
+            const kept = this.editor.getNodeFromId(nodeId)?.data || {};
+            this.editor.updateNodeDataFromId(nodeId, { ...kept, type: 'workflow', node_type: 'workflow', name, workflow_id: wf,
+                ...(picked ? { workflow_name: picked.name } : {}) });
+            this._workflowDirty = true;
+            close();
+            this._refreshWorkflowNode(nodeId);
+        };
+    }
+
+    /**
      * The code node's window, tabbed like the agent form: Settings (name, exits, timeout),
      * Code (the code; to try it, run the workflow from Start with a prompt), MCP Servers (the
      * user's servers as checkboxes; call_tool may reach any tool on a checked one), and the last
@@ -10283,8 +11176,11 @@ class WorkflowEditor {
         const CC = window.CodeComponents;
         const node = nodeId ? this.editor.getNodeFromId(nodeId) : null;
         if (!node && !opts.component) return;
+        // opts.data + opts.onApply: a Step's code attachment edited in this window. The form reads opts.data,
+        // and Save hands the config to onApply instead of writing the node (never linked, no library save).
+        const attached = !!(node && opts.data && typeof opts.onApply === 'function');
         // A linked node reads its component from the cache, which only the library pane loads: load it once.
-        const linkId = node?.data?.code_component_id;
+        const linkId = attached ? null : node?.data?.code_component_id;
         if (linkId && !node.data.code_component_missing && !CC.cache.get(linkId) && !opts._cacheTried) {
             return CC.cache.load(CC.api()).catch(() => {}).then(() => this.showCodeNodeModal(nodeId, { ...opts, _cacheTried: true }));
         }
@@ -10293,7 +11189,7 @@ class WorkflowEditor {
         // The library did not load: the component may well exist, so this is not "missing" -- the
         // inline Save (which drops the link) and Save to library stay off until a load succeeds.
         const libraryUnavailable = !!(linkId && !node.data.code_component_missing && !comp && CC.cache.loadFailed());
-        const d = node ? node.data || {} : { name: comp.name || '', ...(comp.id ? comp : this._defaultCodeConfig()) };
+        const d = attached ? opts.data : node ? node.data || {} : { name: comp.name || '', ...(comp.id ? comp : this._defaultCodeConfig()) };
         const CN = window.CodeNode;
         const tab = (k, label) => `<button data-tab="${k}" class="agent-modal-tab px-4 py-2 text-sm font-medium border-b-2 -mb-px">${label}</button>`;
         const pane = (k, html) => `<div data-pane="${k}" style="display:none;">${html}</div>`;
@@ -10313,14 +11209,14 @@ class WorkflowEditor {
                     ${pane('settings', `<div class="storage-config-grid">
                         <div class="storage-config-folder full"><label>Name</label><input data-f="name" type="text"></div>
                         <div data-f="descwrap" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('codeLibrary.description'))}</label><input data-f="description" type="text"></div>
-                        <div class="storage-config-folder"><label>Exits (comma-separated, in connector order)</label><input data-f="exits" type="text" placeholder="None: the output goes to the next node"></div>
+                        <div class="storage-config-folder" ${attached ? 'style="display:none;"' : ''}><label>Exits (comma-separated, in connector order)</label><input data-f="exits" type="text" placeholder="None: the output goes to the next node"></div>
                         <div class="storage-config-folder"><label>Timeout (seconds)</label><input data-f="timeout" type="number" min="1" max="300"></div>
-                        ${node ? `<div class="storage-config-folder"><label>${this.escapeHtml(this.t('workflow.loop.maxRunsLabel'))}</label><input data-f="max_loop_runs" type="number" min="1" step="1">
+                        ${node && !attached ? `<div class="storage-config-folder"><label>${this.escapeHtml(this.t('workflow.loop.maxRunsLabel'))}</label><input data-f="max_loop_runs" type="number" min="1" step="1">
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.loop.maxRunsHelp', { n: window.WorkflowLoops?.DEFAULT_MAX_RUNS ?? 200 }))}</small></div>` : ''}
-                        ${node && this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                        ${node && !attached && this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                             <input data-f="run_again" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.runAgainLabel'))}</label>
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.runAgainHelp'))}</small></div>` : ''}
-                        ${node && !this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                        ${node && !attached && !this.debugMode ? `<div class="storage-config-folder full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
                             <input data-f="reuse" type="checkbox"> ${this.escapeHtml(this.t('workflow.debugMode.reuseLabel'))}</label>
                             <small class="text-xs text-gray-500">${this.escapeHtml(this.t('workflow.debugMode.reuseHelp'))}</small></div>` : ''}
                         <div data-f="connect" class="storage-config-folder full" style="display:none;"><label>${this.escapeHtml(this.t('workflow.connect.title'))}</label>
@@ -10416,6 +11312,8 @@ class WorkflowEditor {
             f('link').style.color = '#b91c1c';
             f('link').textContent = this.t('codeLibrary.loadFailed');
             overlay.querySelector('[data-act="save"]').style.display = 'none';
+        } else if (attached) {
+            // a Step's code: Save returns it to the step form; no library link
         } else if (node && (node.data.code_component_missing || node.data.code_component_id)) {
             // Its component is gone (flagged, or absent from a library that loaded): Save turns it into an inline node, or Save to library re-links it.
             f('link').style.display = '';
@@ -10724,17 +11622,7 @@ class WorkflowEditor {
             listServers: listChecked,
             // One entry per provider, labelled with the model the user settings say runs: on the package key the
             // admin's default_model, with the user's own key their saved choice. /chat applies that model itself.
-            models: async () => {
-                await this.loadProviders();
-                let s = {};
-                try { s = await (await fetch(`${this.apiBase}/settings/keys`, { headers: this.getAuthHeaders(), credentials: 'include' })).json(); }
-                catch (_) { s = {}; }
-                return (this.providers || []).map((p) => {
-                    // GitHub Copilot has no provider default: the model /providers gives (the user's pick, else the plan's first).
-                    const model = (p.name === 'copilot' ? p.model : '') || (!s.locked?.[p.name] && s.models?.[p.name]) || s.package_models?.[p.name] || '';
-                    return { provider: p.name, model, label: model ? `${p.name} · ${model}` : this.t('workflow.codeAssist.providerDefault', { provider: p.name }) };
-                });
-            },
+            models: () => this._codeAssistModels(),
             ask: (o) => this._codeAssistAsk(o),
             checkPython: (code) => this._codeNodeCheck(code),
             getCode: () => f('code').value,
@@ -10815,6 +11703,12 @@ class WorkflowEditor {
                     await this._persistIfDirty();
                     window.codeLibrary?.loadTree?.();
                 } catch (e) { show(e.message, true); }
+                return;
+            }
+            if (attached) {
+                opts.onApply(cfg);
+                overlay.remove();
+                warnUnknown();
                 return;
             }
             if (!editingComponent) {
@@ -11126,6 +12020,13 @@ class WorkflowEditor {
         }
         const t = (k) => this.t(`workflow.startOptions.${k}`);
         const esc = (v) => this.escapeHtml(String(v ?? ''));
+        // A twin starts from a prompt only: no schedule, no trigger.
+        if (this._twinMode) {
+            const only = `<div class="start-opt-row"><input type="radio" name="start-option" data-start="prompt" checked>
+                <span class="start-opt-open" data-start-open="prompt">${esc(t('enterPrompt'))}</span></div>`;
+            boxes.forEach((box) => { box.innerHTML = only; box.title = ''; });
+            return;
+        }
         const on = window.StartOptions.active(this.currentSchedule);
         const options = (CC?.cache.all() || []).filter((c) => c.start_trigger);
         const html = `
@@ -13970,7 +14871,9 @@ class WorkflowEditor {
                 : Object.entries(node.outputs || {}).flatMap(([port, out]) =>
                     (out.connections || []).map((c) => ({ to: String(c.node), from_port: port, to_port: c.output })));
             for (const e of nodeEdges) {
-                edges.push({ from: id, to: e.to, from_port: e.from_port, to_port: e.to_port });
+                edges.push({ from: id, to: e.to, from_port: e.from_port, to_port: e.to_port,
+                    // A twin's link carries what moves over it, kept by the end names (see _wfLinkKey).
+                    ...(this._twinMode ? { meta: window.TwinStep.edgeMeta(drawflowNodes, { from: id, to: e.to, from_port: e.from_port, to_port: e.to_port }, this._wfLinkMeta) } : {}) });
             }
         });
 
@@ -14327,7 +15230,9 @@ class WorkflowEditor {
                 orchestration: this.orchestration,
                 mlflow_tracing: this.mlflowTracing ? 1 : 0,
             debug_mode: this.debugMode ? 1 : 0,
-                output_folder: this.outputFolder || null
+                output_folder: this.outputFolder || null,
+                // a copy of a twin is a twin (the default kind is 'workflow')
+                ...(this._twinMode ? { kind: 'twin' } : {}),
             };
 
             console.log('[WorkflowEditor] Saving workflow as new with payload:', payload);
@@ -14375,7 +15280,7 @@ class WorkflowEditor {
     /**
      * Load a workflow from backend
      */
-    async loadWorkflow(workflowId, { quiet = false } = {}) {
+    async loadWorkflow(workflowId, { quiet = false, twin = false } = {}) {
         // Recalling a workflow takes seconds (dirty-flush + fetch + graph
         // render) — show the shared spinner overlay for the whole span so the
         // click has immediate feedback. Closed in finally, success or error.
@@ -14417,6 +15322,10 @@ class WorkflowEditor {
             this.currentWorkflowName = workflowData.name;
             this.currentWorkflowDescription = workflowData.description || '';
             this.currentWorkflowIsRobot = !!workflowData.is_robot;
+            this._twinMode = !!twin || workflowData.kind === 'twin';      // twin mode: Start and Output only in the palette
+            this.currentWorkflowUserId = workflowData.user_id ?? null;   // a Workflow node's B must have the same owner
+            this._wfNodeBCache = null;                                    // B may have changed since it was read
+            this._wfNodeBReady = null;
             this._applyRobotLock(!!workflowData.locked);
             // A workflow an automation manages says so: edits here are lost when it is regenerated.
             this._renderAutomationBanner(workflowData.automation_id);
@@ -14500,6 +15409,9 @@ class WorkflowEditor {
                 // Legacy: import raw Drawflow data
                 console.log('[WorkflowEditor] Importing legacy raw Drawflow data');
                 this.editor.import(workflowData.raw);
+            } else if (this._twinMode) {
+                // A new twin has no graph yet: it starts as a canvas with a Start node.
+                this.addStartNode(100, 200);
             } else {
                 // No graph data - workflow was created before graph feature
                 console.log('[WorkflowEditor] No graph data found for workflow. Workflow may need to be re-created.');
@@ -14680,6 +15592,25 @@ class WorkflowEditor {
                         if (dbNodeId) this.dbNodeToDrawflowMap[dbNodeId] = String(drawflowId);
                         return;
                     }
+                    case 'step': {
+                        const x = node.position?.x || node.pos_x || 100;
+                        const y = node.position?.y || node.pos_y || 100;
+                        const dbNodeId = node.db_id || node.id;
+                        const drawflowId = this.addStepNode(x, y, node.config || {});
+                        idMap[node.id] = String(drawflowId);
+                        if (dbNodeId) this.dbNodeToDrawflowMap[dbNodeId] = String(drawflowId);
+                        return;
+                    }
+                    case 'workflow': {
+                        // A Workflow node keeps its own look (B's name, Open, warnings); a run expands it.
+                        const x = node.position?.x || node.pos_x || 100;
+                        const y = node.position?.y || node.pos_y || 100;
+                        const dbNodeId = node.db_id || node.id;
+                        const drawflowId = this.addWorkflowNode(x, y, { ...(node.config || {}), db_node_id: dbNodeId });
+                        idMap[node.id] = String(drawflowId);
+                        if (dbNodeId) this.dbNodeToDrawflowMap[dbNodeId] = String(drawflowId);
+                        return;
+                    }
                     case 'realtime-start':
                         html = this.createRealtimeStartNodeHtml();
                         inputs = 0;
@@ -14836,6 +15767,13 @@ class WorkflowEditor {
                 this.editor.addConnection(fromId, toId, outputPort, inputPort);
             }
         });
+        // A twin's link meta, by the end names: over the defaults the connections above just got.
+        if (this._twinMode) {
+            const all = this.editor.drawflow.drawflow.Home.data;
+            const loaded = window.TwinStep.remapMeta(edges, (id) => window.TwinStep.nodeKeyName(all[idMap[id] || id]?.data));
+            this._wfLinkMeta = new Map([...(this._wfLinkMeta || []), ...loaded]);
+            this._updateLinkLabels();
+        }
 
         // Render any existing documents attached to nodes
         this.renderAllNodeDocuments(nodes, idMap);
@@ -15150,8 +16088,16 @@ class WorkflowEditor {
             }
         });
 
-        // Check for at least one processing node (agent)
-        const processingNodes = steps.filter(s => s.type === 'agent');
+        // A twin's Step (spec 2026-12-14 §4): a documentation step is always valid (the run pauses there); an active
+        // step is valid once its run is complete. The run lowers it into the node it becomes (TwinStep.lower).
+        const stepNodes = steps.filter(s => s.type === 'step');
+        for (const s of stepNodes) {
+            const problem = window.TwinStep?.runProblem(s.config?.run ?? s.run);
+            if (problem) errors.push(`Step "${s.config?.name || s.name || s.id}": ${this.t(`twin.step.${problem}`)}`);
+        }
+
+        // Check for at least one processing node (agent, or a twin's step)
+        const processingNodes = steps.filter(s => s.type === 'agent' || s.type === 'step');
         if (processingNodes.length === 0) {
             errors.push('Workflow must have at least one Agent node');
         }
@@ -16547,8 +17493,11 @@ class WorkflowEditor {
         const allParents = window.CodeNode.parentsFor(id, nodes, this._wfOutputs, (u) => this._wfNodeKind(u, nodes),
             (u) => nodes[u]?.data?.agent_type === 'dispatcher');
         // The loop link's sender is not a parent: it arrives as LOOP.
+        // A twin link passes only what its tag carries (a trigger: an empty input).
+        const envs = { ...(this._wfEnvelopes || {}) };
+        for (const p of allParents) if (this._wfLinkTag(p.id, id, nodes)) envs[p.id] = this._wfTaggedEnvelope(p.id, id, nodes);
         const { parents, inputFiles } = window.CodeNode.withEnvelopes(
-            loopFrom == null ? allParents : allParents.filter((p) => p.id !== String(loopFrom)), this._wfEnvelopes || {});
+            loopFrom == null ? allParents : allParents.filter((p) => p.id !== String(loopFrom)), envs);
         const loop = loopFrom == null ? null
             : window.CodeNode.loopOf(this._wfNodeKind(String(loopFrom), nodes) === 'start' ? 'start'
                 : (nodes[loopFrom]?.data?.agent_name || nodes[loopFrom]?.data?.name || `node_${loopFrom}`),
@@ -16622,6 +17571,22 @@ class WorkflowEditor {
     }
 
     /** The harness's static check of `source`: its message, or null when the code is acceptable. */
+    /**
+     * The code assistant's model list: one entry per provider, labelled with the model the user settings say runs:
+     * on the package key the admin's default_model, with the user's own key their saved choice. /chat applies it.
+     */
+    async _codeAssistModels() {
+        await this.loadProviders();
+        let s = {};
+        try { s = await (await fetch(`${this.apiBase}/settings/keys`, { headers: this.getAuthHeaders(), credentials: 'include' })).json(); }
+        catch (_) { s = {}; }
+        return (this.providers || []).map((p) => {
+            // GitHub Copilot has no provider default: the model /providers gives (the user's pick, else the plan's first).
+            const model = (p.name === 'copilot' ? p.model : '') || (!s.locked?.[p.name] && s.models?.[p.name]) || s.package_models?.[p.name] || '';
+            return { provider: p.name, model, label: model ? `${p.name} · ${model}` : this.t('workflow.codeAssist.providerDefault', { provider: p.name }) };
+        });
+    }
+
     async _codeNodeCheck(source) {
         const r = await this._codeWorkerJob('checkCode', { code: source, harness: await this._codeHarness() },
             10000, 'code check timed out');
@@ -17388,6 +18353,7 @@ class WorkflowEditor {
     /** One progress line in the run conversation: a node started (what it uses) or ended (how long it took). */
     _pbNodeLine(ev) {
         if (!ev || ev.kind === 'start' || ev.kind === 'output') return null;
+        if (ev.cancelled) return null;   // a cancelled pause: the run's answer bubble says so, not a "failed" line
         const name = ev.agent_name || '';
         let text, color = '#6b7280';
         if (ev.type === 'node_start') {
@@ -17930,6 +18896,115 @@ class WorkflowEditor {
         });
     }
 
+    /**
+     * A twin's documentation step during a run (spec 2026-12-14 §4): a person does it. The playbook gate's modal
+     * (markup and CSS of _showPlaybookGateModal) shows the step's name, its doc as Markdown, and one field per tag of
+     * its outgoing links (TwinStep.pauseFields): files for `file` (handed on by `node-output:/<name>` refs, as the
+     * files a node declares), a text for `data` (JSON that parses is data), nothing for `trigger`. The node waits
+     * as a playbook gate waits (active, a "waiting" Activity line). Resolves {cancelled:true} on Cancel, else
+     * {cancelled:false, envelope:{text, data, files}}. Pauses run one at a time (TwinStep.serial): two parallel
+     * documentation steps open one after the other; one queued behind a Cancel resolves {cancelled:true, skipped:true}.
+     */
+    _wfTwinPause(node, tags) {
+        if (!this._wfPauseQueue) this._wfPauseQueue = window.TwinStep.serial();
+        return this._wfPauseQueue(async () => {
+            if (this._wfRunCancelled) return { cancelled: true, skipped: true };   // the run was cancelled meanwhile
+            const res = await this._wfTwinPauseModal(node, tags);
+            if (res.cancelled) this._wfRunCancelled = true;
+            return res;
+        });
+    }
+
+    /** One pause's modal (see _wfTwinPause, which queues them). */
+    _wfTwinPauseModal(node, tags) {
+        const id = String(node.id);
+        const d = node.data || {};
+        const name = d.name || `node ${id}`;
+        const tp = (k, p) => this.t(`twin.pause.${k}`, p);
+        const nd = this.nodeExecutionData[id] = { input: this._wfRunNodes ? this._wfBuildContext(id, this._wfRunNodes) : '',
+            output: null, activity: [], agentName: name, startTime: Date.now(), success: null, error: null };
+        try { this.startNodeTimer(id, id); } catch (_) {}
+        this.highlightNode(id, 'active', id, 'agent');
+        this._wfNodeLog(id, 'skill', tp('waiting'));
+        const fields = window.TwinStep.pauseFields(tags);
+        const label = (f, extra = '') => `<label style="font-size:14px;">${this.escapeHtml(this.t(f.label_key))}${extra}</label>`;
+        const optional = ` <span style="font-weight:400;">(${this.escapeHtml(this.t('twin.step.optional'))})</span>`;
+        const rows = fields.map((f) => {
+            if (f.tag === 'file') {
+                return `<div class="storage-config-folder full">${label(f, optional)}
+                    <input type="file" multiple data-twin-field="file" style="font-size:14px;"></div>`;
+            }
+            if (f.tag === 'data') {
+                return `<div class="storage-config-folder full">${label(f, optional)}
+                    <textarea data-twin-field="data" rows="5" style="width:100%;min-height:110px;resize:vertical;font-size:14px;"></textarea>
+                    <small style="display:block;font-size:14px;color:#6b7280;margin-top:4px;">${this.escapeHtml(tp('dataHint'))}</small></div>`;
+            }
+            return '';
+        }).join('');
+        const doc = String(d.doc || '').trim();
+        const docHtml = doc ? this._pbRenderBody(doc) : `<em>${this.escapeHtml(this.t('twin.step.noDoc'))}</em>`;
+        const btn = 'border:1px solid;font-size:14px;';
+        return new Promise((resolve) => {
+            document.getElementById('twin-pause-modal')?.remove();
+            document.body.insertAdjacentHTML('beforeend', `
+                <div id="twin-pause-modal" class="storage-config-overlay">
+                    <div class="storage-config-modal">
+                        <div class="storage-config-header">
+                            <h3><span>🧭</span> ${this.escapeHtml(tp('title', { name }))}</h3>
+                        </div>
+                        <div class="storage-config-body">
+                            <div class="storage-config-grid">
+                                <div class="storage-config-folder full markdown-content" style="font-size:14px;">${docHtml}</div>
+                                <p class="storage-config-folder full" style="font-size:14px;">${this.escapeHtml(tp('instructions'))}</p>
+                                ${rows}
+                            </div>
+                        </div>
+                        <div class="storage-config-footer">
+                            <button class="storage-config-btn cancel twin-pause-cancel" style="${btn}border-color:#d1d5db;">${this.escapeHtml(tp('cancel'))}</button>
+                            <button class="storage-config-btn save twin-pause-done" style="${btn}border-color:#1d4ed8;">${this.escapeHtml(tp('done'))}</button>
+                        </div>
+                    </div>
+                </div>`);
+            const modal = document.getElementById('twin-pause-modal');
+            let used = false;
+            const finish = (res) => {
+                if (used) return;
+                used = true;
+                modal.remove();
+                try { this.stopNodeTimer(id); } catch (_) {}
+                nd.endTime = Date.now();
+                if (res.cancelled) {
+                    nd.success = false;
+                    nd.output = tp('cancelledNode');
+                    this._wfNodeLog(id, 'skill', tp('cancelledNode'));
+                    this.highlightNode(id, 'skipped', id, 'agent');
+                } else {
+                    nd.success = true;
+                    nd.envelope = res.envelope;
+                    nd.output = res.envelope.text || (res.envelope.data != null ? JSON.stringify(res.envelope.data, null, 2) : '')
+                        || (res.envelope.files || []).map((f) => f.name).join(', ') || tp('doneOutput', { name });
+                    this._wfNodeLog(id, 'done', tp('doneLog'));
+                    this.highlightNode(id, 'completed', id, 'agent');
+                }
+                this.updateModalInputOutput(id);
+                resolve(res);
+            };
+            modal.querySelector('.twin-pause-cancel').addEventListener('click', () => finish({ cancelled: true }));
+            const doneBtn = modal.querySelector('.twin-pause-done');
+            doneBtn.addEventListener('click', async () => {
+                if (used) return;
+                doneBtn.disabled = true;
+                const { text, data } = window.TwinStep.pauseData(modal.querySelector('[data-twin-field="data"]')?.value);
+                const picked = [...(modal.querySelector('[data-twin-field="file"]')?.files || [])];
+                const contents = {};
+                for (const f of picked) contents[f.name] = new Uint8Array(await f.arrayBuffer());
+                // Files as a node declares them (NodeEnvelope.fromDeclared): ref node-output:/<name>, with their content.
+                const files = window.NodeEnvelope.fromDeclared({ files: contents }).files;
+                finish({ cancelled: false, envelope: { text, data, files } });
+            });
+        });
+    }
+
     // ---- Browser-driven concurrent orchestrator ---------------------------
     // Runs the whole graph as N chat-units: seed Start with the prompt, then
     // run each node when all its upstream are done (allSettled per ready layer,
@@ -18162,7 +19237,8 @@ class WorkflowEditor {
     /** Dispatcher targets: downstream agent and code nodes as [{id, name}] (edge order) -- compiled menus list both. */
     _wfDispatchTargets(nodeId, nodes) {
         return this._wfDownstreamIds(nodeId, nodes)
-            .filter(id => ['agent', 'code'].includes(this._wfNodeKind(id, nodes)))
+            // A Workflow node is a branch too (on the canvas; in a run, its entry), as on the server (DispatchRouting::targets).
+            .filter(id => { const k = this._wfNodeKind(id, nodes); return ['agent', 'code', 'workflow'].includes(k) || (k === 'passthrough' && nodes[id]?.data?.role === 'entry'); })
             .map(id => ({ id, name: nodes[id]?.data?.agent_name || nodes[id]?.data?.name || `Agent ${id}` }));
     }
 
@@ -18322,6 +19398,7 @@ class WorkflowEditor {
 
     /** An agent, code or playbook node of the canvas (not Start, Output, an ingestion step or an unconfigured template). */
     _wfReusable(id, nodes) {
+        if (window.WorkflowNode?.isExpanded(id)) return false;   // a used workflow's nodes always run (spec, phase 1)
         const n = nodes[id] || {};
         const d = n.data || {};
         const kind = this._wfNodeKind(id, nodes);
@@ -18545,7 +19622,9 @@ class WorkflowEditor {
 
     /** Max loop runs of a node (data.max_loop_runs): how many passes a loop it heads may make; the default when unset. */
     _nodeLoopRuns(id) {
-        const n = Math.trunc(Number(this.editor?.getNodeFromId?.(id)?.data?.max_loop_runs));
+        // A node of a used workflow is not on the canvas: its Max loop runs is in the run's own graph.
+        const d = window.WorkflowNode?.isExpanded(id) ? this._wfRunNodes?.[id]?.data : this.editor?.getNodeFromId?.(id)?.data;
+        const n = Math.trunc(Number(d?.max_loop_runs));
         return n >= 1 ? n : (window.WorkflowLoops?.DEFAULT_MAX_RUNS ?? 200);
     }
 
@@ -18633,6 +19712,9 @@ class WorkflowEditor {
         if (t === 'output' || (n.class || '').includes('output-node')) return 'output';
         if (t === 'playbook') return 'playbook';
         if (t === 'code') return 'code';
+        if (t === 'workflow') return 'workflow';
+        if (t === 'passthrough') return 'passthrough';
+        if (t === 'twin-pause') return 'twin-pause';
         return 'agent';
     }
 
@@ -18686,7 +19768,8 @@ class WorkflowEditor {
         for (const u of ups) {
             const name = nodes[u]?.data?.agent_name || nodes[u]?.data?.name || `node ${u}`;
             // A sender that passed data or files: the explicit block (NodeEnvelope.inputBlock), written by the app.
-            const env = this._wfEnvelopes?.[u];
+            // A twin link passes only what its tag carries.
+            const env = this._wfTaggedEnvelope(u, nodeId, nodes);
             if (window.NodeEnvelope?.carriesParts(env)) {
                 const dec = this._wfDeclared?.[u];
                 const view = (dec && plainAgent) ? window.NodeOutput.viewFor(dec) : null;
@@ -18697,7 +19780,8 @@ class WorkflowEditor {
             // envelope (code, playbook, a routed dispatcher) passes its output text, as today.
             const out = env ? (env.text || '') : this._wfOutputs?.[u];
             if (out == null || out === '') continue;
-            if (this._wfNodeKind(u, nodes) === 'start') { parts.push(out); continue; }
+            // Start's prompt, and what a used workflow's entry received, are the request itself: no label.
+            if (this._wfNodeKind(u, nodes) === 'start' || nodes[u]?.data?.role === 'entry') { parts.push(out); continue; }
             parts.push(`## ${name}\n${out}`);
         }
         return parts.join('\n\n');
@@ -18981,6 +20065,10 @@ class WorkflowEditor {
         // A captured skill artifact wins over the raw text: it has a filename
         // and the real bytes, where the text is only the end node's copy of it.
         this._pbPendingClear();
+        if (res?.status === 'cancelled') {
+            this._pbBubble('agent', this.t('twin.pause.cancelled', { name: res.cancelled_at || '' }), { label: this._batchAnswerLabel() });
+            return res;
+        }
         const out = String(res?.output ?? '');
         let artifact = this.lastProducedArtifact;
         if (!artifact) {
@@ -19405,6 +20493,157 @@ class WorkflowEditor {
      * before conversation mode existed. The Output node's indicator follows it,
      * so the door is visible in both modes and honest in both.
      */
+    /** A canvas with Workflow nodes, expanded for a run ({nodes}), or {error} with the server's message. */
+    async _wfExpandForRun(nodes) {
+        const WN = window.WorkflowNode;
+        if (!WN || !Object.values(nodes || {}).some((n) => (n?.data?.type || n?.name) === 'workflow')) return { nodes };
+        this._wfNodeBCache = null;   // a run reads every used workflow as it is now
+        try {
+            // A used twin (a process step) has Steps too: lowered as this run's own are.
+            const load = async (wid) => {
+                const b = await this._wfNodeB(wid);
+                return b && window.TwinStep ? { ...b, nodes: window.TwinStep.lowerNodes(b.nodes) } : b;
+            };
+            return await WN.expand(nodes, this._wfNodeHost(), load, { kind: (i, ns) => this._wfNodeKind(i, ns) });
+        } catch (e) {
+            return { error: `Workflow node: ${e?.message || e}` };
+        }
+    }
+
+    /**
+     * A lowered component step names its component only (TwinStep.lower): it runs as a code node linked to it does,
+     * with the component's code and servers from the library and the step's own args. A Step has one output port, so
+     * one exit: 'done', as every lowered code step. One the library does not have fails as a linked code node's does
+     * (code_component_missing). `nodes` is the run's copy: changed in place.
+     */
+    async _wfTwinComponents(nodes) {
+        const ids = Object.keys(nodes || {}).filter((id) => nodes[id]?.data?.type === 'code' && nodes[id].data.run?.kind === 'component');
+        if (!ids.length) return;
+        const CC = window.CodeComponents;
+        if (CC && ids.some((id) => !CC.cache.get(nodes[id].data.code_component_id))) {
+            try { await CC.cache.load(CC.api()); } catch (_) { /* each missing one fails below */ }
+        }
+        for (const id of ids) {
+            const d = nodes[id].data;
+            const row = CC?.cache.get(d.code_component_id);
+            nodes[id] = { ...nodes[id], data: row
+                ? { ...d, ...CC.linkedNodeConfig(row, d.name), args: d.args, exits: ['done'], code_component_missing: false }
+                : { ...d, exits: ['done'], code_component_missing: true } };
+        }
+    }
+
+    /**
+     * The tag of the twin link u -> id ('file' | 'data' | 'trigger'), or null when it has none. A link inside a used
+     * twin (a process step) carries its meta on the connection (WorkflowNode.toNodes keeps it through the expansion),
+     * as the server applies every edge's meta. Else the twin's own links: both ends on this canvas, or a used
+     * workflow's outermost entry (as the link's target) or exit (as its source), which carry the Workflow step's name.
+     */
+    _wfLinkTag(u, id, nodes) {
+        const inner = window.TwinStep?.connectionTag?.(nodes, u, id);
+        if (inner) return inner;
+        if (!this._twinMode || !this._wfLinkMeta?.size || !window.TwinStep) return null;
+        const own = (n, role) => { const d = n?.data || {};
+            return d.host_id == null || (d.type === 'passthrough' && d.role === role && (d.path || []).length === 1); };
+        if (!own(nodes[u], 'exit') || !own(nodes[id], 'entry')) return null;
+        for (const [port, out] of Object.entries(nodes[u]?.outputs || {})) {
+            for (const c of out?.connections || []) {
+                if (String(c.node) !== String(id)) continue;
+                const meta = window.TwinStep.edgeMeta(nodes, { from: String(u), to: String(id), from_port: port, to_port: c.output || 'input_1' }, this._wfLinkMeta);
+                if (meta?.tag) return meta.tag;
+            }
+        }
+        return null;
+    }
+
+    /** What u passes to id: its envelope (or its output text), cut to the link's tag (TwinStep.tagEnvelope); untagged as it is. */
+    _wfTaggedEnvelope(u, id, nodes) {
+        const env = this._wfEnvelopes?.[u];
+        const tag = this._wfLinkTag(u, id, nodes);
+        if (!tag) return env;
+        return window.TwinStep.tagEnvelope(env || { text: String(this._wfOutputs?.[u] ?? '') }, tag);
+    }
+
+    /** The prompt a node sees: in a used workflow, what its Workflow node received (spec: option 1); else the run's. */
+    _wfPromptFor(id, nodes, userPrompt) {
+        const from = nodes[id]?.data?.prompt_from;
+        const v = from == null ? null : this._wfOutputs?.[String(from)];
+        return v == null ? userPrompt : String(v);
+    }
+
+    /** A failed node's one-line summary; in a used workflow, the server's `Workflow "<B>" failed at "<node>": …`. */
+    _wfFailureSummary(id, nodes, name, output) {
+        const d = nodes[id]?.data || {};
+        return d.host_id != null && window.WorkflowNode ? window.WorkflowNode.failureSummary(d, name, output)
+            : window.CodeNode.failureSummary(name, output);
+    }
+
+    /**
+     * An entry or exit of a used workflow: it passes on what it received (the Output rule: a lone sender verbatim, with
+     * its data and files). The outermost ones also drive the Workflow node on the canvas: the entry lights it and
+     * starts its timer with the input, the exit ends it with the workflow's answer as its output.
+     */
+    _wfRunPassthrough(id, nodes) {
+        const d = nodes[id]?.data || {};
+        let value = this._wfOutputValue(id, nodes);
+        const routed = this._wfRoutedTo || {};
+        const ups = [...new Set(this._wfUpstreamIds(id, nodes))]
+            .filter((u) => !routed[u] || routed[u].includes(String(id)))
+            .filter((u) => { const o = this._wfOutputs?.[u]; return o != null && o !== ''; });
+        // A twin link into a Workflow step passes only what its tag carries: B receives that (a trigger: nothing).
+        const tagged = ups.length === 1 && this._wfLinkTag(ups[0], id, nodes) ? this._wfTaggedEnvelope(ups[0], id, nodes) : null;
+        if (tagged) value = tagged.text || (tagged.data != null ? JSON.stringify(tagged.data) : '');
+        this._wfOutputs[id] = value;
+        this._wfEnvelopes[id] = tagged || (ups.length === 1 && this._wfEnvelopes?.[ups[0]]) || { text: value };
+        this._wfDeclared[id] = ups.length === 1 ? (this._wfDeclared?.[ups[0]] || null) : null;
+        if ((d.path || []).length !== 1) return;   // a nested workflow's entry/exit: the node shows the outer one only
+        const host = String(d.host_id);
+        const nd = this.nodeExecutionData[host] || (this.nodeExecutionData[host] = {});
+        if (d.role === 'entry') {
+            Object.assign(nd, { input: value, output: null, activity: Array.isArray(nd.activity) ? nd.activity : [],
+                agentName: d.name, startTime: Date.now(), success: null, error: null });
+            this.highlightNode(host, 'active', host, 'agent');
+            try { this.startNodeTimer(host, host); } catch (_) {}
+        } else if (nd.success !== false) {
+            Object.assign(nd, { output: value, success: true, endTime: Date.now() });
+            this.highlightNode(host, 'completed', host, 'agent');
+            try { this.stopNodeTimer(host); } catch (_) {}
+        }
+        this.updateModalInputOutput(host);
+    }
+
+    /** A node of a used workflow finished: one Activity line on its Workflow node ("Use B › Translator: done"); a failure turns the node red. */
+    _wfHostReport(id, nodes, ok, lastIn) {
+        const d = nodes[id]?.data || {};
+        if (d.host_id == null || this._wfNodeKind(id, nodes) === 'passthrough') return;
+        const host = String(d.host_id);
+        const name = d.agent_name || d.name || `node ${id}`;
+        if (d.prompt_from != null) lastIn[String(d.prompt_from)] = name;
+        const first = (String(this._wfOutputs?.[id] ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/^Error:\s*/, '');
+        const label = [...(d.path || []), name].join(' › ');
+        this._wfNodeLog(host, ok ? 'done' : 'error', ok ? `${label}: done` : `${label}: failed: ${first}`, ok ? 'info' : 'error');
+        if (!ok) {
+            const nd = this.nodeExecutionData[host] || (this.nodeExecutionData[host] = {});
+            nd.success = false;
+            nd.error = first;
+            this.highlightNode(host, 'error', host, 'agent');
+            try { this.stopNodeTimer(host); } catch (_) {}
+        }
+    }
+
+    /** Whether a workflow a Workflow node uses needs the synergyAI folder (only workflows already read: no await before the click's grant). */
+    _wfUsedNeedFolder(nodes, seen = new Set()) {
+        for (const n of Object.values(nodes || {})) {
+            const wid = Number(n?.data?.type === 'workflow' ? n.data.workflow_id : 0);
+            if (!wid || seen.has(wid)) continue;
+            seen.add(wid);
+            const b = this._wfNodeBReady?.get(wid);
+            if (!b) continue;
+            if (window.RunFolderCheck?.needsFolder(b.nodes, { debugMode: false, wholeGraph: true })) return true;
+            if (this._wfUsedNeedFolder(b.nodes, seen)) return true;
+        }
+        return false;
+    }
+
     async executeWorkflowInBrowser(userPrompt, { onProgress, headless = false, conversation = false } = {}) {
         this.lastUserPrompt = userPrompt;
         if (this._isSwarm()) {
@@ -19435,6 +20674,13 @@ class WorkflowEditor {
             }
             return { output: '', success: true, node_outputs: {}, nodes_executed: 0, response_time_ms: 0 };
         }
+        // A twin of documentation steps only is a walkthrough: the run shows each step (name, then its text) in
+        // process order, and nothing pauses. One active step and the twin runs instead (below).
+        const docWalk = this._twinMode && window.TwinStep ? window.TwinStep.walkthrough(this.editor.drawflow.drawflow.Home.data) : null;
+        if (docWalk) {
+            const output = docWalk.map((s, i) => `### ${i + 1}. ${s.name}\n\n${s.doc.trim() || `*${this.t('twin.step.noDoc')}*`}`).join('\n\n');
+            return { output, success: true, node_outputs: {}, nodes_executed: 0, response_time_ms: 0 };
+        }
         // Clear any artifact from a prior run so the Output node never shows a
         // stale file (the SSE path resets this on 'workflow_start'; the
         // browser-driven path must do it here).
@@ -19444,7 +20690,17 @@ class WorkflowEditor {
         const _wfStartedAt = Date.now();
         let _wfHadError = false;
         const _wfEndedByRoute = new Set(); // Output ids a code node's exit cut off (an unwired exit)
-        const nodes = this.editor.drawflow.drawflow.Home.data;
+        let nodes = this.editor.drawflow.drawflow.Home.data;
+        // A twin's Steps run as the nodes they lower into (TwinStep.lower): code, a Workflow node, or a pause. Lowered
+        // on the run's copy, before expansion (a workflow or process step is expanded as a Workflow node is); the
+        // canvas keeps its Steps, under the same ids, so the run's highlights and logs land on them.
+        if (window.TwinStep) nodes = window.TwinStep.lowerNodes(nodes);
+        // A Workflow node runs as the workflow it uses (spec 2026-12-12-workflow-node-design): the run walks a copy of
+        // the canvas where each one is replaced by entry -> B's nodes -> exit (WorkflowNode.expand, the server's twin).
+        // The canvas keeps the node; everything B's nodes do shows on it (_wfRunPassthrough, _wfHostReport).
+        const expansion = await this._wfExpandForRun(nodes);
+        if (expansion.nodes) nodes = expansion.nodes;
+        await this._wfTwinComponents(nodes);
         const ids = Object.keys(nodes);
         // Every node_start carries the node's kind and what it uses (MCP servers, skills); every node_complete the
         // time it took. Added here, once, so each place that reports a node keeps reporting only id and name.
@@ -19454,6 +20710,9 @@ class WorkflowEditor {
                 if (ev?.type === 'node_start') {
                     startedAt[ev.node_id] = Date.now();
                     Object.assign(ev, { kind: this._wfNodeKind(ev.node_id, nodes) }, this._wfNodeUses(ev.node_id, nodes));
+                    // A node of a used workflow is named by its path: "Use B › Translator".
+                    const nd = nodes[ev.node_id]?.data;
+                    if (nd?.host_id != null && ev.agent_name) ev.agent_name = [...(nd.path || []), ev.agent_name].join(' › ');
                 } else if (ev?.type === 'node_complete' && startedAt[ev.node_id]) {
                     ev.ms = Date.now() - startedAt[ev.node_id];
                 }
@@ -19490,10 +20749,14 @@ class WorkflowEditor {
         const WL = window.WorkflowLoops;
         const p = this._wfLoopPlan = WL ? WL.plan(Object.fromEntries([...reached].map(id => [id, nodes[id]])))
             : { loops: [], closing: new Set(), inLoop: new Set(), heads: new Map(), error: null };
-        const refused = p.error || '';
+        const refused = expansion.error || p.error || '';
         if (refused) _wfHadError = true;
         const loopRuns = new Map();   // loop head id -> its runs this run
-        const kindUI = (id) => ['agent', 'playbook', 'code'].includes(this._wfNodeKind(id, nodes));
+        const kindUI = (id) => ['agent', 'playbook', 'code', 'twin-pause'].includes(this._wfNodeKind(id, nodes));
+        let cancelledAt = null;   // the documentation step whose pause was cancelled: the run ends there, cancelled
+        // Pauses open one at a time (a person does one step at a time); one queued behind a Cancel does not open.
+        this._wfPauseQueue = window.TwinStep ? window.TwinStep.serial() : null;
+        this._wfRunCancelled = false;
 
         // Seed Start node(s) with the prompt; reset agent node UI.
         for (const id of (refused ? [] : ids)) {
@@ -19502,17 +20765,25 @@ class WorkflowEditor {
             if (kind === 'start' && !nodes[id].data?.start_option) { this._wfOutputs[id] = userPrompt; done.add(id); }
             else if (kind === 'start') { remaining.add(id); this.nodeExecutionData[id] = {}; }
             else if (!reached.has(String(id))) {
-                if (kind === 'agent' || kind === 'playbook' || kind === 'code') this.highlightNode(id, 'idle', id, 'agent');
+                if (kindUI(id)) this.highlightNode(id, 'idle', id, 'agent');
             } else {
                 remaining.add(id);
-                if (kind === 'agent' || kind === 'playbook' || kind === 'code') { this.nodeExecutionData[id] = {}; this.highlightNode(id, 'idle', id, 'agent'); }
+                if (kindUI(id)) { this.nodeExecutionData[id] = {}; this.highlightNode(id, 'idle', id, 'agent'); }
             }
             this._wfMarkReused(id, false);
         }
 
+        // Each Workflow node shows the run of the workflow it uses (whose nodes are not on the canvas): start it clean.
+        const passRan = new Set();   // entries and exits that ran
+        const lastIn = {};           // entry id -> the last node of that workflow that finished (unreached-exit message)
+        for (const h of new Set(ids.map((id) => nodes[id]?.data?.host_id).filter((h) => h != null).map(String))) {
+            this.nodeExecutionData[h] = {};
+            this.highlightNode(h, 'idle', h, 'agent');
+        }
+
         let guard = 0;
         const maxRounds = WL ? WL.guardLimit(p, (h) => this._nodeLoopRuns(h)) : 100;
-        while (remaining.size && guard++ < maxRounds) {
+        while (remaining.size && cancelledAt == null && guard++ < maxRounds) {
             // Parents outside the workflow never run: only reached ones are waited for; a loop link is not waited for.
             // A loop head's child also waits for the head to choose it: taking the exit into the loop skips nothing,
             // so the nodes behind its exit out stay waiting until it takes that exit.
@@ -19522,7 +20793,8 @@ class WorkflowEditor {
             if (!ready.length) break; // cycle or orphan — stop
             await Promise.allSettled(ready.map(async (id) => {
                 const node = { id, data: nodes[id].data || {} };
-                let succeeded = false;   // finished without failing: only then does a loop it closes run again
+                let succeeded = false;        // finished without failing: only then does a loop it closes run again
+                let pauseCancelled = false;   // a documentation step's pause ended by Cancel
                 try {
                     const head = p.heads.get(String(id));
                     if (head) {
@@ -19538,7 +20810,7 @@ class WorkflowEditor {
                             nd.error = msg;
                             nd.activity = [...(Array.isArray(nd.activity) ? nd.activity : []), { ts: Date.now() / 1000, level: 'error', phase: 'error', message: msg }];
                             this.highlightNode(id, 'error', id, 'agent');
-                            this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, msg));
+                            this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, msg));
                             _wfHadError = true;
                             try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: false }); } catch (_) {}
                             return;   // the finally below marks it done
@@ -19553,7 +20825,7 @@ class WorkflowEditor {
                         this._wfLogDecisionNotes(id, decision.notes);
                         const ok = await this._wfReuseLastRun(id, nodes, decision.kept);
                         if (!ok) {
-                            this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, this._wfOutputs[id]));
+                            this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, this._wfOutputs[id]));
                             _wfHadError = true;
                         }
                         // A reused routing node takes the route it kept, as when it produced the output.
@@ -19586,18 +20858,57 @@ class WorkflowEditor {
                         }
                         try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: ok }); } catch (_) {}
                         succeeded = ok;
+                    } else if (this._wfNodeKind(id, nodes) === 'passthrough') {
+                        this._wfRunPassthrough(id, nodes);
+                        passRan.add(String(id));
+                        // B always runs: what comes after its exit must not reuse an output built from an older B (debug mode).
+                        this._wfRanThisRun.add(String(id));
+                        succeeded = true;
                     } else if (this._wfNodeKind(id, nodes) === 'output') {
                         this._wfOutputs[id] = this._wfOutputValue(id, nodes);
                         succeeded = true;
+                    } else if (this._wfNodeKind(id, nodes) === 'twin-pause') {
+                        // A documentation step: a person does it. The run waits for Done (what they hand on, per the
+                        // tags of its outgoing links) or Cancel (the run ends, cancelled, not failed).
+                        const agentName = node.data.name || `node ${id}`;
+                        try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
+                        const tags = this._wfDownstreamIds(id, nodes).map((c) => this._wfLinkTag(id, c, nodes) || 'data');
+                        const res = await this._wfTwinPause(node, tags);
+                        if (res.cancelled) {
+                            // Not a failure: no failure report on a used workflow's host (finally), no loop re-arm.
+                            pauseCancelled = true;
+                            cancelledAt = cancelledAt ?? agentName;   // a pause queued behind the cancelled one: the first names it
+                            this._wfOutputs[id] = '';
+                            if (res.skipped) this.highlightNode(id, 'skipped', id, 'agent');
+                            // What has not started is skipped now; this layer's other nodes are still running: they
+                            // finish, and what is left after them is skipped once the walk stops (below the loop).
+                            const running = new Set(ready.map(String));
+                            for (const s of [...remaining]) {
+                                if (running.has(String(s))) continue;
+                                this._wfOutputs[s] = '';
+                                done.add(s); remaining.delete(s);
+                                this.highlightNode(s, 'skipped', s, 'agent');
+                            }
+                            try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: false, cancelled: true }); } catch (_) {}
+                        } else {
+                            // The person handed on new data: in debug mode what comes after must not reuse a kept output.
+                            this._wfRanThisRun.add(String(id));
+                            const env = res.envelope;
+                            this._wfEnvelopes[id] = env;
+                            this._wfOutputs[id] = env.text || (env.data != null ? JSON.stringify(env.data) : '')
+                                || (env.files || []).map((f) => f.name).join(', ') || this.t('twin.pause.doneOutput', { name: agentName });
+                            try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: true }); } catch (_) {}
+                            succeeded = true;
+                        }
                     } else {
                         // It runs: its output is new, so a kept output below it is stale.
                         // Nodes that are never reused (Start, ingestion steps, ...) count like Start: they do not.
                         if (this._wfReusable(id, nodes)) this._wfRanThisRun.add(String(id));
-                        const ctx = this._wfBuildContext(id, nodes) || userPrompt;
+                        const ctx = this._wfBuildContext(id, nodes) || this._wfPromptFor(id, nodes, userPrompt);
                         const agentName = nodes[id].data?.agent_name || nodes[id].data?.name || `node ${id}`;
                         try { onProgress?.({ type: 'node_start', node_id: id, agent_name: agentName }); } catch (_) {}
                         if (this._wfNodeKind(id, nodes) === 'code' || this._wfNodeKind(id, nodes) === 'start') {
-                            const r = await this._runNodeAsCodeUnit(id, this._wfStartAsCode(id, nodes), userPrompt,
+                            const r = await this._runNodeAsCodeUnit(id, this._wfStartAsCode(id, nodes), this._wfPromptFor(id, nodes, userPrompt),
                                 head ? { loopFrom: head.from } : {});
                             // Only the children on the exit taken run; a failed node runs none of
                             // them (compiled stops there) and the run fails.
@@ -19627,7 +20938,7 @@ class WorkflowEditor {
                                 this._wfRoutedTo[String(id)] = res.chosen.map(String);
                             }
                             // A failed code node stops the chain as a failed agent does (spec goal A).
-                            if (!res.success) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, res.output));
+                            if (!res.success) this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, res.output));
                             else if (this._wfNodeKind(id, nodes) === 'code') await this._wfKeepLastRun(id, nodes, { exit: res.exit });
                             // A loop head taking the exit back into its loop skips nothing (its exit out still waits).
                             const intoLoop = res.success && res.chosen.length > 0 && WL && WL.skipsNothing(p, id, res.chosen);
@@ -19742,7 +21053,7 @@ class WorkflowEditor {
                             }
                         }
                         // A failed node stops the chain (_wfStopAfter): every node reachable from it is skipped.
-                        if (failed) this._wfStopAfter(id, nodes, done, remaining, window.CodeNode.failureSummary(agentName, stopLine || res?.output));
+                        if (failed) this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, stopLine || res?.output));
                         else if (!res?.unrouted && !res?.halt) {
                             // A dispatcher keeps the branch it chose (its node key), replayed when it is reused.
                             await this._wfKeepLastRun(id, nodes, (res?.route && dispatchTargets?.length)
@@ -19767,13 +21078,21 @@ class WorkflowEditor {
                 } finally {
                     done.add(id);
                     remaining.delete(id);
+                    if (!pauseCancelled) this._wfHostReport(id, nodes, succeeded, lastIn);
                 }
-                // The node closed a loop: the loop's nodes run again (a failed node never re-arms).
-                if (succeeded && WL) for (const m of WL.rearm(p, id)) {
+                // The node closed a loop: the loop's nodes run again (a failed node never re-arms; a cancelled run stops).
+                if (succeeded && WL && cancelledAt == null) for (const m of WL.rearm(p, id)) {
                     done.delete(m); remaining.add(m);
                     if (kindUI(m)) this.highlightNode(m, 'idle', m, 'agent');
                 }
             }));
+        }
+
+        // A cancelled run: what the nodes still running at Cancel would have led to never runs.
+        if (cancelledAt != null) for (const s of [...remaining]) {
+            this._wfOutputs[s] = '';
+            done.add(s); remaining.delete(s);
+            this.highlightNode(s, 'skipped', s, 'agent');
         }
 
         // Restore the Start node's ▶ play button so the workflow can be re-run.
@@ -19782,9 +21101,20 @@ class WorkflowEditor {
         // The right signal is whether a prompt still exists, not "run done".
         this.updateStartNodeIndicator(!!(this.lastUserPrompt && String(this.lastUserPrompt).trim()));
         const outId = ids.find(id => this._wfNodeKind(id, nodes) === 'output');
-        const finalOutput = refused || (outId ? this._wfOutputs[outId] : '');
+        // A used workflow that started but never reached its Output (GraphWorkflowRunner::unreachedExit).
+        let unreached = '';
+        if (!refused && !_wfHadError) for (const id of ids) {
+            const d = nodes[id]?.data || {};
+            if (d.type !== 'passthrough' || d.role !== 'exit' || passRan.has(String(id)) || !passRan.has(String(d.entry_id))) continue;
+            unreached = window.WorkflowNode.unreachedExit(d.workflow_name, lastIn[String(d.entry_id)] || d.name);
+            _wfHadError = true;
+            break;
+        }
+        // A cancelled pause ends the run as cancelled: no answer, not a failure (its status says so).
+        const cancelled = cancelledAt != null && !refused;
+        const finalOutput = cancelled ? '' : (refused || unreached || (outId ? this._wfOutputs[outId] : ''));
         console.log('[wf-browser] run complete. outputs:', this._wfOutputs);
-        const success = window.CodeNode
+        const success = cancelled ? false : window.CodeNode
             ? window.CodeNode.runSucceeded({ finalOutput, hadError: _wfHadError, remaining: remaining.size,
                 outputEndedByRoute: !!outId && _wfEndedByRoute.has(String(outId)) })
             : !!finalOutput && !_wfHadError && remaining.size === 0;
@@ -19805,6 +21135,7 @@ class WorkflowEditor {
             success,
             nodes_executed: done.size,
             response_time_ms: Date.now() - _wfStartedAt,
+            ...(cancelled ? { status: 'cancelled', cancelled_at: cancelledAt } : {}),
         };
         // Only a run that produced something is worth re-opening. Before
         // conversation mode this was set by showWorkflowResults alone, and so
@@ -19818,6 +21149,7 @@ class WorkflowEditor {
         // conversation mode nothing else was advertising it: the indicator
         // lived only inside showWorkflowResults, which this mode skips.
         this.updateOutputNodeIndicator?.(!!finalOutput);
+        if (cancelled && !conversation && !headless) this.showNotification(this.t('twin.pause.cancelled', { name: cancelledAt }), 'info');
         if (!conversation && typeof this.showWorkflowResults === 'function' && finalOutput) {
             // Pass real run metadata — without success/nodes_executed/response_time_ms
             // the results modal defaulted to "❌ Workflow Failed / 0 nodes / 0.0s"
@@ -19851,7 +21183,8 @@ class WorkflowEditor {
      */
     async _ensureRunFolder({ prompt = true, notify = (m) => this.showNotification(m, 'warning') } = {}) {
         const nodes = this.editor?.drawflow?.drawflow?.Home?.data || {};
-        if (!window.RunFolderCheck?.needsFolder(nodes, { debugMode: !!this.debugMode, wholeGraph: this._isSwarm() })) return true;
+        if (!window.RunFolderCheck?.needsFolder(nodes, { debugMode: !!this.debugMode, wholeGraph: this._isSwarm() })
+            && !this._wfUsedNeedFolder(nodes)) return true;
         let s;
         try { s = window.localFs?.getStatus ? await window.localFs.getStatus() : { state: 'unsupported' }; }
         catch (_) { s = { state: 'denied' }; }
@@ -19911,6 +21244,8 @@ class WorkflowEditor {
      * @param {string} nodeType - Optional node type for fallback matching
      */
     highlightNode(nodeId, state, drawflowId = null, nodeType = null) {
+        // A used workflow's nodes are not on the canvas: their Workflow node shows them (_wfRunPassthrough, _wfHostReport).
+        if (window.WorkflowNode?.isExpanded(drawflowId ?? nodeId)) return;
         // Try to find the node using multiple strategies
         let nodeEl = null;
 
@@ -19990,6 +21325,7 @@ class WorkflowEditor {
      * Start timer display on a node
      */
     startNodeTimer(nodeId, drawflowId = null) {
+        if (window.WorkflowNode?.isExpanded(drawflowId ?? nodeId)) return;   // not on the canvas
         // Ensure the per-node timer registry exists (the browser-driven run path never initializes
         // this.executionState; only the SSE path does).
         if (!this.executionState) this.executionState = {};
@@ -20028,6 +21364,7 @@ class WorkflowEditor {
      * Stop timer display on a node (keeps final time visible, also after a redraw: see restoreNodeTimers)
      */
     stopNodeTimer(nodeId) {
+        if (window.WorkflowNode?.isExpanded(nodeId)) return;   // not on the canvas
         const timerInfo = this.executionState?.nodeTimers?.get(nodeId);
         if (!timerInfo) return;
         clearInterval(timerInfo.interval);
@@ -20270,7 +21607,9 @@ class WorkflowEditor {
             }
         }
 
+        if (this._twinMode) { this._twinMode = false; this.renderAgentsPanel(); }   // a cleared canvas is a plain workflow
         this.editor.clear();
+        this._wfLinkMeta = new Map();
         // Leaving the workflow ends presence; the reload after a Save of the same
         // workflow (keepSession) keeps the socket, so peers don't see a leave/join.
         if (!keepSession) window.WorkflowCollab?.closed(this);
@@ -20284,6 +21623,7 @@ class WorkflowEditor {
         this.currentWorkflowId = null;
         this._renderAutomationBanner(null);
         this.currentWorkflowIsRobot = false;
+        this.currentWorkflowUserId = null;
         this._applyRobotLock(false);
         this.currentWorkflowName = '';
         this.currentWorkflowDescription = '';
@@ -23196,6 +24536,7 @@ Based on the analysis...
     // Map one persisted run event into this.nodeExecutionData, mirroring the
     // live SSE handlers, so a node form can be populated from the JSONL log.
     _applyRunEventToNodeData(event) {
+        if (event?.host_id != null && window.WorkflowNode) { for (const e of window.WorkflowNode.liveEvents(event)) this._applyRunEventToNodeData(e); return; }
         const dfId = this.dbNodeToDrawflowMap?.[event.node_id] || event.drawflow_id || event.node_id;
         if (dfId == null) return;
         if (!this.nodeExecutionData[dfId]) this.nodeExecutionData[dfId] = {};

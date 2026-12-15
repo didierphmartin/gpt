@@ -1,4 +1,97 @@
 {
+  "nav": {
+    "twins": "Gemelo digital"
+  },
+  "twin": {
+    "new": "Nuevo",
+    "empty": "Aún no hay gemelos digitales.",
+    "namePlaceholder": "Nombre",
+    "create": "Crear",
+    "editorUnavailable": "El editor de flujos no está disponible",
+    "step": {
+      "paletteName": "Paso",
+      "paletteText": "Texto",
+      "paletteTextDesc": "Un paso descrito en texto",
+      "paletteCode": "Código",
+      "paletteCodeDesc": "Un paso que ejecuta código",
+      "title": "Paso",
+      "name": "Nombre",
+      "mandatory": "obligatorio",
+      "optional": "opcional",
+      "nameRequired": "Dé un nombre al paso",
+      "nameTaken": "Otro paso ya tiene este nombre",
+      "doc": "Documentación",
+      "noDoc": "Sin documentación todavía",
+      "attach": "Adjuntar ejecutable",
+      "detach": "Separar",
+      "save": "Guardar",
+      "kinds": {
+        "none": "Ninguno (solo documentación)",
+        "code": "Código",
+        "component": "Componente de código",
+        "workflow": "Flujo de trabajo",
+        "process": "Subproceso (otro gemelo)",
+        "tool": "Llamada a herramienta MCP"
+      },
+      "inlineCode": "Python en línea",
+      "codeRequired": "Escriba el código o elija Ninguno",
+      "component": "Componente",
+      "chooseComponent": "Elija un componente…",
+      "noComponents": "Todavía no hay componentes de código. Añada uno en la Biblioteca de código.",
+      "pickComponent": "Elija un componente o elija Ninguno",
+      "workflow": "Flujo de trabajo",
+      "process": "Subproceso",
+      "choose": "Elegir…",
+      "open": "Abrir",
+      "pickWorkflow": "Elija qué adjuntar o elija Ninguno",
+      "server": "Servidor MCP",
+      "tool": "Herramienta",
+      "chooseTool": "Elija una herramienta…",
+      "chooseServerFirst": "Elija primero un servidor",
+      "listingTools": "Listando herramientas…",
+      "toolsFailed": "No se pudieron listar las herramientas: {{error}}",
+      "toolNeedsBoth": "Elija un servidor y una herramienta para adjuntar una llamada",
+      "notYours": "no es suyo",
+      "disabled": "desactivado",
+      "noServers": "Todavía no hay servidores MCP. Añada uno en Ajustes → Servidores MCP.",
+      "args": "Argumentos",
+      "argsHint": "Un valor puede contener marcadores {name}, rellenados con la entrada del paso.",
+      "noArgs": "Sin argumentos.",
+      "argsMissing": "Argumentos obligatorios vacíos: {{names}}"
+    },
+    "link": {
+      "title": "Enlace",
+      "tag": "Qué se mueve",
+      "tagFile": "Archivo",
+      "tagData": "Datos",
+      "tagTrigger": "Disparador",
+      "transport": "Transporte",
+      "transportHint": "MFT, Kafka, SFTP…",
+      "detail": "Detalle",
+      "note": "Nota",
+      "save": "Guardar",
+      "edit": "Editar este enlace"
+    },
+    "warn": {
+      "noFiles": "El código de este paso no devuelve archivos, pero el enlace transporta un archivo",
+      "toolNoFiles": "Un paso de herramienta aún no transmite archivos, pero el enlace transporta un archivo"
+    },
+    "pause": {
+      "title": "Paso: {{name}}",
+      "instructions": "Una persona realiza este paso. Hágalo y pulse Hecho.",
+      "file": "Archivos para transmitir",
+      "data": "Datos para transmitir",
+      "trigger": "Confirme que el paso está hecho",
+      "dataHint": "El JSON se transmite como datos; cualquier otro texto, como texto.",
+      "done": "Hecho",
+      "cancel": "Cancelar",
+      "waiting": "esperando a una persona",
+      "doneLog": "hecho por una persona",
+      "doneOutput": "Paso '{{name}}' hecho",
+      "cancelledNode": "ejecución cancelada en este paso",
+      "cancelled": "Ejecución cancelada en el paso '{{name}}'."
+    }
+  },
   "heal": {
     "noPyodide": "El motor de habilidades no está listo — abre una habilidad y reinténtalo.",
     "scanning": "Analizando trazas…",
@@ -2159,8 +2252,8 @@
     },
     "disabledDropped": "Algunos nodos tenían “Desactivar ejecución”, que ya no existe, así que ahora se ejecutan: {{names}}. Para omitir un nodo al depurar, activa el modo de depuración (Configuración del workflow): un nodo con una salida conservada se reutiliza.",
     "nodeView": {
-        "empty": "Aún no hay resultado: ejecute este nodo.",
-        "bad": "El resultado de este nodo no se puede mostrar."
+      "empty": "Aún no hay resultado: ejecute este nodo.",
+      "bad": "El resultado de este nodo no se puede mostrar."
     },
     "loop": {
       "maxRunsLabel": "Máximo de vueltas del bucle",
@@ -2925,6 +3018,34 @@
           }
         }
       }
+    },
+    "workflowNode": {
+      "paletteName": "Flujo de trabajo",
+      "paletteDesc": "Usa otro flujo de trabajo",
+      "uses": "usa:",
+      "open": "Abrir",
+      "none": "Ningún flujo elegido",
+      "pick": "Elige el flujo de trabajo que usa este nodo (✏️).",
+      "pickTitle": "Nodo de flujo de trabajo",
+      "name": "Nombre del nodo",
+      "workflow": "Flujo de trabajo que usa",
+      "byReference": "El nodo usa ese flujo tal como está cuando este se ejecuta: sus cambios posteriores también se aplican aquí.",
+      "choose": "— Elige un flujo de trabajo —",
+      "required": "Pon un nombre al nodo y elige un flujo de trabajo.",
+      "save": "Guardar",
+      "warn": {
+        "missing": "El flujo de trabajo que usaba ya no existe.",
+        "outputs": "Ese flujo de trabajo debe tener exactamente un nodo Output (tiene {{n}}).",
+        "kind": "Ese flujo de trabajo es {{kind}} y no puede usarse como paso.",
+        "startOption": "Ese flujo de trabajo empieza con una opción de Start y no puede usarse como paso.",
+        "owner": "Ese flujo de trabajo pertenece a otro propietario."
+      },
+      "kinds": {
+        "swarm": "un enjambre",
+        "realtime": "un flujo de voz (tiempo real)",
+        "ingestion": "un flujo de ingesta"
+      },
+      "exportRefused": "Este flujo de trabajo usa el flujo \"{{b}}\" (nodo \"{{w}}\"). Los paquetes de flujos de trabajo aún no pueden contener nodos de flujo de trabajo."
     }
   },
   "robot": {

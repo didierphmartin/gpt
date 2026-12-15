@@ -13,10 +13,11 @@ final class EventWorkerSchema
         $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
         $db->sqliteCreateFunction('NOW', $now, 0);
         $db->exec('PRAGMA foreign_keys = ON');
-        $db->exec('CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, enabled INTEGER DEFAULT 1)');
+        $db->exec('CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, enabled INTEGER DEFAULT 1,
+            kind TEXT NOT NULL DEFAULT \'workflow\')');
         $db->exec('CREATE TABLE workflow_nodes (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_id INTEGER, node_type TEXT, config TEXT)');
         $db->exec("CREATE TABLE workflow_edges (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_id INTEGER, from_node_id INTEGER,
-            to_node_id INTEGER, from_port TEXT DEFAULT 'output_1', to_port TEXT DEFAULT 'input_1')");
+            to_node_id INTEGER, from_port TEXT DEFAULT 'output_1', to_port TEXT DEFAULT 'input_1', meta TEXT)");
         $db->exec('CREATE TABLE code_components (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, start_trigger TEXT,
             description TEXT, code TEXT, exits TEXT, mcp_servers TEXT, timeout_s INTEGER DEFAULT 30, args TEXT, provides TEXT, created_at TEXT, updated_at TEXT)');
         $db->exec("CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, url TEXT,

@@ -47,10 +47,52 @@ final class CodeNodeStep
             }
             $start = ($nodes[$u]['node_type'] ?? '') === 'start';
             $cfg = $nodes[$u]['config'] ?? [];
-            $out[] = ['name' => $start ? 'start' : (string) (($cfg['agent_name'] ?? '') ?: ($cfg['name'] ?? '') ?: "node_{$u}"),
+            $entry = ['name' => $start ? 'start' : (string) (($cfg['agent_name'] ?? '') ?: ($cfg['name'] ?? '') ?: "node_{$u}"),
                 'text' => is_string($text) ? $text : json_encode($text), 'start' => $start];
+            // A twin link passes only what its tag carries (TwinStep::tagEnvelope; a trigger: an empty input).
+            $env = $nodeOutputs[$u]['envelope'] ?? null;
+            $tag = is_array($e['meta'] ?? null) ? ($e['meta']['tag'] ?? null) : null;
+            if (is_string($tag) && $tag !== '') {
+                $env = TwinStep::tagEnvelope(is_array($env) ? $env : ['text' => $entry['text']], $tag);
+            }
+            $out[] = is_array($env) ? self::withEnvelope($entry, $env) : $entry;
         }
         return $out;
+    }
+
+    /**
+     * A parents entry with its sender's envelope (CodeNode.withEnvelopes): the envelope's text, its data, and its files
+     * when there are some. The text stays as it is (a code node's: its output), for every reader of parents().
+     */
+    private static function withEnvelope(array $entry, array $env): array
+    {
+        $data = $env['data'] ?? null;
+        $text = (string) ($env['text'] ?? '');
+        $entry['text'] = $text;
+        if (array_key_exists('data', $env)) {
+            $entry['data'] = $data;
+        }
+        if (!empty($env['files']) && is_array($env['files'])) {
+            $entry['files'] = array_values($env['files']);
+        }
+        return $entry;
+    }
+
+    /**
+     * parents() as the code harness receives them (decode_input). A text that only renders the data (a run() that
+     * passed data alone: its output is the data's JSON) is not passed beside it, as the browser's envelope has no text
+     * then; else the input would become {text, data} instead of the data. Only the harness input: passthrough,
+     * playbook and the Input tab keep the text.
+     */
+    public static function harnessParents(int $nodeId, array $edges, array $nodes, array $nodeOutputs): array
+    {
+        return array_map(function (array $p): array {
+            $data = $p['data'] ?? null;
+            if ($data !== null && $p['text'] !== '' && json_decode($p['text'], true) === $data) {
+                $p['text'] = '';
+            }
+            return $p;
+        }, self::parents($nodeId, $edges, $nodes, $nodeOutputs));
     }
 
     /**

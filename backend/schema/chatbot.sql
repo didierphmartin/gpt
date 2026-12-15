@@ -218,6 +218,7 @@ CREATE TABLE `agent_workflows` (
   `output_storage_enabled` tinyint(1) DEFAULT '0',
   `output_folder` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `orchestration` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'workflow',
+  `kind` varchar(16) NOT NULL DEFAULT 'workflow',
   `mlflow_tracing` tinyint(1) NOT NULL DEFAULT '0',
   `debug_mode` tinyint(1) NOT NULL DEFAULT '0',
   `automation_id` int DEFAULT NULL
@@ -1026,6 +1027,7 @@ CREATE TABLE `workflow_edges` (
   `from_port` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT 'output_1',
   `to_port` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT 'input_1',
   `condition_expr` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  `meta` json DEFAULT NULL,
   `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

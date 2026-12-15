@@ -1,4 +1,97 @@
 {
+  "nav": {
+    "twins": "Jumeau numérique"
+  },
+  "twin": {
+    "new": "Nouveau",
+    "empty": "Aucun jumeau numérique pour l'instant.",
+    "namePlaceholder": "Nom",
+    "create": "Créer",
+    "editorUnavailable": "L’éditeur de flux n’est pas disponible",
+    "step": {
+      "paletteName": "Étape",
+      "paletteText": "Texte",
+      "paletteTextDesc": "Une étape décrite en texte",
+      "paletteCode": "Code",
+      "paletteCodeDesc": "Une étape qui exécute du code",
+      "title": "Étape",
+      "name": "Nom",
+      "mandatory": "obligatoire",
+      "optional": "facultatif",
+      "nameRequired": "Donnez un nom à l’étape",
+      "nameTaken": "Une autre étape porte déjà ce nom",
+      "doc": "Documentation",
+      "noDoc": "Pas encore de documentation",
+      "attach": "Attacher un exécutable",
+      "detach": "Détacher",
+      "save": "Enregistrer",
+      "kinds": {
+        "none": "Aucun (documentation seulement)",
+        "code": "Code",
+        "component": "Composant de code",
+        "workflow": "Flux de travail",
+        "process": "Sous-processus (un autre jumeau)",
+        "tool": "Appel d’outil MCP"
+      },
+      "inlineCode": "Python intégré",
+      "codeRequired": "Écrivez le code ou choisissez Aucun",
+      "component": "Composant",
+      "chooseComponent": "Choisissez un composant…",
+      "noComponents": "Pas encore de composant de code. Ajoutez-en un dans la Bibliothèque de code.",
+      "pickComponent": "Choisissez un composant ou choisissez Aucun",
+      "workflow": "Flux de travail",
+      "process": "Sous-processus",
+      "choose": "Choisir…",
+      "open": "Ouvrir",
+      "pickWorkflow": "Choisissez quoi attacher ou choisissez Aucun",
+      "server": "Serveur MCP",
+      "tool": "Outil",
+      "chooseTool": "Choisissez un outil…",
+      "chooseServerFirst": "Choisissez d’abord un serveur",
+      "listingTools": "Liste des outils…",
+      "toolsFailed": "Impossible de lister les outils : {{error}}",
+      "toolNeedsBoth": "Choisissez un serveur et un outil pour attacher un appel d’outil",
+      "notYours": "pas à vous",
+      "disabled": "désactivé",
+      "noServers": "Pas encore de serveur MCP. Ajoutez-en un dans Paramètres → Serveurs MCP.",
+      "args": "Arguments",
+      "argsHint": "Une valeur peut contenir des repères {name}, remplis depuis l’entrée de l’étape.",
+      "noArgs": "Aucun argument.",
+      "argsMissing": "Arguments obligatoires vides : {{names}}"
+    },
+    "link": {
+      "title": "Lien",
+      "tag": "Ce qui circule",
+      "tagFile": "Fichier",
+      "tagData": "Données",
+      "tagTrigger": "Déclencheur",
+      "transport": "Transport",
+      "transportHint": "MFT, Kafka, SFTP…",
+      "detail": "Détail",
+      "note": "Note",
+      "save": "Enregistrer",
+      "edit": "Modifier ce lien"
+    },
+    "warn": {
+      "noFiles": "Le code de cette étape ne renvoie pas de fichiers, mais le lien transporte un fichier",
+      "toolNoFiles": "Une étape outil ne transmet pas encore de fichiers, mais le lien transporte un fichier"
+    },
+    "pause": {
+      "title": "Étape : {{name}}",
+      "instructions": "Une personne effectue cette étape. Faites-la, puis cliquez sur Terminé.",
+      "file": "Fichiers à transmettre",
+      "data": "Données à transmettre",
+      "trigger": "Confirmez que l'étape est faite",
+      "dataHint": "Le JSON est transmis comme données ; tout autre texte, comme texte.",
+      "done": "Terminé",
+      "cancel": "Annuler",
+      "waiting": "en attente d'une personne",
+      "doneLog": "fait par une personne",
+      "doneOutput": "Étape « {{name}} » faite",
+      "cancelledNode": "exécution annulée à cette étape",
+      "cancelled": "Exécution annulée à l'étape « {{name}} »."
+    }
+  },
   "heal": {
     "noPyodide": "Le moteur de compétences n'est pas prêt — ouvrez une compétence puis réessayez.",
     "scanning": "Analyse des traces…",
@@ -2159,8 +2252,8 @@
     },
     "disabledDropped": "Certains nœuds avaient « Désactiver l'exécution », qui n'existe plus ; ils s'exécutent donc maintenant : {{names}}. Pour ignorer un nœud pendant le débogage, activez le mode débogage (Paramètres du workflow) : un nœud dont la sortie est conservée est réutilisé.",
     "nodeView": {
-        "empty": "Pas encore de résultat : lancez ce nœud.",
-        "bad": "Le résultat de ce nœud ne peut pas être affiché."
+      "empty": "Pas encore de résultat : lancez ce nœud.",
+      "bad": "Le résultat de ce nœud ne peut pas être affiché."
     },
     "loop": {
       "maxRunsLabel": "Nombre max. de tours de boucle",
@@ -2925,6 +3018,34 @@
           }
         }
       }
+    },
+    "workflowNode": {
+      "paletteName": "Flux de travail",
+      "paletteDesc": "Utilise un autre flux de travail",
+      "uses": "utilise :",
+      "open": "Ouvrir",
+      "none": "Aucun flux choisi",
+      "pick": "Choisissez le flux de travail que ce nœud utilise (✏️).",
+      "pickTitle": "Nœud flux de travail",
+      "name": "Nom du nœud",
+      "workflow": "Flux de travail utilisé",
+      "byReference": "Le nœud utilise ce flux tel qu'il est au moment où celui-ci s'exécute : ses modifications ultérieures s'appliquent aussi ici.",
+      "choose": "— Choisissez un flux de travail —",
+      "required": "Donnez un nom au nœud et choisissez un flux de travail.",
+      "save": "Enregistrer",
+      "warn": {
+        "missing": "Le flux de travail qu'il utilisait n'existe plus.",
+        "outputs": "Ce flux de travail doit avoir exactement un nœud Output (il en a {{n}}).",
+        "kind": "Ce flux de travail est {{kind}} et ne peut pas servir d'étape.",
+        "startOption": "Ce flux de travail démarre sur une option de Start et ne peut pas servir d'étape.",
+        "owner": "Ce flux de travail appartient à un autre propriétaire."
+      },
+      "kinds": {
+        "swarm": "un essaim",
+        "realtime": "un flux vocal (temps réel)",
+        "ingestion": "un flux d'ingestion"
+      },
+      "exportRefused": "Ce flux de travail utilise le flux \"{{b}}\" (nœud \"{{w}}\"). Les paquets de flux de travail ne peuvent pas encore contenir de nœuds flux de travail."
     }
   },
   "robot": {

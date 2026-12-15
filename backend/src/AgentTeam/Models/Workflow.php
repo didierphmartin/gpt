@@ -32,6 +32,7 @@ class Workflow
     // How the graph is interpreted: a DAG ("workflow") or a swarm of agents
     // handing control to one another ("swarm").
     private string $orchestration = 'workflow';
+    private string $kind = 'workflow';
 
     // Compiled programs send their traces to MLflow (MLFLOW_TRACKING_URI): every target, every layout.
     private bool $mlflowTracing = false;
@@ -81,6 +82,9 @@ class Workflow
         // falls back — an unknown value must not change how a graph runs.
         $o = (string) ($data['orchestration'] ?? 'workflow');
         $this->orchestration = in_array($o, ['workflow', 'swarm'], true) ? $o : 'workflow';
+        // 'workflow' or 'twin' (a digital twin: a workflow of documented steps). Unknown falls back.
+        $k = (string) ($data['kind'] ?? 'workflow');
+        $this->kind = in_array($k, ['workflow', 'twin'], true) ? $k : 'workflow';
         $this->mlflowTracing = !empty($data['mlflow_tracing']);
         $this->debugMode = !empty($data['debug_mode']);
 
@@ -121,6 +125,7 @@ class Workflow
             'output_storage_enabled' => $this->outputStorageEnabled,
             'output_folder' => $this->outputFolder,
             'orchestration' => $this->orchestration,
+            'kind' => $this->kind,
             'mlflow_tracing' => $this->mlflowTracing,
             'debug_mode' => $this->debugMode,
             'automation_id' => $this->automationId,
@@ -151,6 +156,7 @@ class Workflow
             'output_storage_enabled' => $this->outputStorageEnabled,
             'output_folder' => $this->outputFolder,
             'orchestration' => $this->orchestration,
+            'kind' => $this->kind,
             'mlflow_tracing' => $this->mlflowTracing,
             'debug_mode' => $this->debugMode,
             'automation_id' => $this->automationId,
@@ -336,6 +342,11 @@ class Workflow
         return $this->outputFolder;
     }
 
+    public function getKind(): string
+    {
+        return $this->kind;
+    }
+
     public function getOrchestration(): string
     {
         return $this->orchestration;
@@ -447,6 +458,12 @@ class Workflow
     public function setOutputFolder(?string $folder): self
     {
         $this->outputFolder = $folder;
+        return $this;
+    }
+
+    public function setKind(string $k): self
+    {
+        $this->kind = in_array($k, ['workflow', 'twin'], true) ? $k : 'workflow';
         return $this;
     }
 

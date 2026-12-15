@@ -62,14 +62,16 @@ class WorkflowRepository
     /**
      * Find all workflows for a user
      */
-    public function findByUser(int $userId, bool $includeGraph = false, ?int $robotId = null): array
+    public function findByUser(int $userId, bool $includeGraph = false, ?int $robotId = null, ?string $kind = 'workflow'): array
     {
-        $stmt = $this->db->prepare(
-            $robotId === null
-                ? "SELECT * FROM agent_workflows WHERE user_id = ? ORDER BY name ASC"
-                : "SELECT * FROM agent_workflows WHERE user_id = ? OR user_id = ? ORDER BY name ASC"
-        );
-        $stmt->execute($robotId === null ? [$userId] : [$userId, $robotId]);
+        $owner = $robotId === null ? 'user_id = ?' : '(user_id = ? OR user_id = ?)';
+        $params = $robotId === null ? [$userId] : [$userId, $robotId];
+        if ($kind !== null) {
+            $owner .= ' AND kind = ?';
+            $params[] = $kind;
+        }
+        $stmt = $this->db->prepare("SELECT * FROM agent_workflows WHERE $owner ORDER BY name ASC");
+        $stmt->execute($params);
 
         return array_map(
             function ($row) use ($includeGraph) {
@@ -124,8 +126,8 @@ class WorkflowRepository
      */
     public function create(Workflow $workflow): Workflow
     {
-        $sql = "INSERT INTO agent_workflows (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration, mlflow_tracing, debug_mode)
-                VALUES (:user_id, :workspace_id, :name, :description, :steps, :triggers, :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration, :mlflow_tracing, :debug_mode)";
+        $sql = "INSERT INTO agent_workflows (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration, kind, mlflow_tracing, debug_mode)
+                VALUES (:user_id, :workspace_id, :name, :description, :steps, :triggers, :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration, :kind, :mlflow_tracing, :debug_mode)";
 
         $data = $workflow->toArray();
 
@@ -142,6 +144,7 @@ class WorkflowRepository
             'output_storage_enabled' => $data['output_storage_enabled'] ? 1 : 0,
             'output_folder' => $data['output_folder'],
             'orchestration' => $data['orchestration'] ?? 'workflow',
+            'kind' => $data['kind'] ?? 'workflow',
             'mlflow_tracing' => !empty($data['mlflow_tracing']) ? 1 : 0,
             'debug_mode' => !empty($data['debug_mode']) ? 1 : 0,
         ]);
@@ -166,6 +169,7 @@ class WorkflowRepository
                 output_storage_enabled = :output_storage_enabled,
                 output_folder = :output_folder,
                 orchestration = :orchestration,
+                kind = :kind,
                 mlflow_tracing = :mlflow_tracing,
                 debug_mode = :debug_mode
                 WHERE id = :id";
@@ -185,6 +189,7 @@ class WorkflowRepository
             'output_storage_enabled' => $data['output_storage_enabled'] ? 1 : 0,
             'output_folder' => $data['output_folder'],
             'orchestration' => $data['orchestration'] ?? 'workflow',
+            'kind' => $data['kind'] ?? 'workflow',
             'mlflow_tracing' => !empty($data['mlflow_tracing']) ? 1 : 0,
             'debug_mode' => !empty($data['debug_mode']) ? 1 : 0,
         ]);
@@ -287,8 +292,8 @@ class WorkflowRepository
             $edges = $this->db->prepare('SELECT * FROM workflow_edges WHERE workflow_id = ? ORDER BY id');
             $edges->execute([$workflowId]);
             $insertEdge = $this->db->prepare(
-                'INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)
-                 VALUES (?, ?, ?, ?, ?, ?)'
+                'INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)'
             );
             foreach ($edges->fetchAll(PDO::FETCH_ASSOC) as $e) {
                 $from = $nodeMap[(int) $e['from_node_id']] ?? null;
@@ -296,7 +301,7 @@ class WorkflowRepository
                 if ($from === null || $to === null) {
                     continue;
                 }
-                $insertEdge->execute([$newId, $from, $to, $e['from_port'], $e['to_port'], $e['condition_expr']]);
+                $insertEdge->execute([$newId, $from, $to, $e['from_port'], $e['to_port'], $e['condition_expr'], $e['meta'] ?? null]);
             }
             $this->db->commit();
         } catch (\Throwable $e) {

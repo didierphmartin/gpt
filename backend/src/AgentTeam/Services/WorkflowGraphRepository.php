@@ -73,17 +73,21 @@ class WorkflowGraphRepository
         return $this->nodesIn($workflowId, $this->linkScope($workflowId));
     }
 
-    /** getNodes, with the links resolved in $scope (linkScope). */
-    private function nodesIn(int $workflowId, \Closure $scope): array
+    /**
+     * getNodes, with the links resolved in $scope (linkScope). $lower (the run path only, never the editor): a twin's
+     * Step rows are lowered first (TwinStep::lower), so a component step's component is resolved as a linked code
+     * node's is.
+     */
+    private function nodesIn(int $workflowId, \Closure $scope, bool $lower = false): array
     {
         $stmt = $this->db->prepare(
             "SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id"
         );
         $stmt->execute([$workflowId]);
 
-        $rows = array_map(function($row) {
+        $rows = array_map(function($row) use ($lower) {
             $row['config'] = $row['config'] ? json_decode($row['config'], true) : [];
-            return $row;
+            return $lower ? TwinStep::lower($row) : $row;
         }, $stmt->fetchAll(PDO::FETCH_ASSOC));
 
         // Linked nodes are filled for the workflow's owner, so every reader (compilers, docs) keeps
@@ -121,6 +125,10 @@ class WorkflowGraphRepository
             } else {
                 $cfg += ['code' => $c['code'], 'exits' => $c['exits'], 'mcp_servers' => $c['mcp_servers'], 'timeout_s' => $c['timeout_s'],
                     'arg_decls' => $c['args'], 'provides' => $c['provides']];
+            }
+            // A lowered component step: a Step has one output port, so one exit (the browser's _wfTwinComponents).
+            if ((($cfg['run'] ?? null)['kind'] ?? null) === 'component') {
+                $cfg['exits'] = ['done'];
             }
             $row['config'] = $cfg;
         }
@@ -166,9 +174,11 @@ class WorkflowGraphRepository
     public function getGraph(int $workflowId): array
     {
         $scope = $this->linkScope($workflowId);   // one owner and robot lookup for the nodes and the expansion
+        // A twin's Steps run as the node types they lower to (TwinStep), before the Workflow-node check: a workflow or
+        // process step is a Workflow node. Link meta (tags) is decoded for the runner.
         $graph = [
-            'nodes' => $this->nodesIn($workflowId, $scope),
-            'edges' => $this->getEdges($workflowId)
+            'nodes' => $this->nodesIn($workflowId, $scope, true),
+            'edges' => $this->runEdges($workflowId)
         ];
         $graph = $this->withStartOptions($graph, $scope);
         // Workflow nodes are replaced by the workflow they use (WorkflowNodeGraph), for runners and compilers only.
@@ -186,9 +196,20 @@ class WorkflowGraphRepository
                 return null;
             }
             $scope = $this->linkScope($id);
-            $b['graph'] = $this->withStartOptions(['nodes' => $this->nodesIn($id, $scope), 'edges' => $this->getEdges($id)], $scope);
+            $b['graph'] = $this->withStartOptions(['nodes' => $this->nodesIn($id, $scope, true), 'edges' => $this->runEdges($id)], $scope);
             return $b;
         });
+    }
+
+    /** getEdges, with each edge's meta (JSON column) decoded to an array or null, as the runner reads it. */
+    private function runEdges(int $workflowId): array
+    {
+        return array_map(function (array $e): array {
+            $m = $e['meta'] ?? null;
+            $m = is_string($m) ? json_decode($m, true) : $m;
+            $e['meta'] = is_array($m) ? $m : null;
+            return $e;
+        }, $this->getEdges($workflowId));
     }
 
     private function withStartOptions(array $graph, \Closure $scope): array
@@ -339,8 +360,8 @@ class WorkflowGraphRepository
     public function createEdge(int $workflowId, array $edgeData): int
     {
         $sql = "INSERT INTO workflow_edges
-                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)
-                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr)";
+                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)
+                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr, :meta)";
 
         $stmt = $this->db->prepare($sql);
         $stmt->execute([
@@ -349,7 +370,8 @@ class WorkflowGraphRepository
             'to_node_id' => (int) $edgeData['to_node_id'],
             'from_port' => $edgeData['from_port'] ?? 'output_1',
             'to_port' => $edgeData['to_port'] ?? 'input_1',
-            'condition_expr' => $edgeData['condition_expr'] ?? null
+            'condition_expr' => $edgeData['condition_expr'] ?? null,
+            'meta' => is_array($edgeData['meta'] ?? null) ? json_encode($edgeData['meta']) : null,
         ]);
 
         return (int) $this->db->lastInsertId();
@@ -449,7 +471,8 @@ class WorkflowGraphRepository
                         'to_node_id' => $toDbId,
                         'from_port' => $edge['from_port'] ?? 'output_1',
                         'to_port' => $edge['to_port'] ?? 'input_1',
-                        'condition_expr' => $edge['condition_expr'] ?? $edge['condition'] ?? null
+                        'condition_expr' => $edge['condition_expr'] ?? $edge['condition'] ?? null,
+                        'meta' => $edge['meta'] ?? null,
                     ]);
                 }
             }
@@ -499,19 +522,30 @@ class WorkflowGraphRepository
 
         $frontendEdges = [];
         foreach ($edges as $edge) {
-            $frontendEdges[] = [
-                'id' => (string) $edge['id'],
-                'from' => (string) $edge['from_node_id'],
-                'to' => (string) $edge['to_node_id'],
-                'from_port' => $edge['from_port'],
-                'to_port' => $edge['to_port'],
-                'condition' => $edge['condition_expr']
-            ];
+            $frontendEdges[] = self::edgeForFrontend($edge);
         }
 
         return [
             'nodes' => $frontendNodes,
             'edges' => $frontendEdges
+        ];
+    }
+
+    /** One workflow_edges row as the editor reads it; meta (JSON column) is decoded to an array or null. */
+    public static function edgeForFrontend(array $edge): array
+    {
+        $meta = $edge['meta'] ?? null;
+        if (is_string($meta)) {
+            $meta = json_decode($meta, true);
+        }
+        return [
+            'id' => (string) $edge['id'],
+            'from' => (string) $edge['from_node_id'],
+            'to' => (string) $edge['to_node_id'],
+            'from_port' => $edge['from_port'],
+            'to_port' => $edge['to_port'],
+            'condition' => $edge['condition_expr'],
+            'meta' => is_array($meta) ? $meta : null,
         ];
     }
 

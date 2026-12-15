@@ -68,6 +68,7 @@ class GraphWorkflowRunner
     private ExecutionTraceStore $traceStore;
     private string $runId = '';
     private ?int $currentWorkflowId = null;
+    private ?string $outputFolder = null;
     /** @var array<int,array> skill round-trip result (output/script/argv) keyed by node id */
     private array $skillResultByNode = [];
     /** @var array<int,bool> parallel nodes already finalized/emitted this run */
@@ -102,6 +103,16 @@ class GraphWorkflowRunner
         $this->outputStorage = new WorkflowOutputStorage($db, $config);
         $this->schemaRepository = new WorkflowSchemaRepository($db);
         $this->runLog = new WorkflowRunLog(WorkflowRunLog::defaultDir($config));
+    }
+
+    /**
+     * Someone watches this run at the editor (its run-stream): a twin's documentation step then asks them through the
+     * client-tool bridge. Off by default: a scheduled, API or robot run stops at such a step.
+     */
+    public function setAttended(bool $attended): self
+    {
+        $this->config['attended'] = $attended;
+        return $this;
     }
 
     /**
@@ -201,6 +212,8 @@ class GraphWorkflowRunner
         if (isset($node['config']['host_id'])) {
             $data['host_id'] = (int) $node['config']['host_id'];
             $data['path'] = $node['config']['path'] ?? [];
+            // Its entry and exit: when the Workflow node starts and ends on A's canvas (WorkflowNode.liveEvents).
+            if (isset($node['config']['role'])) $data['role'] = (string) $node['config']['role'];
         }
 
         if ($extra) {
@@ -269,6 +282,7 @@ class GraphWorkflowRunner
         // Phase 0: one run_id correlates all node traces of this workflow run.
         $this->runId = bin2hex(random_bytes(16));
         $this->currentWorkflowId = method_exists($workflow, 'getId') ? $workflow->getId() : null;
+        $this->outputFolder = method_exists($workflow, 'getOutputFolder') ? $workflow->getOutputFolder() : null;
         $this->skillResultByNode = [];
         $this->parallelEmitted = [];
         $this->currentUserId = $userId;
@@ -442,7 +456,7 @@ class GraphWorkflowRunner
                     $mergeStrategy = $config['merge_strategy'] ?? 'labeled';
                     $context = $this->buildContextForNode($node['id'], $edges, $executedNodes, $mergeStrategy);
                     $nodeInput = !empty($context) ? "Do your job on the following input:\n\n{$context}" : $this->promptFor($node, $userPrompt);
-                } elseif (in_array($node['node_type'], ['code', 'playbook', 'output', 'passthrough'], true)) {
+                } elseif (in_array($node['node_type'], ['code', 'playbook', 'output', 'passthrough', 'twin-pause'], true)) {
                     // what the node receives: its parents' output, as its run reads it (the form's Input tab)
                     $parents = CodeNodeStep::parents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
                     $nodeInput = $parents ? implode("\n\n", array_column($parents, 'text')) : $this->promptFor($node, $userPrompt);
@@ -962,6 +976,7 @@ class GraphWorkflowRunner
             'code' => $this->executeCodeNode($node, $userId, $userPrompt, $edges),
             'output' => $this->executeOutputNode($node, $edges, $executedNodes),
             'passthrough' => $this->executePassthroughNode($node, $edges, $executedNodes, $userPrompt),
+            'twin-pause' => $this->executeTwinPause($node, $edges),
             'workflow' => throw new \RuntimeException('Workflow node "' . ($node['config']['name'] ?? $node['id']) . '" was not expanded.'),
             default => ['type' => $nodeType, 'output' => null],
         };
@@ -998,8 +1013,19 @@ class GraphWorkflowRunner
             $docs = $this->buildDocumentsContext($node);
             $out = ['output' => $docs !== '' ? $docs . "\n\n---\n\n" . $text : $text, 'prompt' => $text];
         }
+        // The exit passes on its lone parent's envelope (its files and data too), as the Output rule passes its text.
+        $envelope = [];
+        if (($cfg['role'] ?? '') === 'exit') {
+            $from = array_values(array_unique(array_map(fn($e) => (int) $e['from_node_id'],
+                array_filter($edges, fn($e) => (int) $e['to_node_id'] === (int) $node['id']))));
+            $env = count($from) === 1 ? ($this->nodeOutputs[$from[0]]['envelope'] ?? null) : null;
+            if (is_array($env)) {
+                $envelope = ['envelope' => ['text' => (string) ($out['output'] ?? ''), 'data' => $env['data'] ?? null,
+                    'files' => is_array($env['files'] ?? null) ? array_values($env['files']) : []]];
+            }
+        }
         return ['type' => 'passthrough', 'output' => $out['output'] ?? '', 'agent_name' => (string) ($cfg['name'] ?? 'Workflow'),
-            'success' => true] + (isset($out['prompt']) ? ['prompt' => $out['prompt']] : []);
+            'success' => true] + (isset($out['prompt']) ? ['prompt' => $out['prompt']] : []) + $envelope;
     }
 
     /**
@@ -1887,9 +1913,10 @@ class GraphWorkflowRunner
         if ($msg = self::unsupportedNodeMessage('code', $this->config)) {
             throw new \RuntimeException($msg);
         }
-        $parents = CodeNodeStep::parents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
+        $parents = CodeNodeStep::harnessParents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
         $run = (new CodeNodeExecutor($this->db, $this->config))
-            ->run($node, $edges, array_keys($this->graphNodes), (string) $userId, $parents, $userPrompt);
+            ->run($node, $edges, array_keys($this->graphNodes), (string) $userId, $parents, $userPrompt,
+                CodeNodeExecutor::runFolder($this->outputFolder, $this->runId));
         $res = $run['result'];
         foreach ($res['tool_calls'] ?? [] as $c) {
             $this->nodeLog($node, 'info', 'tool', "{$c['server']}.{$c['tool']} ok=" . ($c['ok'] ? 'true' : 'false') . " ({$c['ms']} ms)");
@@ -1902,8 +1929,54 @@ class GraphWorkflowRunner
         if ($route['exit'] === 'error') {
             $this->nodeLog($node, 'error', 'done', "code node '{$run['data']['display']}' took its error exit: " . CodeNodeStep::reason($route['output']));
         }
+        // What it passes on (spec call 1): the text is its output; data and files when run() passed them.
+        $env = is_array($res['envelope'] ?? null) ? $res['envelope'] : [];
         return ['type' => 'code', 'output' => $route['output'], 'exit' => $route['exit'], 'success' => true,
+            'envelope' => ['text' => $route['output'], 'data' => $env['data'] ?? null,
+                'files' => is_array($env['files'] ?? null) ? array_values($env['files']) : []],
             'code_route' => $route];
+    }
+
+    /**
+     * A twin's documentation step: a person does it. Unattended (schedule, API, robot), the run stops here. Attended,
+     * the editor's pause modal asks through the client-tool bridge (as a browser skill runs) and the run waits for
+     * Done, whose {text, data, files} the step hands on, or Cancel. A cancel or no answer in time ends the run.
+     */
+    private function executeTwinPause(array $node, array $edges): array
+    {
+        $cfg = is_array($node['config'] ?? null) ? $node['config'] : [];
+        $name = trim((string) ($cfg['name'] ?? '')) ?: "node {$node['id']}";
+        if (empty($this->config['attended'])) {
+            throw new \RuntimeException("Step '{$name}' is not automated yet");
+        }
+        // One field per tag of its outgoing links (TwinStep.pauseFields); an untagged link counts as data.
+        $tags = [];
+        foreach ($edges as $e) {
+            if ((int) $e['from_node_id'] === (int) $node['id']) {
+                $tags[] = (string) ((is_array($e['meta'] ?? null) ? ($e['meta']['tag'] ?? '') : '') ?: 'data');
+            }
+        }
+        $toolCallId = SkillToolBridge::generateToolCallId();
+        $this->nodeLog($node, 'info', 'skill', 'waiting on a person');
+        $this->emitNodeEvent('client_tool_call', $node, [
+            'agent_name' => $name,
+            'tool_call_id' => $toolCallId,
+            'tool_calls' => [['id' => $toolCallId, 'function' => ['name' => 'twin_pause',
+                'arguments' => ['node_id' => $node['id'], 'name' => $name, 'doc' => (string) ($cfg['doc'] ?? ''), 'tags' => $tags]]]],
+        ]);
+        $answer = (new SkillToolBridge())->awaitResult($toolCallId, (int) ($this->config['twin_pause_timeout_ms'] ?? 1800000));
+        if ($answer === null || ($answer['cancelled'] ?? false) === true) {
+            throw new \RuntimeException("Run cancelled at step '{$name}'");
+        }
+        $got = is_array($answer['envelope'] ?? null) ? $answer['envelope'] : [];
+        $env = ['text' => (string) ($got['text'] ?? ''), 'data' => $got['data'] ?? null,
+            'files' => is_array($got['files'] ?? null) ? array_values($got['files']) : []];
+        // The node's output, as the browser's pause shows it: the text, else the data, else the file names.
+        $output = $env['text'] !== '' ? $env['text']
+            : ($env['data'] !== null ? (string) json_encode($env['data'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)
+            : (implode(', ', array_map(fn($f) => (string) ($f['name'] ?? ''), $env['files'])) ?: "Step '{$name}' done"));
+        $this->nodeLog($node, 'info', 'done', 'done by a person');
+        return ['type' => 'twin-pause', 'output' => $output, 'success' => true, 'agent_name' => $name, 'envelope' => $env];
     }
 
     /**

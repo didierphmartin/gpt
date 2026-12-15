@@ -1,4 +1,97 @@
 {
+  "nav": {
+    "twins": "Digital Twin"
+  },
+  "twin": {
+    "new": "New",
+    "empty": "No digital twins yet.",
+    "namePlaceholder": "Name",
+    "create": "Create",
+    "editorUnavailable": "Workflow editor not available",
+    "step": {
+      "paletteName": "Step",
+      "paletteText": "Text",
+      "paletteTextDesc": "A step described in text",
+      "paletteCode": "Code",
+      "paletteCodeDesc": "A step that runs code",
+      "title": "Step",
+      "name": "Name",
+      "mandatory": "mandatory",
+      "optional": "optional",
+      "nameRequired": "Give the step a name",
+      "nameTaken": "Another step already has this name",
+      "doc": "Documentation",
+      "noDoc": "No documentation yet",
+      "attach": "Attach runnable",
+      "detach": "Detach",
+      "save": "Save",
+      "kinds": {
+        "none": "None (documentation only)",
+        "code": "Code",
+        "component": "Code component",
+        "workflow": "Workflow",
+        "process": "Sub-process (another twin)",
+        "tool": "MCP tool call"
+      },
+      "inlineCode": "inline Python",
+      "codeRequired": "Write the code, or choose None",
+      "component": "Component",
+      "chooseComponent": "Choose a component…",
+      "noComponents": "No code components yet. Add one in the Code Library.",
+      "pickComponent": "Choose a component, or choose None",
+      "workflow": "Workflow",
+      "process": "Sub-process",
+      "choose": "Choose…",
+      "open": "Open",
+      "pickWorkflow": "Choose what to attach, or choose None",
+      "server": "MCP server",
+      "tool": "Tool",
+      "chooseTool": "Choose a tool…",
+      "chooseServerFirst": "Choose a server first",
+      "listingTools": "Listing tools…",
+      "toolsFailed": "Couldn't list tools: {{error}}",
+      "toolNeedsBoth": "Choose a server and a tool to attach a tool call",
+      "notYours": "not yours",
+      "disabled": "disabled",
+      "noServers": "No MCP servers yet. Add one in Settings → MCP Servers.",
+      "args": "Arguments",
+      "argsHint": "A value may hold {name} placeholders, filled from the step’s input.",
+      "noArgs": "No arguments.",
+      "argsMissing": "Required arguments left empty: {{names}}"
+    },
+    "link": {
+      "title": "Link",
+      "tag": "What moves",
+      "tagFile": "File",
+      "tagData": "Data",
+      "tagTrigger": "Trigger",
+      "transport": "Transport",
+      "transportHint": "MFT, Kafka, SFTP…",
+      "detail": "Detail",
+      "note": "Note",
+      "save": "Save",
+      "edit": "Edit this link"
+    },
+    "warn": {
+      "noFiles": "This step's code does not return files, but the link carries a file",
+      "toolNoFiles": "A tool step does not hand on files yet, but the link carries a file"
+    },
+    "pause": {
+      "title": "Step: {{name}}",
+      "instructions": "A person does this step. Do it, then press Done.",
+      "file": "Files to hand on",
+      "data": "Data to hand on",
+      "trigger": "Confirm the step is done",
+      "dataHint": "JSON is handed on as data; any other text as text.",
+      "done": "Done",
+      "cancel": "Cancel",
+      "waiting": "waiting on a person",
+      "doneLog": "done by a person",
+      "doneOutput": "Step '{{name}}' done",
+      "cancelledNode": "run cancelled at this step",
+      "cancelled": "Run cancelled at step '{{name}}'."
+    }
+  },
   "heal": {
     "noPyodide": "Skill runtime not ready — open a skill once, then retry.",
     "scanning": "Scanning traces…",
@@ -2159,8 +2252,8 @@
     },
     "disabledDropped": "Some nodes had “Disable execution” set, which no longer exists, so they now run: {{names}}. To skip a node while debugging, turn on Debug mode (Workflow Settings): a node whose output is kept is reused.",
     "nodeView": {
-        "empty": "No result yet: run this node.",
-        "bad": "This node's result cannot be shown."
+      "empty": "No result yet: run this node.",
+      "bad": "This node's result cannot be shown."
     },
     "loop": {
       "maxRunsLabel": "Max loop runs",
@@ -2925,6 +3018,34 @@
           }
         }
       }
+    },
+    "workflowNode": {
+      "paletteName": "Workflow",
+      "paletteDesc": "Uses another workflow",
+      "uses": "uses:",
+      "open": "Open",
+      "none": "No workflow chosen",
+      "pick": "Choose the workflow this node uses (✏️).",
+      "pickTitle": "Workflow node",
+      "name": "Node name",
+      "workflow": "Workflow it uses",
+      "byReference": "The node uses that workflow as it is when this one runs: later changes to it apply here too.",
+      "choose": "— Choose a workflow —",
+      "required": "Give the node a name and choose a workflow.",
+      "save": "Save",
+      "warn": {
+        "missing": "The workflow it used no longer exists.",
+        "outputs": "That workflow must have exactly one Output node (it has {{n}}).",
+        "kind": "That workflow is {{kind}} and cannot be used as a step.",
+        "startOption": "That workflow starts on a Start option and cannot be used as a step.",
+        "owner": "That workflow belongs to another owner."
+      },
+      "kinds": {
+        "swarm": "a swarm",
+        "realtime": "a voice (realtime) workflow",
+        "ingestion": "an ingestion workflow"
+      },
+      "exportRefused": "This workflow uses workflow \"{{b}}\" (node \"{{w}}\"). Workflow packages cannot contain Workflow nodes yet."
     }
   },
   "robot": {
