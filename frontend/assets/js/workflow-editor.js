@@ -2968,8 +2968,7 @@ class WorkflowEditor {
 
                 // Step nodes (Digital Twin): name, text and the attached runnable.
                 if (editBtn.dataset.step === 'true' && nodeId) {
-                    if (this.editor.getNodeFromId(nodeId)?.data?.run?.kind === 'code') this._editStepCode(nodeId);
-                    else this.showStepNodeModal(nodeId);
+                    this.showStepNodeModal(nodeId);
                     return;
                 }
 
@@ -10693,30 +10692,6 @@ class WorkflowEditor {
     }
 
     /** The node's look from its data: header step-doc (📄, muted) or step-active (⚙️), and its body text. */
-    /**
-     * ✏️ on a step with inline code: the Code node's window (code editor, exits, MCP servers, assistant), not the
-     * step form. Its Save writes the step's name and code; the step's documentation is kept as it is.
-     */
-    _editStepCode(nodeId) {
-        const d = this.editor.getNodeFromId(nodeId)?.data || {};
-        const run = d.run || {};
-        this.showCodeNodeModal(nodeId, {
-            data: { name: d.name, code: run.code, exits: run.exits, mcp_servers: run.mcp_servers, timeout_s: run.timeout_s, args: run.args },
-            onApply: (cfg) => {
-                const cur = this.editor.getNodeFromId(nodeId)?.data || {};
-                const wanted = String(cfg.name || '').trim();
-                // Step names are unique in a twin (link labels are keyed by them): a taken name keeps the old one.
-                const name = wanted && window.TwinStep.uniqueName(this._stepNames(nodeId), wanted) ? wanted : cur.name;
-                const next = { kind: 'code', code: cfg.code, mcp_servers: cfg.mcp_servers, timeout_s: cfg.timeout_s,
-                    ...(cfg.args && Object.keys(cfg.args).length ? { args: cfg.args } : {}) };
-                this.editor.updateNodeDataFromId(nodeId, { ...cur, name, run: next });
-                this._workflowDirty = true;
-                this.updateStepNodeDisplay(nodeId);
-                if (name !== cur.name) this._wfRekeyLinkMeta(nodeId, cur);
-            },
-        });
-    }
-
     updateStepNodeDisplay(nodeId) {
         const d = this.editor.getNodeFromId(nodeId)?.data || {};
         const root = document.querySelector(`#node-${nodeId} .step-node`);
