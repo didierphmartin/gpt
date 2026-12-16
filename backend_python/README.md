@@ -7,7 +7,8 @@ interoperate across all three backends. Spec: `../docs/superpowers/specs/2026-09
 ## Run
     python3.13 -m venv .venv && source .venv/bin/activate
     pip install -r requirements-dev.txt
-    ./run.sh                      # uvicorn on http://localhost:3002 (reads ../backend/.env if no local .env)
+    ./run.sh                      # uvicorn on http://localhost:3002, this machine only (reads ../backend/.env if no local .env);
+                                  # BACKEND_HOST=0.0.0.0 ./run.sh opens it to the network, with automatic sign-in off
 
 Point the frontend at it: Settings → Account → Backend Connection → Python (admin only), or
 `localStorage.setItem('BACKEND_KIND','python'); location.reload()`.

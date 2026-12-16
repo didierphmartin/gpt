@@ -66,6 +66,18 @@ def _format_mtime(ts: float) -> str:
     return php_date('Y-m-d H:i:s', dt=datetime.fromtimestamp(ts, php_tz()))
 
 
+def _assert_safe_relative(path: str) -> None:
+    """Refuses a path with a `..` segment, a backslash (a separator on Windows) or a NUL; `.` and `a..b` stay allowed."""
+    if '\\' in path or '\0' in path or '..' in path.split('/'):
+        raise ValueError('The output folder and file name cannot contain "..", "\\" or NUL')
+
+
+def _local_path(basePath: str, userId: int, path: str) -> str:
+    """basePath/userId/path, refused if path is unsafe (a second check: every caller already built it safely)."""
+    _assert_safe_relative(path)
+    return basePath + '/' + str(userId) + '/' + path
+
+
 class WorkflowOutputStorage:
     ROOT_FOLDER = 'synergyaichatroot'
 
@@ -78,7 +90,12 @@ class WorkflowOutputStorage:
 
     def buildFullPath(self, userFolder: str, path: str = '') -> str:
         """Build the full path including the root folder.
-        Structure: synergyaichatroot/{user_folder}/{path}"""
+        Structure: synergyaichatroot/{user_folder}/{path}
+
+        Both parts are the user's text (the workflow's output_folder, the {filename} of the outputs route):
+        a `..` segment would step out of the outputs folder to any file the server can read or write."""
+        _assert_safe_relative(userFolder or '')
+        _assert_safe_relative(path or '')
         parts = [self.ROOT_FOLDER]
         if not php_empty(userFolder):
             parts.append(php_trim(userFolder, '/'))
@@ -311,7 +328,7 @@ class WorkflowOutputStorage:
 
     def saveToLocalFallback(self, path: str, content: str, userId: int) -> dict:
         basePath = self._basePath()
-        fullPath = basePath + '/' + str(userId) + '/' + path
+        fullPath = _local_path(basePath, userId, path)
         dirPath = os.path.dirname(fullPath)
 
         if not os.path.isdir(dirPath):
@@ -331,7 +348,7 @@ class WorkflowOutputStorage:
 
     def listFromLocalFallback(self, folder: str, pattern: str, userId: int) -> list:
         basePath = self._basePath()
-        fullPath = basePath + '/' + str(userId) + '/' + folder
+        fullPath = _local_path(basePath, userId, folder)
 
         if not os.path.isdir(fullPath):
             return []
@@ -364,9 +381,9 @@ class WorkflowOutputStorage:
 
     def readFromLocalFallback(self, path: str, userId: int) -> str:
         basePath = self._basePath()
-        fullPath = basePath + '/' + str(userId) + '/' + path
+        fullPath = _local_path(basePath, userId, path)
 
-        if not os.path.exists(fullPath):
+        if not os.path.isfile(fullPath):
             raise RuntimeError(f"File not found: {path}")
 
         with open(fullPath, 'r', encoding='utf-8') as fh:
