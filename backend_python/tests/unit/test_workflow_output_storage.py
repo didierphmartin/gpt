@@ -350,3 +350,61 @@ def test_save_output_then_get_output_round_trip(tmp_path, monkeypatch):
     assert get_result['success'] is True
     assert get_result['filename'] == save_result['filename']
     assert json.loads(get_result['content']) == {'a': 1}
+
+
+# ─── `..` in the output folder or file name (PHP WorkflowOutputPathTest) ──
+# output_folder "../../../../backend" + GET outputs/.env read backend/.env, and saving wrote under the traversed folder.
+
+def _traversal_setup(tmp_path):
+    base = tmp_path / 'outputs'
+    (base / '3' / 'synergyaichatroot' / 'synergyAI').mkdir(parents=True)  # as after a first saved run
+    (tmp_path / 'secret.env').write_text('JWT_SECRET=top')
+    return base
+
+
+def _storage(folder, base):
+    db = FakeDb(one=[_workflow_row(output_folder=folder), {'storage_provider': 'local', 'storage_folder': 'synergyAI'}])
+    return svc(db, tmp_root=base)
+
+
+def test_dot_dot_folder_cannot_read_outside_the_outputs(tmp_path):
+    base = _traversal_setup(tmp_path)
+    result = _storage('../../..', base).getOutput(5, 3, 'secret.env')
+    assert result['success'] is False
+    assert 'content' not in result
+
+
+@pytest.mark.parametrize('folder,filename', [
+    (None, '..'), ('synergyAI/../../../..', 'secret.env'), ('a/..\\..', 'secret.env'), ('a\0b', 'secret.env'),
+])
+def test_unsafe_folder_or_filename_is_refused(tmp_path, folder, filename):
+    base = _traversal_setup(tmp_path)
+    assert _storage(folder, base).getOutput(5, 3, filename)['success'] is False
+
+
+def test_dot_dot_folder_cannot_write_or_list(tmp_path):
+    base = _traversal_setup(tmp_path)
+    assert _storage('../../..', base).saveOutput(5, 3, {'x': 1})['success'] is False
+    assert _storage('../../..', base).listOutputs(5, 3)['success'] is False
+    assert sorted(os.listdir(tmp_path)) == ['outputs', 'secret.env']
+
+
+def test_local_fallbacks_refuse_dot_dot_directly(tmp_path):
+    s = svc(tmp_root=tmp_path)
+    with pytest.raises(ValueError):
+        s.readFromLocalFallback('../x', 3)
+    with pytest.raises(ValueError):
+        s.listFromLocalFallback('a/../..', '', 3)
+    with pytest.raises(ValueError):
+        s.saveToLocalFallback('../x.json', '{}', 3)
+
+
+@pytest.mark.parametrize('folder', ['synergyAI/outputs/workflow/', '/abs/looking/folder', 'my..notes'])
+def test_normal_folders_still_work(tmp_path, folder):
+    base = tmp_path / 'outputs'
+    saved = _storage(folder, base).saveOutput(5, 3, {'answer': 42})
+    assert saved['success'] is True
+    read = _storage(folder, base).getOutput(5, 3, saved['filename'])
+    assert read['success'] is True and '42' in read['content']
+    files = _storage(folder, base).listOutputs(5, 3)['files']
+    assert [f['name'] for f in files] == [saved['filename']]
