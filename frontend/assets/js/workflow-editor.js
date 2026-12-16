@@ -2941,6 +2941,14 @@ class WorkflowEditor {
             }
             dragStartPos = null;
 
+            // A model warning opens the node's form, as its pen does (the form preselects a model that can run).
+            const modelWarn = e.target.closest('.wf-model-warn');
+            if (modelWarn) {
+                e.stopPropagation();
+                modelWarn.closest('.drawflow-node')?.querySelector('.node-edit-btn')?.click();
+                return;
+            }
+
             const editBtn = e.target.closest('.node-edit-btn');
             if (editBtn) {
                 e.stopPropagation();
@@ -7749,6 +7757,7 @@ class WorkflowEditor {
         this.importGraphFromBackend({ nodes, edges });
         this._refreshDecisionBadges().catch(() => {});
         this._refreshMissingBadges().catch(() => {});
+        this._refreshModelWarnings().catch(() => {});
         this.restorePromptFromStartNode(nodes);
         this._applyOrchestrationToCanvas();
 
@@ -13937,6 +13946,10 @@ class WorkflowEditor {
         // chosen, the user's pick from /providers (`model`) else the plan's first.
         const noDefault = provider === 'copilot';
         if (noDefault && !current) current = entry?.model || models[0]?.id || '';
+        // A model the plan does not list cannot run: the closest one the plan has is selected instead (saved on Done).
+        if (noDefault && current && models.length && !models.some((m) => m.id === current) && window.ModelCheck) {
+            current = window.ModelCheck.closest(current, models.map((m) => m.id), entry?.model);
+        }
         let html = noDefault ? '' : `<option value="" ${!current ? 'selected' : ''}>(provider default)</option>`;
         let found = false;
         for (const m of models) {
@@ -15402,6 +15415,7 @@ class WorkflowEditor {
                 this.restoreNodeTimers();   // a redraw during or after a run keeps the finished nodes' times
                 this._refreshDecisionBadges().catch(() => {});
                 this._refreshMissingBadges().catch(() => {});
+                this._refreshModelWarnings().catch(() => {});
 
                 // Restore prompt from start node if saved
                 this.restorePromptFromStartNode(workflowData.graph.nodes);
@@ -21796,6 +21810,7 @@ class WorkflowEditor {
                 const providerDisplay = agent.provider || agent.llm_provider || '';
                 bodyElement.innerHTML = this._agentNodeBodyHtml({ provider: providerDisplay, agentId: agent.id });
                 this._refreshDecisionBadges(nodeId).catch(() => {});
+                this._refreshModelWarnings().catch(() => {});
             }
 
             // Change from template yellow to configured style
@@ -22746,6 +22761,7 @@ class WorkflowEditor {
             if (!Array.isArray(list)) return null;
             this.providers = list;
             this.providersLoaded = true;
+            this._refreshModelWarnings().catch(() => {});   // the canvas shows what the run found
             return list;
         } catch (_) {
             return null;
@@ -24972,6 +24988,41 @@ Based on the analysis...
         }
     }
 
+    /**
+     * The canvas's model warnings: node id → text, naming the model and its provider (spec 2026-12-15-model-preflight).
+     * Same rules as the run's check (ModelCheck); none before the provider list was read.
+     */
+    _modelWarnings(nodes) {
+        const MC = window.ModelCheck;
+        const out = {};
+        if (!MC || !this.providersLoaded) return out;
+        const list = MC.problems(nodes, this.providers, { isLlmNode: (id) => this._wfNodeKind(id, nodes) === 'agent' });
+        for (const p of list) {
+            const w = p.id != null ? MC.nodeWarning(p) : null;
+            if (!w) continue;
+            out[p.id] = this.t(w.key, { ...w.vars, model: w.vars.model || this.t('workflow.modelCheck.defaultModel') });
+        }
+        return out;
+    }
+
+    /** One bold red line on each agent node whose model can't be reached; a click opens its form. Whole-canvas pass. */
+    async _refreshModelWarnings() {
+        await this.loadProviders();
+        if (!this.container) return;
+        // Read the canvas after the wait: a Save or another load may have replaced it meanwhile.
+        const warnings = this._modelWarnings(this.editor?.drawflow?.drawflow?.Home?.data || {});
+        this.container.querySelectorAll('.wf-model-warn').forEach((el) => el.remove());
+        for (const [id, text] of Object.entries(warnings)) {
+            const box = document.querySelector(`#node-${id} .workflow-node`);
+            if (!box) continue;
+            const row = document.createElement('div');
+            row.className = 'wf-model-warn';
+            row.textContent = text;   // names come from node data: never HTML
+            row.title = this.t('workflow.modelCheck.open');
+            box.appendChild(row);
+        }
+    }
+
     /** GET /dispatch/providers → {default, providers} or null when it cannot be read. `fresh` skips the per-run cache. */
     /**
      * A dispatcher that routes with a decision model shows that provider on its
@@ -26413,6 +26464,7 @@ Based on the analysis...
         if (bodyElement) {
             bodyElement.innerHTML = this._agentNodeBodyHtml({ provider: agentData.provider, agentId: newNodeData.agent_id || '' });
             this._refreshDecisionBadges(nodeId).catch(() => {});
+            this._refreshModelWarnings().catch(() => {});
         }
 
         // Update the workflow-node div
