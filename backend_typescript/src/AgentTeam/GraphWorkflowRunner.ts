@@ -36,6 +36,7 @@ import { CodeNodeEmit } from './CodeNodeEmit';
 import { PlaybookNodeRunner } from './PlaybookNodeRunner';
 import { PlaybookSource } from './PlaybookSource';
 import { PlaybookOutcome } from './PlaybookOutcome';
+import { ModelCheck, CheckedAgent } from './ModelCheck';
 
 /**
  * Faithful port of the start/agent/output execution paths of
@@ -254,6 +255,70 @@ export class GraphWorkflowRunner {
     this.traceStore = new ExecutionTraceStore();
   }
 
+  /** The run user's /providers list (ProviderController.providers), null when unreadable; unset: no check. */
+  private providerList: ((userId: number) => Promise<any[] | null>) | null = null;
+
+  /**
+   * Check the models before a run (spec 2026-12-15-model-preflight-design): list(userId) gives the providers the run
+   * user has, null when they cannot be read. Without one, nothing is checked. Mirrors GraphWorkflowRunner::setProviderList.
+   */
+  setProviderList(list: ((userId: number) => Promise<any[] | null>) | null): this {
+    this.providerList = list;
+    return this;
+  }
+
+  /**
+   * The production list for setProviderList: what GET /providers gives the run user (ProviderController.providers),
+   * null when it cannot be read (the run is then not checked, as in the browser).
+   */
+  static providerListFor(): (userId: number) => Promise<any[] | null> {
+    return async (userId: number) => {
+      try {
+        const { ProviderController } = await import('../Controllers/ProviderController');
+        return await new ProviderController().providers(userId);
+      } catch (e: any) {
+        console.error('[GraphWorkflowRunner] model check skipped, providers unreadable: ' + (e?.message ?? e));
+        return null;
+      }
+    };
+  }
+
+  /**
+   * The run's agents as ModelCheck reads them, resolved as executeAgentNode resolves them: a linked agent (agent_id) by
+   * its own record, an inline one by its node. A node that cannot run (blank, agent gone) is left to the run's own
+   * error. A node of a used workflow is named by its path: "W › b1".
+   */
+  private async modelCheckAgents(nodes: any[]): Promise<CheckedAgent[]> {
+    const out: CheckedAgent[] = [];
+    // The graph's own order (PHP's array keeps it): a Record keyed by id would list a used workflow's nodes last.
+    for (const node of nodes) {
+      if ((node.node_type ?? '') !== 'agent') continue;
+      const config = isPlainObject(node.config) ? node.config : {};
+      const agentId = node.agent_id ?? null;
+      let name: string;
+      let a: Omit<CheckedAgent, 'name'>;
+      if (agentId) {
+        const agent = await this.agentRepository.findById(agentId);
+        if (!agent) continue;
+        name = String(config.agent_name ?? agent.name);
+        const settings = isPlainObject(agent.settings) ? agent.settings : {};
+        a = { provider: String(agent.provider ?? ''), model: agent.model ?? null, agent_type: agent.agentType ?? null,
+          routing_mode: settings.routing_mode ?? null };
+      } else if (!phpEmpty(config.agent_name) || !phpEmpty(config.instructions) || !phpEmpty(config.skill)
+        || !phpEmpty(config.skill_content)) {
+        name = String(config.agent_name ?? config.name ?? 'Inline Agent');
+        const settings = isPlainObject(config.settings) ? config.settings : {};
+        a = { provider: String(config.agent_provider ?? config.provider ?? 'openai'), model: config.model ?? null,
+          agent_type: config.agent_type ?? 'worker', routing_mode: settings.routing_mode ?? null };
+      } else {
+        continue;
+      }
+      const p = Array.isArray(config.path) ? config.path : [];
+      out.push({ name: [...p, name].join(' › '), ...a });
+    }
+    return out;
+  }
+
   /**
    * Someone watches this run at the editor (its run-stream): a twin's documentation step then asks them through the
    * client-tool bridge. Off by default: a scheduled, API or robot run stops at such a step.
@@ -439,6 +504,12 @@ export class GraphWorkflowRunner {
       this.graphNodes = nodes;
       this.workflowName = String(workflow.name ?? '');
       const edges = graph.edges;
+
+      // Models checked before a run: a model or provider the run user can't reach refuses the run, naming each.
+      if (this.providerList !== null) {
+        const refusal = ModelCheck.refusal(ModelCheck.problems(await this.modelCheckAgents(graph.nodes), await this.providerList(userId)));
+        if (refusal !== '') throw new Error(refusal);
+      }
 
       this.emitWorkflowEvent('workflow_start', workflow, {
         run_id: this.runId,
@@ -2829,4 +2900,8 @@ export class GraphWorkflowRunner {
 
 function rtrim(s: string): string {
   return s.replace(/\s+$/, '');
+}
+
+function isPlainObject(v: any): v is Record<string, any> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
 }

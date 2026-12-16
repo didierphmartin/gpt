@@ -1118,7 +1118,7 @@ export class WorkflowController {
       const runAs = await this.ownership().runAs(userId, workflowId);
       let result: Record<string, any>;
       if (isGraphWorkflow) {
-        result = await new GraphWorkflowRunner().run(workflow, runAs, inputVariables);
+        result = await new GraphWorkflowRunner().setProviderList(GraphWorkflowRunner.providerListFor()).run(workflow, runAs, inputVariables);
       } else {
         result = await new WorkflowRunner().run(workflow, runAs, inputVariables);
       }
@@ -1246,7 +1246,7 @@ export class WorkflowController {
         // A robot workflow runs (and is recorded) as the robot. The stream context keeps the caller: the browser at
         // the editor answers its client tools.
         const streamContext = new StreamContext(sseCallback, userId);
-        const runner = new GraphWorkflowRunner().setStreamContext(streamContext);
+        const runner = new GraphWorkflowRunner().setStreamContext(streamContext).setProviderList(GraphWorkflowRunner.providerListFor());
         // Unattended unless the caller says it can answer a twin_pause (GraphWorkflowRunner.setAttended).
         runner.setAttended(WorkflowController.runIsAttended(body));
         await runner.run(workflow, await this.ownership().runAs(userId, workflowId), inputVariables, clientSkills, inlineDocuments, scratchFiles);

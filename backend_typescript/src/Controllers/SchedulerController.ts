@@ -130,7 +130,7 @@ export class SchedulerController {
     const workflowRepository = new WorkflowRepository();
     const tick = new ScheduleTick(
       this.scheduleService,
-      ScheduleTick.workflowRunner(workflowRepository, workflowRepository.graphRepository, new GraphWorkflowRunner(config), new WorkflowRunner(),
+      ScheduleTick.workflowRunner(workflowRepository, workflowRepository.graphRepository, new GraphWorkflowRunner(config).setProviderList(GraphWorkflowRunner.providerListFor()), new WorkflowRunner(),
       RobotSkillPolicy.fromEnv()),
     );
     // A missing active_workflows table (not migrated yet) must not break the tick: then nothing is due, never every schedule.

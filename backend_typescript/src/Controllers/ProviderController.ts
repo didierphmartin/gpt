@@ -67,18 +67,52 @@ export class ProviderController {
     }
   }
 
+  /**
+   * The providers the user may pick, as GET /providers lists them (Copilot plan only, or the enabled providers the
+   * role package allows, marked with the user's own keys). Also what a server run checks its models against
+   * (GraphWorkflowRunner.setProviderList, spec 2026-12-15-model-preflight-design). Mirrors ProviderController::providers.
+   */
+  async providers(userId: number | null): Promise<any[]> {
+    return (await this.providerState(userId)).providers;
+  }
+
+  private async providerState(userId: any): Promise<{ providers: any[]; userHasCustomKeys: boolean; userEnabledProviders: string[] }> {
+    const userIdForPackage = userId !== null && userId !== undefined && /^\d+$/.test(String(userId)) ? Number(userId) : null;
+    // A GitHub Copilot user is offered the Copilot plan only: never a key provider (and no package filter).
+    const copilot = await CopilotAccess.isRouted(CopilotAccess.userId(userId));
+    let allProviders = copilot ? [await this.copilotProvider(CopilotAccess.userId(userId))] : await this.getProvidersFromDatabase();
+
+    // Package-based allowlist: keep only providers the caller's role-based package has enabled.
+    const allowedProviders = copilot ? null : await this.resolvePackageAllowedProviders(userIdForPackage);
+    if (allowedProviders !== null) allProviders = allProviders.filter((p) => allowedProviders.includes(p.name ?? ''));
+
+    let userHasCustomKeys = false;
+    let userEnabledProviders: string[] = [];
+    if (userId) {
+      const keys = await db
+        .selectFrom('user_api_keys')
+        .select('provider')
+        .where('user_id', '=', userId)
+        .where('api_key', 'is not', null)
+        .where('api_key', '!=', '')
+        .execute();
+      userEnabledProviders = keys.map((k) => k.provider);
+      userHasCustomKeys = userEnabledProviders.length > 0;
+    }
+
+    const providers = allProviders.map((p) => {
+      const user_has_key = userEnabledProviders.includes(p.name);
+      return { ...p, user_has_key, available: userHasCustomKeys ? p.available || user_has_key : p.available };
+    });
+    return { providers, userHasCustomKeys, userEnabledProviders };
+  }
+
   /** GET /api/v1/providers */
   async list(ctx: Ctx): Promise<ControllerResult> {
     try {
       const userId = ctx.user_id;
       const userIdForPackage = userId !== null && userId !== undefined && /^\d+$/.test(String(userId)) ? Number(userId) : null;
-      // A GitHub Copilot user is offered the Copilot plan only: never a key provider (and no package filter).
-      const copilot = await CopilotAccess.isRouted(CopilotAccess.userId(userId));
-      let allProviders = copilot ? [await this.copilotProvider(CopilotAccess.userId(userId))] : await this.getProvidersFromDatabase();
-
-      // Package-based allowlist: keep only providers the caller's role-based package has enabled.
-      const allowedProviders = copilot ? null : await this.resolvePackageAllowedProviders(userIdForPackage);
-      if (allowedProviders !== null) allProviders = allProviders.filter((p) => allowedProviders.includes(p.name ?? ''));
+      const { providers, userHasCustomKeys, userEnabledProviders } = await this.providerState(userId);
 
       // Built-in function names + the GLOBAL MCP servers' tool names the package allows (PHP loads
       // with no user, so private servers are not listed) + the delegation tools.
@@ -92,25 +126,6 @@ export class ProviderController {
         console.error('ProviderController: Failed to load MCP tools: ' + (e?.message ?? e));
       }
       for (const name of AgentDelegationFunctions.getToolNames()) functions.push(name);
-
-      let userHasCustomKeys = false;
-      let userEnabledProviders: string[] = [];
-      if (userId) {
-        const keys = await db
-          .selectFrom('user_api_keys')
-          .select('provider')
-          .where('user_id', '=', userId)
-          .where('api_key', 'is not', null)
-          .where('api_key', '!=', '')
-          .execute();
-        userEnabledProviders = keys.map((k) => k.provider);
-        userHasCustomKeys = userEnabledProviders.length > 0;
-      }
-
-      const providers = allProviders.map((p) => {
-        const user_has_key = userEnabledProviders.includes(p.name);
-        return { ...p, user_has_key, available: userHasCustomKeys ? p.available || user_has_key : p.available };
-      });
 
       return {
         success: true,

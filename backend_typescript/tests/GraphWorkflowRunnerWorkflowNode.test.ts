@@ -30,7 +30,7 @@ function b(instructions = 'Do it.') {
  * agent routes to (route_to), or null. Returns the run result, every agent call in order and the run's events.
  */
 async function runA(a: any, wfs: any[], replies: Record<string, (input: string) => string>, routeTo: string | null = null,
-  prompt = 'A-PROMPT'): Promise<{ out: any; calls: Call[]; events: any[] }> {
+  prompt = 'A-PROMPT', check: { providers?: any[] | null; agentRows?: Record<number, any> } = {}): Promise<{ out: any; calls: Call[]; events: any[] }> {
   const graph = await WorkflowNodeGraph.expand(a, { id: 1, name: 'A', user_id: 7 }, loader(wfs));
   const calls: Call[] = [];
   const h = makeRunnerHarness({
@@ -47,7 +47,12 @@ async function runA(a: any, wfs: any[], replies: Record<string, (input: string) 
         return { success: true, text: reply(input), usage: { input_tokens: 1, output_tokens: 1 } };
       },
     },
+    agentRepository: { findById: async (id: any) => check.agentRows?.[Number(id)] ?? null },
   });
+  if ('providers' in check) {
+    const providers = check.providers ?? null;
+    h.runner.setProviderList(async () => providers);
+  }
   try {
     const out = await h.runner.run({ id: 1, name: 'A' }, 7, { prompt });
     const events: any[] = [];
@@ -112,6 +117,51 @@ test('testEntryAndExitEventsCarryTheirRole', async () => {
   const roles = events.filter((e) => e.node_type === 'passthrough').map((e) => [e.type, e.role ?? null]);
   assert.ok(roles.some(([t, r]) => t === 'node_start' && r === 'entry'), JSON.stringify(roles));
   assert.ok(roles.some(([t, r]) => t === 'node_complete' && r === 'exit'), JSON.stringify(roles));
+});
+
+test('testModelsOutsideTheCopilotPlanRefuseTheRunBeforeAnyNode', async () => {
+  const a = g([[1, 'start', 'Start'], agent(2, 'a2'), [3, 'workflow', 'W', { workflow_id: 20 }], [4, 'output', 'Out']],
+    [[1, 2], [2, 3], [3, 4]]);
+  const providers = [{ name: 'copilot', available: true, supported_models: ['gpt-5.2'], model: 'gpt-5.2' }];
+  const { out, calls } = await runA(a, [b()], {}, null, 'A-PROMPT', { providers });
+  assert.equal(out.success, false);
+  assert.equal(out.error, [
+    "This workflow can't run yet:",
+    '- a2: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+    '- W › b1: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+  ].join('\n'));
+  assert.deepEqual(calls, [], 'no node runs');
+});
+
+test('testTheRefusalListsTheNodesInGraphOrder', async () => {
+  // W (id 2) expands to ids past 500 000 000: its b1 still comes before a3 (id 3), as in PHP.
+  const a = g([[1, 'start', 'Start'], [2, 'workflow', 'W', { workflow_id: 20 }], agent(3, 'a3'), [4, 'output', 'Out']],
+    [[1, 2], [2, 3], [3, 4]]);
+  const providers = [{ name: 'copilot', available: true, supported_models: ['gpt-5.2'], model: 'gpt-5.2' }];
+  const { out } = await runA(a, [b()], {}, null, 'A-PROMPT', { providers });
+  assert.equal(out.error, [
+    "This workflow can't run yet:",
+    '- W › b1: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+    '- a3: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+  ].join('\n'));
+});
+
+test('testALinkedAgentIsCheckedWithItsOwnModel', async () => {
+  const agentRows = { 55: { id: 55, userId: 7, name: 'Linked', agentType: 'worker', provider: 'copilot', model: 'gpt-4o',
+    instructions: 'x', tools: [], settings: [] } };
+  const a = g([[1, 'start', 'Start'], [2, 'agent', 'Linked', { agent_name: 'Linked', model: 'gpt-5.2' }], [3, 'output', 'Out']],
+    [[1, 2], [2, 3]]);
+  for (const n of a.nodes) if (Number(n.id) === 2) n.agent_id = 55;
+  const providers = [{ name: 'copilot', available: true, supported_models: ['gpt-5.2'], model: 'gpt-5.2' }];
+  const { out } = await runA(a, [], {}, null, 'A-PROMPT', { providers, agentRows });
+  assert.equal(out.error ?? null, "This workflow can't run yet:\n- Linked: model \"gpt-4o\" from copilot is not in your GitHub Copilot plan.");
+});
+
+test('testAListThatCannotBeReadRunsAsBefore', async () => {
+  const a = g([[1, 'start', 'Start'], agent(2, 'a2'), [3, 'output', 'Out']], [[1, 2], [2, 3]]);
+  const { out } = await runA(a, [], { a2: () => 'fine' }, null, 'P', { providers: null });
+  assert.equal(out.success, true, String(out.error ?? ''));
+  assert.equal(out.output, 'fine');
 });
 
 test('testAFailedBNodeNamesTheWorkflow', async () => {
