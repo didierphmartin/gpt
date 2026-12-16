@@ -88,6 +88,7 @@ from app.agent_team.services.playbook_outcome import PlaybookOutcome
 from app.agent_team.services.playbook_source import PlaybookSource
 from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
 from app.agent_team.services.execution_trace_store import ExecutionTraceStore
+from app.agent_team.services.model_check import ModelCheck
 from app.agent_team.services.prompt_template_processor import PromptTemplateProcessor
 from app.agent_team.services.session_search_service import SessionSearchService
 from app.agent_team.services.skill_tool_bridge import SkillToolBridge
@@ -230,6 +231,8 @@ class GraphWorkflowRunner:
         self.traceStore = ExecutionTraceStore(db)
         self.agentRepository = agentRepository
         self.agentRunner = agentRunner
+        # The run user's /providers list (ProviderController.providers), None when unreadable; unset: no check.
+        self.providerList = None
         self.graphRepository = graphRepository
         self.config = config if config is not None else {}
         self.outputStorage = WorkflowOutputStorage(db, self.config)
@@ -272,6 +275,57 @@ class GraphWorkflowRunner:
 
         self.templateProcessor: PromptTemplateProcessor | None = None
         self.workflowContext: dict = {}
+
+    def setProviderList(self, providerList) -> 'GraphWorkflowRunner':
+        """Check the models before a run (spec 2026-12-15-model-preflight-design): providerList(userId) gives the
+        providers the run user has, None when they cannot be read. Without one, nothing is checked."""
+        self.providerList = providerList
+        return self
+
+    @staticmethod
+    def providerListFor(db, config: dict):
+        """The production list for setProviderList: what GET /providers gives the run user
+        (ProviderController.providers), None when it cannot be read (the run is then not checked, as in the browser)."""
+        def providers(userId: int):
+            try:
+                from app.controllers.provider_controller import ProviderController
+                return ProviderController(db, config).providers(userId)
+            except Exception as e:  # noqa: BLE001
+                error_log('[GraphWorkflowRunner] model check skipped, providers unreadable: ' + str(e))
+                return None
+        return providers
+
+    def _modelCheckAgents(self, nodes: dict) -> list:
+        """The run's agents as ModelCheck reads them, resolved as _executeAgentNode resolves them: a linked agent
+        (agent_id) by its own record, an inline one by its node. A node that cannot run (blank, agent gone) is left to
+        the run's own error. A node of a used workflow is named by its path: "W › b1"."""
+        out = []
+        for node in nodes.values():
+            if (node.get('node_type') or '') != 'agent':
+                continue
+            config = node.get('config') if isinstance(node.get('config'), dict) else {}
+            agentId = node.get('agent_id')
+            if not php_empty(agentId):
+                agent = self.agentRepository.findById(agentId)
+                if not agent:
+                    continue
+                name = php_strval(_coalesce(config.get('agent_name'), agent.getName()))
+                settings = agent.getSettings()
+                settings = settings if isinstance(settings, dict) else {}
+                a = {'provider': php_strval(agent.getProvider()), 'model': agent.getModel(),
+                     'agent_type': agent.getAgentType(), 'routing_mode': settings.get('routing_mode')}
+            elif (not php_empty(config.get('agent_name')) or not php_empty(config.get('instructions'))
+                  or not php_empty(config.get('skill')) or not php_empty(config.get('skill_content'))):
+                name = php_strval(_coalesce(config.get('agent_name'), config.get('name'), 'Inline Agent'))
+                settings = config.get('settings') if isinstance(config.get('settings'), dict) else {}
+                a = {'provider': php_strval(_coalesce(config.get('agent_provider'), config.get('provider'), 'openai')),
+                     'model': config.get('model'), 'agent_type': _coalesce(config.get('agent_type'), 'worker'),
+                     'routing_mode': settings.get('routing_mode')}
+            else:
+                continue
+            path = config.get('path') if isinstance(config.get('path'), list) else []
+            out.append({'name': ' › '.join([php_strval(x) for x in path] + [name]), **a})
+        return out
 
     def setAttended(self, attended: bool) -> 'GraphWorkflowRunner':
         """Someone watches this run at the editor (its run-stream): a twin's documentation step then asks them through the
@@ -466,6 +520,12 @@ class GraphWorkflowRunner:
             self.graphNodes = nodes
             self.workflowName = php_strval(workflow.getName())
             edges = graph['edges']
+
+            # Models checked before a run: a model or provider the run user can't reach refuses the run, naming each.
+            if self.providerList is not None:
+                refusal = ModelCheck.refusal(ModelCheck.problems(self._modelCheckAgents(nodes), self.providerList(userId)))
+                if refusal != '':
+                    raise RuntimeError(refusal)
 
             self._emitWorkflowEvent('workflow_start', workflow, {
                 'run_id': self.runId,

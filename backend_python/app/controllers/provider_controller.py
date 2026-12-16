@@ -25,6 +25,75 @@ class ProviderController:
         self.db = db
         self.config = config
 
+    def providers(self, userId: int | None) -> list:
+        """The providers the user may pick, as GET /providers lists them (Copilot plan only, or the enabled
+        providers the role package allows, marked with the user's own keys). Also what a server run checks its models
+        against (GraphWorkflowRunner.setProviderList, spec 2026-12-15-model-preflight-design).
+
+        Raises CopilotChoiceUnknownException when the Copilot choice could not be read."""
+        return self._providerState(userId)['providers']
+
+    def _providerState(self, userIdForPackage) -> dict:
+        # Apply DB-backed LLM provider settings (system_llm_settings is the
+        # source of truth post-cutover; ai_config.php no longer carries
+        # provider blocks). Without this, the assistant has no providers.
+        config = LLMProviderResolver.applyDbSettings(self.db, self.config,
+                                                     userId=CopilotAccess.userId(userIdForPackage))
+
+        # A GitHub Copilot user is offered the Copilot plan only: never a key provider.
+        copilot = CopilotAccess.isActive(config)
+        if copilot:
+            allProviders = [self._copilotProvider(config, CopilotAccess.userId(userIdForPackage))]
+        else:
+            # First try to load providers from database (system_llm_settings)
+            allProviders = self._getProvidersFromDatabase()
+            if php_empty(allProviders):
+                # Fallback to config file for providers
+                assistant = AIPortfolioAssistant(config)
+                try:
+                    allProviders = assistant.getAllProviders()
+                finally:
+                    assistant.close()
+
+        # Package-based allowlist: keep only providers that the caller's
+        # role-based package has enabled. Guests / unauthenticated callers
+        # fall through to the guest package via PackageResolver.
+        allowedProviders = None if copilot else self._resolvePackageAllowedProviders(
+            php_intval(userIdForPackage) if is_numeric(userIdForPackage) else None
+        )
+        if allowedProviders is not None:
+            allProviders = [
+                p for p in allProviders
+                if (p.get('name') if p.get('name') is not None else '') in allowedProviders
+            ]
+
+        # Check if user has custom API keys
+        userId = userIdForPackage
+        userHasCustomKeys = False
+        userEnabledProviders = []
+
+        if not php_empty(userId):   # PHP `if ($userId)`
+            # Get user's custom API keys
+            sql = "SELECT provider FROM user_api_keys WHERE user_id = :user_id AND api_key IS NOT NULL AND api_key != ''"
+            userKeys = self.db.fetch_column(sql, {':user_id': userId})
+
+            if not php_empty(userKeys):
+                userHasCustomKeys = True
+                userEnabledProviders = userKeys
+
+        # If user has custom keys, mark which providers they have enabled
+        # All system providers remain available, but user-enabled ones are marked
+        for provider in allProviders:
+            provider['user_has_key'] = provider.get('name') in userEnabledProviders
+            # Provider is available if: system has it configured OR user has their own key
+            if userHasCustomKeys:
+                # When user has custom keys, only show as available if they have a key for it
+                # OR if it's a system default provider
+                provider['available'] = bool(provider['available']) or bool(provider['user_has_key'])
+
+        return {'providers': allProviders, 'user_has_custom_keys': userHasCustomKeys,
+                'user_enabled_providers': userEnabledProviders, 'config': config}
+
     def list(self, request) -> dict:
         """List all available AI providers.
 
@@ -32,37 +101,14 @@ class ProviderController:
         as user-enabled. Otherwise, returns all system-available providers.
         """
         try:
-            # Apply DB-backed LLM provider settings (system_llm_settings is the
-            # source of truth post-cutover; ai_config.php no longer carries
-            # provider blocks). Without this, the assistant has no providers.
-            config = LLMProviderResolver.applyDbSettings(self.db, self.config,
-                                                         userId=CopilotAccess.userId(request.get('user_id')))
-            assistant = AIPortfolioAssistant(config)
+            state = self._providerState(request.get('user_id'))
+            allProviders = state['providers']
+            userHasCustomKeys = state['user_has_custom_keys']
+            userEnabledProviders = state['user_enabled_providers']
+            assistant = AIPortfolioAssistant(state['config'])
             try:
                 currentProvider = None
                 userIdForPackage = request.get('user_id')
-                # A GitHub Copilot user is offered the Copilot plan only: never a key provider.
-                copilot = CopilotAccess.isActive(config)
-                if copilot:
-                    allProviders = [self._copilotProvider(config, CopilotAccess.userId(userIdForPackage))]
-                else:
-                    # First try to load providers from database (system_llm_settings)
-                    allProviders = self._getProvidersFromDatabase()
-                    if php_empty(allProviders):
-                        # Fallback to config file for providers
-                        allProviders = assistant.getAllProviders()
-
-                # Package-based allowlist: keep only providers that the caller's
-                # role-based package has enabled. Guests / unauthenticated callers
-                # fall through to the guest package via PackageResolver.
-                allowedProviders = None if copilot else self._resolvePackageAllowedProviders(
-                    php_intval(userIdForPackage) if is_numeric(userIdForPackage) else None
-                )
-                if allowedProviders is not None:
-                    allProviders = [
-                        p for p in allProviders
-                        if (p.get('name') if p.get('name') is not None else '') in allowedProviders
-                    ]
 
                 # Note: there is no longer a "current/default" provider concept.
                 # Callers must specify provider explicitly; missing provider is a bug.
@@ -102,30 +148,6 @@ class ProviderController:
                 delegationTools = AgentDelegationFunctions.getToolNames()
                 for toolName in delegationTools:
                     functions.append(toolName)
-
-                # Check if user has custom API keys
-                userId = request.get('user_id')
-                userHasCustomKeys = False
-                userEnabledProviders = []
-
-                if not php_empty(userId):   # PHP `if ($userId)`
-                    # Get user's custom API keys
-                    sql = "SELECT provider FROM user_api_keys WHERE user_id = :user_id AND api_key IS NOT NULL AND api_key != ''"
-                    userKeys = self.db.fetch_column(sql, {':user_id': userId})
-
-                    if not php_empty(userKeys):
-                        userHasCustomKeys = True
-                        userEnabledProviders = userKeys
-
-                # If user has custom keys, mark which providers they have enabled
-                # All system providers remain available, but user-enabled ones are marked
-                for provider in allProviders:
-                    provider['user_has_key'] = provider.get('name') in userEnabledProviders
-                    # Provider is available if: system has it configured OR user has their own key
-                    if userHasCustomKeys:
-                        # When user has custom keys, only show as available if they have a key for it
-                        # OR if it's a system default provider
-                        provider['available'] = bool(provider['available']) or bool(provider['user_has_key'])
 
                 return {
                     'success': True,

@@ -149,7 +149,8 @@ class RunnersPerUser:
                                       MCPToolsLoader(db), db, userConfig)
             self._built[userId] = (
                 GraphWorkflowRunner(db, agentRepository, agentRunner,
-                                    WorkflowRepository(db).getGraphRepository(), userConfig),
+                                    WorkflowRepository(db).getGraphRepository(), userConfig)
+                .setProviderList(GraphWorkflowRunner.providerListFor(db, self._config)),
                 WorkflowRunner(db, agentRepository, agentRunner, userConfig),
             )
         return self._built[userId]

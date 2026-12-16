@@ -210,6 +210,7 @@ class WorkflowController:
             self.graphRepository,
             config,
         )
+        self.graphWorkflowRunner.setProviderList(GraphWorkflowRunner.providerListFor(db, config))
 
     def _followRunUser(self, runAs: int) -> None:
         """The runners follow the run's user (the caller, or the robot for a robot

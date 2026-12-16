@@ -10,6 +10,7 @@ import signal
 
 import pytest
 
+from app.agent_team.models.agent import Agent
 from app.agent_team.models.workflow import Workflow
 from app.agent_team.services import graph_workflow_runner as _gwr_module
 from app.agent_team.services.graph_workflow_runner import GraphWorkflowRunner
@@ -88,13 +89,16 @@ class H:
         self.routeTo = None
         self.replies: dict = {}
 
-    def runA(self, a, wfs, replies, prompt='A-PROMPT') -> dict:
-        """Runs A with B expanded; replies: agent name => fn(input) -> str."""
+    def runA(self, a, wfs, replies, prompt='A-PROMPT', providers='none', agents=None) -> dict:
+        """Runs A with B expanded; replies: agent name => fn(input) -> str. providers: the /providers list the
+        runner checks the models against (setProviderList; 'none': no list given); agents: the agent_id rows."""
         self.replies = replies
         graph = WorkflowNodeGraph.expand(a, {'id': 1, 'name': 'A', 'user_id': 7}, loader(wfs))
         start = [n for n in graph['nodes'] if n['node_type'] == 'start' and int(n['workflow_id']) == 1][0]
-        runner = GraphWorkflowRunner(FakeDb(), FakeAgentRepository(), _AgentRunner(self), _Repo(start, graph),
+        runner = GraphWorkflowRunner(FakeDb(), FakeAgentRepository(agents), _AgentRunner(self), _Repo(start, graph),
                                      {'workflow_runs_dir': self.runsDir})
+        if providers != 'none':
+            runner.setProviderList(lambda userId: providers)
         return runner.run(Workflow({'id': 1, 'name': 'A'}), 7, {'prompt': prompt})
 
     def call(self, name, nth=0) -> dict:
@@ -173,6 +177,41 @@ def test_entry_and_exit_events_carry_their_role(h):
     roles = [[e['type'], e.get('role')] for e in h.events() if e.get('node_type') == 'passthrough']
     assert ['node_start', 'entry'] in roles
     assert ['node_complete', 'exit'] in roles
+
+
+def test_models_outside_the_copilot_plan_refuse_the_run_before_any_node(h):
+    a = g([(1, 'start', 'Start'), agent(2, 'a2'), (3, 'workflow', 'W', {'workflow_id': 20}), (4, 'output', 'Out')],
+          [(1, 2), (2, 3), (3, 4)])
+    providers = [{'name': 'copilot', 'available': True, 'supported_models': ['gpt-5.2'], 'model': 'gpt-5.2'}]
+    out = h.runA(a, [b()], {}, providers=providers)
+    assert out['success'] is False
+    assert out['error'] == "\n".join([
+        "This workflow can't run yet:",
+        '- a2: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+        '- W › b1: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+    ])
+    assert h.calls == [], 'no node runs'
+
+
+def test_a_linked_agent_is_checked_with_its_own_model(h):
+    linked = Agent({'id': 55, 'user_id': 7, 'name': 'Linked', 'agent_type': 'worker', 'provider': 'copilot',
+                    'model': 'gpt-4o', 'instructions': 'x', 'tools': [], 'settings': {}})
+    a = g([(1, 'start', 'Start'), (2, 'agent', 'Linked', {'agent_name': 'Linked', 'model': 'gpt-5.2'}), (3, 'output', 'Out')],
+          [(1, 2), (2, 3)])
+    for n in a['nodes']:
+        if int(n['id']) == 2:
+            n['agent_id'] = 55
+    providers = [{'name': 'copilot', 'available': True, 'supported_models': ['gpt-5.2'], 'model': 'gpt-5.2'}]
+    out = h.runA(a, [], {}, providers=providers, agents=[linked])
+    assert out.get('error') == (
+        "This workflow can't run yet:\n- Linked: model \"gpt-4o\" from copilot is not in your GitHub Copilot plan.")
+
+
+def test_a_list_that_cannot_be_read_runs_as_before(h):
+    a = g([(1, 'start', 'Start'), agent(2, 'a2'), (3, 'output', 'Out')], [(1, 2), (2, 3)])
+    out = h.runA(a, [], {'a2': lambda _i: 'fine'}, 'P', providers=None)
+    assert out['success'] is True, out.get('error')
+    assert out['output'] == 'fine'
 
 
 def test_a_failed_b_node_names_the_workflow(h):
