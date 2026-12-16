@@ -133,6 +133,19 @@ test('testModelsOutsideTheCopilotPlanRefuseTheRunBeforeAnyNode', async () => {
   assert.deepEqual(calls, [], 'no node runs');
 });
 
+test('testTheRefusalListsTheNodesInGraphOrder', async () => {
+  // W (id 2) expands to ids past 500 000 000: its b1 still comes before a3 (id 3), as in PHP.
+  const a = g([[1, 'start', 'Start'], [2, 'workflow', 'W', { workflow_id: 20 }], agent(3, 'a3'), [4, 'output', 'Out']],
+    [[1, 2], [2, 3], [3, 4]]);
+  const providers = [{ name: 'copilot', available: true, supported_models: ['gpt-5.2'], model: 'gpt-5.2' }];
+  const { out } = await runA(a, [b()], {}, null, 'A-PROMPT', { providers });
+  assert.equal(out.error, [
+    "This workflow can't run yet:",
+    '- W › b1: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+    '- a3: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+  ].join('\n'));
+});
+
 test('testALinkedAgentIsCheckedWithItsOwnModel', async () => {
   const agentRows = { 55: { id: 55, userId: 7, name: 'Linked', agentType: 'worker', provider: 'copilot', model: 'gpt-4o',
     instructions: 'x', tools: [], settings: [] } };

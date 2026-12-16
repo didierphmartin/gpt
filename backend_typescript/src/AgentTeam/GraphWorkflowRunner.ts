@@ -288,9 +288,10 @@ export class GraphWorkflowRunner {
    * its own record, an inline one by its node. A node that cannot run (blank, agent gone) is left to the run's own
    * error. A node of a used workflow is named by its path: "W › b1".
    */
-  private async modelCheckAgents(nodes: Record<number, any>): Promise<CheckedAgent[]> {
+  private async modelCheckAgents(nodes: any[]): Promise<CheckedAgent[]> {
     const out: CheckedAgent[] = [];
-    for (const node of Object.values(nodes)) {
+    // The graph's own order (PHP's array keeps it): a Record keyed by id would list a used workflow's nodes last.
+    for (const node of nodes) {
       if ((node.node_type ?? '') !== 'agent') continue;
       const config = isPlainObject(node.config) ? node.config : {};
       const agentId = node.agent_id ?? null;
@@ -506,7 +507,7 @@ export class GraphWorkflowRunner {
 
       // Models checked before a run: a model or provider the run user can't reach refuses the run, naming each.
       if (this.providerList !== null) {
-        const refusal = ModelCheck.refusal(ModelCheck.problems(await this.modelCheckAgents(nodes), await this.providerList(userId)));
+        const refusal = ModelCheck.refusal(ModelCheck.problems(await this.modelCheckAgents(graph.nodes), await this.providerList(userId)));
         if (refusal !== '') throw new Error(refusal);
       }
 

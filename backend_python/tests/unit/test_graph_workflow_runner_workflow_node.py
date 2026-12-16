@@ -193,6 +193,19 @@ def test_models_outside_the_copilot_plan_refuse_the_run_before_any_node(h):
     assert h.calls == [], 'no node runs'
 
 
+def test_the_refusal_lists_the_nodes_in_graph_order(h):
+    # W (id 2) expands to ids past 500 000 000: its b1 still comes before a3 (id 3), as in PHP.
+    a = g([(1, 'start', 'Start'), (2, 'workflow', 'W', {'workflow_id': 20}), agent(3, 'a3'), (4, 'output', 'Out')],
+          [(1, 2), (2, 3), (3, 4)])
+    providers = [{'name': 'copilot', 'available': True, 'supported_models': ['gpt-5.2'], 'model': 'gpt-5.2'}]
+    out = h.runA(a, [b()], {}, providers=providers)
+    assert out['error'] == "\n".join([
+        "This workflow can't run yet:",
+        '- W › b1: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+        '- a3: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+    ])
+
+
 def test_a_linked_agent_is_checked_with_its_own_model(h):
     linked = Agent({'id': 55, 'user_id': 7, 'name': 'Linked', 'agent_type': 'worker', 'provider': 'copilot',
                     'model': 'gpt-4o', 'instructions': 'x', 'tools': [], 'settings': {}})
