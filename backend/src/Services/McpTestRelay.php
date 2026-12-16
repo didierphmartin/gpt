@@ -127,6 +127,9 @@ final class McpTestRelay
             ),
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
+            // http(s) only, whatever the caller checked: never file://, gopher://, dict:// ...
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
             CURLOPT_TIMEOUT => $timeoutS,
             CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$resHeaders): int {
                 $parts = explode(':', $line, 2);

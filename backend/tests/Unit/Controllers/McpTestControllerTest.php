@@ -65,6 +65,21 @@ final class McpTestControllerTest extends TestCase
         $this->assertContains('X-A: b', $this->calls[0]['lines']);
     }
 
+    /** A file:// or gopher:// "server" would let any user read the server's files (backend/.env) or talk raw TCP. */
+    public function testOnlyHttpUrlsAreRelayed(): void
+    {
+        foreach (['file:///etc/passwd', 'FILE:///x/.env', 'gopher://127.0.0.1:6379/_x', 'dict://h:1/', 'php://filter/resource=x', '/etc/passwd'] as $url) {
+            $res = $this->ctl()->test($this->req(['server_url' => $url]));
+            $this->assertFalse($res['success'], $url);
+            $this->assertSame(400, $res['status_code'], $url);
+        }
+        $this->db->exec("INSERT INTO mcp_servers (id,user_id,url,headers,transport,enabled) VALUES (3, 'u1', 'file:///etc/passwd', NULL, 'http', 1)");
+        $this->assertSame(400, $this->ctl()->test($this->req(['server_id' => 3]))['status_code']);
+        $this->assertSame([], $this->calls);
+        // Local and LAN servers stay testable.
+        $this->assertTrue($this->ctl()->test($this->req(['server_url' => 'http://localhost:8790/mcp']))['success']);
+    }
+
     public function testSiblingAndSse(): void
     {
         $this->assertSame('https://x.test/mcp', McpTestController::endpointFor('https://x.test', 'http', true));
