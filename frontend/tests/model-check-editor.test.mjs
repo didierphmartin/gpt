@@ -42,9 +42,20 @@ test('the node warnings name the model and the provider', () => {
     assert.deepEqual({ ...makeEditor(copilot)._modelWarnings(nodes) }, { 2: '⚠ gpt-4o from openai: not in your Copilot plan' });
     const off = makeEditor([{ name: 'openai', available: false }])._modelWarnings(nodes);
     assert.deepEqual({ ...off }, { 2: '⚠ gpt-4o from openai: no AI model connected', 3: '⚠ default model from openai: no AI model connected' });
-    const keys = makeEditor([{ name: 'claude', available: true }])._modelWarnings(nodes);
+    const keys = makeEditor([{ name: 'claude', available: true }, { name: 'openai', available: false }])._modelWarnings(nodes);
     assert.equal(keys[2], '⚠ gpt-4o from openai: openai not connected');
     assert.deepEqual({ ...makeEditor(null)._modelWarnings(nodes) }, {});   // providers not read yet: no warning
+});
+
+test('nodes that never call an LLM get no warning: twin steps, ingestion, realtime', () => {
+    const nodes = {
+        5: { id: 5, name: 'step', data: { type: 'step', name: 'Check' } },
+        6: { id: 6, name: 'loader', data: { type: 'ingestion', ingestion_type: 'loader' } },
+        7: { id: 7, name: 'realtime-start', class: 'realtime-start', data: { type: 'realtime-start' } },
+        8: { id: 8, name: 'agent-template', data: { type: 'agent-template' } },
+    };
+    const off = makeEditor([{ name: 'openai', available: false }])._modelWarnings(nodes);
+    assert.deepEqual(Object.keys(off), ['8']);   // an unconfigured template does call the LLM
 });
 
 test('every workflow.modelCheck key is in en, es and fr', () => {

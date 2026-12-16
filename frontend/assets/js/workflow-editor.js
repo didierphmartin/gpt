@@ -20768,7 +20768,6 @@ class WorkflowEditor {
         const MC = window.ModelCheck;
         const modelRefusal = MC && !expansion.error && !p.error ? MC.refusal(MC.problems(nodes, await this._wfRunProviders(), {
             reached,
-            isLlmNode: (id) => this._wfNodeKind(id, nodes) === 'agent',
             nameOf: (id, n) => {
                 const d = n.data || {};
                 const name = String(d.agent_name || d.name || `Agent ${id}`);
@@ -22753,6 +22752,13 @@ class WorkflowEditor {
      * the workflow changing), or null when it cannot be read. Keeps this.providers current for the forms and warnings.
      */
     async _wfRunProviders() {
+        const list = await this._fetchProviders();
+        this._paintModelWarnings();   // the canvas shows what the run found
+        return list;
+    }
+
+    /** GET /providers now: the list (this.providers updated) or null when it cannot be read. */
+    async _fetchProviders() {
         try {
             const response = await fetch(`${this.apiBase}/providers?_=${Date.now()}`, { headers: this.getAuthHeaders() });
             if (!response.ok) return null;
@@ -22761,7 +22767,6 @@ class WorkflowEditor {
             if (!Array.isArray(list)) return null;
             this.providers = list;
             this.providersLoaded = true;
-            this._refreshModelWarnings().catch(() => {});   // the canvas shows what the run found
             return list;
         } catch (_) {
             return null;
@@ -24996,7 +25001,7 @@ Based on the analysis...
         const MC = window.ModelCheck;
         const out = {};
         if (!MC || !this.providersLoaded) return out;
-        const list = MC.problems(nodes, this.providers, { isLlmNode: (id) => this._wfNodeKind(id, nodes) === 'agent' });
+        const list = MC.problems(nodes, this.providers);
         for (const p of list) {
             const w = p.id != null ? MC.nodeWarning(p) : null;
             if (!w) continue;
@@ -25007,9 +25012,14 @@ Based on the analysis...
 
     /** One bold red line on each agent node whose model can't be reached; a click opens its form. Whole-canvas pass. */
     async _refreshModelWarnings() {
-        await this.loadProviders();
+        // Read the list now, not the cached one: a key added or Copilot connected in Settings shows at once.
+        await this._fetchProviders();
+        this._paintModelWarnings();
+    }
+
+    _paintModelWarnings() {
         if (!this.container) return;
-        // Read the canvas after the wait: a Save or another load may have replaced it meanwhile.
+        // Read the canvas now (after any wait): a Save or another load may have replaced it meanwhile.
         const warnings = this._modelWarnings(this.editor?.drawflow?.drawflow?.Home?.data || {});
         this.container.querySelectorAll('.wf-model-warn').forEach((el) => el.remove());
         for (const [id, text] of Object.entries(warnings)) {

@@ -38,8 +38,10 @@ test('Keys: a provider that is not connected names the model and the provider', 
     const list = MC.problems(graph(agent(2, 'Writer', { provider: 'claude', model: 'claude-opus-4' }), agent(3, 'Ok', { provider: 'openai' })),
         [{ name: 'openai', available: true }, { name: 'claude', available: false }]);
     assert.deepEqual(list.map(MC.line), ['Writer: model "claude-opus-4" from claude: claude is not connected. Add its key in Settings → AI models, or choose another provider.']);
-    const missing = MC.problems(graph(agent(2, 'G', { provider: 'gemini' })), [{ name: 'openai', available: true }]);
-    assert.equal(MC.line(missing[0]), 'G: the default model from gemini: gemini is not connected. Add its key in Settings → AI models, or choose another provider.');
+    const off = MC.problems(graph(agent(2, 'G', { provider: 'gemini' })), [{ name: 'openai', available: true }, { name: 'gemini', available: false }]);
+    assert.equal(MC.line(off[0]), 'G: the default model from gemini: gemini is not connected. Add its key in Settings → AI models, or choose another provider.');
+    // Not in the list: the role package may hide a provider that chat still runs, so it is not refused.
+    assert.deepEqual(MC.problems(graph(agent(2, 'G', { provider: 'gemini' })), [{ name: 'openai', available: true }]), []);
 });
 
 test('Keys: nothing connected gives one line, then what each node needs', () => {
@@ -53,11 +55,12 @@ test('Keys: nothing connected gives one line, then what each node needs', () => 
 
 test('a dispatcher routing with a decision model is not checked', () => {
     const d = (mode) => agent(2, 'Router', { agent_type: 'dispatcher', provider: 'claude', model: 'x', settings: mode === undefined ? {} : { routing_mode: mode } });
-    const keys = [{ name: 'openai', available: true }];
+    const keys = [{ name: 'openai', available: true }, { name: 'claude', available: false }];
     assert.deepEqual(MC.problems(graph(d('jev')), keys), []);
     assert.deepEqual(MC.problems(graph(d(undefined)), keys), []);           // keys + unset: may route by decision model
     assert.equal(MC.problems(graph(d('llm')), keys).length, 1);
     assert.equal(MC.problems(graph(d(undefined)), copilot(['gpt-5.2'])).length, 1);   // Copilot has no decision models
+    assert.equal(MC.problems(graph(d('jev')), copilot(['gpt-5.2'])).length, 1);       // ... and routes with the model
 });
 
 test('only reached agent nodes are checked, named by nameOf', () => {

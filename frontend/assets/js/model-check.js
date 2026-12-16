@@ -16,18 +16,21 @@
     const COPILOT_OFF = "GitHub Copilot isn't connected. Connect it in Settings → AI models.";   // CopilotAccess::NOT_CONNECTED
     const NONE = 'No AI model is connected. Add a provider key or connect GitHub Copilot in Settings → AI models.';
 
-    const isAgent = (_id, node) => String(node?.name || node?.data?.type || '') === 'agent';
+    // An LLM node: an agent (canvas name agent_<id>, data.type 'agent'; a used workflow's node named 'agent') or an
+    // unconfigured template, which runs on the default model. Not a twin step, ingestion, realtime or any other kind.
+    const LLM_TYPES = ['agent', 'agent-template'];
+    const isAgent = (_id, node) => LLM_TYPES.includes(String(node?.data?.type || String(node?.name || '').replace(/_\d+$/, '')));
     const providerOf = (d) => String(d.agent_provider || d.provider || 'openai');
     const modelText = (m) => (m ? `model "${m}"` : 'the default model');
 
     /**
-     * Whether the run calls this node's LLM. A dispatcher with a decision routing mode routes without it; with the
-     * mode unset it may (keys: the first decision provider the plan allows), so only Copilot, which has none, checks it.
+     * Whether the run calls this node's LLM. On keys a dispatcher with a decision routing mode, or none set (the first
+     * decision provider the plan allows), may route without it; only routing_mode 'llm' is sure to call it.
      */
     function usesLlm(d, onCopilot) {
-        if (d.agent_type !== 'dispatcher') return true;
+        // On Copilot every dispatcher routes with its own model (there are no decision models there).
+        if (d.agent_type !== 'dispatcher' || onCopilot) return true;
         const mode = d.settings?.routing_mode;
-        if (mode === undefined || mode === null || mode === '') return onCopilot;
         return mode === 'llm';
     }
 
@@ -60,8 +63,10 @@
             if (onCopilot) {
                 if (a.model && !(copilot.supported_models || []).includes(a.model)) out.push({ ...a, kind: 'model' });
             } else {
+                // Listed but not available. A provider absent from the list is not refused: the role package may hide
+                // one that chat still runs.
                 const entry = providers.find((p) => p && p.name === a.provider);
-                if (!entry || !entry.available) out.push({ ...a, kind: 'provider' });
+                if (entry && !entry.available) out.push({ ...a, kind: 'provider' });
             }
         }
         return out;
