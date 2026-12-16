@@ -105,6 +105,68 @@ class GraphWorkflowRunner
         $this->runLog = new WorkflowRunLog(WorkflowRunLog::defaultDir($config));
     }
 
+    /** @var (\Closure(int): ?array)|null the run user's /providers list (ProviderController::providersFor); null: no check */
+    private ?\Closure $providerList = null;
+
+    /**
+     * Check the models before a run (spec 2026-12-15-model-preflight-design): $list(int $userId) gives the providers the
+     * run user has, null when they cannot be read. Without one, nothing is checked.
+     */
+    public function setProviderList(?\Closure $list): self
+    {
+        $this->providerList = $list;
+        return $this;
+    }
+
+    /**
+     * The production list for setProviderList: what GET /providers gives the run user (ProviderController::providers),
+     * null when it cannot be read (the run is then not checked, as in the browser).
+     */
+    public static function providerListFor(PDO $db, array $config): \Closure
+    {
+        return static function (int $userId) use ($db, $config): ?array {
+            try {
+                return (new \Quantis\AIPortfolioAssistant\Controllers\ProviderController($db, $config))->providers($userId);
+            } catch (\Throwable $e) {
+                error_log('[GraphWorkflowRunner] model check skipped, providers unreadable: ' . $e->getMessage());
+                return null;
+            }
+        };
+    }
+
+    /**
+     * The run's agents as ModelCheck reads them, resolved as executeAgentNode resolves them: a linked agent (agent_id)
+     * by its own record, an inline one by its node. A node that cannot run (blank, agent gone) is left to the run's own
+     * error. A node of a used workflow is named by its path: "W › b1".
+     *
+     * @return list<array>
+     */
+    private function modelCheckAgents(array $nodes): array
+    {
+        $out = [];
+        foreach ($nodes as $node) {
+            if (($node['node_type'] ?? '') !== 'agent') continue;
+            $config = is_array($node['config'] ?? null) ? $node['config'] : [];
+            $agentId = $node['agent_id'] ?? null;
+            if ($agentId) {
+                $agent = $this->agentRepository->findById($agentId);
+                if (!$agent) continue;
+                $name = (string) ($config['agent_name'] ?? $agent->getName());
+                $a = ['provider' => (string) $agent->getProvider(), 'model' => $agent->getModel(), 'agent_type' => $agent->getAgentType(),
+                    'routing_mode' => ($agent->getSettings() ?? [])['routing_mode'] ?? null];
+            } elseif (!empty($config['agent_name']) || !empty($config['instructions']) || !empty($config['skill']) || !empty($config['skill_content'])) {
+                $name = (string) ($config['agent_name'] ?? $config['name'] ?? 'Inline Agent');
+                $a = ['provider' => (string) ($config['agent_provider'] ?? $config['provider'] ?? 'openai'), 'model' => $config['model'] ?? null,
+                    'agent_type' => $config['agent_type'] ?? 'worker', 'routing_mode' => ($config['settings'] ?? [])['routing_mode'] ?? null];
+            } else {
+                continue;
+            }
+            $path = is_array($config['path'] ?? null) ? $config['path'] : [];
+            $out[] = ['name' => implode(' › ', array_merge($path, [$name]))] + $a;
+        }
+        return $out;
+    }
+
     /**
      * Someone watches this run at the editor (its run-stream): a twin's documentation step then asks them through the
      * client-tool bridge. Off by default: a scheduled, API or robot run stops at such a step.
@@ -347,6 +409,14 @@ class GraphWorkflowRunner
             $this->graphNodes = $nodes;
             $this->workflowName = (string)$workflow->getName();
             $edges = $graph['edges'];
+
+            // Models checked before a run: a model or provider the run user can't reach refuses the run, naming each.
+            if ($this->providerList !== null) {
+                $refusal = ModelCheck::refusal(ModelCheck::problems($this->modelCheckAgents($nodes), ($this->providerList)($userId)));
+                if ($refusal !== '') {
+                    throw new \RuntimeException($refusal);
+                }
+            }
 
             // Emit workflow_start event
             $this->emitWorkflowEvent('workflow_start', $workflow, [
