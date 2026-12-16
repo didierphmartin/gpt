@@ -6,8 +6,19 @@ Thumbs.db
 
 # ───────────────── Scratch / caches / test artifacts ─────────────────
 .scratch_parity/
+.superpowers/
 backend/.phpunit.result.cache
+**/.phpunit.result.cache
+**/.phpunit.cache/
+**/.pytest_cache/
+**/coverage/
+**/htmlcov/
+.coverage
 frontend/test-results/
+
+# Editors.
+.idea/
+.vscode/
 
 # Local Claude Code settings
 .claude/settings.local.json
@@ -35,6 +46,23 @@ id_rsa*
 
 # ───────────────── Runtime / user data ─────────────────
 backend/storage/
+# Workflow outputs land in <repo>/storage/workflow_outputs (WorkflowOutputStorage's default): users' run results.
+# Anchored, so test fixtures named storage/ stay tracked.
+/storage/
+# Local databases.
+*.sqlite
+*.sqlite3
+*.db
+
+# Manual deploy staging (copies of server files, .htaccess, sometimes config).
+_prod-deploy-*/
+
+# Backup and merge leftovers: stale copies of source, sometimes with old keys in them.
+*.backup
+*.bak
+*.bak-*
+*.orig
+*.rej
 
 # ───────────────── Build artifacts ─────────────────
 frontend/voice/assets/
@@ -83,7 +111,9 @@ langchain_runner/ingestion.log
 # The run-protocol contract used to live here and had to be carved out; it now
 # sits at backend/schema/run-protocol-v1.json, where a file the test suite
 # LOADS at run time belongs. So this can exclude the whole folder.
-docs/
+# Anchored: an unanchored docs/ also hid frontend/assets/docs/ (the in-app help) and backend/docs/,
+# so a NEW help page was silently never committed.
+/docs/
 
 # The local Python runner. Its SOURCE is published -- setup.py is the installer
 # the editor's Setup item tells you to run, so a clone without it cannot run a
