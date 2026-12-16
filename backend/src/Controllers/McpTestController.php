@@ -116,10 +116,21 @@ final class McpTestController
         if ($endpoint === null) {
             return self::fail('No sibling /mcp endpoint for this URL', 400);
         }
+        // An MCP server is reached over http(s) only: file://, gopher:// and the like would let any user read the
+        // server's own files (backend/.env) or send raw bytes to internal services, and the relay returns the answer.
+        if (!self::isHttpUrl($endpoint)) {
+            return self::fail('The server URL must start with http:// or https://', 400);
+        }
         return [
             'success' => true,
             'relay' => $this->relay->relay($endpoint, $headers, $message, $sessionId, $version),
         ];
+    }
+
+    public static function isHttpUrl(string $url): bool
+    {
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        return ($scheme === 'http' || $scheme === 'https') && (string) parse_url($url, PHP_URL_HOST) !== '';
     }
 
     private static function fail(string $error, int $status): array

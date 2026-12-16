@@ -34,6 +34,11 @@ class WorkflowOutputStorage
      */
     private function buildFullPath(string $userFolder, string $path = ''): string
     {
+        // Both parts are the user's text (the workflow's output_folder, the {filename} of the outputs route):
+        // a `..` segment would step out of the outputs folder to any file the server can read or write.
+        self::assertSafeRelative($userFolder);
+        self::assertSafeRelative($path);
+
         $parts = [self::ROOT_FOLDER];
 
         if (!empty($userFolder)) {
@@ -45,6 +50,21 @@ class WorkflowOutputStorage
         }
 
         return implode('/', $parts);
+    }
+
+    /** Refuses a path with a `..` segment, a backslash (a separator on Windows) or a NUL; `.` and `a..b` stay allowed. */
+    private static function assertSafeRelative(string $path): void
+    {
+        if (strpbrk($path, "\\\0") !== false || in_array('..', explode('/', $path), true)) {
+            throw new \InvalidArgumentException('The output folder and file name cannot contain "..", "\\" or NUL');
+        }
+    }
+
+    /** $basePath/$userId/$path, refused if $path is unsafe (a second check: every caller already built it safely). */
+    private static function localPath(string $basePath, int $userId, string $path): string
+    {
+        self::assertSafeRelative($path);
+        return $basePath . '/' . $userId . '/' . $path;
     }
 
     /**
@@ -412,7 +432,7 @@ class WorkflowOutputStorage
         $basePath = $this->config['workflow_outputs_path']
             ?? __DIR__ . '/../../../../storage/workflow_outputs';
 
-        $fullPath = $basePath . '/' . $userId . '/' . $path;
+        $fullPath = self::localPath($basePath, $userId, $path);
         $dir = dirname($fullPath);
 
         if (!is_dir($dir)) {
@@ -434,7 +454,7 @@ class WorkflowOutputStorage
         $basePath = $this->config['workflow_outputs_path']
             ?? __DIR__ . '/../../../../storage/workflow_outputs';
 
-        $fullPath = $basePath . '/' . $userId . '/' . $folder;
+        $fullPath = self::localPath($basePath, $userId, $folder);
 
         if (!is_dir($fullPath)) {
             return [];
@@ -467,9 +487,9 @@ class WorkflowOutputStorage
         $basePath = $this->config['workflow_outputs_path']
             ?? __DIR__ . '/../../../../storage/workflow_outputs';
 
-        $fullPath = $basePath . '/' . $userId . '/' . $path;
+        $fullPath = self::localPath($basePath, $userId, $path);
 
-        if (!file_exists($fullPath)) {
+        if (!is_file($fullPath)) {
             throw new \RuntimeException("File not found: {$path}");
         }
 
