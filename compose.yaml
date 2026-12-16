@@ -237,6 +237,9 @@ services:
       # Same edition as web (see there): the robot rules read it.
       GPT_EDITION: ${GPT_EDITION-individual}
       COPILOT_BRIDGE_URL: http://copilot:8792
+      # Inside the container the server must listen on every interface; the published port
+      # (127.0.0.1:3001) decides who reaches it. On a host checkout it defaults to 127.0.0.1.
+      BACKEND_HOST: 0.0.0.0
       # MCP servers are registered as the public gateway (http://localhost:8790/...), which inside this
       # container is the container itself; McpEndpoint rewrites that prefix to MCPS_GATEWAY. Same as web.
       MCPS_GATEWAY: http://mcps:8790

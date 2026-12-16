@@ -4,6 +4,7 @@ import { config } from './config/env';
 import { MiddlewareProcessor } from './Middleware/MiddlewareProcessor';
 import { router } from './routes';
 import { routeMiss } from './Support/RouteMiss';
+import { jsonBody } from './Support/JsonBody';
 
 // Mirror all console output into a log file (the Node equivalent of PHP's error_log).
 // File: backend_typescript/logs/backend.log. All request handling happens after this,
@@ -29,33 +30,8 @@ const middleware = new MiddlewareProcessor();
 // CORS first (also short-circuits OPTIONS with 204).
 app.use(middleware.cors.handle);
 
-// Body parser that mirrors PHP exactly: always attempt JSON, empty/invalid → {} (never 500).
-// Skip multipart/form-data (file uploads) so multer can read the raw stream on those routes.
-app.use((req: Request, _res: Response, next: NextFunction) => {
-  const ct = String(req.headers['content-type'] ?? '');
-  if (ct.includes('multipart/form-data')) {
-    next();
-    return;
-  }
-  let data = '';
-  req.setEncoding('utf8');
-  req.on('data', (chunk) => {
-    data += chunk;
-  });
-  req.on('end', () => {
-    (req as any).raw_body = data;
-    try {
-      req.body = data ? JSON.parse(data) : {};
-    } catch {
-      req.body = {};
-    }
-    next();
-  });
-  req.on('error', () => {
-    req.body = {};
-    next();
-  });
-});
+// Body parser that mirrors PHP (JSON, empty/invalid → {}), capped at PHP's post_max_size: see Support/JsonBody.
+app.use(jsonBody());
 
 // Sign-in routes of an edition without sign-in do not exist (404, before auth).
 app.use(middleware.closed);
@@ -75,6 +51,8 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ success: false, error: err?.message ?? 'Internal error' });
 });
 
-app.listen(config.port, () => {
-  console.log(`[gpt-backend-ts] listening on http://localhost:${config.port}`);
+// This machine only unless BACKEND_HOST says otherwise (see config.host). Docker sets BACKEND_HOST=0.0.0.0: inside a
+// container the published port (127.0.0.1:3001 by default) is what decides who can reach it.
+app.listen(config.port, config.host, () => {
+  console.log(`[gpt-backend-ts] listening on http://${config.host}:${config.port}`);
 });

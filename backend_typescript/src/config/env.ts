@@ -20,6 +20,15 @@ function intEnv(key: string, fallback: number): number {
  * web container's entrypoint sets). GPT_AUTO_SIGNIN wins when set; otherwise it is derived by the
  * entrypoint's rule: on only when the port is published on loopback (GPT_BIND, which compose passes in).
  */
+/**
+ * Where the server listens: BACKEND_HOST, else this machine only (127.0.0.1). `npm run dev` on a host used to listen
+ * on every network interface, and automatic sign-in trusts headers any other machine can forge. Docker sets 0.0.0.0.
+ */
+export function listenHostFrom(env: Record<string, string | undefined>): string {
+  const host = (env.BACKEND_HOST ?? '').trim();
+  return host !== '' ? host : '127.0.0.1';
+}
+
 export function autoSigninFrom(env: Record<string, string | undefined>): boolean {
   const explicit = env.GPT_AUTO_SIGNIN;
   if (explicit !== undefined && explicit !== '') return explicit === '1';
@@ -37,6 +46,8 @@ export interface DbConfig {
 
 export const config = {
   port: intEnv('PORT', 3001),
+  // Address the server listens on: see listenHostFrom.
+  host: listenHostFrom(process.env),
 
   // Which edition this backend runs as (PHP config['edition'] from GPT_EDITION):
   // 'individual', 'corporate', or '' (hosted). The container entrypoint sets it.
