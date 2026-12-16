@@ -20749,7 +20749,19 @@ class WorkflowEditor {
         const WL = window.WorkflowLoops;
         const p = this._wfLoopPlan = WL ? WL.plan(Object.fromEntries([...reached].map(id => [id, nodes[id]])))
             : { loops: [], closing: new Set(), inLoop: new Set(), heads: new Map(), error: null };
-        const refused = expansion.error || p.error || '';
+        // Models checked before a run (spec 2026-12-15-model-preflight-design): every LLM node reached, B's too, against
+        // the provider list read now; a list that cannot be read checks nothing. Nothing is replaced: the run is refused.
+        const MC = window.ModelCheck;
+        const modelRefusal = MC && !expansion.error && !p.error ? MC.refusal(MC.problems(nodes, await this._wfRunProviders(), {
+            reached,
+            isLlmNode: (id) => this._wfNodeKind(id, nodes) === 'agent',
+            nameOf: (id, n) => {
+                const d = n.data || {};
+                const name = String(d.agent_name || d.name || `Agent ${id}`);
+                return d.host_id != null ? [...(d.path || []), name].join(' › ') : name;
+            },
+        })) : '';
+        const refused = expansion.error || p.error || modelRefusal || '';
         if (refused) _wfHadError = true;
         const loopRuns = new Map();   // loop head id -> its runs this run
         const kindUI = (id) => ['agent', 'playbook', 'code', 'twin-pause'].includes(this._wfNodeKind(id, nodes));
@@ -22720,6 +22732,25 @@ class WorkflowEditor {
     // ==========================================
     // AGENT EDIT FORM
     // ==========================================
+
+    /**
+     * The provider list as it is now (GET /providers, never the cached one: the Copilot plan and keys change without
+     * the workflow changing), or null when it cannot be read. Keeps this.providers current for the forms and warnings.
+     */
+    async _wfRunProviders() {
+        try {
+            const response = await fetch(`${this.apiBase}/providers?_=${Date.now()}`, { headers: this.getAuthHeaders() });
+            if (!response.ok) return null;
+            const data = await response.json();
+            const list = data.providers || data;
+            if (!Array.isArray(list)) return null;
+            this.providers = list;
+            this.providersLoaded = true;
+            return list;
+        } catch (_) {
+            return null;
+        }
+    }
 
     /**
      * Load providers from API
