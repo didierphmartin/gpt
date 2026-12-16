@@ -28,6 +28,19 @@ import { phpBool, phpEmpty, phpIntval } from './WorkflowRepository';
  * the S3/gdrive/local dispatch is never silently skipped — it is simply never reached, exactly as in
  * the current PHP runtime configuration.
  */
+/** Refuses a path with a `..` segment, a backslash (a separator on Windows) or a NUL; `.` and `a..b` stay allowed. */
+function assertSafeRelative(p: string): void {
+  if (p.includes('\\') || p.includes('\0') || p.split('/').includes('..')) {
+    throw new Error('The output folder and file name cannot contain "..", "\\" or NUL');
+  }
+}
+
+/** basePath/userId/p, refused if p is unsafe (a second check: every caller already built it safely). */
+function localPath(basePath: string, userId: number, p: string): string {
+  assertSafeRelative(p);
+  return `${basePath}/${userId}/${p}`;
+}
+
 export class WorkflowOutputStorage {
   private config: Record<string, any>;
 
@@ -44,6 +57,10 @@ export class WorkflowOutputStorage {
    * Structure: synergyaichatroot/{user_folder}/{path}
    */
   private buildFullPath(userFolder: string, pathSuffix: string = ''): string {
+    // Both parts are the user's text (the workflow's output_folder, the {filename} of the outputs route):
+    // a `..` segment would step out of the outputs folder to any file the server can read or write.
+    assertSafeRelative(userFolder ?? '');
+    assertSafeRelative(pathSuffix ?? '');
     const parts = [WorkflowOutputStorage.ROOT_FOLDER];
     if (!phpEmpty(userFolder)) parts.push(trimSlashes(userFolder));
     if (!phpEmpty(pathSuffix)) parts.push(trimSlashes(pathSuffix));
@@ -307,7 +324,7 @@ export class WorkflowOutputStorage {
    */
   private saveToLocalFallback(pathStr: string, content: string, userId: number): Record<string, any> {
     const basePath = this.getBasePath();
-    const fullPath = `${basePath}/${userId}/${pathStr}`;
+    const fullPath = localPath(basePath, userId, pathStr);
     const dir = path.dirname(fullPath);
 
     try {
@@ -326,7 +343,7 @@ export class WorkflowOutputStorage {
    */
   private listFromLocalFallback(folder: string, pattern: string, userId: number): Array<Record<string, any>> {
     const basePath = this.getBasePath();
-    const fullPath = `${basePath}/${userId}/${folder}`;
+    const fullPath = localPath(basePath, userId, folder);
 
     if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isDirectory()) {
       return [];
@@ -356,9 +373,9 @@ export class WorkflowOutputStorage {
    */
   private readFromLocalFallback(pathStr: string, userId: number): string {
     const basePath = this.getBasePath();
-    const fullPath = `${basePath}/${userId}/${pathStr}`;
+    const fullPath = localPath(basePath, userId, pathStr);
 
-    if (!fs.existsSync(fullPath)) {
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
       throw new Error(`File not found: ${pathStr}`);
     }
 
