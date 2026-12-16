@@ -31,7 +31,7 @@ const count = (d: SchedDb, q: string) => Number(Object.values(d.prepare(q).get()
 function workflowColumns(d: SchedDb): void {
   const have = (d.prepare('PRAGMA table_info(agent_workflows)').all() as any[]).map((c) => c.name);
   for (const [c, t] of Object.entries({ description: 'TEXT', steps: 'TEXT', triggers: 'TEXT', variables: 'TEXT', enabled: 'INTEGER DEFAULT 1',
-    workspace_id: 'INTEGER', output_storage_enabled: 'INTEGER DEFAULT 0', output_folder: 'TEXT', orchestration: 'TEXT' })) {
+    workspace_id: 'INTEGER', output_storage_enabled: 'INTEGER DEFAULT 0', output_folder: 'TEXT', orchestration: 'TEXT', kind: "TEXT NOT NULL DEFAULT 'workflow'" })) {
     if (!have.includes(c)) d.exec(`ALTER TABLE agent_workflows ADD COLUMN ${c} ${t}`);
   }
 }
@@ -204,6 +204,7 @@ async function duplicateSetup() {
   workflowColumns(d);
   for (const c of ['pos_x INTEGER', 'pos_y INTEGER', 'drawflow_node_id INTEGER']) d.exec(`ALTER TABLE workflow_nodes ADD COLUMN ${c}`);
   d.exec('ALTER TABLE workflow_edges ADD COLUMN condition_expr TEXT');
+  d.exec('ALTER TABLE workflow_edges ADD COLUMN meta TEXT');
   d.exec('UPDATE workflow_nodes SET pos_x = id * 10, pos_y = 5, drawflow_node_id = id');
   d.exec("UPDATE agent_workflows SET steps = '[]', triggers = '[]', variables = '{}', orchestration = 'workflow'");
   d.exec("UPDATE scheduled_workflows SET last_run = '2026-10-01 00:00:00', error_message = 'boom', running_since = '2026-10-01 00:00:01'");
@@ -342,6 +343,7 @@ async function saveSetup() {
   workflowColumns(d);
   for (const c of ['pos_x INTEGER', 'pos_y INTEGER', 'drawflow_node_id TEXT']) d.exec(`ALTER TABLE workflow_nodes ADD COLUMN ${c}`);
   d.exec('ALTER TABLE workflow_edges ADD COLUMN condition_expr TEXT');
+  d.exec('ALTER TABLE workflow_edges ADD COLUMN meta TEXT');
   d.exec('CREATE UNIQUE INDEX uq_workflows_user_name ON agent_workflows (user_id, name)');
   d.exec("UPDATE users SET role = 'ops' WHERE id = 3"); // user 3 may use the robot; user 1 may not
   d.exec("INSERT INTO users (id, email, role) VALUES (119, 'filler@x.test', 'user')");

@@ -88,6 +88,51 @@ class WorkflowGraphAnalyzer:
         return n if n >= 1 else WorkflowGraphAnalyzer.DEFAULT_MAX_LOOP_RUNS
 
     @staticmethod
+    def refuseWorkflowNodes(graph: dict, target: str) -> None:
+        """Refuse a graph holding a workflow used as a step (WorkflowNodeGraph's entry node), for a target that cannot
+        compile Workflow nodes yet. graph: the expanded {nodes, edges} getGraph() returns."""
+        # A twin's documentation steps (TwinStep: twin-pause) are done by a person: no program can run them.
+        pauses = []
+        for n in graph.get('nodes') or []:
+            if (n.get('node_type') if n.get('node_type') is not None else '') == 'twin-pause':
+                cfg = n.get('config') if isinstance(n.get('config'), dict) else {}
+                nm = php_trim(php_strval(cfg.get('name') if cfg.get('name') is not None else ''))
+                pauses.append(nm if nm not in ('', '0') else f"node {php_strval(n.get('id'))}")
+        if pauses:
+            raise RuntimeError('Not automated yet: ' + ', '.join(pauses))
+        # A twin link tagged File or Trigger cuts what the next step receives; no emitter reads the tags yet.
+        names = {}
+        for n in graph.get('nodes') or []:
+            cfg = n.get('config') if isinstance(n.get('config'), dict) else {}
+            nid = php_strval(n.get('id') if n.get('id') is not None else '')
+            nm = cfg.get('name') if cfg.get('name') is not None else cfg.get('agent_name')
+            nm = php_trim(php_strval(nm if nm is not None else ''))
+            names[nid] = nm if nm not in ('', '0') else f'node {nid}'
+        tagged = []
+        for e in graph.get('edges') or []:
+            meta = e.get('meta')
+            if isinstance(meta, str):
+                meta = php_json_decode(meta)
+            tag = meta.get('tag') if isinstance(meta, dict) else None
+            if tag == 'file' or tag == 'trigger':
+                f = e.get('from_node_id') if e.get('from_node_id') is not None else e.get('from')
+                t = e.get('to_node_id') if e.get('to_node_id') is not None else e.get('to')
+                f = php_strval(f if f is not None else '')
+                t = php_strval(t if t is not None else '')
+                tagged.append(names.get(f, f'node {f}') + ' \u2192 ' + names.get(t, f'node {t}') + f' ({tag})')
+        if tagged:
+            raise RuntimeError('Link tags are not compiled yet: ' + ', '.join(tagged))
+        for n in graph.get('nodes') or []:
+            cfg = n.get('config') if n.get('config') is not None else {}
+            if not isinstance(cfg, dict):
+                cfg = {}
+            if (n.get('node_type') if n.get('node_type') is not None else '') == 'passthrough' \
+                    and (cfg.get('role') if cfg.get('role') is not None else '') == 'entry':
+                raise RuntimeError('This workflow uses workflow "' + php_strval(cfg.get('workflow_name') if cfg.get('workflow_name') is not None else '')
+                                   + '" (node "' + php_strval(cfg.get('name') if cfg.get('name') is not None else '') + '"). ' + target
+                                   + ' programs cannot run Workflow nodes yet: run it in the editor or on the server.')
+
+    @staticmethod
     def refuseLoops(analyzed: dict, target: str) -> None:
         """Refuse a workflow with a loop, for a target that cannot run loops yet. analyzed is analyzeGraph()'s
         result (or analyze()'s, which carries it); the loop is named by its members in order from the head."""

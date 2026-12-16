@@ -19,7 +19,7 @@ def add_workflow_columns(db) -> None:
     have = {r['name'] for r in db.fetch_all('PRAGMA table_info(agent_workflows)')}
     for c, t in {'description': 'TEXT', 'steps': 'TEXT', 'triggers': 'TEXT', 'variables': 'TEXT',
                  'enabled': 'INTEGER DEFAULT 1', 'workspace_id': 'INTEGER', 'output_storage_enabled': 'INTEGER DEFAULT 0',
-                 'output_folder': 'TEXT', 'orchestration': 'TEXT', 'created_at': 'TEXT', 'updated_at': 'TEXT'}.items():
+                 'output_folder': 'TEXT', 'orchestration': 'TEXT', 'kind': "TEXT NOT NULL DEFAULT 'workflow'", 'created_at': 'TEXT', 'updated_at': 'TEXT'}.items():
         if c not in have:
             db.execute(f'ALTER TABLE agent_workflows ADD COLUMN {c} {t}')
 

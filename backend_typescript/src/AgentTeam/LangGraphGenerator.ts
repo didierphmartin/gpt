@@ -694,6 +694,7 @@ export class LangGraphGenerator {
         // Only what Start reaches is the workflow: unconnected canvas nodes stay out.
         const graph: any = GraphWorkflowRunner.configuredTemplatesAsAgents(
             GraphAnalyzer.reachableGraph(await this.graphRepo.getGraph(workflowId)) as any);
+        GraphAnalyzer.refuseWorkflowNodes(graph, 'LangGraph');
         // The server runner's node rules (spec 2026-10-15 §7): a template it would refuse, and any type
         // nothing runs, are compile errors -- not a silent no-op in the compiled graph.
         for (const n of values(graph['nodes'] ?? [])) {

@@ -65,6 +65,7 @@ class Workflow:
         # agents handing control to one another ('swarm'). Anything else
         # falls back — an unknown value must not change how a graph runs.
         self.orchestration: str = 'workflow'
+        self.kind: str = 'workflow'
 
         # The automation that generated this workflow (None when hand-made); set by the automations API only.
         self.automationId: int | None = None
@@ -102,6 +103,9 @@ class Workflow:
         # falls back — an unknown value must not change how a graph runs.
         o = php_strval(data.get('orchestration') if data.get('orchestration') is not None else 'workflow')
         self.orchestration = o if o in ('workflow', 'swarm') else 'workflow'
+        # 'workflow' or 'twin' (a digital twin: a workflow of documented steps). Unknown falls back.
+        k = php_strval(data.get('kind') if data.get('kind') is not None else 'workflow')
+        self.kind = k if k in ('workflow', 'twin') else 'workflow'
 
         self.automationId = php_intval(data['automation_id']) if data.get('automation_id') is not None else None
 
@@ -123,6 +127,7 @@ class Workflow:
             'output_storage_enabled': self.outputStorageEnabled,
             'output_folder': self.outputFolder,
             'orchestration': self.orchestration,
+            'kind': self.kind,
             'automation_id': self.automationId,
         }
 
@@ -145,6 +150,7 @@ class Workflow:
             'output_storage_enabled': self.outputStorageEnabled,
             'output_folder': self.outputFolder,
             'orchestration': self.orchestration,
+            'kind': self.kind,
             'automation_id': self.automationId,
             'schedule_enabled': self.isScheduleEnabled(),  # Computed from triggers
             'runtime_mode': self._detectRuntimeMode(),
@@ -281,6 +287,9 @@ class Workflow:
     def getOutputFolder(self) -> str | None:
         return self.outputFolder
 
+    def getKind(self) -> str:
+        return self.kind
+
     def getOrchestration(self) -> str:
         return self.orchestration
 
@@ -342,6 +351,10 @@ class Workflow:
 
     def setOutputFolder(self, folder: str | None) -> 'Workflow':
         self.outputFolder = folder
+        return self
+
+    def setKind(self, k: str) -> 'Workflow':
+        self.kind = k if k in ('workflow', 'twin') else 'workflow'
         return self
 
     def setOrchestration(self, o: str) -> 'Workflow':

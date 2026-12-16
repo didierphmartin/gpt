@@ -5,8 +5,10 @@ The server runner's code-node rules, as pure functions. Twins of code-node.js
 """
 from __future__ import annotations
 
+import json
 import re
 
+from app.agent_team.services.twin_step import TwinStep
 from app.support.phpcompat import php_empty, php_intval, php_strval, php_trim
 from app.support.phpjson import php_json_encode
 
@@ -22,6 +24,40 @@ def _cfg(node) -> dict:
 def _truthy_str(v) -> str:
     """`(string) ($v ?? '')` for a `?:` chain: '' when absent."""
     return php_strval(v) if v is not None else ''
+
+
+_UNDECODABLE = object()
+
+
+def _json_decode(s: str):
+    """json_decode($s, true); a sentinel (equal to nothing) when it is not JSON. PHP's null for invalid JSON never
+    matches here, as the data compared with it is never null."""
+    try:
+        return json.loads(s)
+    except (ValueError, TypeError):
+        return _UNDECODABLE
+
+
+def _php_array_pairs(v) -> list:
+    """A decoded JSON container as PHP holds it: an ordered key => value list, a numeric string key cast to int
+    ({} and [] both become an empty PHP array)."""
+    if isinstance(v, list):
+        return list(enumerate(v))
+    out = []
+    for k, x in v.items():
+        out.append((int(k) if isinstance(k, str) and re.fullmatch(r'-?(0|[1-9][0-9]*)', k) else k, x))
+    return out
+
+
+def _php_identical(a, b) -> bool:
+    """PHP === on decoded JSON values: the same types (bool is not int, float is not int), and arrays with the same
+    key => value pairs in the same order."""
+    if a is _UNDECODABLE or b is _UNDECODABLE:
+        return False
+    if isinstance(a, (list, dict)) and isinstance(b, (list, dict)):
+        pa, pb = _php_array_pairs(a), _php_array_pairs(b)
+        return len(pa) == len(pb) and all(ka == kb and _php_identical(va, vb) for (ka, va), (kb, vb) in zip(pa, pb))
+    return type(a) is type(b) and a == b
 
 
 class CodeNodeStep:
@@ -69,9 +105,42 @@ class CodeNodeStep:
                     name = _truthy_str(cfg.get('name'))
                 if php_empty(name):
                     name = f'node_{u}'
-            out.append({'name': name,
-                        'text': text if isinstance(text, str) else php_json_encode(text),
-                        'start': start})
+            entry = {'name': name,
+                     'text': text if isinstance(text, str) else php_json_encode(text),
+                     'start': start}
+            # A twin link passes only what its tag carries (TwinStep.tagEnvelope; a trigger: an empty input).
+            env = o.get('envelope')
+            meta = e.get('meta')
+            tag = meta.get('tag') if isinstance(meta, dict) else None
+            if isinstance(tag, str) and tag != '':
+                env = TwinStep.tagEnvelope(env if isinstance(env, dict) else {'text': entry['text']}, tag)
+            out.append(CodeNodeStep._withEnvelope(entry, env) if isinstance(env, dict) else entry)
+        return out
+
+    @staticmethod
+    def _withEnvelope(entry: dict, env: dict) -> dict:
+        """A parents entry with its sender's envelope (CodeNode.withEnvelopes): the envelope's text, its data, and its
+        files when there are some. The text stays as it is (a code node's: its output), for every reader of parents()."""
+        entry = {**entry, 'text': php_strval(env.get('text') if env.get('text') is not None else '')}
+        if 'data' in env:
+            entry['data'] = env.get('data')
+        files = env.get('files')
+        if not php_empty(files) and isinstance(files, (list, dict)):
+            entry['files'] = list(files.values()) if isinstance(files, dict) else list(files)
+        return entry
+
+    @staticmethod
+    def harnessParents(nodeId: int, edges: list, nodes: dict, nodeOutputs: dict) -> list:
+        """parents() as the code harness receives them (decode_input). A text that only renders the data (a run() that
+        passed data alone: its output is the data's JSON) is not passed beside it, as the browser's envelope has no text
+        then; else the input would become {text, data} instead of the data. Only the harness input: passthrough,
+        playbook and the Input tab keep the text."""
+        out = []
+        for p in CodeNodeStep.parents(nodeId, edges, nodes, nodeOutputs):
+            data = p.get('data')
+            if data is not None and p['text'] != '' and _php_identical(_json_decode(p['text']), data):
+                p = {**p, 'text': ''}
+            out.append(p)
         return out
 
     @staticmethod

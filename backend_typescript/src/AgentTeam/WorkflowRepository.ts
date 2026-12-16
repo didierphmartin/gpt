@@ -4,7 +4,9 @@ import { PlaybookStore } from '../Playbook/PlaybookStore';
 import { CodeComponentStore } from '../CodeComponent/CodeComponentStore';
 import { RobotOwnership } from '../Services/RobotOwnership';
 import { config as appConfig } from '../config/env';
+import { TwinStep } from './TwinStep';
 import { StartOptionGraph } from './StartOptionGraph';
+import { WorkflowNodeGraph, type WorkflowRow } from './WorkflowNodeGraph';
 
 /**
  * Faithful mirror of:
@@ -38,6 +40,8 @@ export interface Workflow {
   outputStorageEnabled: any;
   outputFolder: string | null;
   orchestration: string;
+  /** 'workflow' or 'twin' (a digital twin: a workflow of documented steps). */
+  kind: string;
   /** The automation that generated this workflow (null when hand-made); set by the automations API only. */
   automationId: number | null;
   graph: any | null; // {nodes, edges} when loaded, else null
@@ -145,6 +149,8 @@ export function hydrateWorkflow(data: any): Workflow {
     // handing control to one another ('swarm'). Anything else falls back —
     // an unknown value must not change how a graph runs.
     orchestration: normalizeOrchestration(data.orchestration),
+    // 'workflow' or 'twin'. Unknown falls back.
+    kind: normalizeKind(data.kind),
     automationId: data.automation_id !== undefined && data.automation_id !== null ? phpIntval(data.automation_id) : null,
     graph: null,
   };
@@ -155,6 +161,12 @@ export function hydrateWorkflow(data: any): Workflow {
 export function normalizeOrchestration(value: any): string {
   const o = String(value ?? 'workflow');
   return o === 'workflow' || o === 'swarm' ? o : 'workflow';
+}
+
+/** Mirrors the `in_array($k, ['workflow', 'twin'], true) ? $k : 'workflow'` validation of Workflow::hydrate() and setKind(). */
+export function normalizeKind(value: any): string {
+  const k = String(value ?? 'workflow');
+  return k === 'workflow' || k === 'twin' ? k : 'workflow';
 }
 
 /** Mirrors Workflow::detectRuntimeMode(). */
@@ -196,6 +208,7 @@ export function workflowToArray(w: Workflow): Record<string, any> {
     output_storage_enabled: w.outputStorageEnabled,
     output_folder: w.outputFolder,
     orchestration: w.orchestration,
+    kind: w.kind,
     automation_id: w.automationId,
   };
   if (w.graph !== null) {
@@ -218,6 +231,7 @@ export function workflowToApiArray(w: Workflow): Record<string, any> {
     output_storage_enabled: w.outputStorageEnabled,
     output_folder: w.outputFolder,
     orchestration: w.orchestration,
+    kind: w.kind,
     automation_id: w.automationId,
     schedule_enabled: isScheduleEnabled(w),
     runtime_mode: detectRuntimeMode(w),
@@ -315,14 +329,18 @@ export class WorkflowGraphRepository {
     return this.nodesIn(workflowId, this.linkScope(workflowId));
   }
 
-  /** getNodes, with the links resolved in scope (linkScope). */
-  private async nodesIn(workflowId: number, scope: () => Promise<[number, number | null]>): Promise<any[]> {
+  /**
+   * getNodes, with the links resolved in scope (linkScope). lower (the run path only, never the editor): a twin's Step
+   * rows are lowered first (TwinStep.lower), so a component step's component is resolved as a linked code node's is.
+   */
+  private async nodesIn(workflowId: number, scope: () => Promise<[number, number | null]>, lower = false): Promise<any[]> {
     const rows = (
       await sql<any>`SELECT * FROM workflow_nodes WHERE workflow_id = ${workflowId} ORDER BY id`.execute(db)
     ).rows;
-    rows.forEach((row) => {
-      row.config = decodeNodeConfig(row.config);
-    });
+    for (let i = 0; i < rows.length; i++) {
+      rows[i].config = decodeNodeConfig(rows[i].config);
+      if (lower) rows[i] = TwinStep.lower(rows[i]);
+    }
 
     // Linked nodes are filled for the workflow's owner, so every reader (runners, compilers, docs) keeps
     // receiving the node's own fields: playbook text, and a code component's body.
@@ -361,6 +379,8 @@ export class WorkflowGraphRepository {
         Object.assign(cfg, { code: c.code, exits: c.exits, mcp_servers: c.mcp_servers, timeout_s: c.timeout_s,
           arg_decls: c.args, provides: c.provides });
       }
+      // A lowered component step: a Step has one output port, so one exit (the browser's _wfTwinComponents).
+      if (cfg.run?.kind === 'component') cfg.exits = ['done'];
     }
 
     // A Start on a Start option shows the option's exits as its ports: read like a linked code node's.
@@ -513,15 +533,64 @@ export class WorkflowGraphRepository {
    */
   async getGraph(workflowId: number): Promise<{ nodes: any[]; edges: any[] }> {
     const scope = this.linkScope(workflowId); // one owner and robot lookup for the nodes and the expansion
-    const graph = {
-      nodes: await this.nodesIn(workflowId, scope),
-      edges: await this.getEdges(workflowId),
-    };
+    const graph = await this.withStartOptions({
+      nodes: await this.nodesIn(workflowId, scope, true),
+      edges: await this.runEdges(workflowId),
+    }, scope);
+    // Workflow nodes are replaced by the workflow they use (WorkflowNodeGraph), for runners and compilers only.
+    // No Workflow node, no extra query (the CONTEXTS database is remote).
+    if (!graph.nodes.some((n) => n.node_type === 'workflow')) return graph;
+    const row = await this.workflowRow(workflowId);
+    if (row === null) return graph;
+    return WorkflowNodeGraph.expand(graph, row, async (id) => {
+      const b = await this.workflowRow(id);
+      if (b === null) return null;
+      const bScope = this.linkScope(id);
+      b.graph = await this.withStartOptions({ nodes: await this.nodesIn(id, bScope, true), edges: await this.runEdges(id) }, bScope);
+      return b;
+    });
+  }
+
+  /** getEdges, with each edge's meta (JSON column) decoded to an object or null, as the runner reads it. */
+  private async runEdges(workflowId: number): Promise<any[]> {
+    return (await this.getEdges(workflowId)).map((e) => {
+      let m = e.meta ?? null;
+      if (typeof m === 'string') {
+        try { m = JSON.parse(m); } catch { m = null; }
+      }
+      return { ...e, meta: m !== null && typeof m === 'object' && !Array.isArray(m) ? m : null };
+    });
+  }
+
+  private async withStartOptions(graph: { nodes: any[]; edges: any[] }, scope: () => Promise<[number, number | null]>): Promise<{ nodes: any[]; edges: any[] }> {
     const codeStore = new CodeComponentStore();
     return StartOptionGraph.expand(graph, async (id) => {
       const [owner, robot] = await scope();
       return codeStore.get(owner, id, robot);
     });
+  }
+
+  /** ['id', 'name', 'user_id', 'orchestration'] of a workflow, or null. */
+  private async workflowRow(workflowId: number): Promise<WorkflowRow | null> {
+    const r = (await sql<any>`SELECT id, name, user_id, orchestration FROM agent_workflows WHERE id = ${workflowId}`.execute(db)).rows[0];
+    return r ? { id: phpIntval(r.id), name: String(r.name ?? ''), user_id: phpIntval(r.user_id), orchestration: String(r.orchestration ?? 'workflow') } : null;
+  }
+
+  /** Mirrors edgeForFrontend(): one workflow_edges row as the editor reads it; meta (JSON column, an object or a string by driver) is an object or null. */
+  static edgeForFrontend(edge: any): any {
+    let meta = edge.meta ?? null;
+    if (typeof meta === 'string') {
+      try { meta = JSON.parse(meta); } catch { meta = null; }
+    }
+    return {
+      id: String(edge.id),
+      from: String(edge.from_node_id),
+      to: String(edge.to_node_id),
+      from_port: edge.from_port,
+      to_port: edge.to_port,
+      condition: edge.condition_expr,
+      meta: meta !== null && typeof meta === 'object' ? meta : null,
+    };
   }
 
   /** Mirrors getGraphForFrontend(): Drawflow-compatible nodes/edges. */
@@ -553,14 +622,7 @@ export class WorkflowGraphRepository {
 
     const frontendEdges: any[] = [];
     for (const edge of edges) {
-      frontendEdges.push({
-        id: String(edge.id),
-        from: String(edge.from_node_id),
-        to: String(edge.to_node_id),
-        from_port: edge.from_port,
-        to_port: edge.to_port,
-        condition: edge.condition_expr,
-      });
+      frontendEdges.push(WorkflowGraphRepository.edgeForFrontend(edge));
     }
 
     return { nodes: frontendNodes, edges: frontendEdges };
@@ -607,10 +669,11 @@ export class WorkflowGraphRepository {
   private async createEdge(trx: any, workflowId: number, edgeData: any): Promise<void> {
     await sql`
       INSERT INTO workflow_edges
-        (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)
+        (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)
       VALUES
         (${workflowId}, ${phpIntval(edgeData.from_node_id)}, ${phpIntval(edgeData.to_node_id)},
-         ${edgeData.from_port ?? 'output_1'}, ${edgeData.to_port ?? 'input_1'}, ${edgeData.condition_expr ?? null})
+         ${edgeData.from_port ?? 'output_1'}, ${edgeData.to_port ?? 'input_1'}, ${edgeData.condition_expr ?? null},
+         ${edgeData.meta !== null && typeof edgeData.meta === 'object' ? JSON.stringify(edgeData.meta) : null})
     `.execute(trx);
   }
 
@@ -649,6 +712,7 @@ export class WorkflowGraphRepository {
                 from_port: edge?.from_port ?? 'output_1',
                 to_port: edge?.to_port ?? 'input_1',
                 condition_expr: edge?.condition_expr ?? edge?.condition ?? null,
+                meta: edge?.meta ?? null,
               });
             }
           }
@@ -689,12 +753,10 @@ export class WorkflowRepository {
   }
 
   /** Find all workflows for a user (and the robot's, when robotId is given), optionally loading graph data per workflow. */
-  async findByUser(userId: number, includeGraph = false, robotId: number | null = null): Promise<Workflow[]> {
-    const rows = (
-      robotId === null
-        ? await sql<any>`SELECT * FROM agent_workflows WHERE user_id = ${userId} ORDER BY name ASC`.execute(db)
-        : await sql<any>`SELECT * FROM agent_workflows WHERE user_id = ${userId} OR user_id = ${robotId} ORDER BY name ASC`.execute(db)
-    ).rows;
+  async findByUser(userId: number, includeGraph = false, robotId: number | null = null, kind: string | null = 'workflow'): Promise<Workflow[]> {
+    const owner = robotId === null ? sql`user_id = ${userId}` : sql`(user_id = ${userId} OR user_id = ${robotId})`;
+    const kindFilter = kind === null ? sql`` : sql` AND kind = ${kind}`;
+    const rows = (await sql<any>`SELECT * FROM agent_workflows WHERE ${owner}${kindFilter} ORDER BY name ASC`.execute(db)).rows;
 
     const result: Workflow[] = [];
     for (const row of rows) {
@@ -712,11 +774,11 @@ export class WorkflowRepository {
     const data = workflowToArray(workflow);
     const res = await sql`
       INSERT INTO agent_workflows
-        (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration)
+        (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration, kind)
       VALUES
         (${data.user_id}, ${data.workspace_id}, ${data.name}, ${data.description},
          ${JSON.stringify(data.steps)}, ${JSON.stringify(data.triggers)}, ${JSON.stringify(data.variables)},
-         ${data.enabled ? 1 : 0}, ${data.output_storage_enabled ? 1 : 0}, ${data.output_folder}, ${data.orchestration ?? 'workflow'})
+         ${data.enabled ? 1 : 0}, ${data.output_storage_enabled ? 1 : 0}, ${data.output_folder}, ${data.orchestration ?? 'workflow'}, ${data.kind ?? 'workflow'})
     `.execute(db);
 
     const id = Number(res.insertId);
@@ -737,7 +799,8 @@ export class WorkflowRepository {
         workspace_id = ${data.workspace_id},
         output_storage_enabled = ${data.output_storage_enabled ? 1 : 0},
         output_folder = ${data.output_folder},
-        orchestration = ${data.orchestration ?? 'workflow'}
+        orchestration = ${data.orchestration ?? 'workflow'},
+        kind = ${data.kind ?? 'workflow'}
       WHERE id = ${data.id}
     `.execute(db);
 
@@ -784,11 +847,11 @@ export class WorkflowRepository {
       const data = workflowToArray(copy);
       const res = await sql`
         INSERT INTO agent_workflows
-          (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration)
+          (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration, kind)
         VALUES
           (${data.user_id}, ${data.workspace_id}, ${data.name}, ${data.description},
            ${JSON.stringify(data.steps)}, ${JSON.stringify(data.triggers)}, ${JSON.stringify(data.variables)},
-           ${data.enabled ? 1 : 0}, ${data.output_storage_enabled ? 1 : 0}, ${data.output_folder}, ${data.orchestration ?? 'workflow'})
+           ${data.enabled ? 1 : 0}, ${data.output_storage_enabled ? 1 : 0}, ${data.output_folder}, ${data.orchestration ?? 'workflow'}, ${data.kind ?? 'workflow'})
       `.execute(trx);
       const newId = Number(res.insertId);
       const nodeMap = new Map<number, number>();
@@ -804,8 +867,8 @@ export class WorkflowRepository {
         const from = nodeMap.get(Number(e.from_node_id));
         const to = nodeMap.get(Number(e.to_node_id));
         if (from === undefined || to === undefined) continue;
-        await sql`INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)
-          VALUES (${newId}, ${from}, ${to}, ${e.from_port}, ${e.to_port}, ${e.condition_expr})`.execute(trx);
+        await sql`INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)
+          VALUES (${newId}, ${from}, ${to}, ${e.from_port}, ${e.to_port}, ${e.condition_expr}, ${jsonText(e.meta ?? null)})`.execute(trx);
       }
       return newId;
     });

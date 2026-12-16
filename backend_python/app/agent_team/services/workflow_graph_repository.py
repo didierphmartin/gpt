@@ -5,6 +5,7 @@ Works alongside WorkflowRepository for the parent workflow entity.
 """
 from __future__ import annotations
 
+import json
 import os
 
 import time
@@ -12,6 +13,8 @@ import time
 import pymysql
 
 from app.agent_team.services.start_option_graph import StartOptionGraph
+from app.agent_team.services.twin_step import TwinStep
+from app.agent_team.services.workflow_node_graph import WorkflowNodeGraph
 from app.code_component.code_component_store import CodeComponentStore
 from app.playbook.playbook_store import PlaybookStore
 from app.support.logger import error_log
@@ -69,8 +72,10 @@ class WorkflowGraphRepository:
     def getNodes(self, workflow_id: int) -> list[dict]:
         return self._nodesIn(workflow_id, self._linkScope(workflow_id))
 
-    def _nodesIn(self, workflow_id: int, scope) -> list[dict]:
-        """getNodes, with the links resolved in `scope` (_linkScope)."""
+    def _nodesIn(self, workflow_id: int, scope, lower: bool = False) -> list[dict]:
+        """getNodes, with the links resolved in `scope` (_linkScope). lower (the run path only, never the editor): a
+        twin's Step rows are lowered first (TwinStep.lower), so a component step's component is resolved as a linked
+        code node's is."""
         rows = self.db.fetch_all(
             "SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id", [workflow_id]
         )
@@ -78,7 +83,7 @@ class WorkflowGraphRepository:
         for row in rows:
             row = dict(row)
             row['config'] = _decode_config(row.get('config'))
-            result.append(row)
+            result.append(TwinStep.lower(row) if lower else row)
 
         # Linked nodes are filled for the workflow's owner, so every reader (compilers, docs) keeps
         # receiving the node's own fields: playbook text, and a code component's body.
@@ -111,6 +116,10 @@ class WorkflowGraphRepository:
             else:
                 cfg.update({'code': c['code'], 'exits': c['exits'], 'mcp_servers': c['mcp_servers'], 'timeout_s': c['timeout_s'],
                             'arg_decls': c['args'], 'provides': c['provides']})
+            # A lowered component step: a Step has one output port, so one exit (the browser's _wfTwinComponents).
+            run = cfg.get('run')
+            if isinstance(run, dict) and run.get('kind') == 'component':
+                cfg['exits'] = ['done']
             row['config'] = cfg
 
         # A Start on a Start option shows the option's exits as its ports: read like a linked code node's.
@@ -138,17 +147,57 @@ class WorkflowGraphRepository:
 
     def getGraph(self, workflow_id: int) -> dict:
         """Full graph (nodes + edges) for a workflow, as runners and compilers read it: a Start on a Start
-        option is expanded into Start -> the option's code node (StartOptionGraph)."""
+        option is expanded into Start -> the option's code node (StartOptionGraph), and a Workflow node into the
+        workflow it uses (WorkflowNodeGraph)."""
         scope = self._linkScope(workflow_id)   # one owner and robot lookup for the nodes and the expansion
-        graph = {
-            'nodes': self._nodesIn(workflow_id, scope),
-            'edges': self.getEdges(workflow_id),
-        }
+        graph = self._withStartOptions({
+            'nodes': self._nodesIn(workflow_id, scope, True),
+            'edges': self._runEdges(workflow_id),
+        }, scope)
+        # Workflow nodes are replaced by the workflow they use, for runners and compilers only.
+        # No Workflow node, no extra query (the CONTEXTS database is remote).
+        if 'workflow' not in [n.get('node_type') for n in graph['nodes']]:
+            return graph
+        row = self._workflowRow(workflow_id)
+        if row is None:
+            return graph
+
+        def load(id: int):
+            b = self._workflowRow(id)
+            if b is None:
+                return None
+            bScope = self._linkScope(id)
+            b['graph'] = self._withStartOptions({'nodes': self._nodesIn(id, bScope, True), 'edges': self._runEdges(id)}, bScope)
+            return b
+        return WorkflowNodeGraph.expand(graph, row, load)
+
+    def _runEdges(self, workflow_id: int) -> list[dict]:
+        """getEdges, with each edge's meta (JSON column) decoded to an object or None, as the runner reads it."""
+        out = []
+        for e in self.getEdges(workflow_id):
+            e = dict(e)
+            m = e.get('meta')
+            if isinstance(m, str):
+                m = php_json_decode(m)
+            e['meta'] = m if isinstance(m, dict) else None
+            out.append(e)
+        return out
+
+    def _withStartOptions(self, graph: dict, scope) -> dict:
         codeStore = CodeComponentStore(self.db)
 
         def componentFor(id: int):
             return codeStore.get(scope()[0], id, scope()[1])
         return StartOptionGraph.expand(graph, componentFor)
+
+    def _workflowRow(self, workflow_id: int) -> dict | None:
+        """id, name, user_id, orchestration of a workflow, or None."""
+        r = self.db.fetch_one('SELECT id, name, user_id, orchestration FROM agent_workflows WHERE id = ?', [workflow_id])
+        if r is None:
+            return None
+        return {'id': php_intval(r['id']), 'name': str(r['name'] if r['name'] is not None else ''),
+                'user_id': php_intval(r['user_id']),
+                'orchestration': str(r['orchestration'] if r.get('orchestration') is not None else 'workflow')}
 
     def createNode(self, workflow_id: int, node_data: dict) -> int:
         """PHP 90-132."""
@@ -287,8 +336,8 @@ class WorkflowGraphRepository:
         """PHP 191-208."""
         sql = (
             "INSERT INTO workflow_edges\n"
-            "                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)\n"
-            "                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr)"
+            "                (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)\n"
+            "                VALUES (:workflow_id, :from_node_id, :to_node_id, :from_port, :to_port, :condition_expr, :meta)"
         )
 
         from_port = edge_data.get('from_port')
@@ -301,6 +350,7 @@ class WorkflowGraphRepository:
             'from_port': from_port if from_port is not None else 'output_1',
             'to_port': to_port if to_port is not None else 'input_1',
             'condition_expr': edge_data.get('condition_expr'),
+            'meta': php_json_encode(edge_data['meta']) if isinstance(edge_data.get('meta'), dict) else None,
         })
 
     def deleteEdge(self, edge_id: int) -> bool:
@@ -389,6 +439,7 @@ class WorkflowGraphRepository:
                         'from_port': from_port if from_port is not None else 'output_1',
                         'to_port': to_port if to_port is not None else 'input_1',
                         'condition_expr': condition_expr,
+                        'meta': edge.get('meta'),
                     })
 
             self.db.commit()
@@ -431,18 +482,30 @@ class WorkflowGraphRepository:
 
         frontend_edges = []
         for edge in edges:
-            frontend_edges.append({
-                'id': str(edge['id']),
-                'from': str(edge['from_node_id']),
-                'to': str(edge['to_node_id']),
-                'from_port': edge.get('from_port'),
-                'to_port': edge.get('to_port'),
-                'condition': edge.get('condition_expr'),
-            })
+            frontend_edges.append(self.edgeForFrontend(edge))
 
         return {
             'nodes': frontend_nodes,
             'edges': frontend_edges,
+        }
+
+    @staticmethod
+    def edgeForFrontend(edge: dict) -> dict:
+        """One workflow_edges row as the editor reads it; meta (JSON column) is decoded to a dict or None."""
+        meta = edge.get('meta')
+        if isinstance(meta, (str, bytes)):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = None
+        return {
+            'id': str(edge['id']),
+            'from': str(edge['from_node_id']),
+            'to': str(edge['to_node_id']),
+            'from_port': edge.get('from_port'),
+            'to_port': edge.get('to_port'),
+            'condition': edge.get('condition_expr'),
+            'meta': meta if isinstance(meta, dict) else None,
         }
 
     def findStartNode(self, workflow_id: int) -> dict | None:

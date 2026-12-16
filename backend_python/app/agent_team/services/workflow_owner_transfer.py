@@ -52,10 +52,48 @@ class WorkflowOwnerTransfer:
             if private:
                 raise PrivateSkillsRefused(private)
 
+    def _assertWorkflowNodes(self, robot: int, owner: int, workflowId: int, name: str) -> None:
+        """A workflow and the workflows it uses as steps (Workflow nodes, at any depth) have one owner: every one it uses
+        must already be the robot's, and it must not be used by another workflow of its current owner."""
+        seen = {workflowId: True}
+        todo = [workflowId]
+        while todo:
+            for node, uses, _in in self._workflowNodes('workflow_id = ?', [todo.pop(0)]):
+                if uses in seen:
+                    continue
+                seen[uses] = True
+                row = self.db.fetch_one('SELECT user_id, name FROM agent_workflows WHERE id = ?', [uses])
+                if not row:
+                    continue   # a missing workflow is the run's error, not the transfer's
+                if php_intval(row['user_id']) != robot:
+                    raise WorkflowTransferError('workflow_node', f'Workflow "{php_strval(row["name"])}" (used by node "{node}") must belong to the robot '
+                                                f'before "{name}" can be transferred.', 409)
+                todo.append(uses)
+        if owner == robot:
+            return
+        for node, uses, in_ in self._workflowNodes('workflow_id IN (SELECT id FROM agent_workflows WHERE user_id = ? AND id <> ?)',
+                                                   [owner, workflowId]):
+            if uses == workflowId:
+                raise WorkflowTransferError('workflow_node', f'Workflow "{name}" is used by "{in_}" (node "{node}"): '
+                                            'transfer that workflow first, or remove the node.', 409)
+
+    def _workflowNodes(self, where: str, args: list) -> list:
+        """[(node name, the workflow it uses, the name of the workflow it is in)] of the Workflow nodes matching where.
+        (PHP returns the third item only with $withName; it is always here and unused where PHP leaves it out.)"""
+        out = []
+        for r in self.db.fetch_all("SELECT n.config, w.name FROM workflow_nodes n JOIN agent_workflows w ON w.id = n.workflow_id\n"
+                                   f"            WHERE n.node_type = 'workflow' AND n.{where}", args):
+            cfg = _decode(r['config'])
+            uses = php_intval(cfg.get('workflow_id') if isinstance(cfg, dict) and cfg.get('workflow_id') is not None else 0)
+            if uses > 0:
+                out.append((php_strval(cfg.get('name') if cfg.get('name') is not None else ''), uses, php_strval(r['name'])))
+        return out
+
     def preview(self, callerId: int, workflowId: int) -> dict:
         """{needs_servers: [names], shared_with: [{id, name}], clashes: [{kind, name}]}."""
         robot, owner, name = self._load(callerId, workflowId)
         self._assertPublicSkills(workflowId)
+        self._assertWorkflowNodes(robot, owner, workflowId, name)
         links = self._links(workflowId)
         if owner == robot:
             return {'needs_servers': self._missingServers(robot, links['servers']), 'shared_with': [], 'clashes': []}
@@ -69,6 +107,7 @@ class WorkflowOwnerTransfer:
         has its schedule rows moved again and its missing servers copied (a repair). servers: the names copied to the robot."""
         robot, owner, name = self._load(callerId, workflowId)
         self._assertPublicSkills(workflowId)
+        self._assertWorkflowNodes(robot, owner, workflowId, name)
         moved = {'components': [], 'playbooks': [], 'agents': []}
         if owner != robot:
             moved = self._plan(owner, self._links(workflowId))

@@ -124,7 +124,8 @@ def test_a_poll_that_found_work_runs_the_exit_and_asks_to_drain(env):
     assert out['quiet'] is False
     assert out['drain'] is True
     assert out['output'] == 'job 1'
-    assert out['node_outputs'][2] == {'type': 'code', 'output': 'job 1', 'exit': 'work', 'success': True}
+    assert out['node_outputs'][2] == {'type': 'code', 'output': 'job 1', 'exit': 'work', 'success': True,
+                                      'envelope': {'text': 'job 1', 'data': None, 'files': []}}
     rows = _rows(env)
     assert len(rows) == 1
     assert rows[0]['status'] == 'completed'

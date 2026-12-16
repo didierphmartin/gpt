@@ -35,13 +35,16 @@ class WorkflowRepository:
 
         return workflow
 
-    def findByUser(self, user_id: int, include_graph: bool = False, robotId: int | None = None) -> list[Workflow]:
-        """PHP findByUser: the user's workflows, plus the robot's when `robotId` is given."""
-        rows = self.db.fetch_all(
-            "SELECT * FROM agent_workflows WHERE user_id = ? ORDER BY name ASC" if robotId is None
-            else "SELECT * FROM agent_workflows WHERE user_id = ? OR user_id = ? ORDER BY name ASC",
-            [user_id] if robotId is None else [user_id, robotId],
-        )
+    def findByUser(self, user_id: int, include_graph: bool = False, robotId: int | None = None,
+                   kind: str | None = 'workflow') -> list[Workflow]:
+        """PHP findByUser: the user's workflows, plus the robot's when `robotId` is given; of one `kind`
+        ('workflow' by default, None = every kind)."""
+        owner = 'user_id = ?' if robotId is None else '(user_id = ? OR user_id = ?)'
+        params = [user_id] if robotId is None else [user_id, robotId]
+        if kind is not None:
+            owner += ' AND kind = ?'
+            params.append(kind)
+        rows = self.db.fetch_all(f"SELECT * FROM agent_workflows WHERE {owner} ORDER BY name ASC", params)
 
         workflows = []
         for row in rows:
@@ -74,8 +77,8 @@ class WorkflowRepository:
     def create(self, workflow: Workflow) -> Workflow:
         """PHP 123-146."""
         sql = (
-            "INSERT INTO agent_workflows (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration)\n"
-            "                VALUES (:user_id, :workspace_id, :name, :description, :steps, :triggers, :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration)"
+            "INSERT INTO agent_workflows (user_id, workspace_id, name, description, steps, triggers, variables, enabled, output_storage_enabled, output_folder, orchestration, kind)\n"
+            "                VALUES (:user_id, :workspace_id, :name, :description, :steps, :triggers, :variables, :enabled, :output_storage_enabled, :output_folder, :orchestration, :kind)"
         )
 
         data = workflow.toArray()
@@ -92,6 +95,7 @@ class WorkflowRepository:
             'output_storage_enabled': 1 if data['output_storage_enabled'] else 0,
             'output_folder': data['output_folder'],
             'orchestration': data['orchestration'] if data.get('orchestration') is not None else 'workflow',
+            'kind': data['kind'] if data.get('kind') is not None else 'workflow',
         })
 
         return self.findById(new_id)
@@ -109,7 +113,8 @@ class WorkflowRepository:
             "                workspace_id = :workspace_id,\n"
             "                output_storage_enabled = :output_storage_enabled,\n"
             "                output_folder = :output_folder,\n"
-            "                orchestration = :orchestration\n"
+            "                orchestration = :orchestration,\n"
+            "                kind = :kind\n"
             "                WHERE id = :id"
         )
 
@@ -127,6 +132,7 @@ class WorkflowRepository:
             'output_storage_enabled': 1 if data['output_storage_enabled'] else 0,
             'output_folder': data['output_folder'],
             'orchestration': data['orchestration'] if data.get('orchestration') is not None else 'workflow',
+            'kind': data['kind'] if data.get('kind') is not None else 'workflow',
         })
 
         return self.findById(workflow.getId())
@@ -188,9 +194,9 @@ class WorkflowRepository:
                 to = nodeMap.get(php_intval(e['to_node_id']))
                 if frm is None or to is None:
                     continue
-                self.db.execute('INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr)\n'
-                                '                 VALUES (?, ?, ?, ?, ?, ?)',
-                                [newId, frm, to, e.get('from_port'), e.get('to_port'), e.get('condition_expr')])
+                self.db.execute('INSERT INTO workflow_edges (workflow_id, from_node_id, to_node_id, from_port, to_port, condition_expr, meta)\n'
+                                '                 VALUES (?, ?, ?, ?, ?, ?, ?)',
+                                [newId, frm, to, e.get('from_port'), e.get('to_port'), e.get('condition_expr'), e.get('meta')])
             self.db.commit()
         except BaseException:
             self.db.rollback()

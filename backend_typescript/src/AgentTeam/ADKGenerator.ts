@@ -138,6 +138,7 @@ export class ADKGenerator {
         + 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.',
       );
     }
+    GraphAnalyzer.refuseWorkflowNodes(await this.graphRepo.getGraph(workflowId), loopTarget);
     const analyzer = new GraphAnalyzer(this.workflowRepo, this.graphRepo, this.agentRepo);
     const analyzed: any = oarr(entries(await analyzer.analyze(workflowId, userId)));
     GraphAnalyzer.refuseLoops(analyzed, loopTarget);

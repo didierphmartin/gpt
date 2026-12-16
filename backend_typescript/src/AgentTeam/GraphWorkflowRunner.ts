@@ -16,6 +16,7 @@ import { StreamContext } from './StreamContext';
 import { PromptTemplateProcessor } from './PromptTemplateProcessor';
 import { WorkflowSchemaRepository } from './WorkflowSchemaRepository';
 import { SkillToolBridge } from './SkillToolBridge';
+import { jsonU } from './compiler/php';
 import { SkillToolChoice } from './SkillToolChoice';
 import { WorkflowRunLog } from './WorkflowRunLog';
 import { WorkflowOutputStorage } from './WorkflowOutputStorage';
@@ -174,6 +175,12 @@ function phpDateC(d: Date): string {
   );
 }
 
+/** is_array($v) ? array_values($v) : [] — an envelope's file list. */
+function listOf(v: any): any[] {
+  if (Array.isArray(v)) return [...v];
+  return v !== null && typeof v === 'object' ? Object.values(v) : [];
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -229,6 +236,8 @@ export class GraphWorkflowRunner {
 
   private runId = '';
   private currentWorkflowId: number | null = null;
+  /** The workflow's output folder (null: none), for the code nodes' run folder (CodeNodeExecutor.runFolder). */
+  private outputFolder: string | null = null;
   private parallelEmitted: Record<number, boolean> = {};
 
   private templateProcessor: PromptTemplateProcessor | null = null;
@@ -243,6 +252,15 @@ export class GraphWorkflowRunner {
     this.runLog = new WorkflowRunLog(WorkflowRunLog.defaultDir(config));
     this.outputStorage = new WorkflowOutputStorage(config);
     this.traceStore = new ExecutionTraceStore();
+  }
+
+  /**
+   * Someone watches this run at the editor (its run-stream): a twin's documentation step then asks them through the
+   * client-tool bridge. Off by default: a scheduled, API or robot run stops at such a step.
+   */
+  setAttended(attended: boolean): this {
+    this.config = { ...this.config, attended };
+    return this;
   }
 
   setStreamContext(context: StreamContext | null): this {
@@ -310,6 +328,14 @@ export class GraphWorkflowRunner {
       agent_name: extra.agent_name ?? null,
       timestamp: Date.now() / 1000,
     };
+    // A node copied from a workflow used as a step: the Workflow node it shows on, and the way there.
+    const cfg = node.config ?? {};
+    if (cfg.host_id !== undefined && cfg.host_id !== null) {
+      data.host_id = phpIntval(cfg.host_id);
+      data.path = cfg.path ?? [];
+      // Its entry and exit: when the Workflow node starts and ends on A's canvas (WorkflowNode.liveEvents).
+      if (cfg.role !== undefined && cfg.role !== null) data.role = String(cfg.role);
+    }
     for (const k of Object.keys(extra)) data[k] = extra[k];
 
     // Persist first so the event survives even with no SSE / a dead run.
@@ -356,6 +382,7 @@ export class GraphWorkflowRunner {
     this.routedTo = {};
     this.runId = randomBytes(16).toString('hex');
     this.currentWorkflowId = workflow.id ?? null;
+    this.outputFolder = workflow.outputFolder ?? null;
     this.parallelEmitted = {};
     this.currentUserId = userId;
     this.clientSkills = clientSkills;
@@ -429,6 +456,8 @@ export class GraphWorkflowRunner {
       const executedNodes: number[] = [phpIntval(startNode.id)];
       let queue: number[] = this.getNextNodeIds(phpIntval(startNode.id), edges);
       let finalOutput: string | null = null;
+      let runFailure: string | null = null;
+      let thrownMessage: string | null = null; // the raw message of the first node that threw (callers read 'error')
 
       // Implicit parallelism right after Start.
       const startParallelAgents = this.findAgentNodesInList(queue, nodes, executedNodes);
@@ -440,14 +469,26 @@ export class GraphWorkflowRunner {
           edges,
           executedNodes
         );
+        // Start's other children (code, playbook, a Workflow node's entry) still run, as after any other node --
+        // dropped, a node merging them waited forever.
+        const startOthers = queue.filter((id) => (nodes[id]?.node_type ?? '') !== 'agent');
         queue = [];
         for (const nodeId of Object.keys(parallelResults).map(Number)) {
-          this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]);
+          const result = (this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]));
           executedNodes.push(nodeId);
+          const f = this.failureOf(nodes[nodeId] ?? { node_type: 'agent' }, result);
+          if (f !== null) {
+            runFailure ??= f;
+            this.skipAfterFailure(nodeId, edges, executedNodes);
+            continue;
+          }
           const agentNextIds = this.getNextNodeIds(nodeId, edges);
           for (const nextId of agentNextIds) {
             if (!queue.includes(nextId) && !executedNodes.includes(nextId)) queue.push(nextId);
           }
+        }
+        for (const id of startOthers) {
+          if (!executedNodes.includes(id) && !queue.includes(id)) queue.push(id);
         }
       }
 
@@ -470,16 +511,27 @@ export class GraphWorkflowRunner {
           const config = node.config ?? {};
           const mergeStrategy = config.merge_strategy ?? 'labeled';
           const context = this.buildContextForNode(node.id, edges, executedNodes, mergeStrategy);
-          nodeInput = !phpEmpty(context) ? `Do your job on the following input:\n\n${context}` : userPrompt;
-        } else if (['code', 'playbook', 'output'].includes(node.node_type)) {
+          nodeInput = !phpEmpty(context) ? `Do your job on the following input:\n\n${context}` : this.promptFor(node, userPrompt);
+        } else if (['code', 'playbook', 'output', 'passthrough', 'twin-pause'].includes(node.node_type)) {
           // what the node receives: its parents' output, as its run reads it (the form's Input tab)
           const parents = CodeNodeStep.parents(phpIntval(node.id), edges, this.graphNodes, this.nodeOutputs);
-          nodeInput = parents.length ? parents.map((p) => p.text).join('\n\n') : userPrompt;
+          nodeInput = parents.length ? parents.map((p) => p.text).join('\n\n') : this.promptFor(node, userPrompt);
         }
 
         this.emitNodeEvent('node_start', node, { input: nodeInput });
 
-        const output = this.answeredBy(await this.executeNode(node, userId, userPrompt, edges, executedNodes));
+        let executed: any;
+        try {
+          executed = await this.executeNode(node, userId, userPrompt, edges, executedNodes);
+        } catch (e: any) {
+          // A node that throws is a failed node: the run names it and skips what follows.
+          const msg = String(e?.message ?? e);
+          console.error(`[GraphWorkflowRunner] Node ${currentNodeId} threw: ${msg}`);
+          thrownMessage ??= msg;
+          executed = { type: node.node_type, output: 'Error: ' + msg, success: false,
+            agent_name: node.config?.agent_name ?? node.config?.name ?? null };
+        }
+        const output = this.answeredBy(executed);
 
         this.nodeOutputs[currentNodeId] = output;
         executedNodes.push(currentNodeId);
@@ -519,6 +571,15 @@ export class GraphWorkflowRunner {
             inputTokens,
             outputTokens
           );
+        }
+
+        // A failed node (threw, success false, or a STOP: reply) stops what follows it: the run fails and names
+        // this node, never a later node's confusing error.
+        const failure = node.node_type !== 'output' ? this.failureOf(node, output) : null;
+        if (failure !== null) {
+          runFailure ??= failure;
+          this.skipAfterFailure(currentNodeId, edges, executedNodes);
+          continue;
         }
 
         if (node.node_type === 'output') {
@@ -564,8 +625,14 @@ export class GraphWorkflowRunner {
             executedNodes
           );
           for (const nodeId of Object.keys(parallelResults).map(Number)) {
-            this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]);
+            const result = (this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]));
             executedNodes.push(nodeId);
+            const f = this.failureOf(nodes[nodeId] ?? { node_type: 'agent' }, result);
+            if (f !== null) {
+              runFailure ??= f;
+              this.skipAfterFailure(nodeId, edges, executedNodes);
+              continue;
+            }
             const agentNextIds = this.getNextNodeIds(nodeId, edges);
             for (const nextId of agentNextIds) {
               if (!queue.includes(nextId) && !executedNodes.includes(nextId)) queue.push(nextId);
@@ -593,6 +660,23 @@ export class GraphWorkflowRunner {
       }
 
       const responseTime = Date.now() - startTime;
+      runFailure ??= this.unreachedExit(nodes, executedNodes);
+
+      // A failed node ends the run as an error: the result names the node and its error line.
+      if (runFailure !== null) {
+        const message = thrownMessage ?? runFailure;
+        this.emitWorkflowEvent('workflow_error', workflow, { execution_id: this.executionId, error: message });
+        await this.failExecution(this.executionId, message);
+        return {
+          success: false,
+          error: message,
+          output: runFailure,
+          execution_id: this.executionId,
+          workflow: { id: workflow.id, name: workflow.name },
+          partial_outputs: this.nodeOutputs,
+          nodes_executed: executedNodes.length,
+        };
+      }
 
       // A poll that found nothing (a code node ran, no work node did) leaves no trace: no execution
       // row, no run log. An error exit or a failed code node is never quiet.
@@ -777,6 +861,89 @@ export class GraphWorkflowRunner {
     return true;
   }
 
+  /**
+   * The STOP line of a reply: its last non-empty line, trimmed, when it starts with "STOP:". Same answer as the
+   * browser's NodeEnvelope.isStop.
+   */
+  static stopLine(text: string | null | undefined): string | null {
+    if (text === null || text === undefined) return null;
+    const lines = text.split(/\r\n|[\n\x0b\x0c\r]/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (line === '') continue;
+      return line.startsWith('STOP:') ? line : null;
+    }
+    return null;
+  }
+
+  /**
+   * "<name> failed: <error line>" when the node failed (success false, or an agent reply ending in a STOP: line);
+   * 'Workflow "<B>" failed at "<name>": <error line>' for a node of a workflow used as a step; else null.
+   */
+  private failureOf(node: any, output: any): string | null {
+    // A dispatcher that did not route has its own handling (haltUnrouted / the LLM-mode fan-out).
+    if (!phpEmpty(output?.halt_branches) || !phpEmpty(output?.unrouted)) return null;
+    const failed = Object.prototype.hasOwnProperty.call(output, 'success') ? !output.success : (output.type ?? '') === 'error';
+    const text = typeof output.output === 'string' ? output.output : null;
+    const stop = (node.node_type ?? '') === 'agent' ? GraphWorkflowRunner.stopLine(text) : null;
+    if (!failed && stop === null) return null;
+    let line = stop;
+    if (line === null) {
+      const source = String(text ?? '').trim() !== '' ? String(text) : String(output.error ?? '');
+      line = '';
+      for (const l of source.split(/\r\n|[\n\x0b\x0c\r]/)) {
+        if (l.trim() !== '') {
+          line = l.trim();
+          break;
+        }
+      }
+      line = line.replace(/^Error:\s*/, '');
+    }
+    const cfg = node.config ?? {};
+    const name = String(cfg.name ?? '').trim() || String(cfg.agent_name ?? '').trim() || String(output.agent_name ?? '').trim()
+      || String(node.node_type ?? 'Node');
+    const wf = String(cfg.workflow_name ?? '');
+    if (wf !== '') {
+      // a node of a workflow used as a step
+      return `Workflow "${wf}" failed at "${name}"` + (line !== '' ? `: ${line}` : '');
+    }
+    return line !== '' ? `${name} failed: ${line}` : `${name} failed`;
+  }
+
+  /**
+   * 'Workflow "<B>" ended at "<node>" without reaching its Output' for the first workflow used as a step whose
+   * entry ran but whose exit did not (a dispatcher inside it chose a branch that ends elsewhere); else null.
+   */
+  private unreachedExit(nodes: Record<number, any>, executedNodes: number[]): string | null {
+    for (const [id, n] of Object.entries(nodes)) {
+      const cfg = n?.config ?? {};
+      if ((n?.node_type ?? '') !== 'passthrough' || (cfg.role ?? '') !== 'exit' || this.nodeOutputs[phpIntval(id)] !== undefined) continue;
+      const entry = phpIntval(cfg.entry_id ?? 0);
+      if (this.nodeOutputs[entry] === undefined) continue;
+      let last = String(cfg.name ?? 'Workflow');
+      for (const ran of [...executedNodes].reverse()) {
+        const rc = nodes[ran]?.config ?? {};
+        if (this.nodeOutputs[phpIntval(ran)] !== undefined && phpIntval(rc.prompt_from ?? 0) === entry) {
+          last = String(rc.name || rc.agent_name || ran);
+          break;
+        }
+      }
+      return `Workflow "${cfg.workflow_name ?? ''}" ended at "${last}" without reaching its Output`;
+    }
+    return null;
+  }
+
+  /** Every node reachable from a failed node that has not run yet is skipped (marked executed, never queued). */
+  private skipAfterFailure(failedId: number, edges: any[], executedNodes: number[]): void {
+    const todo = this.getNextNodeIds(failedId, edges);
+    while (todo.length > 0) {
+      const id = phpIntval(todo.shift());
+      if (executedNodes.includes(id)) continue;
+      executedNodes.push(id);
+      todo.push(...this.getNextNodeIds(id, edges));
+    }
+  }
+
   private getNextNodeIds(nodeId: number, edges: any[]): number[] {
     const nextIds: number[] = [];
     for (const edge of edges) {
@@ -829,8 +996,9 @@ export class GraphWorkflowRunner {
     const msg = GraphWorkflowRunner.unsupportedNodeMessage('code', this.config);
     if (msg) throw new Error(msg);
     const nodeId = phpIntval(node.id);
-    const parents = CodeNodeStep.parents(nodeId, edges, this.graphNodes, this.nodeOutputs);
-    const run = await this.makeCodeNodeExecutor().run(node, edges, Object.keys(this.graphNodes), String(userId), parents, userPrompt);
+    const parents = CodeNodeStep.harnessParents(nodeId, edges, this.graphNodes, this.nodeOutputs);
+    const run = await this.makeCodeNodeExecutor().run(node, edges, Object.keys(this.graphNodes), String(userId), parents, userPrompt,
+      CodeNodeExecutor.runFolder(this.outputFolder, this.runId));
     const res = run.result;
     for (const c of res.tool_calls ?? []) {
       this.nodeLog(node, 'info', 'tool', `${c.server}.${c.tool} ok=${c.ok ? 'true' : 'false'} (${c.ms} ms)`);
@@ -843,7 +1011,54 @@ export class GraphWorkflowRunner {
     if (route.exit === 'error') {
       this.nodeLog(node, 'error', 'done', `code node '${run.data.display}' took its error exit: ` + CodeNodeStep.reason(route.output));
     }
-    return { type: 'code', output: route.output, exit: route.exit, success: true, code_route: route };
+    // What it passes on (spec call 1): the text is its output; data and files when run() passed them.
+    const env = res.envelope !== null && typeof res.envelope === 'object' && !Array.isArray(res.envelope) ? res.envelope : {};
+    return { type: 'code', output: route.output, exit: route.exit, success: true,
+      envelope: { text: route.output, data: env.data ?? null, files: listOf(env.files) },
+      code_route: route };
+  }
+
+  /**
+   * A twin's documentation step: a person does it. Unattended (schedule, API, robot), the run stops here. Attended,
+   * the editor's pause modal asks through the client-tool bridge (as a browser skill runs) and the run waits for
+   * Done, whose {text, data, files} the step hands on, or Cancel. A cancel or no answer in time ends the run.
+   */
+  private async executeTwinPause(node: any, edges: any[]): Promise<any> {
+    const cfg = node.config !== null && typeof node.config === 'object' && !Array.isArray(node.config) ? node.config : {};
+    const trimmed = String(cfg.name ?? '').trim();
+    const name = trimmed !== '' && trimmed !== '0' ? trimmed : `node ${node.id}`;
+    if (phpEmpty(this.config.attended)) {
+      throw new Error(`Step '${name}' is not automated yet`);
+    }
+    // One field per tag of its outgoing links (TwinStep.pauseFields); an untagged link counts as data.
+    const tags: string[] = [];
+    for (const e of edges) {
+      if (phpIntval(e.from_node_id) === phpIntval(node.id)) {
+        const meta = e.meta;
+        const tag = meta !== null && typeof meta === 'object' && !Array.isArray(meta) ? (meta.tag ?? '') : '';
+        tags.push(phpEmpty(tag) ? 'data' : String(tag));
+      }
+    }
+    const toolCallId = SkillToolBridge.generateToolCallId();
+    this.nodeLog(node, 'info', 'skill', 'waiting on a person');
+    this.emitNodeEvent('client_tool_call', node, {
+      agent_name: name,
+      tool_call_id: toolCallId,
+      tool_calls: [{ id: toolCallId, function: { name: 'twin_pause',
+        arguments: { node_id: node.id, name, doc: String(cfg.doc ?? ''), tags } } }],
+    });
+    const answer = await SkillToolBridge.awaitResult(toolCallId, phpIntval(this.config.twin_pause_timeout_ms ?? 1800000));
+    if (answer === null || answer === undefined || (answer?.cancelled ?? false) === true) {
+      throw new Error(`Run cancelled at step '${name}'`);
+    }
+    const got = answer.envelope !== null && typeof answer.envelope === 'object' && !Array.isArray(answer.envelope) ? answer.envelope : {};
+    const env = { text: got.text === null || got.text === undefined ? '' : String(got.text), data: got.data ?? null, files: listOf(got.files) };
+    // The node's output, as the browser's pause shows it: the text, else the data, else the file names.
+    const output = env.text !== '' ? env.text
+      : (env.data !== null ? jsonU(env.data)
+        : (env.files.map((f: any) => String(f?.name ?? '')).join(', ') || `Step '${name}' done`));
+    this.nodeLog(node, 'info', 'done', 'done by a person');
+    return { type: 'twin-pause', output, success: true, agent_name: name, envelope: env };
   }
 
   /**
@@ -910,6 +1125,7 @@ export class GraphWorkflowRunner {
     executedNodes: number[]
   ): Promise<any> {
     const nodeType = node.node_type;
+    userPrompt = this.promptFor(node, userPrompt);
 
     switch (nodeType) {
       case 'agent':
@@ -924,9 +1140,60 @@ export class GraphWorkflowRunner {
         return this.executeCodeNode(node, userId, userPrompt, edges);
       case 'output':
         return this.executeOutputNode(node, edges);
+      case 'passthrough':
+        return this.executePassthroughNode(node, edges, userPrompt);
+      case 'twin-pause':
+        return this.executeTwinPause(node, edges);
+      case 'workflow':
+        throw new Error(`Workflow node "${node.config?.name ?? node.id}" was not expanded.`);
       default:
         return { type: nodeType, output: null };
     }
+  }
+
+  /**
+   * The user prompt as node sees it: a node copied from a workflow used as a step sees what its Workflow node
+   * received (config.prompt_from = that copy's entry), never the outer workflow's prompt.
+   */
+  private promptFor(node: any, userPrompt: string): string {
+    const from = node?.config?.prompt_from ?? null;
+    if (from === null || this.nodeOutputs[phpIntval(from)] === undefined) return userPrompt;
+    // What the entry received (its 'prompt'), not its output, which starts with the used workflow's Start documents.
+    const out = this.nodeOutputs[phpIntval(from)];
+    const text = out.prompt ?? out.output ?? '';
+    return typeof text === 'string' ? text : JSON.stringify(text);
+  }
+
+  /**
+   * The two ends of a workflow used as a step (WorkflowNodeGraph). The entry passes on what the Workflow node
+   * received, after the used workflow's Start documents, as its Start would. The exit passes on what the used
+   * workflow's Output produced (the Output rule).
+   */
+  private executePassthroughNode(node: any, edges: any[], userPrompt: string): any {
+    const cfg = node.config ?? {};
+    let out: Record<string, any>;
+    if ((cfg.role ?? '') === 'exit') {
+      out = this.executeOutputNode(node, edges);
+    } else {
+      const parents = CodeNodeStep.parents(phpIntval(node.id), edges, this.graphNodes, this.nodeOutputs);
+      const text = parents.length ? parents.map((p) => p.text).join('\n\n') : userPrompt;
+      const docs = this.buildDocumentsContext(node);
+      out = { output: docs !== '' ? docs + '\n\n---\n\n' + text : text, prompt: text };
+    }
+    // The exit passes on its lone parent's envelope (its files and data too), as the Output rule passes its text.
+    let envelope: Record<string, any> = {};
+    if ((cfg.role ?? '') === 'exit') {
+      const from = [...new Set(edges.filter((e) => phpIntval(e.to_node_id) === phpIntval(node.id)).map((e) => phpIntval(e.from_node_id)))];
+      const env = from.length === 1 ? (this.nodeOutputs[from[0]]?.envelope ?? null) : null;
+      if (env !== null && typeof env === 'object' && !Array.isArray(env)) {
+        envelope = { envelope: { text: String(out.output ?? ''), data: env.data ?? null, files: listOf(env.files) } };
+      }
+    }
+    return {
+      type: 'passthrough', output: out.output ?? '', agent_name: String(cfg.name ?? 'Workflow'), success: true,
+      ...(out.prompt !== undefined ? { prompt: out.prompt } : {}),
+      ...envelope,
+    };
   }
 
   /**
@@ -957,6 +1224,7 @@ export class GraphWorkflowRunner {
       agent_name: config.agent_name ?? config.name ?? '',
       node_id: node.id,
       node_name: config.name ?? `Node ${node.id}`,
+      user_prompt: userPrompt,
     };
 
     // Node-level skill content. Folder-backed (bound_skill) resolution depends on the inline
@@ -1140,7 +1408,7 @@ export class GraphWorkflowRunner {
         return {
           type: 'agent', agent_id: agentId, agent_name: agent.name, input: task,
           output: `Error: dispatcher "${agent.name}" did not route the request. Expected a route_to call with target in [${names}].`,
-          success: false, usage: result.usage ?? null, provider: agent.provider,
+          success: false, unrouted: true, usage: result.usage ?? null, provider: agent.provider,
         };
       }
       this.nodeLog(node, 'info', 'routing', `routed to ${route.name}` + (route.notes !== '' ? ` — ${route.notes}` : ''));
@@ -1173,6 +1441,7 @@ export class GraphWorkflowRunner {
       structured,
       schema_name: outputSchema?.name ?? null,
       success: result.success ?? true,
+      error: result.error !== undefined && result.error !== null ? String(result.error) : null,
       usage: result.usage ?? null,
       provider: agent.provider,
     };
@@ -1925,7 +2194,8 @@ export class GraphWorkflowRunner {
 
       const mergeStrategy = config.merge_strategy ?? 'labeled';
       const context = this.buildContextForNode(nodeId, edges, executedNodes, mergeStrategy);
-      const task = !phpEmpty(context) ? `Do your job on the following input:\n\n${context}` : userPrompt;
+      const nodePrompt = this.promptFor(node, userPrompt);
+      const task = !phpEmpty(context) ? `Do your job on the following input:\n\n${context}` : nodePrompt;
 
       this.emitNodeEvent('node_start', node, { input: task });
 
@@ -1933,6 +2203,7 @@ export class GraphWorkflowRunner {
         agent_name: config.agent_name ?? config.name ?? '',
         node_id: node.id,
         node_name: config.name ?? `Node ${node.id}`,
+        user_prompt: nodePrompt,
       };
 
       let agent: Agent | null = null;

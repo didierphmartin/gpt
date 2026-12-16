@@ -19,6 +19,7 @@ import {
   phpIsArray,
   phpIntval,
   normalizeOrchestration,
+  normalizeKind,
 } from '../AgentTeam/WorkflowRepository';
 import { AgentRepository } from '../AgentTeam/AgentRepository';
 import { LangGraphGenerator } from '../AgentTeam/LangGraphGenerator';
@@ -118,6 +119,12 @@ export class WorkflowController {
     return WorkflowController.lockedResponse(String(r?.name ?? ''));
   }
 
+  /** GET /workflows?kind=twin lists twins; no (or an unknown) kind lists workflows only. */
+  private kindFilter(ctx: Ctx): string {
+    const k = String((ctx.query as any)?.kind ?? 'workflow');
+    return k === 'twin' ? 'twin' : 'workflow';
+  }
+
   /** GET /api/v1/workflows */
   async index(ctx: Ctx): Promise<ControllerResult> {
     const userId = this.getUserId(ctx);
@@ -128,7 +135,7 @@ export class WorkflowController {
 
     try {
       const robotFor = await this.ownership().robotFor(userId);
-      const workflows = await this.workflowRepository.findByUser(userId, false, robotFor);
+      const workflows = await this.workflowRepository.findByUser(userId, false, robotFor, this.kindFilter(ctx));
 
       const ids = workflows.map((w) => w.id as number);
       const realtimeIds = await this.graphRepository.findRealtimeWorkflowIds(ids);
@@ -202,6 +209,7 @@ export class WorkflowController {
       workflow.outputStorageEnabled = phpBool(body.output_storage_enabled ?? false);
       workflow.outputFolder = body.output_folder ?? null;
       workflow.orchestration = normalizeOrchestration(body.orchestration ?? 'workflow');
+      workflow.kind = normalizeKind(body.kind ?? 'workflow');
 
       if (hasSteps) {
         workflow.steps = body.steps;
@@ -515,6 +523,8 @@ export class WorkflowController {
       // Orchestration is a property of the workflow, not of a build: the live
       // interpreter and every compile target read the same value.
       if (isset('orchestration')) workflow.orchestration = normalizeOrchestration(body.orchestration);
+      // Kind stays as stored unless the payload names one (an editor save may omit it).
+      if (isset('kind')) workflow.kind = normalizeKind(body.kind);
 
       const hasGraph = !phpEmpty(body.definition?.nodes) || !phpEmpty(body.graph?.nodes);
 
@@ -1122,6 +1132,14 @@ export class WorkflowController {
   }
 
   /**
+   * A run-stream run is attended only when the request body sets `attended: true`: the caller can answer a twin's
+   * documentation step (client_tool_call twin_pause). Otherwise such a step stops the run at once.
+   */
+  static runIsAttended(body: Record<string, any>): boolean {
+    return (body?.attended ?? false) === true;
+  }
+
+  /**
    * POST /api/v1/workflows/{id}/run-stream — execute a workflow with SSE streaming.
    * Raw Express handler (mirrors WorkflowController::runStream). Sets SSE headers, emits node/workflow
    * frames through a StreamContext whose callback writes plain `data: <json>\n\n`, and terminates with
@@ -1229,6 +1247,8 @@ export class WorkflowController {
         // the editor answers its client tools.
         const streamContext = new StreamContext(sseCallback, userId);
         const runner = new GraphWorkflowRunner().setStreamContext(streamContext);
+        // Unattended unless the caller says it can answer a twin_pause (GraphWorkflowRunner.setAttended).
+        runner.setAttended(WorkflowController.runIsAttended(body));
         await runner.run(workflow, await this.ownership().runAs(userId, workflowId), inputVariables, clientSkills, inlineDocuments, scratchFiles);
       } else {
         // Old-style (steps) workflow — no streaming support.

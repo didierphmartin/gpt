@@ -41,9 +41,60 @@ export class WorkflowOwnerTransfer {
     if (priv.length > 0) throw new PrivateSkillsRefused(priv);
   }
 
+  /**
+   * A workflow and the workflows it uses as steps (Workflow nodes, at any depth) have one owner: every one it uses
+   * must already be the robot's, and it must not be used by another workflow of its current owner.
+   */
+  private async assertWorkflowNodes(robot: number, owner: number, workflowId: number, name: string): Promise<void> {
+    const seen = new Set<number>([workflowId]);
+    const todo = [workflowId];
+    while (todo.length > 0) {
+      const at = todo.shift() as number;
+      for (const [node, usesId] of await this.workflowNodes(sql`n.workflow_id = ${at}`)) {
+        if (seen.has(usesId)) continue;
+        seen.add(usesId);
+        const row = (await sql<any>`SELECT user_id, name FROM agent_workflows WHERE id = ${usesId}`.execute(db)).rows[0];
+        if (!row) continue; // a missing workflow is the run's error, not the transfer's
+        if (Number(row.user_id) !== robot) {
+          throw new WorkflowTransferError('workflow_node', `Workflow "${row.name}" (used by node "${node}") must belong to the robot `
+            + `before "${name}" can be transferred.`, 409);
+        }
+        todo.push(usesId);
+      }
+    }
+    if (owner === robot) return;
+    for (const [node, usesId, inName] of await this.workflowNodes(
+      sql`n.workflow_id IN (SELECT id FROM agent_workflows WHERE user_id = ${owner} AND id <> ${workflowId})`)) {
+      if (usesId === workflowId) {
+        throw new WorkflowTransferError('workflow_node', `Workflow "${name}" is used by "${inName}" (node "${node}"): `
+          + 'transfer that workflow first, or remove the node.', 409);
+      }
+    }
+  }
+
+  /** [node name, the workflow it uses, the name of the workflow it is in] of the Workflow nodes matching where. */
+  private async workflowNodes(where: RawBuilder<unknown>): Promise<Array<[string, number, string]>> {
+    const out: Array<[string, number, string]> = [];
+    const rows = (await sql<any>`SELECT n.config, w.name FROM workflow_nodes n JOIN agent_workflows w ON w.id = n.workflow_id
+      WHERE n.node_type = 'workflow' AND ${where}`.execute(db)).rows;
+    for (const r of rows) {
+      let cfg: any = null;
+      try {
+        cfg = typeof r.config === 'string' ? JSON.parse(r.config) : r.config;
+      } catch {
+        cfg = null;
+      }
+      const isObj = cfg !== null && typeof cfg === 'object' && !Array.isArray(cfg);
+      const usesId = isObj ? parseInt(String(cfg.workflow_id ?? 0), 10) || 0 : 0;
+      if (usesId > 0) out.push([String(cfg.name ?? ''), usesId, String(r.name)]);
+    }
+    return out;
+  }
+
   async preview(callerId: number, workflowId: number): Promise<{ needs_servers: string[]; shared_with: any[]; clashes: any[] }> {
     const [robot, owner, name] = await this.load(callerId, workflowId);
     await this.assertPublicSkills(workflowId);
+    await this.assertWorkflowNodes(robot, owner, workflowId, name);
     const links = await this.links(workflowId);
     if (owner === robot) {
       return { needs_servers: await this.missingServers(robot, links.servers), shared_with: [], clashes: [] };
@@ -61,6 +112,7 @@ export class WorkflowOwnerTransfer {
   async toRobot(callerId: number, workflowId: number): Promise<{ workflow_id: number; moved: Plan & { schedules: number[] }; servers: string[] }> {
     const [robot, owner, name] = await this.load(callerId, workflowId);
     await this.assertPublicSkills(workflowId);
+    await this.assertWorkflowNodes(robot, owner, workflowId, name);
     let moved: Plan = { components: [], playbooks: [], agents: [] };
     if (owner !== robot) {
       moved = await this.plan(owner, await this.links(workflowId));

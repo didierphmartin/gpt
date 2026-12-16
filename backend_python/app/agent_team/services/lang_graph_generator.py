@@ -528,6 +528,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
         # Only what Start reaches is the workflow: unconnected canvas nodes stay out.
         graph = GraphWorkflowRunner.configuredTemplatesAsAgents(
             WorkflowGraphAnalyzer.reachableGraph(self.graphRepo.getGraph(workflowId)))
+        WorkflowGraphAnalyzer.refuseWorkflowNodes(graph, 'LangGraph')
         # The server runner's node rules: a template it would refuse, and any type nothing runs, are compile errors.
         for n in graph.get('nodes') or []:
             t = self._nodeType(n)

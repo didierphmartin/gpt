@@ -351,3 +351,21 @@ test('schedules: create and update refuse a component that is not an option, wit
   const u = await c.update(req({ trigger_component_id: 999 }, { id: '5' }));
   assert.deepEqual(u, { success: false, error: 'Code component #999 not found', kind: 'not_found', status_code: 404 });
 });
+
+// ---------------- a twin's component step ----------------
+
+test('a component step gets one exit after the component resolves; a linked code node keeps the component exits', async () => {
+  const cid = (await store.save(3, null, POLL)).id;
+  d.exec("INSERT INTO agent_workflows (id, user_id, name) VALUES (70, '3', 'T')");
+  insert(d, 'INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (70, ?, ?)', 'start', JSON.stringify({ type: 'start', name: 'Start' }));
+  insert(d, 'INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (70, ?, ?)', 'step',
+    JSON.stringify({ name: 'Poll', run: { kind: 'component', code_component_id: cid, args: { a: 1 } } }));
+  let nodes = (await repo.getGraph(70)).nodes;
+  assert.equal(nodes[1].config.code, POLL.code);
+  assert.deepEqual(nodes[1].config.exits, ['done']);
+  assert.deepEqual(nodes[1].config.args, { a: 1 });
+  insert(d, 'INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (70, ?, ?)', 'code',
+    JSON.stringify({ type: 'code', name: 'L', code_component_id: cid }));
+  nodes = (await repo.getGraph(70)).nodes;
+  assert.deepEqual(nodes[2].config.exits, ['new_mail', 'no_mail', 'error']);
+});
