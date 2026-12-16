@@ -28,6 +28,10 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
     private array $calls = [];
     /** The target a dispatcher agent routes to (route_to), or null. */
     private ?string $routeTo = null;
+    /** The /providers list the runner checks the models against (setProviderList); null: no list given. */
+    private ?array $providers = null;
+    /** Agents by id, for agent_id nodes. */
+    private array $agentRows = [];
 
     protected function setUp(): void
     {
@@ -62,7 +66,7 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
      * Runs A with B (both built with WorkflowNodeGraphTest::g) expanded; $replies: agent name => fn(string $input): string.
      * @return array the run result
      */
-    private function runA(array $a, array $wfs, array $replies, string $prompt = 'A-PROMPT'): array
+    private function runA(array $a, array $wfs, array $replies, string $prompt = 'A-PROMPT', mixed $listOverride = 'none'): array
     {
         $graph = WorkflowNodeGraph::expand($a, ['id' => 1, 'name' => 'A', 'user_id' => 7], WorkflowNodeGraphTest::loader($wfs));
         $start = array_values(array_filter($graph['nodes'], fn($n) => $n['node_type'] === 'start' && (int) $n['workflow_id'] === 1))[0];
@@ -103,8 +107,14 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
                 return $out;
             }
         });
-        $runner = new GraphWorkflowRunner($this->pdo, Mockery::mock(AgentRepository::class), $agents, $repo,
+        $agentRepo = Mockery::mock(AgentRepository::class);
+        $agentRepo->shouldReceive('findById')->andReturnUsing(fn($id) => $this->agentRows[(int) $id] ?? null);
+        $runner = new GraphWorkflowRunner($this->pdo, $agentRepo, $agents, $repo,
             ['workflow_runs_dir' => $this->runsDir]);
+        if ($this->providers !== null) {
+            $providers = $listOverride === 'none' ? $this->providers : $listOverride;
+            $runner->setProviderList(fn(int $userId) => $providers);
+        }
         $prev = ini_set('error_log', $this->runsDir . '/php.log');
         try {
             return $runner->run(new Workflow(['id' => 1, 'name' => 'A']), 7, ['prompt' => $prompt]);
@@ -195,6 +205,45 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
         }
         self::assertContains(['node_start', 'entry'], $roles);
         self::assertContains(['node_complete', 'exit'], $roles);
+    }
+
+    public function testModelsOutsideTheCopilotPlanRefuseTheRunBeforeAnyNode(): void
+    {
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'a2'), [3, 'workflow', 'W', ['workflow_id' => 20]],
+            [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]]);
+        $this->providers = [['name' => 'copilot', 'available' => true, 'supported_models' => ['gpt-5.2'], 'model' => 'gpt-5.2']];
+        $out = $this->runA($a, [self::b()], []);
+        self::assertFalse($out['success']);
+        self::assertSame(implode("\n", [
+            "This workflow can't run yet:",
+            '- a2: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+            '- W › b1: model "gpt-test" from openai is not in your GitHub Copilot plan.',
+        ]), $out['error']);
+        self::assertSame([], $this->calls, 'no node runs');
+    }
+
+    public function testALinkedAgentIsCheckedWithItsOwnModel(): void
+    {
+        $this->agentRows[55] = new Agent(['id' => 55, 'user_id' => 7, 'name' => 'Linked', 'agent_type' => 'worker',
+            'provider' => 'copilot', 'model' => 'gpt-4o', 'instructions' => 'x', 'tools' => [], 'settings' => []]);
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], [2, 'agent', 'Linked', ['agent_name' => 'Linked', 'model' => 'gpt-5.2']],
+            [3, 'output', 'Out']], [[1, 2], [2, 3]]);
+        foreach ($a['nodes'] as &$n) {
+            if ((int) $n['id'] === 2) $n['agent_id'] = 55;
+        }
+        unset($n);
+        $this->providers = [['name' => 'copilot', 'available' => true, 'supported_models' => ['gpt-5.2'], 'model' => 'gpt-5.2']];
+        $out = $this->runA($a, [], []);
+        self::assertSame("This workflow can't run yet:\n- Linked: model \"gpt-4o\" from copilot is not in your GitHub Copilot plan.", $out['error'] ?? null);
+    }
+
+    public function testAListThatCannotBeReadRunsAsBefore(): void
+    {
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start'], self::agent(2, 'a2'), [3, 'output', 'Out']], [[1, 2], [2, 3]]);
+        $this->providers = [];   // replaced below by a list closure returning null
+        $out = $this->runA($a, [], ['a2' => fn() => 'fine'], 'P', null);
+        self::assertTrue($out['success']);
+        self::assertSame('fine', $out['output']);
     }
 
     public function testAFailedBNodeNamesTheWorkflow(): void

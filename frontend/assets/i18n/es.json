@@ -3019,6 +3019,13 @@
         }
       }
     },
+    "modelCheck": {
+      "notInPlan": "⚠ {{model}} de {{provider}}: no está en tu plan de Copilot",
+      "notConnected": "⚠ {{model}} de {{provider}}: {{provider}} no está conectado",
+      "noModel": "⚠ {{model}} de {{provider}}: ningún modelo de IA conectado",
+      "defaultModel": "modelo predeterminado",
+      "open": "Haz clic para elegir un modelo que pueda ejecutarse"
+    },
     "workflowNode": {
       "paletteName": "Flujo de trabajo",
       "paletteDesc": "Usa otro flujo de trabajo",

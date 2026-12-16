@@ -152,8 +152,9 @@ final class ScheduleTick
                 $agentRunner = new AgentRunner($assistant->getLLMManager(), $assistant->getToolsManager(),
                     new \Quantis\AIPortfolioAssistant\Services\MCPToolsLoader($db), $db, $userConfig);
                 $built[$userId] = [
-                    new GraphWorkflowRunner($db, $agentRepository, $agentRunner,
-                        (new WorkflowRepository($db))->getGraphRepository(), $userConfig),
+                    (new GraphWorkflowRunner($db, $agentRepository, $agentRunner,
+                        (new WorkflowRepository($db))->getGraphRepository(), $userConfig))
+                        ->setProviderList(GraphWorkflowRunner::providerListFor($db, $config)),
                     new WorkflowRunner($db, $agentRepository, $agentRunner, $userConfig),
                 ];
             }

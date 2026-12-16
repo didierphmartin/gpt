@@ -3019,6 +3019,13 @@
         }
       }
     },
+    "modelCheck": {
+      "notInPlan": "⚠ {{model}} from {{provider}}: not in your Copilot plan",
+      "notConnected": "⚠ {{model}} from {{provider}}: {{provider}} not connected",
+      "noModel": "⚠ {{model}} from {{provider}}: no AI model connected",
+      "defaultModel": "default model",
+      "open": "Click to choose a model that can run"
+    },
     "workflowNode": {
       "paletteName": "Workflow",
       "paletteDesc": "Uses another workflow",

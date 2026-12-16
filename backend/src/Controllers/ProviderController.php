@@ -38,42 +38,99 @@ class ProviderController
      * marks those providers as user-enabled.
      * Otherwise, returns all system-available providers.
      */
+    /**
+     * The providers the user may pick, as GET /providers lists them (Copilot plan only, or the enabled providers
+     * the role package allows, marked with the user's own keys). Also what a server run checks its models against
+     * (GraphWorkflowRunner::setProviderList, spec 2026-12-15-model-preflight-design).
+     *
+     * @throws CopilotChoiceUnknownException the Copilot choice could not be read
+     */
+    public function providers(?int $userId): array
+    {
+        return $this->providerState($userId)['providers'];
+    }
+
+    /** @return array{providers: array, user_has_custom_keys: bool, user_enabled_providers: array, config: array} */
+    private function providerState($userIdForPackage): array
+    {
+        // Apply DB-backed LLM provider settings (system_llm_settings is the
+        // source of truth post-cutover; ai_config.php no longer carries
+        // provider blocks). Without this, the assistant has no providers.
+        $config = LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($userIdForPackage));
+        $assistant = new AIPortfolioAssistant($config);
+
+        // A GitHub Copilot user is offered the Copilot plan only: never a key provider.
+        $copilot = CopilotAccess::isActive($config);
+        if ($copilot) {
+            $allProviders = [$this->copilotProvider($config, CopilotAccess::userId($userIdForPackage))];
+        } else {
+            // First try to load providers from database (system_llm_settings)
+            $allProviders = $this->getProvidersFromDatabase();
+            if (empty($allProviders)) {
+                // Fallback to config file for providers
+                $allProviders = $assistant->getAllProviders();
+            }
+        }
+
+        // Package-based allowlist: keep only providers that the caller's
+        // role-based package has enabled. Guests / unauthenticated callers
+        // fall through to the guest package via PackageResolver.
+        $allowedProviders = $copilot ? null : $this->resolvePackageAllowedProviders(
+            is_numeric($userIdForPackage) ? (int)$userIdForPackage : null
+        );
+        if ($allowedProviders !== null) {
+            $allProviders = array_values(array_filter(
+                $allProviders,
+                fn(array $p) => in_array($p['name'] ?? '', $allowedProviders, true)
+            ));
+        }
+
+        // Check if user has custom API keys
+        $userId = $userIdForPackage;
+        $userHasCustomKeys = false;
+        $userEnabledProviders = [];
+
+        if ($userId) {
+            // Get user's custom API keys
+            $sql = "SELECT provider FROM user_api_keys WHERE user_id = :user_id AND api_key IS NOT NULL AND api_key != ''";
+            $stmt = $this->db->prepare($sql);
+            $stmt->execute([':user_id' => $userId]);
+            $userKeys = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
+            if (!empty($userKeys)) {
+                $userHasCustomKeys = true;
+                $userEnabledProviders = $userKeys;
+            }
+        }
+
+        // If user has custom keys, mark which providers they have enabled
+        // All system providers remain available, but user-enabled ones are marked
+        foreach ($allProviders as &$provider) {
+            $provider['user_has_key'] = in_array($provider['name'], $userEnabledProviders);
+            // Provider is available if: system has it configured OR user has their own key
+            if ($userHasCustomKeys) {
+                // When user has custom keys, only show as available if they have a key for it
+                // OR if it's a system default provider
+                $provider['available'] = $provider['available'] || $provider['user_has_key'];
+            }
+        }
+
+        unset($provider);
+
+        return ['providers' => $allProviders, 'user_has_custom_keys' => $userHasCustomKeys,
+            'user_enabled_providers' => $userEnabledProviders, 'config' => $config];
+    }
+
     public function list(array $request): array
     {
         try {
-            // Apply DB-backed LLM provider settings (system_llm_settings is the
-            // source of truth post-cutover; ai_config.php no longer carries
-            // provider blocks). Without this, the assistant has no providers.
-            $config = LLMProviderResolver::applyDbSettings($this->db, $this->config, CopilotAccess::userId($request['user_id'] ?? null));
-            $assistant = new AIPortfolioAssistant($config);
-
+            $state = $this->providerState($request['user_id'] ?? null);
+            $allProviders = $state['providers'];
+            $userHasCustomKeys = $state['user_has_custom_keys'];
+            $userEnabledProviders = $state['user_enabled_providers'];
+            $assistant = new AIPortfolioAssistant($state['config']);
             $currentProvider = null;
             $userIdForPackage = $request['user_id'] ?? null;
-            // A GitHub Copilot user is offered the Copilot plan only: never a key provider.
-            $copilot = CopilotAccess::isActive($config);
-            if ($copilot) {
-                $allProviders = [$this->copilotProvider($config, CopilotAccess::userId($userIdForPackage))];
-            } else {
-                // First try to load providers from database (system_llm_settings)
-                $allProviders = $this->getProvidersFromDatabase();
-                if (empty($allProviders)) {
-                    // Fallback to config file for providers
-                    $allProviders = $assistant->getAllProviders();
-                }
-            }
-
-            // Package-based allowlist: keep only providers that the caller's
-            // role-based package has enabled. Guests / unauthenticated callers
-            // fall through to the guest package via PackageResolver.
-            $allowedProviders = $copilot ? null : $this->resolvePackageAllowedProviders(
-                is_numeric($userIdForPackage) ? (int)$userIdForPackage : null
-            );
-            if ($allowedProviders !== null) {
-                $allProviders = array_values(array_filter(
-                    $allProviders,
-                    fn(array $p) => in_array($p['name'] ?? '', $allowedProviders, true)
-                ));
-            }
 
             // Note: there is no longer a "current/default" provider concept.
             // Callers must specify provider explicitly; missing provider is a bug.
@@ -105,36 +162,6 @@ class ProviderController
             $delegationTools = AgentDelegationFunctions::getToolNames();
             foreach ($delegationTools as $toolName) {
                 $functions[] = $toolName;
-            }
-
-            // Check if user has custom API keys
-            $userId = $request['user_id'] ?? null;
-            $userHasCustomKeys = false;
-            $userEnabledProviders = [];
-
-            if ($userId) {
-                // Get user's custom API keys
-                $sql = "SELECT provider FROM user_api_keys WHERE user_id = :user_id AND api_key IS NOT NULL AND api_key != ''";
-                $stmt = $this->db->prepare($sql);
-                $stmt->execute([':user_id' => $userId]);
-                $userKeys = $stmt->fetchAll(PDO::FETCH_COLUMN);
-
-                if (!empty($userKeys)) {
-                    $userHasCustomKeys = true;
-                    $userEnabledProviders = $userKeys;
-                }
-            }
-
-            // If user has custom keys, mark which providers they have enabled
-            // All system providers remain available, but user-enabled ones are marked
-            foreach ($allProviders as &$provider) {
-                $provider['user_has_key'] = in_array($provider['name'], $userEnabledProviders);
-                // Provider is available if: system has it configured OR user has their own key
-                if ($userHasCustomKeys) {
-                    // When user has custom keys, only show as available if they have a key for it
-                    // OR if it's a system default provider
-                    $provider['available'] = $provider['available'] || $provider['user_has_key'];
-                }
             }
 
             return [

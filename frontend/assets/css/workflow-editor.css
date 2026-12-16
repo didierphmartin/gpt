@@ -3576,3 +3576,14 @@ svg.connection g.wf-link-label tspan.wf-link-warn { font-weight: 700; fill: #b45
 #step-node-overlay .code-editor-cm .CodeMirror { font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 18px; }
 /* a definite height: the editor inside is h-full (in the Code node window a flex column gives it one) */
 #step-node-overlay .code-editor-wrap { height: 320px; }
+
+/* A model the run can't reach (model-check.js): bold red, on the node; a click opens its form. */
+.workflow-node .wf-model-warn {
+    padding: 4px 8px 6px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #dc2626;
+    max-width: 230px;
+    cursor: pointer;
+    white-space: normal;
+}

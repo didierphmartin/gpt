@@ -88,6 +88,7 @@ class WorkflowController
             $this->graphRepository,
             $config
         );
+        $this->graphWorkflowRunner->setProviderList(\AgentTeam\Services\GraphWorkflowRunner::providerListFor($db, $config));
     }
 
     /**

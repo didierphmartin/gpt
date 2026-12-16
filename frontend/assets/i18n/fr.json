@@ -3019,6 +3019,13 @@
         }
       }
     },
+    "modelCheck": {
+      "notInPlan": "⚠ {{model}} de {{provider}} : absent de votre forfait Copilot",
+      "notConnected": "⚠ {{model}} de {{provider}} : {{provider}} n'est pas connecté",
+      "noModel": "⚠ {{model}} de {{provider}} : aucun modèle d'IA connecté",
+      "defaultModel": "modèle par défaut",
+      "open": "Cliquez pour choisir un modèle qui peut s'exécuter"
+    },
     "workflowNode": {
       "paletteName": "Flux de travail",
       "paletteDesc": "Utilise un autre flux de travail",
