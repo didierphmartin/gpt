@@ -17,7 +17,7 @@ export function bootstrap(): { schedules: ScheduledWorkflowService; runSchedule:
   const workflows = new WorkflowRepository();
   return {
     schedules: new ScheduledWorkflowService(),
-    runSchedule: ScheduleTick.workflowRunner(workflows, workflows.graphRepository, new GraphWorkflowRunner(config), new WorkflowRunner(),
+    runSchedule: ScheduleTick.workflowRunner(workflows, workflows.graphRepository, new GraphWorkflowRunner(config).setProviderList(GraphWorkflowRunner.providerListFor()), new WorkflowRunner(),
       RobotSkillPolicy.fromEnv()),
   };
 }
