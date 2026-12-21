@@ -54,6 +54,9 @@ class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
      */
     private bool $pendingStreaming = true;
 
+    /** OpenAI rejects a request with more tools than this (HTTP 400). */
+    private const MAX_TOOLS = 128;
+
     private const SUPPORTED_MODELS = [
         'gpt-4-turbo-preview',
         'gpt-4-turbo',
@@ -386,7 +389,19 @@ class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
                 throw ProviderException::authenticationFailed('openai');
             }
 
-            throw ProviderException::apiError('openai', $e->getMessage(), $statusCode);
+            // In streaming mode Guzzle's message carries no body summary, so
+            // OpenAI's own explanation ("error.message") would be lost.
+            $detail = $e->getMessage();
+            if (method_exists($e, 'getResponse') && $e->getResponse()) {
+                $errorBody = (string) $e->getResponse()->getBody();
+                error_log("[OpenAIProvider] API error body (HTTP {$statusCode}): " . substr($errorBody, 0, 2000));
+                $apiMessage = json_decode($errorBody, true)['error']['message'] ?? null;
+                if (is_string($apiMessage) && $apiMessage !== '') {
+                    $detail = "HTTP {$statusCode}: {$apiMessage}";
+                }
+            }
+
+            throw ProviderException::apiError('openai', $detail, $statusCode);
         }
     }
 
@@ -848,6 +863,21 @@ class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
     private function convertToOpenAITools(array $claudeTools): array
     {
         $openAITools = [];
+
+        // OpenAI refuses more than MAX_TOOLS tools with a 400. Keep built-in
+        // tools first, then fill with MCP tools (marked "[MCP:server]" by
+        // MCPToolsLoader) up to the cap.
+        if (count($claudeTools) > self::MAX_TOOLS) {
+            $isMcp = static fn(array $t): bool => str_starts_with((string) ($t['description'] ?? ''), '[MCP:');
+            $ordered = array_merge(
+                array_values(array_filter($claudeTools, static fn($t) => !$isMcp($t))),
+                array_values(array_filter($claudeTools, $isMcp))
+            );
+            $dropped = array_map(static fn($t) => $t['name'], array_slice($ordered, self::MAX_TOOLS));
+            error_log('[OpenAIProvider] ' . count($claudeTools) . ' tools exceed the OpenAI limit of '
+                . self::MAX_TOOLS . '; dropped: ' . implode(', ', $dropped));
+            $claudeTools = array_slice($ordered, 0, self::MAX_TOOLS);
+        }
 
         foreach ($claudeTools as $tool) {
             $openAITools[] = [
