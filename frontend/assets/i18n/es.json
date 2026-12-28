@@ -119,6 +119,7 @@
     "skillsWord": "habilidad(es)"
   },
   "genesis": {
+    "promoteAgain": "Esta habilidad se creó con una versión anterior de la promoción a habilidad. Vuelve a promover el workflow #{{id}} para actualizarla.",
     "compiledOpenFailed": "No se pudo abrir el workflow #{{id}}, así que no se compiló.",
     "compiledSwarm": "Un workflow swarm (conversación) aún no puede ser una habilidad compilada: elige Interpretado.",
     "title": "Promoción a habilidades",
@@ -1503,7 +1504,6 @@
       "responseToUser": "Respuesta al usuario",
       "autoSaved": "Workflow guardado",
       "autoSaveFailed": "Error al guardar automáticamente — usa Guardar Workflow para reintentar",
-      "frozenCopyNoSave": "Esta es la copia congelada que ejecutó una habilidad compilada. No se puede guardar: vuelve a abrir el workflow para editarlo.",
       "changesPendingSave": "Haz clic en Guardar Workflow para conservar tus cambios"
     },
     "agentForm": {

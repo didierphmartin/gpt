@@ -81,7 +81,7 @@ test('Auto: built as an interpreted skill through the gate, and recorded as born
     assert.equal(g.calls[2].body.outcome, 'born');
     assert.equal(g.skillsFs.written.length, 1);
     const py = g.skillsFs.written[0].files['scripts/run.py'];
-    assert.match(py, /^FROZEN = None$/m);       // interpreted: later edits to the workflow apply
+    assert.match(py, /starter\(WORKFLOW_ID, prompt\)/);   // by reference: later edits to the workflow apply
     assert.equal(dialogs(g), 0);
 });
 

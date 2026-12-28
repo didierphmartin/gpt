@@ -154,12 +154,22 @@
      * when the workflow completes, the output is posted into the conversation.
      */
     let _genRunSeq = 0;
-    function genesisWorkflowStart(workflowId, prompt, frozenJson = null) {
+    function genesisWorkflowStart(workflowId, prompt, legacy = null) {
+        // A third argument comes from a run.py carrying a frozen copy of the workflow, which no longer runs.
+        // (An old interpreted run.py passes Python's None: null or undefined here.)
+        if (legacy != null) {
+            const text = t('genesis.promoteAgain', 'This skill was made with an earlier version of skill promotion. Promote workflow #{{id}} again to update it.')
+                .replace('{{id}}', workflowId);
+            if (window.chatApp && typeof window.chatApp.addMessage === 'function') {
+                window.chatApp.addMessage('assistant', text);
+            } else {
+                toast(text, 'error');
+            }
+            return JSON.stringify({ started: false, error: text });
+        }
         const runNo = ++_genRunSeq;
-        // A compiled skill's frozen copy (JSON text): run instead of the current version.
-        const frozen = frozenJson ? JSON.parse(String(frozenJson)) : null;
         (async () => {
-            const label = `${frozen ? 'compiled copy of ' : ''}workflow #${workflowId} (skill run ${runNo})`;
+            const label = `workflow #${workflowId} (skill run ${runNo})`;
             try {
                 const ed = await ensureWorkflowEditor();
                 if (!ed) {
@@ -167,7 +177,7 @@
                     return;
                 }
                 toast(`▶ Running ${label}…`, 'info');
-                const run = await ed.runHeadless(Number(workflowId), String(prompt), { frozen }) || {};
+                const run = await ed.runHeadless(Number(workflowId), String(prompt)) || {};
                 const result = run.result;
                 // runHeadless resolves with result:null when the stream ended on a
                 // workflow_error (e.g. a bridge skill timeout) instead of
@@ -218,31 +228,6 @@
     }
 
     /**
-     * Freeze a workflow's graph for the Pyodide-compiled snapshot. Distills
-     * GET /workflows/{id} `graph` into the minimal node/edge shape the
-     * embedded Python engine executes: agent nodes carry name, provider,
-     * model, instructions, bound-skill dir and dispatcher routing settings;
-     * edges are [from, to] pairs.
-     */
-    /**
-     * Freeze a workflow for a compiled skill: GET /workflows/{id} exactly as
-     * the editor loads it (the server has already filled in each linked code
-     * component's code and each playbook's text). The skill hands this copy
-     * to the editor's own engine (runHeadless with `frozen`), so a compiled
-     * skill behaves exactly as an interpreted one -- loops, code nodes,
-     * dispatchers, playbooks, failures -- only on the workflow as it was.
-     */
-    async function fetchFrozenWorkflow(wfId) {
-        const r = await fetch(window.apiUrl(`/workflows/${wfId}`), { headers: hdrs() });
-        if (!r.ok) throw new Error(`Could not load workflow ${wfId} (HTTP ${r.status}).`);
-        const wf = (await r.json()).data || {};
-        if (!(wf.graph && Array.isArray(wf.graph.nodes) && wf.graph.nodes.length)) {
-            throw new Error(`Workflow ${wfId} has no nodes to compile.`);
-        }
-        return wf;
-    }
-
-    /**
      * The description as a strict-YAML double-quoted scalar ("agents: A, B"
      * is a mapping error unquoted, PyYAML refuses it). Our own readers
      * (skills-fs.js, SkillStore PHP/TS/Python) strip one outer quote pair and
@@ -261,16 +246,12 @@
             : '';
         const wfId = workflowIdOf(p);
         const compiled = p.execution && p.execution.mode === 'compiled' ? p.execution : null;
-        // L1 dispatcher contract. Both modes run the workflow on the editor's
-        // own engine (runHeadless), so they behave the same. Interpreted: the
-        // current workflow, by reference (edits flow through). Compiled: the
-        // copy frozen into scripts/run.py at promotion time (edits do NOT flow
-        // through). Either way the model composes ONE plain-language
+        // L1 dispatcher contract: the model composes ONE plain-language
         // instruction and hands it to scripts/run.py via --prompt.
         let howToRun = '';
         if (wfId !== null) {
             const which = compiled
-                ? `This skill runs a COMPILED copy of workflow #${wfId}: the workflow was frozen into \`scripts/run.py\` at promotion time and runs on the same engine as the workflow editor. Later edits to the workflow do NOT affect this skill; re-promote to refresh.`
+                ? `This skill runs workflow #${wfId}.`
                 : `This skill executes workflow #${wfId} by reference (edits in the workflow editor flow through automatically).`;
             // Only a skill with a Parameters section may point the model at it.
             const fillIn = params
@@ -279,27 +260,20 @@
             howToRun = `\n## How to run\n\n${which}\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request${fillIn}.\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script starts the run and returns immediately; the full results are posted into the conversation automatically when the run completes. Tell the user the workflow is running — do NOT invent or predict results.\n\nDo NOT attempt to perform the workflow's steps yourself — the workflow engine runs them (a run may take several minutes; that is normal).\n`;
         }
         const execLine = compiled ? 'execution: compiled\n' : (wfId !== null ? 'execution: interpreted\n' : '');
-        return `---\nname: ${p.skill_name}\ndescription: ${yamlDescription(p.description)}\nfetches_urls: false\n${execLine}---\n\n# ${p.skill_name}\n\n${p.description}\n${params}${howToRun}\n## Provenance\n\nCreated by skill genesis (${wfId !== null ? (compiled ? 'L1 compiled workflow copy' : 'L1 workflow dispatcher') : 'L0'}) from ${p.source_ref || 'user material'} on ${new Date().toISOString().slice(0, 10)}.\n\n## Eval queries\n\n\`\`\`json\n${JSON.stringify(p.eval_queries || [], null, 2)}\n\`\`\`\n`;
+        return `---\nname: ${p.skill_name}\ndescription: ${yamlDescription(p.description)}\nfetches_urls: false\n${execLine}---\n\n# ${p.skill_name}\n\n${p.description}\n${params}${howToRun}\n## Provenance\n\nCreated by skill genesis (${wfId !== null ? (compiled ? 'L1 compiled workflow' : 'L1 workflow dispatcher') : 'L0'}) from ${p.source_ref || 'user material'} on ${new Date().toISOString().slice(0, 10)}.\n\n## Eval queries\n\n\`\`\`json\n${JSON.stringify(p.eval_queries || [], null, 2)}\n\`\`\`\n`;
     }
 
     /**
      * scripts/run.py for workflow-backed skills: start the workflow on the
      * editor's engine with the composed prompt; the outputs are posted into
-     * the conversation when the run ends. frozen (compiled mode): the
-     * workflow as GET /workflows/{id} served it at promotion time, embedded
-     * here and run instead of the current version.
+     * the conversation when the run ends.
      */
-    function runPyTemplate(p, wfId, frozen = null) {
-        const about = frozen
-            ? `Runs a COMPILED copy of workflow #${wfId}, frozen below at promotion
-time, on the workflow editor's own engine. Later edits to the workflow
-do not apply; re-promote to refresh.`
-            : `Runs workflow #${wfId} by reference on the workflow editor's engine:
-edits made in the workflow editor apply automatically.`;
+    function runPyTemplate(p, wfId) {
         return `#!/usr/bin/env python3
 """Dispatcher for the '${p.skill_name}' skill. Generated by skill genesis (L1).
 
-${about}
+Runs workflow #${wfId} by reference on the workflow editor's engine:
+edits made in the workflow editor apply automatically.
 """
 
 import argparse
@@ -310,8 +284,6 @@ import sys
 from js import window
 
 WORKFLOW_ID = ${wfId}
-# The frozen workflow (compiled mode), as JSON text; None = the current version.
-FROZEN = ${frozen ? JSON.stringify(JSON.stringify(frozen)) : 'None'}
 
 
 async def _run(prompt: str) -> int:
@@ -323,7 +295,7 @@ async def _run(prompt: str) -> int:
     if starter is None:
         print("WORKFLOW RUN FAILED: genesis runtime not loaded (refresh the app)", file=sys.stderr)
         return 1
-    info = json.loads(str(starter(WORKFLOW_ID, prompt, FROZEN)))
+    info = json.loads(str(starter(WORKFLOW_ID, prompt)))
     if not info.get("started"):
         print(f"WORKFLOW RUN FAILED: {json.dumps(info)[:300]}", file=sys.stderr)
         return 1
@@ -366,15 +338,11 @@ if __name__ == "__main__":
     async function writeSkillFolder(p) {
         await requireLocalFs();
         const wfId = workflowIdOf(p);
-        const compiled = p.execution && p.execution.mode === 'compiled' && wfId !== null ? p.execution : null;
 
-        // Compiled: freeze the workflow FIRST — if that fails, no half-built
-        // skill folder is left behind. run.py carries the frozen copy.
-        const frozen = compiled ? await fetchFrozenWorkflow(wfId) : null;
-
+        // Compiled writes the same run.py as interpreted until the compiled program is built here.
         // Through skillsFs: the folder, or the skill store (a new skill there is private).
         const files = { 'SKILL.md': skillMd(p) };
-        if (wfId !== null) files['scripts/run.py'] = runPyTemplate(p, wfId, frozen);
+        if (wfId !== null) files['scripts/run.py'] = runPyTemplate(p, wfId);
         await window.skillsFs.writeSkillFiles(p.skill_name, files);
         return p.skill_name;
     }
@@ -552,5 +520,5 @@ if __name__ == "__main__":
     }
 
     window.genesisSystem = { showProposal, buildOne, dismiss, busy, afterWorkflowRun };
-    window.__GENESIS_TEST__ = { runPyTemplate, fetchFrozenWorkflow, genesisWorkflowStart, skillMd };
+    window.__GENESIS_TEST__ = { runPyTemplate, genesisWorkflowStart, skillMd };
 })();

@@ -119,6 +119,7 @@
     "skillsWord": "compétence(s)"
   },
   "genesis": {
+    "promoteAgain": "Cette compétence a été créée avec une version antérieure de la promotion en compétence. Promouvez à nouveau le workflow #{{id}} pour la mettre à jour.",
     "compiledOpenFailed": "Le workflow #{{id}} n'a pas pu être ouvert, il n'a donc pas été compilé.",
     "compiledSwarm": "Un workflow swarm (conversation) ne peut pas encore être une compétence compilée : choisissez Interprété.",
     "title": "Promotion en compétences",
@@ -1503,7 +1504,6 @@
       "responseToUser": "Réponse à l'utilisateur",
       "autoSaved": "Workflow enregistré",
       "autoSaveFailed": "Échec de l'enregistrement automatique — utilisez Enregistrer le workflow pour réessayer",
-      "frozenCopyNoSave": "Ceci est la copie figée qu'une compétence compilée a exécutée. Elle ne peut pas être enregistrée : rouvrez le workflow pour le modifier.",
       "changesPendingSave": "Cliquez sur Enregistrer le workflow pour conserver vos modifications"
     },
     "agentForm": {

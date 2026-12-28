@@ -119,6 +119,7 @@
     "skillsWord": "skill(s)"
   },
   "genesis": {
+    "promoteAgain": "This skill was made with an earlier version of skill promotion. Promote workflow #{{id}} again to update it.",
     "compiledOpenFailed": "Workflow #{{id}} could not be opened, so it was not compiled.",
     "compiledSwarm": "A swarm (conversation) workflow cannot be a compiled skill yet: choose Interpreted.",
     "title": "Skill promotion",
@@ -1503,7 +1504,6 @@
       "responseToUser": "Response to user",
       "autoSaved": "Workflow saved",
       "autoSaveFailed": "Auto-save failed — use Save Workflow to retry",
-      "frozenCopyNoSave": "This is the frozen copy a compiled skill ran. It cannot be saved: open the workflow again to edit it.",
       "changesPendingSave": "Click Save Workflow to persist your changes"
     },
     "agentForm": {

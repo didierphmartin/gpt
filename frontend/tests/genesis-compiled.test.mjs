@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-// A compiled skill ("Promote to skill…" → Compiled) runs a copy of the workflow frozen at promotion time on the
-// editor's own engine (runHeadless with `frozen`), so it behaves exactly as an interpreted skill: loops, code
-// nodes, dispatchers, playbooks and failures included. Only the version differs: the copy, not the current one.
+// "Promote to skill…": the generated run.py / SKILL.md, the starter run.py calls, and the old "frozen copy"
+// compiled skills (a copy of the workflow inside run.py), which are now asked to be promoted again.
 const read = (f) => readFileSync(new URL('../assets/js/' + f, import.meta.url), 'utf8');
 
-const FROZEN = {
+const WORKFLOW = {
     id: 12, name: 'Convert all', description: '', user_id: 3,
     graph: {
         nodes: [
@@ -32,7 +31,7 @@ function loadGenesis({ editor = null } = {}) {
         fetches: [],
         async fetch(url) {
             ctx.fetches.push(url);
-            return { ok: true, json: async () => ({ success: true, data: FROZEN }) };
+            return { ok: true, json: async () => ({ success: true, data: WORKFLOW }) };
         },
         chatApp: { messages: [], addMessage(role, text) { this.messages.push({ role, text }); } },
         workflowEditor: editor,
@@ -45,53 +44,52 @@ function loadGenesis({ editor = null } = {}) {
 
 const PROMO = { skill_name: 'convert-all', description: 'Converts every item.', source_ref: 'workflow:12', execution: { mode: 'compiled' } };
 
-/** The FROZEN = "<json>" line of a run.py, decoded (the Python literal is a JSON string). */
-function frozenOf(py) {
-    const m = /^FROZEN = (.*)$/m.exec(py);
-    assert.ok(m, 'run.py has a FROZEN line');
-    return m[1] === 'None' ? null : JSON.parse(JSON.parse(m[1]));
-}
-
-test('compiled run.py carries the workflow exactly as GET /workflows served it', async () => {
+test('interpreted run.py runs the workflow by reference: no frozen copy in it', () => {
     const g = loadGenesis();
-    const wf = await g.__GENESIS_TEST__.fetchFrozenWorkflow(12);
-    const py = g.__GENESIS_TEST__.runPyTemplate(PROMO, 12, wf);
-    assert.deepEqual(frozenOf(py), FROZEN);   // code, exits, the loop link, quotes and backticks intact
-    assert.match(py, /starter\(WORKFLOW_ID, prompt, FROZEN\)/);
-    assert.match(py, /COMPILED copy of workflow #12/);
-});
-
-test('interpreted run.py runs the current version (FROZEN = None)', () => {
-    const g = loadGenesis();
-    const py = g.__GENESIS_TEST__.runPyTemplate({ ...PROMO, execution: { mode: 'interpreted' } }, 12, null);
-    assert.equal(frozenOf(py), null);
+    const py = g.__GENESIS_TEST__.runPyTemplate({ ...PROMO, execution: { mode: 'interpreted' } }, 12);
+    assert.doesNotMatch(py, /frozen/i);
+    assert.match(py, /starter\(WORKFLOW_ID, prompt\)/);
     assert.match(py, /by reference/);
 });
 
-test('a workflow with no nodes is not compiled', async () => {
-    const g = loadGenesis();
-    g.fetch = async () => ({ ok: true, json: async () => ({ data: { id: 12, graph: { nodes: [] } } }) });
-    await assert.rejects(g.__GENESIS_TEST__.fetchFrozenWorkflow(12), /has no nodes to compile/);
-});
-
-test('the starter hands the frozen copy to the editor engine; interpreted hands none', async () => {
+function starterWith() {
     const calls = [];
     const editor = {
         loadWorkflow() {},
-        async runHeadless(id, prompt, opts) { calls.push({ id, prompt, frozen: opts.frozen }); return { result: { success: true, output: 'done' } }; },
+        async runHeadless(id, prompt) { calls.push([id, prompt]); return { result: { success: true, output: 'done' } }; },
     };
     const g = loadGenesis({ editor });
-    const start = g.__GENESIS_TEST__.genesisWorkflowStart;
-    assert.equal(JSON.parse(start(12, 'convert them', JSON.stringify(FROZEN))).started, true);
-    assert.equal(JSON.parse(start(12, 'convert them')).started, true);
-    for (let i = 0; i < 20 && calls.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
-    assert.equal(calls.length, 2);
-    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { id: 12, prompt: 'convert them', frozen: FROZEN });
-    assert.equal(calls[1].frozen, null);
-    assert.equal(g.chatApp.messages.length, 2);   // each run's answer is posted into the conversation
+    return { g, calls, start: g.__GENESIS_TEST__.genesisWorkflowStart };
+}
+const settle = () => new Promise((r) => setTimeout(r, 30));
+
+test('an old frozen-copy run.py is asked to be promoted again, and nothing runs', async () => {
+    const { g, calls, start } = starterWith();
+    assert.equal(JSON.parse(start(12, 'x', '{}')).started, false);
+    await settle();
+    assert.deepEqual(calls, []);
+    assert.deepEqual(g.chatApp.messages.map((m) => m.text), [
+        'This skill was made with an earlier version of skill promotion. Promote workflow #12 again to update it.',
+    ]);
 });
 
-// ---- the editor: a frozen copy is loaded without a fetch, run by the same engine, and never saved ----
+test('the promote-again text is the translated one, with the workflow number filled in', () => {
+    const { g, start } = starterWith();
+    g.i18n = { t: (key) => (key === 'genesis.promoteAgain' ? 'Encore #{{id}}' : key) };
+    start(12, 'x', '{}');
+    assert.equal(g.chatApp.messages[0].text, 'Encore #12');
+});
+
+test('the starter runs the current workflow (an old interpreted run.py passes None: undefined or null)', async () => {
+    for (const third of [[], [null], [undefined]]) {
+        const { calls, start } = starterWith();
+        assert.equal(JSON.parse(start(12, 'x', ...third)).started, true);
+        await settle();
+        assert.deepEqual(calls, [[12, 'x']]);
+    }
+});
+
+// ---- the editor: loadWorkflow always fetches the current version ----
 
 function makeEditor() {
     const log = [];
@@ -102,7 +100,7 @@ function makeEditor() {
     ctx.window = ctx;
     ctx.self = ctx;
     ctx.alert = (m) => { throw new Error('alert: ' + m); };
-    ctx.fetch = async (url) => { log.push('fetch ' + url); return { ok: true, json: async () => ({ data: { ...FROZEN, name: 'Current' } }) }; };
+    ctx.fetch = async (url) => { log.push('fetch ' + url); return { ok: true, json: async () => ({ data: { ...WORKFLOW, name: 'Current' } }) }; };
     vm.createContext(ctx);
     for (const f of ['skill-pick.js', 'run-folder-check.js']) vm.runInContext(read(f), ctx);
     vm.runInContext(read('workflow-editor.js'), ctx);
@@ -129,35 +127,11 @@ function makeEditor() {
     return { ed, log, notes };
 }
 
-test('runHeadless with a frozen copy: no fetch, the copy is on the canvas, the same engine runs it', async () => {
+test('loadWorkflow has no data path: a workflow passed in is ignored and the current one is fetched', async () => {
     const { ed, log } = makeEditor();
-    await ed.runHeadless(12, 'go', { frozen: FROZEN });
-    assert.deepEqual(log, ['persist', 'clear', 'import 4', 'run go on Convert all']);
-    assert.equal(ed._frozenCopy, true);
-});
-
-test('runHeadless without a copy fetches the current version (interpreted)', async () => {
-    const { ed, log } = makeEditor();
-    await ed.runHeadless(12, 'go');
-    assert.deepEqual(log, ['persist', 'fetch /api/workflows/12?_=' + log[1].split('?_=')[1], 'clear', 'import 4', 'run go on Current']);
-    assert.equal(ed._frozenCopy, false);
-});
-
-test('a frozen copy on the canvas is never saved over the workflow', async () => {
-    const { ed, log, notes } = makeEditor();
-    await ed.loadWorkflow(12, { data: FROZEN });
-    await ed.saveWorkflow();
-    assert.ok(!log.includes('SAVED'));
-    assert.deepEqual(notes, [{ m: 'workflow.messages.frozenCopyNoSave', type: 'warning' }]);
-    // the automatic flush drops the edits instead of writing them
-    ed._workflowDirty = true;
-    ed._persistIfDirty = ed.constructor.prototype._persistIfDirty;
-    await ed._persistIfDirty();
-    assert.ok(!log.includes('SAVED'));
-    // loading the current version lifts the guard
-    await ed.loadWorkflow(12);
-    await ed.saveWorkflow();
-    assert.ok(log.includes('SAVED'));
+    await ed.loadWorkflow(12, { data: { ...WORKFLOW, name: 'Passed in' } });
+    assert.ok(log.some((l) => l.startsWith('fetch /api/workflows/12?_=')));
+    assert.equal(ed.currentWorkflowName, 'Current');
 });
 
 // SKILL.md must be strict YAML: the automatic description has "agents: A, B" (a mapping error unquoted).
