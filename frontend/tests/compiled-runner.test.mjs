@@ -298,3 +298,20 @@ test('run rejects a refused POST with the server text', async () => {
     const r = load({ fetch: server(() => ({ status: 409, body: 'busy' })).fetch });
     await assert.rejects(r.run({ base: 'http://x' }, 'hi', { EventSourceImpl: fakeEventSource().Source }), { message: 'busy' });
 });
+
+test('run reports the run id after the POST, then the stream it later closes', async () => {
+    const seen = [];
+    const { result, source, target } = await openRun({ options: {
+        onStarted: (runId) => seen.push(['started', runId]),
+        onStream: (es) => seen.push(['stream', es]),
+        onEvent: (ev) => seen.push(['event', ev.type]),
+    } });
+    source.message({ type: 'node_start' });
+    source.emit('done', {});
+    await result;
+    assert.deepEqual(seen.map(([what]) => what), ['started', 'stream', 'event']);
+    assert.equal(seen[0][1], 'r1');
+    assert.equal(target.runId, 'r1');
+    assert.equal(seen[1][1], source);
+    assert.equal(seen[1][1].closed, true);
+});

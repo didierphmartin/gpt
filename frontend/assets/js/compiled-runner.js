@@ -163,9 +163,10 @@
     /**
      * One run on a run server: POST /runs, then its events until a terminal frame. Sets
      * target.runId, gives every plain message to `onEvent` and resolves with the `done` frame.
+     * `onStarted(runId)` is called once the run is accepted, `onStream(es)` with its EventSource.
      */
     async function run(target, prompt, {
-        session = null, onEvent = null, EventSourceImpl = window.EventSource,
+        session = null, onEvent = null, onStarted = null, onStream = null, EventSourceImpl = window.EventSource,
     } = {}) {
         const started = await fetch(`${target.base}/runs`, {
             method: 'POST',
@@ -175,6 +176,7 @@
         if (!started.ok) throw new Error((await started.text()) || `HTTP ${started.status}`);
         const { run_id: runId } = await started.json();
         target.runId = runId;
+        onStarted?.(runId);
 
         let es;
         try {
@@ -186,6 +188,7 @@
                 // Count reconnects that deliver nothing and give up after a few.
                 let deadRetries = 0;
                 es = new EventSourceImpl(eventsUrl);
+                onStream?.(es);
                 es.addEventListener('done', (m) => {
                     try { resolve(JSON.parse(m.data)); } catch (e) { reject(e); }
                 });
