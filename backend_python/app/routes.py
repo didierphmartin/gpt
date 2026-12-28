@@ -239,6 +239,7 @@ ROUTES = [
     ('POST', '/api/v1/genesis/record', ('GenesisController', 'record')),
     ('POST', '/api/v1/genesis/promotions/{id:\\d+}/dismiss', ('GenesisController', 'dismiss')),
     ('POST', '/api/v1/genesis/proposals', ('GenesisController', 'createProposal')),
+    ('POST', '/api/v1/genesis/workflow-runs', ('GenesisController', 'recordWorkflowRun')),
     # TOOLS ROUTES (List all available tools for LLM — routes.php:259-261)
     ('GET', '/api/v1/tools', ('ToolsController', 'list')),
     ('POST', '/api/v1/tools/execute', ('ToolsController', 'execute')),

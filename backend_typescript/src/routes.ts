@@ -788,6 +788,7 @@ router.post('/api/v1/genesis/authorize', handle((ctx) => genesis.authorize(ctx))
 router.post('/api/v1/genesis/record', handle((ctx) => genesis.record(ctx)));
 router.post('/api/v1/genesis/promotions/:id(\\d+)/dismiss', handle((ctx) => genesis.dismiss(ctx)));
 router.post('/api/v1/genesis/proposals', handle((ctx) => genesis.createProposal(ctx)));
+router.post('/api/v1/genesis/workflow-runs', handle((ctx) => genesis.recordWorkflowRun(ctx)));
 
 // File storage / universalFS (protected) — local provider is live; cloud providers answer with
 // the not-yet-configured message (universalFS is PHP-only).

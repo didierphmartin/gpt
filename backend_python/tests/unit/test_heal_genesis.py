@@ -683,3 +683,67 @@ def test_prompt_library_prompt_contains_prompt_and_contract():
     assert 'composed-newsletter' in prompt
     assert 'demand is already established' in prompt
     assert 'merge_target' in prompt
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# GenesisController.recordWorkflowRun — a recurring workflow becomes a proposal
+# ══════════════════════════════════════════════════════════════════════════
+
+_WF = {'id': 7, 'name': 'Newsletter Pipeline', 'description': 'Writes the newsletter.', 'steps': '[]'}
+
+
+def _run_db(runs, mode='auto', existing=None, owned=True):
+    # fetch_one order: ownership, users (mode), workflow row, existing promotion.
+    return FakeDb(one=[{'1': 1} if owned else None, {'genesis_mode': mode}, _WF, existing],
+                  all_=[[]], column=[[runs]], insert_id=21)
+
+
+def test_should_propose_from_the_third_run_unless_off_or_already_put():
+    c = GenesisController(None)
+    assert c.shouldPropose('auto', 2, False) is False
+    assert c.shouldPropose('auto', 3, False) is True
+    assert c.shouldPropose('suggest', 50, False) is True
+    assert c.shouldPropose('off', 50, False) is False
+    assert c.shouldPropose('ask', 50, True) is False
+
+
+def test_record_workflow_run_records_and_counts_without_proposing_below_threshold():
+    db = _run_db(2)
+    r = GenesisController(db, {}).recordWorkflowRun(ctx({'workflow_id': 7, 'input': 'go', 'output': 'done',
+                                                         'success': True, 'response_time_ms': 40}))
+    assert r['success'] is True and r['runs'] == 2 and r['promotion'] is None and r['mode'] == 'auto'
+    ins = [c for c in db.calls if c[0].startswith('INSERT INTO agent_workflow_executions')]
+    assert len(ins) == 1
+    assert ins[0][1] == [7, 3, '{"prompt":"go"}', '{"output":"done"}', 'completed', 40]
+    assert not any(c[0].startswith('INSERT INTO skill_promotions') for c in db.calls)
+
+
+def test_record_workflow_run_proposes_once_the_workflow_recurs():
+    db = _run_db(3)
+    r = GenesisController(db, {}).recordWorkflowRun(ctx({'workflow_id': 7, 'success': True}))
+    p = r['promotion']
+    assert p['id'] == 21 and p['source_ref'] == 'workflow:7' and p['skill_name'] == 'newsletter-pipeline'
+    assert p['rationale'] == 'Ran 3 times in the last 30 days.'
+    assert any(c[0].startswith('INSERT INTO skill_promotions') for c in db.calls)
+
+
+def test_record_workflow_run_never_proposes_twice():
+    db = _run_db(9, existing={'1': 1})
+    r = GenesisController(db, {}).recordWorkflowRun(ctx({'workflow_id': 7, 'success': True}))
+    assert r['promotion'] is None
+    assert not any(c[0].startswith('INSERT INTO skill_promotions') for c in db.calls)
+
+
+def test_record_workflow_run_failed_run_is_recorded_but_proposes_nothing():
+    db = _run_db(5)
+    r = GenesisController(db, {}).recordWorkflowRun(ctx({'workflow_id': 7, 'success': False}))
+    assert r['promotion'] is None
+    ins = [c for c in db.calls if c[0].startswith('INSERT INTO agent_workflow_executions')]
+    assert ins[0][1][4] == 'failed'
+
+
+def test_record_workflow_run_refuses_a_workflow_that_is_not_the_users():
+    db = _run_db(5, owned=False)
+    r = GenesisController(db, {}).recordWorkflowRun(ctx({'workflow_id': 7, 'success': True}))
+    assert r == {'success': False, 'error': 'Workflow not found', 'status_code': 404}
+    assert not any(c[0].startswith('INSERT') for c in db.calls)

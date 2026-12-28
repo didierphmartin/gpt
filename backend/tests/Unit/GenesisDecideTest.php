@@ -73,4 +73,20 @@ class GenesisDecideTest extends TestCase
         $this->assertFalse($d['requires_approval']);
         $this->assertSame('auto', $d['reason']);
     }
+
+    public function testRecurringWorkflowIsProposedFromTheThirdRun(): void
+    {
+        $g = $this->gate();
+        $this->assertFalse($g->shouldPropose('auto', 2, false));
+        $this->assertTrue($g->shouldPropose('auto', 3, false));
+        $this->assertTrue($g->shouldPropose('suggest', 50, false));
+        $this->assertTrue($g->shouldPropose('ask', 3, false));
+    }
+
+    public function testRecurringWorkflowIsNotProposedWhenOffOrAlreadyPut(): void
+    {
+        $g = $this->gate();
+        $this->assertFalse($g->shouldPropose('off', 50, false));
+        $this->assertFalse($g->shouldPropose('auto', 50, true));
+    }
 }

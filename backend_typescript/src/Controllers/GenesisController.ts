@@ -19,6 +19,7 @@ import { ChatController } from './ChatController';
  *   POST /api/v1/genesis/record                              -> record
  *   POST /api/v1/genesis/promotions/{id}/dismiss             -> dismiss
  *   POST /api/v1/genesis/proposals                           -> createProposal
+ *   POST /api/v1/genesis/workflow-runs                       -> recordWorkflowRun
  */
 
 // PHP (float) cast semantics (bool→1/0; leading-numeric parse; NaN→0).
@@ -336,59 +337,10 @@ export class GenesisController {
       sourceRef = 'context:' + contextId;
     } else if (source === 'workflow') {
       const workflowId = phpIntVal(b.workflow_id ?? 0);
-      const wf = (
-        await sql<any>`SELECT id, name, description, steps FROM agent_workflows WHERE id = ${workflowId} AND user_id = ${userId}`.execute(db)
-      ).rows[0];
-      if (!wf) {
+      proposal = await this.workflowProposal(workflowId, userId);
+      if (proposal === null) {
         return { success: false, error: 'Workflow not found', status_code: 404 };
       }
-      // Editor-built workflows always persist steps = [] — the real graph lives in
-      // workflow_nodes (AgentTeam/WorkflowRepository.ts). Ownership was already
-      // checked on the agent_workflows row above; workflow_nodes has no user_id
-      // column of its own, so we scope by the already-verified workflow_id only.
-      const nodeRows = (
-        await sql<any>`SELECT * FROM workflow_nodes WHERE workflow_id = ${workflowId} ORDER BY id`.execute(db)
-      ).rows;
-      const nodes = nodeRows.map((row: any) => {
-        const config = decodeJsonCol(row.config, {});
-        const node: { type: string; name?: string } = { type: row.node_type ?? 'agent' };
-        const name = config?.agent_name ?? config?.name ?? config?.title ?? null;
-        if (typeof name === 'string' && name !== '') node.name = name;
-        return node;
-      });
-      // Manual on-ramp = an explicit user decision, and the workflow's
-      // structure is already fully declared (name, description, nodes).
-      // Nothing here needs LLM judgment — build the proposal
-      // DETERMINISTICALLY: instant, free, and immune to reflection
-      // failures. The LLM reflection below stays only for sources that
-      // require extraction from unstructured text (conversation, prompt).
-      const agentNames: string[] = [];
-      for (const n of nodes) {
-        if (n.type === 'agent' && n.name) {
-          agentNames.push(n.name);
-        }
-      }
-      const wfName = String(wf.name ?? '').trim() !== '' ? String(wf.name).trim() : 'workflow ' + workflowId;
-      let name = wfName.toLowerCase();
-      name = name.replace(/[^a-z0-9]+/g, '-');
-      name = name.replace(/-+/g, '-').replace(/^-+|-+$/g, '');
-      name = (name !== '' ? name : 'workflow-' + workflowId).slice(0, 60);
-      const wfDescr = String(wf.description ?? '').trim();
-      const descr =
-        wfDescr !== ''
-          ? wfDescr
-          : `Runs the '${wfName}' agent workflow (${agentNames.length} agents` +
-            (agentNames.length ? ': ' + agentNames.slice(0, 8).join(', ') : '') +
-            ') on a user-supplied prompt.';
-      proposal = {
-        skill_name: name,
-        description: descr.slice(0, 500),
-        eval_queries: [],
-        parameter_schema: null,
-        merge_target: null,
-        rationale: 'Manual workflow promotion — structure is explicit, no reflection needed.',
-        is_merge: false,
-      };
       klass = 2;
       sourceRef = 'workflow:' + workflowId;
     } else if (source === 'prompt') {
@@ -435,22 +387,8 @@ export class GenesisController {
       }
     }
 
-    let id: number;
-    try {
-      const evals = JSON.stringify(proposal.eval_queries);
-      const params = proposal.parameter_schema !== null ? JSON.stringify(proposal.parameter_schema) : null;
-      const res = await sql`INSERT INTO skill_promotions
-                (user_id, class, status, source_ref, skill_name, description, eval_queries,
-                 parameter_schema, merge_target, created_at)
-             VALUES (${userId}, ${klass}, 'proposed', ${sourceRef}, ${proposal.skill_name}, ${proposal.description},
-                     ${evals}, ${params}, ${proposal.merge_target}, NOW())
-             ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), class = VALUES(class),
-                 description = VALUES(description),
-                 eval_queries = VALUES(eval_queries), parameter_schema = VALUES(parameter_schema),
-                 merge_target = VALUES(merge_target), status = 'proposed', decided_at = NULL`.execute(db);
-      id = Number(res.insertId);
-    } catch (e: any) {
-      console.error('[GenesisController] proposal insert failed: ' + (e?.message ?? e));
+    const id = await this.storeProposal(userId, klass, sourceRef, proposal);
+    if (id === null) {
       return { success: false, error: 'Could not store proposal', status_code: 500 };
     }
 
@@ -472,7 +410,165 @@ export class GenesisController {
     };
   }
 
+  /** Runs in the window that make a workflow recurring (design §6, L1). */
+  static readonly RECUR_RUNS = 3;
+  static readonly RECUR_DAYS = 30;
+
+  /**
+   * Pure rule: should this run turn the workflow into a skill proposal?
+   * Only once per workflow: any promotion row for it (proposed, born,
+   * dismissed…) means the question was already put, or answered.
+   */
+  shouldPropose(mode: string, recentRuns: number, hasPromotion: boolean): boolean {
+    return mode !== 'off' && !hasPromotion && recentRuns >= GenesisController.RECUR_RUNS;
+  }
+
+  /**
+   * POST /api/v1/genesis/workflow-runs {workflow_id, input, output, success, response_time_ms}
+   * A browser run of a workflow, written to agent_workflow_executions like a
+   * server run. When the workflow now recurs (RECUR_RUNS completed runs in
+   * RECUR_DAYS days, browser or server) and has no promotion yet, a proposal
+   * is stored and returned; the browser acts on it by the promotion mode.
+   */
+  async recordWorkflowRun(ctx: Ctx): Promise<ControllerResult> {
+    const userId = ctx.user_id ?? 0;
+    if (!userId) {
+      return { success: false, error: 'Authentication required', status_code: 401 };
+    }
+    await this.ensureTables();
+    const b = ctx.body ?? {};
+    const workflowId = phpIntVal(b.workflow_id ?? 0);
+    const owned = (
+      await sql<any>`SELECT 1 AS ok FROM agent_workflows WHERE id = ${workflowId} AND user_id = ${userId}`.execute(db)
+    ).rows[0];
+    if (!owned) {
+      return { success: false, error: 'Workflow not found', status_code: 404 };
+    }
+    const ok = !!b.success;
+    const input = JSON.stringify({ prompt: Array.from(String(b.input ?? '')).slice(0, 20000).join('') });
+    const output = JSON.stringify({ output: Array.from(String(b.output ?? '')).slice(0, 60000).join('') });
+    const ms = Math.max(0, phpIntVal(b.response_time_ms ?? 0));
+    await sql`INSERT INTO agent_workflow_executions
+                (workflow_id, user_id, input_variables, output, status, response_time_ms, started_at, completed_at)
+              VALUES (${workflowId}, ${userId}, ${input}, ${output}, ${ok ? 'completed' : 'failed'}, ${ms}, NOW(), NOW())`.execute(db);
+
+    const days = GenesisController.RECUR_DAYS;
+    const cnt = (
+      await sql<any>`SELECT COUNT(*) AS n FROM agent_workflow_executions
+                     WHERE workflow_id = ${workflowId} AND user_id = ${userId} AND status = 'completed'
+                       AND started_at >= (NOW() - INTERVAL ${sql.raw(String(days))} DAY)`.execute(db)
+    ).rows[0];
+    const runs = Number(cnt?.n ?? 0);
+    const mode = (await this.genesisConfig(userId)).mode;
+    const result: Record<string, any> = {
+      success: true, recorded: true, runs, threshold: GenesisController.RECUR_RUNS, days, mode, promotion: null,
+    };
+
+    const proposal = ok ? await this.workflowProposal(workflowId, userId) : null;
+    if (proposal === null) {
+      return result;
+    }
+    const sourceRef = 'workflow:' + workflowId;
+    // By source or by name: storeProposal upserts on (user, skill_name), and
+    // must never turn a born skill of the same name back into a proposal.
+    const existing = (
+      await sql<any>`SELECT 1 AS ok FROM skill_promotions
+                     WHERE user_id = ${userId} AND (source_ref = ${sourceRef} OR skill_name = ${proposal.skill_name})`.execute(db)
+    ).rows[0];
+    if (!this.shouldPropose(mode, runs, !!existing)) {
+      return result;
+    }
+    proposal.rationale = `Ran ${runs} times in the last ${days} days.`;
+    const id = await this.storeProposal(userId, 2, sourceRef, proposal);
+    if (id !== null) {
+      result.promotion = { id, class: 2, status: 'proposed', source_ref: sourceRef, ...proposal };
+    }
+    return result;
+  }
+
   // ─── internals ───────────────────────────────────────────────────────────
+
+  /**
+   * The proposal for a workflow, built DETERMINISTICALLY from its declared
+   * structure (no LLM). Shared by the manual on-ramp and the run counter.
+   * null when the workflow is not the user's.
+   */
+  private async workflowProposal(workflowId: number, userId: number): Promise<GenesisProposal | null> {
+    const wf = (
+      await sql<any>`SELECT id, name, description, steps FROM agent_workflows WHERE id = ${workflowId} AND user_id = ${userId}`.execute(db)
+    ).rows[0];
+    if (!wf) {
+      return null;
+    }
+    // Editor-built workflows always persist steps = [] — the real graph lives in
+    // workflow_nodes (AgentTeam/WorkflowRepository.ts). Ownership was already
+    // checked on the agent_workflows row above; workflow_nodes has no user_id
+    // column of its own, so we scope by the already-verified workflow_id only.
+    const nodeRows = (
+      await sql<any>`SELECT * FROM workflow_nodes WHERE workflow_id = ${workflowId} ORDER BY id`.execute(db)
+    ).rows;
+    const nodes = nodeRows.map((row: any) => {
+      const config = decodeJsonCol(row.config, {});
+      const node: { type: string; name?: string } = { type: row.node_type ?? 'agent' };
+      const name = config?.agent_name ?? config?.name ?? config?.title ?? null;
+      if (typeof name === 'string' && name !== '') node.name = name;
+      return node;
+    });
+    // Manual on-ramp = an explicit user decision, and the workflow's
+    // structure is already fully declared (name, description, nodes).
+    // Nothing here needs LLM judgment — build the proposal
+    // DETERMINISTICALLY: instant, free, and immune to reflection
+    // failures. The LLM reflection below stays only for sources that
+    // require extraction from unstructured text (conversation, prompt).
+    const agentNames: string[] = [];
+    for (const n of nodes) {
+      if (n.type === 'agent' && n.name) {
+        agentNames.push(n.name);
+      }
+    }
+    const wfName = String(wf.name ?? '').trim() !== '' ? String(wf.name).trim() : 'workflow ' + workflowId;
+    let name = wfName.toLowerCase();
+    name = name.replace(/[^a-z0-9]+/g, '-');
+    name = name.replace(/-+/g, '-').replace(/^-+|-+$/g, '');
+    name = (name !== '' ? name : 'workflow-' + workflowId).slice(0, 60);
+    const wfDescr = String(wf.description ?? '').trim();
+    const descr =
+      wfDescr !== ''
+        ? wfDescr
+        : `Runs the '${wfName}' agent workflow (${agentNames.length} agents` +
+          (agentNames.length ? ': ' + agentNames.slice(0, 8).join(', ') : '') +
+          ') on a user-supplied prompt.';
+    return {
+      skill_name: name,
+      description: descr.slice(0, 500),
+      eval_queries: [],
+      parameter_schema: null,
+      merge_target: null,
+      rationale: 'Manual workflow promotion — structure is explicit, no reflection needed.',
+      is_merge: false,
+    };
+  }
+
+  /** Upsert a 'proposed' promotion row; its id, or null on failure. */
+  private async storeProposal(userId: number, klass: number, sourceRef: string, proposal: GenesisProposal): Promise<number | null> {
+    try {
+      const evals = JSON.stringify(proposal.eval_queries);
+      const params = proposal.parameter_schema !== null ? JSON.stringify(proposal.parameter_schema) : null;
+      const res = await sql`INSERT INTO skill_promotions
+                (user_id, class, status, source_ref, skill_name, description, eval_queries,
+                 parameter_schema, merge_target, created_at)
+             VALUES (${userId}, ${klass}, 'proposed', ${sourceRef}, ${proposal.skill_name}, ${proposal.description},
+                     ${evals}, ${params}, ${proposal.merge_target}, NOW())
+             ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), class = VALUES(class),
+                 description = VALUES(description),
+                 eval_queries = VALUES(eval_queries), parameter_schema = VALUES(parameter_schema),
+                 merge_target = VALUES(merge_target), status = 'proposed', decided_at = NULL`.execute(db);
+      return Number(res.insertId);
+    } catch (e: any) {
+      console.error('[GenesisController] proposal insert failed: ' + (e?.message ?? e));
+      return null;
+    }
+  }
 
   private async promotionBelongsToUser(promotionId: number, userId: number): Promise<boolean> {
     if (promotionId <= 0) return false;

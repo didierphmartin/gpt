@@ -255,68 +255,9 @@ class GenesisController:
 
         elif source == 'workflow':
             workflowId = php_intval(b['workflow_id'] if b.get('workflow_id') is not None else 0)
-            wf = self.db.fetch_one('SELECT id, name, description, steps FROM agent_workflows WHERE id = ? AND user_id = ?',
-                                    [workflowId, userId])
-            if not wf:
+            proposal = self._workflowProposal(workflowId, userId)
+            if proposal is None:
                 return {'success': False, 'error': 'Workflow not found', 'status_code': 404}
-            # Editor-built workflows always persist steps = [] — the real graph lives in
-            # workflow_nodes (AgentTeam/Services/WorkflowGraphRepository.php). Ownership was
-            # already checked on the agent_workflows row above; workflow_nodes has no user_id
-            # column of its own, so we scope by the already-verified workflow_id only.
-            nodeRows = self.db.fetch_all('SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id', [workflowId])
-            nodes = []
-            for row in nodeRows:
-                cfgDecoded = {}
-                if not php_empty(row.get('config')):
-                    try:
-                        d = json.loads(row['config'])
-                    except Exception:  # noqa: BLE001
-                        d = None
-                    if isinstance(d, (dict, list)):
-                        cfgDecoded = d
-                node = {'type': row['node_type'] if row.get('node_type') is not None else 'agent'}
-                cget = cfgDecoded.get if isinstance(cfgDecoded, dict) else (lambda *_: None)
-                name = cget('agent_name')
-                if name is None:
-                    name = cget('name')
-                if name is None:
-                    name = cget('title')
-                if isinstance(name, str) and name != '':
-                    node['name'] = name
-                nodes.append(node)
-            wf['nodes'] = nodes
-
-            # Manual on-ramp = an explicit user decision, and the workflow's
-            # structure is already fully declared (name, description, nodes).
-            # Nothing here needs LLM judgment — build the proposal
-            # DETERMINISTICALLY: instant, free, and immune to reflection
-            # failures. The LLM reflection below stays only for sources that
-            # require extraction from unstructured text (conversation, prompt).
-            agentNames = []
-            for n in nodes:
-                if n.get('type') == 'agent' and not php_empty(n.get('name')):
-                    agentNames.append(n['name'])
-            wfNameRaw = php_trim(wf.get('name'))
-            wfName = wfNameRaw if wfNameRaw != '' else f'workflow {workflowId}'
-            name = wfName.lower()
-            name = re.sub(r'[^a-z0-9]+', '-', name)
-            name = re.sub(r'-+', '-', name).strip('-')
-            name = (name if name != '' else f'workflow-{workflowId}')[:60]
-            wfDescr = php_trim(wf.get('description'))
-            if wfDescr != '':
-                descr = wfDescr
-            else:
-                namesPart = (': ' + ', '.join(agentNames[:8])) if agentNames else ''
-                descr = f"Runs the '{wfName}' agent workflow ({len(agentNames)} agents{namesPart}) on a user-supplied prompt."
-            proposal = {
-                'skill_name': name,
-                'description': mb_substr(descr, 0, 500),
-                'eval_queries': [],
-                'parameter_schema': None,
-                'merge_target': None,
-                'rationale': 'Manual workflow promotion — structure is explicit, no reflection needed.',
-                'is_merge': False,
-            }
             class_ = 2
             sourceRef = f'workflow:{workflowId}'
 
@@ -363,6 +304,154 @@ class GenesisController:
                 return {'success': True, 'promotion': None,
                         'message': 'No repeatable procedure found in this material.', 'status_code': 200}
 
+        id_ = self._storeProposal(userId, class_, sourceRef, proposal)
+        if id_ is None:
+            return {'success': False, 'error': 'Could not store proposal', 'status_code': 500}
+
+        return {'success': True, 'promotion': {
+            'id': id_, 'class': class_, 'status': 'proposed', 'source_ref': sourceRef,
+            'skill_name': proposal['skill_name'], 'description': proposal['description'],
+            'eval_queries': proposal['eval_queries'],
+            'parameter_schema': php_array(proposal['parameter_schema']) if proposal['parameter_schema'] is not None else None,
+            'merge_target': proposal['merge_target'], 'rationale': proposal['rationale'],
+            'is_merge': proposal['is_merge'],
+        }, 'status_code': 200}
+
+    # Runs in the window that make a workflow recurring (design §6, L1).
+    RECUR_RUNS = 3
+    RECUR_DAYS = 30
+
+    def shouldPropose(self, mode: str, recentRuns: int, hasPromotion: bool) -> bool:
+        """Pure rule: should this run turn the workflow into a skill proposal?
+        Only once per workflow: any promotion row for it (proposed, born,
+        dismissed…) means the question was already put, or answered."""
+        return mode != 'off' and not hasPromotion and recentRuns >= self.RECUR_RUNS
+
+    def recordWorkflowRun(self, request) -> dict:
+        """POST /api/v1/genesis/workflow-runs {workflow_id, input, output, success, response_time_ms}
+        A browser run of a workflow, written to agent_workflow_executions like a
+        server run. When the workflow now recurs (RECUR_RUNS completed runs in
+        RECUR_DAYS days, browser or server) and has no promotion yet, a proposal
+        is stored and returned; the browser acts on it by the promotion mode."""
+        userId = php_intval(request['user_id'] if request.get('user_id') is not None else 0)
+        if php_empty(userId):
+            return {'success': False, 'error': 'Authentication required', 'status_code': 401}
+        self.ensureTables()
+        b = request['body'] if request.get('body') is not None else {}
+        workflowId = php_intval(b['workflow_id'] if b.get('workflow_id') is not None else 0)
+        if not self.db.fetch_one('SELECT 1 FROM agent_workflows WHERE id = ? AND user_id = ?', [workflowId, userId]):
+            return {'success': False, 'error': 'Workflow not found', 'status_code': 404}
+        ok = not php_empty(b.get('success'))
+        inp = str(b['input']) if b.get('input') is not None else ''
+        out = str(b['output']) if b.get('output') is not None else ''
+        ms = max(0, php_intval(b['response_time_ms'] if b.get('response_time_ms') is not None else 0))
+        self.db.insert(
+            'INSERT INTO agent_workflow_executions'
+            ' (workflow_id, user_id, input_variables, output, status, response_time_ms, started_at, completed_at)'
+            ' VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())',
+            [workflowId, userId, php_json_encode({'prompt': mb_substr(inp, 0, 20000)}),
+             php_json_encode({'output': mb_substr(out, 0, 60000)}), 'completed' if ok else 'failed', ms],
+        )
+        vals = self.db.fetch_column(
+            'SELECT COUNT(*) FROM agent_workflow_executions'
+            " WHERE workflow_id = ? AND user_id = ? AND status = 'completed'"
+            f' AND started_at >= (NOW() - INTERVAL {int(self.RECUR_DAYS)} DAY)',
+            [workflowId, userId],
+        )
+        runs = php_intval(vals[0]) if vals else 0
+        mode = self._genesisConfig(userId)['mode']
+        result = {'success': True, 'recorded': True, 'runs': runs, 'threshold': self.RECUR_RUNS,
+                  'days': self.RECUR_DAYS, 'mode': mode, 'promotion': None, 'status_code': 200}
+
+        proposal = self._workflowProposal(workflowId, userId) if ok else None
+        if proposal is None:
+            return result
+        sourceRef = f'workflow:{workflowId}'
+        # By source or by name: _storeProposal upserts on (user, skill_name), and
+        # must never turn a born skill of the same name back into a proposal.
+        existing = self.db.fetch_one(
+            'SELECT 1 FROM skill_promotions WHERE user_id = ? AND (source_ref = ? OR skill_name = ?)',
+            [userId, sourceRef, proposal['skill_name']],
+        )
+        if not self.shouldPropose(mode, runs, bool(existing)):
+            return result
+        proposal['rationale'] = f'Ran {runs} times in the last {self.RECUR_DAYS} days.'
+        id_ = self._storeProposal(userId, 2, sourceRef, proposal)
+        if id_ is not None:
+            result['promotion'] = {'id': id_, 'class': 2, 'status': 'proposed', 'source_ref': sourceRef, **proposal}
+        return result
+
+    # ─── internals ───────────────────────────────────────────────────────────
+
+    def _workflowProposal(self, workflowId: int, userId: int) -> dict | None:
+        """The proposal for a workflow, built DETERMINISTICALLY from its declared
+        structure (no LLM). Shared by the manual on-ramp and the run counter.
+        None when the workflow is not the user's."""
+        wf = self.db.fetch_one('SELECT id, name, description, steps FROM agent_workflows WHERE id = ? AND user_id = ?',
+                                [workflowId, userId])
+        if not wf:
+            return None
+        # Editor-built workflows always persist steps = [] — the real graph lives in
+        # workflow_nodes (AgentTeam/Services/WorkflowGraphRepository.php). Ownership was
+        # already checked on the agent_workflows row above; workflow_nodes has no user_id
+        # column of its own, so we scope by the already-verified workflow_id only.
+        nodeRows = self.db.fetch_all('SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id', [workflowId])
+        nodes = []
+        for row in nodeRows:
+            cfgDecoded = {}
+            if not php_empty(row.get('config')):
+                try:
+                    d = json.loads(row['config'])
+                except Exception:  # noqa: BLE001
+                    d = None
+                if isinstance(d, (dict, list)):
+                    cfgDecoded = d
+            node = {'type': row['node_type'] if row.get('node_type') is not None else 'agent'}
+            cget = cfgDecoded.get if isinstance(cfgDecoded, dict) else (lambda *_: None)
+            name = cget('agent_name')
+            if name is None:
+                name = cget('name')
+            if name is None:
+                name = cget('title')
+            if isinstance(name, str) and name != '':
+                node['name'] = name
+            nodes.append(node)
+        wf['nodes'] = nodes
+
+        # Manual on-ramp = an explicit user decision, and the workflow's
+        # structure is already fully declared (name, description, nodes).
+        # Nothing here needs LLM judgment — build the proposal
+        # DETERMINISTICALLY: instant, free, and immune to reflection
+        # failures. The LLM reflection below stays only for sources that
+        # require extraction from unstructured text (conversation, prompt).
+        agentNames = []
+        for n in nodes:
+            if n.get('type') == 'agent' and not php_empty(n.get('name')):
+                agentNames.append(n['name'])
+        wfNameRaw = php_trim(wf.get('name'))
+        wfName = wfNameRaw if wfNameRaw != '' else f'workflow {workflowId}'
+        name = wfName.lower()
+        name = re.sub(r'[^a-z0-9]+', '-', name)
+        name = re.sub(r'-+', '-', name).strip('-')
+        name = (name if name != '' else f'workflow-{workflowId}')[:60]
+        wfDescr = php_trim(wf.get('description'))
+        if wfDescr != '':
+            descr = wfDescr
+        else:
+            namesPart = (': ' + ', '.join(agentNames[:8])) if agentNames else ''
+            descr = f"Runs the '{wfName}' agent workflow ({len(agentNames)} agents{namesPart}) on a user-supplied prompt."
+        return {
+            'skill_name': name,
+            'description': mb_substr(descr, 0, 500),
+            'eval_queries': [],
+            'parameter_schema': None,
+            'merge_target': None,
+            'rationale': 'Manual workflow promotion — structure is explicit, no reflection needed.',
+            'is_merge': False,
+        }
+
+    def _storeProposal(self, userId: int, class_: int, sourceRef: str, proposal: dict) -> int | None:
+        """Upsert a 'proposed' promotion row; its id, or None on failure."""
         try:
             evalsJson = php_json_encode(proposal['eval_queries'])
             paramsJson = php_json_encode(php_array(proposal['parameter_schema'])) if proposal['parameter_schema'] is not None else None
@@ -379,21 +468,10 @@ class GenesisController:
                  ':name': proposal['skill_name'], ':descr': proposal['description'],
                  ':evals': evalsJson, ':params': paramsJson, ':merge': proposal['merge_target']},
             )
-            id_ = php_intval(newId)
+            return php_intval(newId)
         except Exception as e:  # noqa: BLE001
             error_log('[GenesisController] proposal insert failed: ' + str(e))
-            return {'success': False, 'error': 'Could not store proposal', 'status_code': 500}
-
-        return {'success': True, 'promotion': {
-            'id': id_, 'class': class_, 'status': 'proposed', 'source_ref': sourceRef,
-            'skill_name': proposal['skill_name'], 'description': proposal['description'],
-            'eval_queries': proposal['eval_queries'],
-            'parameter_schema': php_array(proposal['parameter_schema']) if proposal['parameter_schema'] is not None else None,
-            'merge_target': proposal['merge_target'], 'rationale': proposal['rationale'],
-            'is_merge': proposal['is_merge'],
-        }, 'status_code': 200}
-
-    # ─── internals ───────────────────────────────────────────────────────────
+            return None
 
     def _promotionBelongsToUser(self, promotionId: int, userId: int) -> bool:
         if promotionId <= 0:

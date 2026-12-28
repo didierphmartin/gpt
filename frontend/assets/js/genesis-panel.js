@@ -497,6 +497,45 @@ if __name__ == "__main__":
         document.body.appendChild(back);
     }
 
-    window.genesisSystem = { showProposal, buildOne, dismiss, busy };
+    /**
+     * After every browser run of a saved workflow (workflow-editor.js): the
+     * run is recorded server-side, and once the workflow recurs (3 runs in
+     * 30 days, server-counted) the server returns a proposal — once per
+     * workflow. What happens next is the promotion mode:
+     *   suggest → a note only (Suggest never builds), ask → the proposal
+     *   dialog, auto → built as an interpreted skill (the gate still applies
+     *   budget, weekly limit and ceiling; a refusal is toasted, and the
+     *   proposal stays for "Promote to skill…").
+     * Fire-and-forget: a failure here never touches the run.
+     */
+    async function afterWorkflowRun({ workflowId, input, output, success, response_time_ms } = {}) {
+        if (!workflowId) return null;
+        let d;
+        try {
+            const r = await fetch(window.apiUrl('/genesis/workflow-runs'), {
+                method: 'POST', headers: hdrs(),
+                body: JSON.stringify({ workflow_id: Number(workflowId), input: String(input || ''),
+                    output: String(output || ''), success: !!success, response_time_ms: response_time_ms || 0 }),
+            });
+            d = await r.json();
+        } catch (e) {
+            console.warn('[genesis] run not recorded:', e);
+            return null;
+        }
+        const p = d && d.success ? d.promotion : null;
+        if (!p) return null;
+        const fill = (s) => s.replace('{name}', p.skill_name).replace('{runs}', d.runs).replace('{days}', d.days);
+        if (d.mode === 'suggest') {
+            toast(fill(t('genesis.recurSuggest', '"{name}" ran {runs} times in {days} days: it could become a skill. Set Settings → Auto → Skill promotion to Ask or Auto to create it.')), 'info');
+        } else if (d.mode === 'auto') {
+            p.execution = { mode: 'interpreted' };
+            await buildOne(p); // a refusal (budget, weekly limit, ceiling) is toasted there
+        } else {
+            showProposal(p);
+        }
+        return d;
+    }
+
+    window.genesisSystem = { showProposal, buildOne, dismiss, busy, afterWorkflowRun };
     window.__GENESIS_TEST__ = { runPyTemplate, fetchFrozenWorkflow, genesisWorkflowStart };
 })();

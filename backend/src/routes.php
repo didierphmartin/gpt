@@ -166,6 +166,7 @@ function createRouteDispatcher(): \FastRoute\Dispatcher
         $r->post('/api/v1/genesis/record', ['GenesisController', 'record']);
         $r->post('/api/v1/genesis/promotions/{id:\d+}/dismiss', ['GenesisController', 'dismiss']);
         $r->post('/api/v1/genesis/proposals', ['GenesisController', 'createProposal']);
+        $r->post('/api/v1/genesis/workflow-runs', ['GenesisController', 'recordWorkflowRun']);
 
         // ============================================
         // FILE STORAGE ROUTES (universalFS)

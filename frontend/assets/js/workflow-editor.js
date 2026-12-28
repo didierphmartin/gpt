@@ -21157,6 +21157,14 @@ class WorkflowEditor {
             : !!finalOutput && !_wfHadError && remaining.size === 0;
         // Post-run self-heal hook (Auto mode only; debounced + threshold'd).
         try { window.healSystem?.autoAfterRun?.(); } catch (_) {}
+        // Every finished browser run of a saved workflow is recorded; a workflow that
+        // recurs becomes a skill proposal, handled by the promotion mode (genesis-panel.js).
+        if (!cancelled && this.currentWorkflowId) {
+            try {
+                window.genesisSystem?.afterWorkflowRun?.({ workflowId: this.currentWorkflowId, input: userPrompt,
+                    output: finalOutput, success, response_time_ms: Date.now() - _wfStartedAt })?.catch?.(() => {});
+            } catch (_) {}
+        }
         // Persist the final output to synergyAI/outputs/workflows/
         // (timestamped, fire-and-forget) — parity with the old engine.
         if (success && finalOutput && typeof this._saveWorkflowOutput === 'function') {

@@ -160,8 +160,9 @@
     "execInterpreted": "Interpreted",
     "execInterpretedDesc": "runs the live workflow through the workflow engine; later edits to the workflow apply automatically",
     "execCompiled": "Compiled",
-    "execCompiledDesc": "Freezes the workflow into a Python snapshot; later edits to the workflow do not apply. This script will be used by SKILL.md",
-    "execCompiledHint": "The snapshot runs fully in the browser (agents via the backend, skills via the worker pool) — no external runner needed. Re-promote the workflow to refresh the snapshot."
+    "execCompiledDesc": "Freezes a copy of the workflow into the skill; later edits to the workflow do not apply. It runs on the same engine as the workflow editor.",
+    "execCompiledHint": "The copy runs in the browser exactly as the workflow does (loops, code nodes, dispatchers, playbooks). Promote the workflow again to refresh the copy.",
+    "recurSuggest": "\"{name}\" ran {runs} times in {days} days: it could become a skill. Set Settings → Auto → Skill promotion to Ask or Auto to create it."
   },
   "title": "SynergyAI Studio",
   "header": {

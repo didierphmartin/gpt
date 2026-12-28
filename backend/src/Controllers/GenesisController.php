@@ -305,65 +305,10 @@ final class GenesisController
             $sourceRef = 'context:' . $contextId;
         } elseif ($source === 'workflow') {
             $workflowId = (int) ($b['workflow_id'] ?? 0);
-            $stmt = $this->db->prepare('SELECT id, name, description, steps FROM agent_workflows WHERE id = ? AND user_id = ?');
-            $stmt->execute([$workflowId, $userId]);
-            $wf = $stmt->fetch(PDO::FETCH_ASSOC);
-            if (!$wf) {
+            $proposal = $this->workflowProposal($workflowId, $userId);
+            if ($proposal === null) {
                 return ['success' => false, 'error' => 'Workflow not found', 'status_code' => 404];
             }
-            // Editor-built workflows always persist steps = [] — the real graph lives in
-            // workflow_nodes (AgentTeam/Services/WorkflowGraphRepository.php). Ownership was
-            // already checked on the agent_workflows row above; workflow_nodes has no user_id
-            // column of its own, so we scope by the already-verified workflow_id only.
-            $stmt = $this->db->prepare('SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id');
-            $stmt->execute([$workflowId]);
-            $nodeRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-            $wf['nodes'] = array_map(static function (array $row): array {
-                $config = [];
-                if (!empty($row['config'])) {
-                    $decoded = json_decode((string) $row['config'], true);
-                    if (is_array($decoded)) $config = $decoded;
-                }
-                $node = ['type' => $row['node_type'] ?? 'agent'];
-                $name = $config['agent_name'] ?? $config['name'] ?? $config['title'] ?? null;
-                if (is_string($name) && $name !== '') $node['name'] = $name;
-                return $node;
-            }, $nodeRows);
-            // Manual on-ramp = an explicit user decision, and the workflow's
-            // structure is already fully declared (name, description, nodes).
-            // Nothing here needs LLM judgment — build the proposal
-            // DETERMINISTICALLY: instant, free, and immune to reflection
-            // failures. The LLM reflection below stays only for sources that
-            // require extraction from unstructured text (conversation, prompt).
-            $agentNames = [];
-            foreach ($wf['nodes'] as $n) {
-                if (($n['type'] ?? '') === 'agent' && !empty($n['name'])) {
-                    $agentNames[] = $n['name'];
-                }
-            }
-            $wfName = trim((string) ($wf['name'] ?? '')) !== '' ? trim((string) $wf['name']) : ('workflow ' . $workflowId);
-            $name = strtolower($wfName);
-            $name = preg_replace('/[^a-z0-9]+/', '-', $name);
-            $name = trim(preg_replace('/-+/', '-', $name), '-');
-            $name = substr($name !== '' ? $name : 'workflow-' . $workflowId, 0, 60);
-            $wfDescr = trim((string) ($wf['description'] ?? ''));
-            $descr = $wfDescr !== ''
-                ? $wfDescr
-                : sprintf(
-                    "Runs the '%s' agent workflow (%d agents%s) on a user-supplied prompt.",
-                    $wfName,
-                    count($agentNames),
-                    $agentNames ? ': ' . implode(', ', array_slice($agentNames, 0, 8)) : ''
-                );
-            $proposal = [
-                'skill_name' => $name,
-                'description' => mb_substr($descr, 0, 500),
-                'eval_queries' => [],
-                'parameter_schema' => null,
-                'merge_target' => null,
-                'rationale' => 'Manual workflow promotion — structure is explicit, no reflection needed.',
-                'is_merge' => false,
-            ];
             $class = 2;
             $sourceRef = 'workflow:' . $workflowId;
         } elseif ($source === 'prompt') {
@@ -409,6 +354,174 @@ final class GenesisController
             }
         }
 
+        $id = $this->storeProposal($userId, $class, $sourceRef, $proposal);
+        if ($id === null) {
+            return ['success' => false, 'error' => 'Could not store proposal', 'status_code' => 500];
+        }
+
+        return ['success' => true, 'promotion' => [
+            'id' => $id, 'class' => $class, 'status' => 'proposed', 'source_ref' => $sourceRef,
+            'skill_name' => $proposal['skill_name'], 'description' => $proposal['description'],
+            'eval_queries' => $proposal['eval_queries'],
+            'parameter_schema' => $proposal['parameter_schema'],
+            'merge_target' => $proposal['merge_target'], 'rationale' => $proposal['rationale'],
+            'is_merge' => $proposal['is_merge'],
+        ]];
+    }
+
+    /** Runs in the window that make a workflow recurring (design §6, L1). */
+    public const RECUR_RUNS = 3;
+    public const RECUR_DAYS = 30;
+
+    /**
+     * Pure rule: should this run turn the workflow into a skill proposal?
+     * Only once per workflow: any promotion row for it (proposed, born,
+     * dismissed…) means the question was already put, or answered.
+     */
+    public function shouldPropose(string $mode, int $recentRuns, bool $hasPromotion): bool
+    {
+        return $mode !== 'off' && !$hasPromotion && $recentRuns >= self::RECUR_RUNS;
+    }
+
+    /**
+     * POST /api/v1/genesis/workflow-runs {workflow_id, input, output, success, response_time_ms}
+     * A browser run of a workflow, written to agent_workflow_executions like a
+     * server run. When the workflow now recurs (RECUR_RUNS completed runs in
+     * RECUR_DAYS days, browser or server) and has no promotion yet, a proposal
+     * is stored and returned; the browser acts on it by the promotion mode.
+     */
+    public function recordWorkflowRun(array $request): array
+    {
+        $userId = (int) ($request['user_id'] ?? 0);
+        if (!$userId) {
+            return ['success' => false, 'error' => 'Authentication required', 'status_code' => 401];
+        }
+        $this->ensureTables();
+        $b = $request['body'] ?? [];
+        $workflowId = (int) ($b['workflow_id'] ?? 0);
+        $stmt = $this->db->prepare('SELECT 1 FROM agent_workflows WHERE id = ? AND user_id = ?');
+        $stmt->execute([$workflowId, $userId]);
+        if (!$stmt->fetchColumn()) {
+            return ['success' => false, 'error' => 'Workflow not found', 'status_code' => 404];
+        }
+        $ok = !empty($b['success']);
+        $stmt = $this->db->prepare(
+            "INSERT INTO agent_workflow_executions
+                (workflow_id, user_id, input_variables, output, status, response_time_ms, started_at, completed_at)
+             VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())"
+        );
+        $stmt->execute([
+            $workflowId, $userId,
+            json_encode(['prompt' => mb_substr((string) ($b['input'] ?? ''), 0, 20000)]),
+            json_encode(['output' => mb_substr((string) ($b['output'] ?? ''), 0, 60000)]),
+            $ok ? 'completed' : 'failed',
+            max(0, (int) ($b['response_time_ms'] ?? 0)),
+        ]);
+
+        $stmt = $this->db->prepare(
+            "SELECT COUNT(*) FROM agent_workflow_executions
+             WHERE workflow_id = ? AND user_id = ? AND status = 'completed'
+               AND started_at >= (NOW() - INTERVAL " . self::RECUR_DAYS . " DAY)"
+        );
+        $stmt->execute([$workflowId, $userId]);
+        $runs = (int) $stmt->fetchColumn();
+        $mode = $this->genesisConfig($userId)['mode'];
+        $result = ['success' => true, 'recorded' => true, 'runs' => $runs,
+                   'threshold' => self::RECUR_RUNS, 'days' => self::RECUR_DAYS, 'mode' => $mode, 'promotion' => null];
+
+        $proposal = $ok ? $this->workflowProposal($workflowId, $userId) : null;
+        if ($proposal === null) {
+            return $result;
+        }
+        $sourceRef = 'workflow:' . $workflowId;
+        // By source or by name: storeProposal upserts on (user, skill_name), and
+        // must never turn a born skill of the same name back into a proposal.
+        $stmt = $this->db->prepare('SELECT 1 FROM skill_promotions WHERE user_id = ? AND (source_ref = ? OR skill_name = ?)');
+        $stmt->execute([$userId, $sourceRef, $proposal['skill_name']]);
+        if (!$this->shouldPropose($mode, $runs, (bool) $stmt->fetchColumn())) {
+            return $result;
+        }
+        $proposal['rationale'] = sprintf('Ran %d times in the last %d days.', $runs, self::RECUR_DAYS);
+        $id = $this->storeProposal($userId, 2, $sourceRef, $proposal);
+        if ($id !== null) {
+            $result['promotion'] = ['id' => $id, 'class' => 2, 'status' => 'proposed', 'source_ref' => $sourceRef] + $proposal;
+        }
+        return $result;
+    }
+
+    // ─── internals ───────────────────────────────────────────────────────────
+
+    /**
+     * The proposal for a workflow, built DETERMINISTICALLY from its declared
+     * structure (no LLM). Shared by the manual on-ramp and the run counter.
+     * null when the workflow is not the user's.
+     */
+    private function workflowProposal(int $workflowId, int $userId): ?array
+    {
+        $stmt = $this->db->prepare('SELECT id, name, description, steps FROM agent_workflows WHERE id = ? AND user_id = ?');
+        $stmt->execute([$workflowId, $userId]);
+        $wf = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$wf) {
+            return null;
+        }
+        // Editor-built workflows always persist steps = [] — the real graph lives in
+        // workflow_nodes (AgentTeam/Services/WorkflowGraphRepository.php). Ownership was
+        // already checked on the agent_workflows row above; workflow_nodes has no user_id
+        // column of its own, so we scope by the already-verified workflow_id only.
+        $stmt = $this->db->prepare('SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id');
+        $stmt->execute([$workflowId]);
+        $nodeRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $wf['nodes'] = array_map(static function (array $row): array {
+            $config = [];
+            if (!empty($row['config'])) {
+                $decoded = json_decode((string) $row['config'], true);
+                if (is_array($decoded)) $config = $decoded;
+            }
+            $node = ['type' => $row['node_type'] ?? 'agent'];
+            $name = $config['agent_name'] ?? $config['name'] ?? $config['title'] ?? null;
+            if (is_string($name) && $name !== '') $node['name'] = $name;
+            return $node;
+        }, $nodeRows);
+        // Manual on-ramp = an explicit user decision, and the workflow's
+        // structure is already fully declared (name, description, nodes).
+        // Nothing here needs LLM judgment — build the proposal
+        // DETERMINISTICALLY: instant, free, and immune to reflection
+        // failures. The LLM reflection below stays only for sources that
+        // require extraction from unstructured text (conversation, prompt).
+        $agentNames = [];
+        foreach ($wf['nodes'] as $n) {
+            if (($n['type'] ?? '') === 'agent' && !empty($n['name'])) {
+                $agentNames[] = $n['name'];
+            }
+        }
+        $wfName = trim((string) ($wf['name'] ?? '')) !== '' ? trim((string) $wf['name']) : ('workflow ' . $workflowId);
+        $name = strtolower($wfName);
+        $name = preg_replace('/[^a-z0-9]+/', '-', $name);
+        $name = trim(preg_replace('/-+/', '-', $name), '-');
+        $name = substr($name !== '' ? $name : 'workflow-' . $workflowId, 0, 60);
+        $wfDescr = trim((string) ($wf['description'] ?? ''));
+        $descr = $wfDescr !== ''
+            ? $wfDescr
+            : sprintf(
+                "Runs the '%s' agent workflow (%d agents%s) on a user-supplied prompt.",
+                $wfName,
+                count($agentNames),
+                $agentNames ? ': ' . implode(', ', array_slice($agentNames, 0, 8)) : ''
+            );
+        return [
+            'skill_name' => $name,
+            'description' => mb_substr($descr, 0, 500),
+            'eval_queries' => [],
+            'parameter_schema' => null,
+            'merge_target' => null,
+            'rationale' => 'Manual workflow promotion — structure is explicit, no reflection needed.',
+            'is_merge' => false,
+        ];
+    }
+
+    /** Upsert a 'proposed' promotion row; its id, or null on failure. */
+    private function storeProposal(int $userId, int $class, string $sourceRef, array $proposal): ?int
+    {
         try {
             $stmt = $this->db->prepare(
                 "INSERT INTO skill_promotions
@@ -427,23 +540,12 @@ final class GenesisController
                 ':params' => $proposal['parameter_schema'] !== null ? json_encode($proposal['parameter_schema']) : null,
                 ':merge' => $proposal['merge_target'],
             ]);
-            $id = (int) $this->db->lastInsertId();
+            return (int) $this->db->lastInsertId();
         } catch (\Throwable $e) {
             error_log('[GenesisController] proposal insert failed: ' . $e->getMessage());
-            return ['success' => false, 'error' => 'Could not store proposal', 'status_code' => 500];
+            return null;
         }
-
-        return ['success' => true, 'promotion' => [
-            'id' => $id, 'class' => $class, 'status' => 'proposed', 'source_ref' => $sourceRef,
-            'skill_name' => $proposal['skill_name'], 'description' => $proposal['description'],
-            'eval_queries' => $proposal['eval_queries'],
-            'parameter_schema' => $proposal['parameter_schema'],
-            'merge_target' => $proposal['merge_target'], 'rationale' => $proposal['rationale'],
-            'is_merge' => $proposal['is_merge'],
-        ]];
     }
-
-    // ─── internals ───────────────────────────────────────────────────────────
 
     private function promotionBelongsToUser(int $promotionId, int $userId): bool
     {

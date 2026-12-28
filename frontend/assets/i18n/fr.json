@@ -160,8 +160,9 @@
     "execInterpreted": "Interprété",
     "execInterpretedDesc": "exécute le workflow en direct via le moteur de workflows ; les modifications ultérieures s'appliquent automatiquement",
     "execCompiled": "Compilé",
-    "execCompiledDesc": "Fige le workflow en un instantané Python ; les modifications ultérieures du workflow ne s'appliquent pas. Ce script sera utilisé par SKILL.md",
-    "execCompiledHint": "L'instantané s'exécute entièrement dans le navigateur (agents via le backend, compétences via le pool de workers) — aucun runner externe requis. Re-promouvez le workflow pour rafraîchir l'instantané."
+    "execCompiledDesc": "Fige une copie du workflow dans la compétence ; les modifications ultérieures du workflow ne s'appliquent pas. Elle s'exécute sur le même moteur que l'éditeur de workflows.",
+    "execCompiledHint": "La copie s'exécute dans le navigateur exactement comme le workflow (boucles, nœuds de code, répartiteurs, playbooks). Promouvez à nouveau le workflow pour rafraîchir la copie.",
+    "recurSuggest": "« {name} » a été exécuté {runs} fois en {days} jours : il pourrait devenir une compétence. Réglez Paramètres → Auto → Promotion en compétences sur Demander ou Auto pour la créer."
   },
   "title": "SynergyAI Studio",
   "header": {
