@@ -122,6 +122,12 @@
     "promoteAgain": "Cette compétence a été créée avec une version antérieure de la promotion en compétence. Promouvez à nouveau le workflow #{{id}} pour la mettre à jour.",
     "compiledOpenFailed": "Le workflow #{{id}} n'a pas pu être ouvert, il n'a donc pas été compilé.",
     "compiledSwarm": "Un workflow swarm (conversation) ne peut pas encore être une compétence compilée : choisissez Interprété.",
+    "compiledOutOfDate": "Le workflow #{{id}} a changé depuis sa compilation pour {{framework}}. Recompilez-le (menu Compiler) ou promouvez-le à nouveau.",
+    "compiledMissing": "Le workflow #{{id}} n'est pas compilé pour {{framework}}. Compilez-le (menu Compiler) ou promouvez-le à nouveau.",
+    "compiledRunnerDown": "Le runner local n'est pas lancé. Démarrez-le avec : {{cmd}}",
+    "compiledGate": "Ce workflow demande l'approbation d'une personne pendant son exécution, à laquelle une exécution de compétence ne peut pas répondre. Lancez-le depuis l'éditeur de workflows.",
+    "compiledDone": "🧬 **Workflow #{{id}} terminé** ({{framework}})",
+    "compiledFailed": "⚠️ Le workflow #{{id}} ({{framework}}) a échoué : {{message}}",
     "title": "Promotion en compétences",
     "subtitle": "Transformez les conversations et workflows répétés en compétences. Suggérer se contente de lister des candidats ; Demander exige votre approbation avant la création ; Auto crée dans la limite du budget.",
     "mode": {

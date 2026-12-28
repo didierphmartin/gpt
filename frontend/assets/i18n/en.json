@@ -122,6 +122,12 @@
     "promoteAgain": "This skill was made with an earlier version of skill promotion. Promote workflow #{{id}} again to update it.",
     "compiledOpenFailed": "Workflow #{{id}} could not be opened, so it was not compiled.",
     "compiledSwarm": "A swarm (conversation) workflow cannot be a compiled skill yet: choose Interpreted.",
+    "compiledOutOfDate": "Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.",
+    "compiledMissing": "Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu), or promote it again.",
+    "compiledRunnerDown": "The local runner is not running. Start it with: {{cmd}}",
+    "compiledGate": "This workflow asks a person for approval during its run, which a skill run cannot answer. Run it from the workflow editor.",
+    "compiledDone": "🧬 **Workflow #{{id}} completed** ({{framework}})",
+    "compiledFailed": "⚠️ Workflow #{{id}} ({{framework}}) failed: {{message}}",
     "title": "Skill promotion",
     "subtitle": "Turn repeated conversations and workflows into skills. Suggest lists candidates only; Ask requires your approval before building; Auto builds within budget.",
     "mode": {

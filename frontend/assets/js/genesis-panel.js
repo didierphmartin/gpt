@@ -225,6 +225,76 @@
     }
     window.genesisWorkflowStart = genesisWorkflowStart;
 
+    /**
+     * What a compiled skill's run.py calls: run the workflow's program compiled for `framework` through
+     * the local runner, without touching the workflow editor. Returns at once, as genesisWorkflowStart
+     * does; the result, or why nothing ran, is posted into the conversation. Missing or out-of-date code
+     * is refused, never compiled here.
+     */
+    function genesisCompiledStart(workflowId, framework, prompt) {
+        const runNo = ++_genRunSeq;
+        const id = Number(workflowId);
+        const label = FRAMEWORK_LABELS[framework];
+        // Replacer functions: a command or an error message may hold `$`.
+        const text = (key, fallback, more = {}) => Object.entries({ id, framework: label, ...more })
+            .reduce((s, [name, value]) => s.replace(`{{${name}}}`, () => value), t(`genesis.${key}`, fallback));
+        const post = (message) => {
+            if (window.chatApp && typeof window.chatApp.addMessage === 'function') {
+                window.chatApp.addMessage('assistant', message);
+            } else {
+                toast(message, 'info');
+            }
+        };
+        (async () => {
+            let gated = false;
+            try {
+                const R = window.CompiledRunner;
+                if (!(await R.health())) {
+                    post(text('compiledRunnerDown', 'The local runner is not running. Start it with: {{cmd}}',
+                        { cmd: await R.runnerStartCmd() }));
+                    return;
+                }
+                const resp = await fetch(window.apiUrl(`/workflows/${id}`), { headers: hdrs() });
+                const body = await resp.json();
+                if (!resp.ok || !body.data) throw new Error(body.error || `HTTP ${resp.status}`);
+                const mode = R.codegenMode(id);
+                const root = R.rootName(body.data.name, mode, framework);
+                let state;
+                try {
+                    state = await R.status({ workflowId: id, framework, root, version: await R.currentVersion(id, framework, mode) });
+                } catch (e) {
+                    console.warn('[genesis] the workflow no longer compiles:', e);
+                    state = 'out_of_date';
+                }
+                if (state === 'missing') {
+                    post(text('compiledMissing', 'Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu), or promote it again.'));
+                    return;
+                }
+                if (state !== 'up_to_date') {
+                    post(text('compiledOutOfDate', 'Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.'));
+                    return;
+                }
+                toast(`▶ Running workflow #${id} (skill run ${runNo})…`, 'info');
+                const target = await R.verify(await R.start(root), id);
+                let stream = null;
+                const done = await R.run(target, String(prompt), {
+                    onStream: (es) => { stream = es; },
+                    onEvent: (ev) => {
+                        if (ev?.type !== 'gate_request' || gated) return;
+                        // Nobody can answer from here: stop listening (the run server keeps its run).
+                        gated = true;
+                        stream?.close();
+                        post(text('compiledGate', 'This workflow asks a person for approval during its run, which a skill run cannot answer. Run it from the workflow editor.'));
+                    },
+                });
+                if (!gated) post(`${text('compiledDone', '🧬 **Workflow #{{id}} completed** ({{framework}})')}\n\n${done.output || ''}`);
+            } catch (e) {
+                if (!gated) post(text('compiledFailed', '⚠️ Workflow #{{id}} ({{framework}}) failed: {{message}}', { message: String(e?.message || e) }));
+            }
+        })();
+        return JSON.stringify({ started: true, run: runNo });
+    }
+    window.genesisCompiledStart = genesisCompiledStart;
 
     /** Workflow-backed promotion? (class 2 rows carry source_ref 'workflow:<id>') */
     function workflowIdOf(p) {
@@ -649,5 +719,5 @@ if __name__ == "__main__":
     }
 
     window.genesisSystem = { showProposal, buildOne, dismiss, busy, afterWorkflowRun };
-    window.__GENESIS_TEST__ = { runPyTemplate, genesisWorkflowStart, skillMd };
+    window.__GENESIS_TEST__ = { runPyTemplate, genesisWorkflowStart, genesisCompiledStart, skillMd };
 })();

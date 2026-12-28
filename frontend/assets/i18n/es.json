@@ -122,6 +122,12 @@
     "promoteAgain": "Esta habilidad se creó con una versión anterior de la promoción a habilidad. Vuelve a promover el workflow #{{id}} para actualizarla.",
     "compiledOpenFailed": "No se pudo abrir el workflow #{{id}}, así que no se compiló.",
     "compiledSwarm": "Un workflow swarm (conversación) aún no puede ser una habilidad compilada: elige Interpretado.",
+    "compiledOutOfDate": "El workflow #{{id}} cambió desde que se compiló para {{framework}}. Vuelva a compilarlo (menú Compilar) o promuévalo de nuevo.",
+    "compiledMissing": "El workflow #{{id}} no está compilado para {{framework}}. Compílalo (menú Compilar) o promuévalo de nuevo.",
+    "compiledRunnerDown": "El ejecutor local no está en marcha. Inícielo con: {{cmd}}",
+    "compiledGate": "Este workflow pide la aprobación de una persona durante la ejecución, y una ejecución de habilidad no puede responderla. Ejecútelo desde el editor de workflows.",
+    "compiledDone": "🧬 **Workflow #{{id}} completado** ({{framework}})",
+    "compiledFailed": "⚠️ El workflow #{{id}} ({{framework}}) falló: {{message}}",
     "title": "Promoción a habilidades",
     "subtitle": "Convierte conversaciones y workflows repetidos en habilidades. Sugerir solo lista candidatos; Preguntar requiere tu aprobación antes de crear; Auto crea dentro del presupuesto.",
     "mode": {
