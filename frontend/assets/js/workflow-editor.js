@@ -4859,12 +4859,7 @@ class WorkflowEditor {
 
     /** A failed response as plain text: the JSON body's `error` string when it has one, else the text, else the HTTP status. */
     async _failureText(resp) {
-        const text = await resp.text();
-        try {
-            const e = JSON.parse(text)?.error;
-            if (typeof e === 'string' && e) return e;
-        } catch { /* not JSON: the body is the text */ }
-        return text || `HTTP ${resp.status}`;
+        return window.CompiledRunner.failureText(resp);
     }
 
     /**
@@ -5644,25 +5639,9 @@ class WorkflowEditor {
      * server).
      */
     async _verifyRunTarget(url) {
-        // An unsaved workflow has no currentWorkflowId to match against — fail
-        // with a plain message instead of the confusing "serving workflow 44,
-        // not null" the identity check below would otherwise produce.
-        if (!this.currentWorkflowId) {
-            throw new Error(this.t('workflow.output.saveFirst') || 'Save the workflow first.');
-        }
-        const base = url.endsWith('/') ? url : url + '/';
-        // A stale process squatting on the port answers 200 too — check identity
-        // before trusting it, or we run yesterday's graph against today's canvas.
-        const cardResp = await fetch(`${base}.well-known/workflow.json`);
-        if (!cardResp.ok) throw new Error(`${base} did not serve its identity`);
-        const card = await cardResp.json();
-        if (String(card.workflow_id) !== String(this.currentWorkflowId)) {
-            throw new Error(`${base} is serving workflow ${card.workflow_id}, not ${this.currentWorkflowId} — stop that process`);
-        }
-        if (card.protocol !== 'run/1') {
-            throw new Error(`${base} speaks protocol ${card.protocol}, this editor speaks run/1`);
-        }
-        return { base: base.replace(/\/$/, ''), version: card.version };
+        // An unsaved workflow has no currentWorkflowId to match against: verify
+        // fails with a plain "save first" instead of "serving workflow 44, not null".
+        return window.CompiledRunner.verify(url, this.currentWorkflowId);
     }
 
     /**
@@ -5678,22 +5657,7 @@ class WorkflowEditor {
 
     /** Ask the local runner to start (or reuse) the compiled package's run server. Returns {url}. */
     async _compiledServer(root) {
-        const resp = await fetch(`${this._langgraphRunnerBase}/api/workflow-server/start`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ folder: root }),
-        });
-        if (resp.status === 404) {
-            // The route exists in the runner's source but not in the process
-            // answering right now: it was started before the runner was updated
-            // and uvicorn does not reload. Say so — a bare "Not Found" here sends
-            // people looking for a bug in the workflow instead of restarting.
-            throw new Error('the local runner is running an older version (no workflow-server route). '
-                + `Restart it — stop the running runner, then: ${this._runnerStartCmd()}`);
-        }
-        if (!resp.ok) throw new Error(await this._failureText(resp));
-        const { url } = await resp.json();
-        return { url };
+        return { url: await window.CompiledRunner.start(root) };
     }
 
     /**
@@ -5780,16 +5744,29 @@ class WorkflowEditor {
      * re-entrancy alert tells the user to use exactly that item.
      */
     _compiledRootName(target = null) {
-        const safe = (this.currentWorkflowName || 'workflow').replace(/[^a-z0-9_]+/gi, '_').toLowerCase();
         const mode = this._codegenOptions().mode === 'a2a' ? 'a2a' : 'modular';
-        // ADK / MAF / NOOA: <safe>_<target> (agents in separate files) or <safe>_<target>_a2a.
-        if (target) return mode === 'a2a' ? `${safe}_${target}_a2a` : `${safe}_${target}`;
-        // generateSwarm() returns modularLayout()'s root with '_swarm' appended,
-        // so a swarm's folder is <safe>_modular_swarm. Without this suffix the
-        // "Stop the run server" menu item posted <safe>_modular, the runner found
-        // nothing there, and a swarm's server could never be stopped -- which is
-        // the documented escape hatch out of the re-entrancy guard.
-        return this._isSwarm() ? `${safe}_${mode}_swarm` : `${safe}_${mode}`;
+        // A swarm's LangGraph folder is <safe>_modular_swarm (generateSwarm() appends '_swarm'): without
+        // it "Stop the run server" posted <safe>_modular and a swarm's server could never be stopped.
+        return window.CompiledRunner.rootName(this.currentWorkflowName, mode, target || 'langgraph', this._isSwarm());
+    }
+
+    /**
+     * Compile workflow `workflowId` for a compiled skill when its package under python/scripts/<root>/ is missing
+     * or is not the workflow's current code. Opens the workflow first when another one is on the canvas.
+     * Returns {root, version, compiled}; a compiler refusal is thrown with its message.
+     */
+    async compileForSkill(workflowId, framework) {
+        if (String(this.currentWorkflowId) !== String(workflowId)) await this.loadWorkflow(workflowId);
+        if (this._isSwarm()) throw new Error(this.t('genesis.compiledSwarm'));
+        const mode = this._codegenOptions().mode === 'a2a' ? 'a2a' : 'modular';
+        const root = this._compiledRootName(framework === 'langgraph' ? null : framework);
+        const R = window.CompiledRunner;
+        const version = await R.currentVersion(workflowId, framework, mode);
+        if (await R.status({ workflowId, framework, root, version }) === 'up_to_date') {
+            return { root, version, compiled: false };
+        }
+        await this._writeManifest(mode, framework);
+        return { root, version, compiled: true };
     }
 
     /**
@@ -5977,105 +5954,58 @@ class WorkflowEditor {
         const dfId = 'compiled';
         let es;
         try {
-            const body = session != null ? { prompt, session } : { prompt };
-            const started = await fetch(`${target.base}/runs`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
+            // CompiledRunner.run does the transport (POST /runs, the event stream, dead-server detection,
+            // closing the stream); this turn keeps the UI.
+            const ev = await window.CompiledRunner.run(target, prompt, {
+                session,
+                onStarted: (runId) => {
+                    this._runTarget.runId = runId;
+                    this._runCompiledWhat = { name: this.currentWorkflowName || 'Workflow', base: target.base, runId };
+                },
+                onStream: (stream) => { es = stream; this._runCompiledEs = stream; },
+                // _handlePlaybookEvent is async (it awaits the gate modal); a failure
+                // there must not kill the stream — log it on the node and keep going.
+                onEvent: (msg) => new Promise((ok) => ok(this._handlePlaybookEvent(dfId, msg)))
+                    .catch((err) => this._wfNodeLog(dfId, 'error', 'event handling failed: ' + (err?.message || err), 'error')),
             });
-            if (!started.ok) throw new Error((await started.text()) || `HTTP ${started.status}`);
-            const { run_id: runId } = await started.json();
-            this._runTarget.runId = runId;
-            this._runCompiledWhat = { name: this.currentWorkflowName || 'Workflow', base: target.base, runId };
-
-            await new Promise((resolve, reject) => {
-                const eventsUrl = `${target.base}/runs/${runId}/events`;
-                // EventSource retries a dropped connection silently and forever,
-                // so a run server that CRASHED looks exactly like a slow one: no
-                // terminal frame ever arrives and this promise never settles,
-                // leaving the overlay at "running…" for good. Count reconnects
-                // that deliver nothing and give up after a few.
-                let deadRetries = 0;
-                es = new EventSource(eventsUrl);
-                this._runCompiledEs = es;
-                es.addEventListener('done', (m) => {
-                    // Parse defensively: a malformed terminal frame must
-                    // reject the promise (so finally still runs and the
-                    // stream still closes), not throw inside the listener
-                    // where nothing outside can see it.
-                    try {
-                        const ev = JSON.parse(m.data);
-                        // this._compiledSession is unset here only via a narrow async
-                        // race, not a one-shot run path (every _runCompiled call is a
-                        // conversation now): switching workflows or toggling swarm
-                        // mode mid-turn calls _swarmSessionEnd(), which nulls
-                        // _compiledSession while this turn's fetch/EventSource is
-                        // still in flight. That race has no other delivery for the
-                        // answer, so it keeps this banner. A normal CONVERSATION turn
-                        // (cs set) instead gets its answer as a labelled `message`
-                        // bubble (swarm) or the dedicated batch bubble below (batch) --
-                        // repeating it here, truncated to 300 chars and unlabelled,
-                        // would be the redundant status-line-as-answer this task
-                        // removes. Same rule the interpreter's _swarmTurn already
-                        // follows: a turn ending renders a bubble, not a run-finished
-                        // banner.
-                        const cs = this._compiledSession;
-                        if (!cs) {
-                            this._pbOverlayFinish(true, `run ${ev.run_id} ${ev.status} — ${String(ev.output || '').slice(0, 300)}`);
-                        } else if (cs.mode === 'batch') {
-                            this._pbPendingClear();
-                            // One bubble from the terminal frame — `output` is
-                            // run_workflow()'s return, i.e. the end node's
-                            // output. A compiled swarm instead got its answer as
-                            // a labelled `message` bubble on the way past, so it
-                            // wants nothing here.
-                            //
-                            // Same rule as the interpreter: only TEXT in the
-                            // feed. A compiled run produces no browser-side
-                            // artifact, so a document can only arrive inside
-                            // this text.
-                            const _out = String(ev.output || '');
-                            const _doc = this._extractDocument(_out);
-                            if (_doc) {
-                                this._openDocumentOverlay({ kind: 'html', content: _doc, relPath: '', dirName: '' });
-                            }
-                            this._pbBubble('agent', _doc
-                                ? this.t('workflow.batchSession.document')
-                                : (_out || this.t('workflow.batchSession.failed')));
-                        }
-                        resolve();
-                    } catch (e) { reject(e); }
-                });
-                es.addEventListener('error', (m) => {
-                    // A transport error has no data; a protocol error does.
-                    if (!m.data) {
-                        // EventSource reconnects on its own — but only a
-                        // reconnect that then delivers a frame proves the
-                        // server is still there. Three in a row with nothing
-                        // in between means it is gone.
-                        if (++deadRetries >= 3) {
-                            reject(new Error(
-                                `lost the run server at ${eventsUrl} (${deadRetries} failed reconnects, no events) — `
-                                + 'it probably crashed; check the workflow server log'));
-                        }
-                        return;
-                    }
-                    try {
-                        const ev = JSON.parse(m.data);
-                        reject(new Error(ev.error || 'run failed'));
-                    } catch (e) { reject(e); }
-                });
-                es.onmessage = (m) => {
-                    deadRetries = 0;   // a frame arrived: the connection is alive
-                    let ev;
-                    try { ev = JSON.parse(m.data); } catch (_) { return; /* keep streaming */ }
-                    // _handlePlaybookEvent is async (it awaits the gate modal);
-                    // an unhandled rejection there must not escape this
-                    // handler and kill the stream — log it and keep going.
-                    Promise.resolve(this._handlePlaybookEvent(dfId, ev))
-                        .catch((err) => this._wfNodeLog(dfId, 'error', 'event handling failed: ' + (err?.message || err), 'error'));
-                };
-            });
+            // this._compiledSession is unset here only via a narrow async
+            // race, not a one-shot run path (every _runCompiled call is a
+            // conversation now): switching workflows or toggling swarm
+            // mode mid-turn calls _swarmSessionEnd(), which nulls
+            // _compiledSession while this turn's fetch/EventSource is
+            // still in flight. That race has no other delivery for the
+            // answer, so it keeps this banner. A normal CONVERSATION turn
+            // (cs set) instead gets its answer as a labelled `message`
+            // bubble (swarm) or the dedicated batch bubble below (batch) --
+            // repeating it here, truncated to 300 chars and unlabelled,
+            // would be the redundant status-line-as-answer this task
+            // removes. Same rule the interpreter's _swarmTurn already
+            // follows: a turn ending renders a bubble, not a run-finished
+            // banner.
+            const cs = this._compiledSession;
+            if (!cs) {
+                this._pbOverlayFinish(true, `run ${ev.run_id} ${ev.status} — ${String(ev.output || '').slice(0, 300)}`);
+            } else if (cs.mode === 'batch') {
+                this._pbPendingClear();
+                // One bubble from the terminal frame — `output` is
+                // run_workflow()'s return, i.e. the end node's
+                // output. A compiled swarm instead got its answer as
+                // a labelled `message` bubble on the way past, so it
+                // wants nothing here.
+                //
+                // Same rule as the interpreter: only TEXT in the
+                // feed. A compiled run produces no browser-side
+                // artifact, so a document can only arrive inside
+                // this text.
+                const _out = String(ev.output || '');
+                const _doc = this._extractDocument(_out);
+                if (_doc) {
+                    this._openDocumentOverlay({ kind: 'html', content: _doc, relPath: '', dirName: '' });
+                }
+                this._pbBubble('agent', _doc
+                    ? this.t('workflow.batchSession.document')
+                    : (_out || this.t('workflow.batchSession.failed')));
+            }
         } catch (e) {
             this._pbPendingClear();
             this._pbOverlayFinish(false, String(e?.message || e));
@@ -6249,10 +6179,26 @@ class WorkflowEditor {
             }
             await w.close();
         }
+        await this._writeCompiledVersion(data, target);
         await this._syncRunnerEnv(`python/scripts/${data.root}`, data.llm_access);
         await this._robotPackageEnv(data);
         console.log(`[WorkflowEditor] Saved ${data.files.length} ${mode} files under python/scripts/${data.root}/`);
         return data;
+    }
+
+    /** compiled_version.json in the package folder: which workflow and framework, and the fingerprint of its code. */
+    async _writeCompiledVersion(data, framework) {
+        const dir = await window.localFs.resolvePath(`python/scripts/${data.root}`, { create: true });
+        if (!dir) throw new Error(`Could not create python/scripts/${data.root}`);
+        const record = {
+            workflow_id: Number(this.currentWorkflowId),
+            framework,
+            version: await window.CompiledRunner.fingerprint(data.files),
+            compiled_at: new Date().toISOString(),
+        };
+        const w = await (await dir.getFileHandle('compiled_version.json', { create: true })).createWritable();
+        await w.write(JSON.stringify(record, null, 2) + '\n');
+        await w.close();
     }
 
     /**

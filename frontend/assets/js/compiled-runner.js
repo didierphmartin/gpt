@@ -227,6 +227,6 @@
 
     window.CompiledRunner = {
         FRAMEWORKS, rootName, codegenMode, fingerprint, generateUrl, currentVersion, readVersion, hasPackage, status,
-        base: BASE, health, start, verify, run,
+        base: BASE, health, failureText, start, verify, run,
     };
 })();
