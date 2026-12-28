@@ -7,10 +7,11 @@ import vm from 'node:vm';
 // window.CompiledRunner: where a workflow's compiled package lives, and whether it is still the workflow's code.
 const SRC = () => readFileSync(new URL('../assets/js/compiled-runner.js', import.meta.url), 'utf8');
 
-/** `stored` = localStorage entries, `files` = path → text under the synergyAI folder. */
-function load({ stored = {}, files = new Map() } = {}) {
+/** `stored` = localStorage entries, `files` = path → text under the synergyAI folder, `fetch` = the backend. */
+function load({ stored = {}, files = new Map(), fetch } = {}) {
     const ctx = {
-        console, TextEncoder, crypto: webcrypto,
+        console, TextEncoder, crypto: webcrypto, fetch,
+        apiUrl: (path) => '/api/' + path.replace(/^\//, ''),
         localStorage: { getItem: (k) => (k in stored ? stored[k] : null) },
         localFs: {
             async resolvePath(path, { kind = 'directory' } = {}) {
@@ -25,14 +26,15 @@ function load({ stored = {}, files = new Map() } = {}) {
     return ctx.CompiledRunner;
 }
 
-const workflow = () => ({
-    id: 12, name: 'Convert all', orchestration: 'workflow',
-    created_at: '2026-12-01', updated_at: '2026-12-02',
-    graph: {
-        nodes: [{ id: 1, node_type: 'agent', pos_x: 10, pos_y: 20, config: { instructions: 'Convert.', position: { x: 1, y: 2 } } }],
-        edges: [{ from: 1, to: 2 }],
-    },
-});
+const pkg = () => [
+    { path: 'api.py', code: '"""\n  Generated:  2026-12-28 10:00:00 UTC by the SynergyAI workflow editor\n"""\nWORKFLOW_VERSION = "12-20261228"   # every agent card must carry it\n' },
+    { path: 'workflow.py', code: 'PROMPT = "Convert."\n' },
+    { path: 'README.md', code: '# Convert all\n' },
+    { path: 'docs/ARCHITECTURE.md', code: '# Layout\n' },
+];
+
+/** The package with one file's code replaced. */
+const withCode = (path, fn) => pkg().map((f) => (f.path === path ? { ...f, code: fn(f.code) } : f));
 
 const API = 'python/scripts/convert_all_modular/api.py';
 const VERSION = 'python/scripts/convert_all_modular/compiled_version.json';
@@ -62,25 +64,58 @@ test('codegenMode reads the stored choice as the editor does', () => {
     assert.equal(mode('not json'), 'modular');
 });
 
-test('fingerprint ignores key order, positions and timestamps, not content', async () => {
+test('fingerprint does not depend on the order of the files', async () => {
     const r = load();
-    const base = await r.fingerprint(workflow());
+    const base = await r.fingerprint(pkg());
     assert.match(base, /^[0-9a-f]{64}$/);
-    assert.equal(await r.fingerprint({ a: 1, b: { c: 2 } }), await r.fingerprint({ b: { c: 2 }, a: 1 }));
+    assert.equal(await r.fingerprint(pkg().reverse()), base);
+});
 
-    const moved = workflow();
-    moved.graph.nodes[0].pos_x = 999;
-    moved.graph.nodes[0].pos_y = 998;
-    moved.graph.nodes[0].config.position = { x: 50, y: 60 };
-    moved.created_at = '2027-01-01';
-    moved.updated_at = '2027-01-02';
-    assert.equal(await r.fingerprint(moved), base);
+test('fingerprint ignores docs and the compile date, not code', async () => {
+    const r = load();
+    const base = await r.fingerprint(pkg());
+    const same = async (files) => assert.equal(await r.fingerprint(files), base);
+    await same(withCode('README.md', () => '# Other'));
+    await same(withCode('docs/ARCHITECTURE.md', () => '# Other'));
+    await same(withCode('api.py', (c) => c.replace('2026-12-28 10:00:00', '2027-01-05 08:30:00')));
+    await same(withCode('api.py', (c) => c.replace('12-20261228', '12-20270105')));
 
-    const edited = workflow();
-    edited.graph.nodes[0].config.instructions = 'Convert to PDF.';
-    assert.notEqual(await r.fingerprint(edited), base);
+    assert.notEqual(await r.fingerprint(withCode('workflow.py', () => 'PROMPT = "Convert to PDF."\n')), base);
+    assert.notEqual(await r.fingerprint([...pkg(), { path: 'extra.py', code: '' }]), base);
+});
 
-    assert.notEqual(await r.fingerprint({ a: [1, 2] }), await r.fingerprint({ a: [2, 1] }));
+test('generateUrl follows the editor compile endpoints', () => {
+    const r = load();
+    assert.equal(r.generateUrl('/api', 12, 'langgraph', 'modular'), '/api/workflows/12/generate-python?modular=1');
+    assert.equal(r.generateUrl('/api', 12, 'langgraph', 'a2a'), '/api/workflows/12/generate-python?a2a=1');
+    assert.equal(r.generateUrl('/api', 12, 'adk', 'modular'), '/api/workflows/12/generate-adk?modular=1');
+    assert.equal(r.generateUrl('/api/', 12, 'nooa', 'a2a'), '/api/workflows/12/generate-nooa?a2a=1');
+});
+
+/** A backend answering every request with `body`, remembering what was asked. */
+function backend(body, { ok = true, status = 200 } = {}) {
+    const calls = [];
+    const fetch = async (url, init) => {
+        calls.push({ url, init });
+        return { ok, status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) };
+    };
+    return { calls, fetch };
+}
+
+test('currentVersion fingerprints what the compile endpoint returns', async () => {
+    const api = backend({ success: true, data: { root: 'convert_all_modular', files: pkg() } });
+    const r = load({ fetch: api.fetch, stored: { token: 'tok' } });
+    assert.equal(await r.currentVersion(12, 'langgraph', 'modular'), await r.fingerprint(pkg()));
+    assert.equal(api.calls[0].url, '/api/workflows/12/generate-python?modular=1');
+    assert.equal(api.calls[0].init.headers.Authorization, 'Bearer tok');
+});
+
+test('currentVersion throws the server text on a refusal or failure', async () => {
+    const run = (api) => load({ fetch: api.fetch }).currentVersion(12, 'adk', 'modular');
+    await assert.rejects(run(backend({ success: false, error: 'Loop not supported' })), { message: 'Loop not supported' });
+    await assert.rejects(run(backend({ error: 'Not yours' }, { ok: false, status: 403 })), { message: 'Not yours' });
+    await assert.rejects(run(backend('', { ok: false, status: 500 })), { message: 'HTTP 500' });
+    await assert.rejects(run(backend({ success: true, data: { filename: 'x.py' } })), { message: 'Unexpected manifest response' });
 });
 
 test('readVersion is null when the file is missing or unparsable', async () => {
@@ -99,14 +134,14 @@ test('hasPackage looks for api.py', async () => {
 test('status: missing, out of date, up to date', async () => {
     const files = new Map();
     const r = load({ files });
-    const state = async () => (await r.status(12, 'langgraph', workflow())).state;
+    const version = await r.fingerprint(pkg());
+    const state = () => r.status({ workflowId: 12, framework: 'langgraph', root: 'convert_all_modular', version });
 
-    assert.equal((await r.status(12, 'langgraph', workflow())).root, 'convert_all_modular');
     assert.equal(await state(), 'missing');
     files.set(API, '# api');
     assert.equal(await state(), 'out_of_date');   // no version file
 
-    const current = { workflow_id: 12, framework: 'langgraph', version: await r.fingerprint(workflow()), compiled_at: '2026-12-28T00:00:00Z' };
+    const current = { workflow_id: 12, framework: 'langgraph', version, compiled_at: '2026-12-28T00:00:00Z' };
     const put = (v) => files.set(VERSION, JSON.stringify(v));
     put(current);
     assert.equal(await state(), 'up_to_date');
@@ -116,11 +151,4 @@ test('status: missing, out of date, up to date', async () => {
     assert.equal(await state(), 'out_of_date');
     put({ ...current, workflow_id: 13 });
     assert.equal(await state(), 'out_of_date');
-});
-
-test('status uses the stored codegen mode and the swarm folder', async () => {
-    const a2a = load({ stored: { 'wf:12:codegen': '{"mode":"a2a"}' } });
-    assert.equal((await a2a.status(12, 'adk', workflow())).root, 'convert_all_adk_a2a');
-    const swarm = { ...workflow(), orchestration: 'swarm' };
-    assert.equal((await load().status(12, 'langgraph', swarm)).root, 'convert_all_modular_swarm');
 });
