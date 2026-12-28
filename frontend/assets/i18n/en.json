@@ -163,8 +163,10 @@
     "execInterpreted": "Interpreted",
     "execInterpretedDesc": "runs the live workflow through the workflow engine; later edits to the workflow apply automatically",
     "execCompiled": "Compiled",
-    "execCompiledDesc": "Freezes a copy of the workflow into the skill; later edits to the workflow do not apply. It runs on the same engine as the workflow editor.",
-    "execCompiledHint": "The copy runs in the browser exactly as the workflow does (loops, code nodes, dispatchers, playbooks). Promote the workflow again to refresh the copy.",
+    "execCompiledDesc": "runs the workflow's program compiled for the chosen framework through the local runner; it is compiled first when missing or out of date",
+    "execCompiledHint": "The compiled skill refuses to run when the workflow changed since its last compile: compile it again from the Compile menu.",
+    "execFramework": "Framework",
+    "engineUnavailable": "The workflow engine is unavailable.",
     "recurSuggest": "\"{name}\" ran {runs} times in {days} days: it could become a skill. Set Settings → Auto → Skill promotion to Ask or Auto to create it."
   },
   "title": "SynergyAI Studio",

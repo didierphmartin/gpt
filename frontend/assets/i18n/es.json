@@ -163,8 +163,10 @@
     "execInterpreted": "Interpretado",
     "execInterpretedDesc": "ejecuta el workflow en vivo mediante el motor de workflows; las ediciones posteriores se aplican automáticamente",
     "execCompiled": "Compilado",
-    "execCompiledDesc": "Congela una copia del workflow en la habilidad; las ediciones posteriores del workflow no se aplican. Se ejecuta en el mismo motor que el editor de workflows.",
-    "execCompiledHint": "La copia se ejecuta en el navegador exactamente como el workflow (bucles, nodos de código, despachadores, playbooks). Promocione el workflow de nuevo para refrescar la copia.",
+    "execCompiledDesc": "ejecuta el programa del workflow compilado para el framework elegido mediante el runner local; se compila antes si falta o está desactualizado",
+    "execCompiledHint": "La habilidad compilada se niega a ejecutarse si el workflow cambió desde su última compilación: compílelo de nuevo desde el menú Compilar.",
+    "execFramework": "Framework",
+    "engineUnavailable": "El motor de workflows no está disponible.",
     "recurSuggest": "«{name}» se ejecutó {runs} veces en {days} días: podría convertirse en una habilidad. Ponga Ajustes → Auto → Promoción a habilidades en Preguntar o Auto para crearla."
   },
   "title": "SynergyAI Studio",

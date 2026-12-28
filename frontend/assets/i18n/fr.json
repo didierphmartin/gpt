@@ -163,8 +163,10 @@
     "execInterpreted": "Interprété",
     "execInterpretedDesc": "exécute le workflow en direct via le moteur de workflows ; les modifications ultérieures s'appliquent automatiquement",
     "execCompiled": "Compilé",
-    "execCompiledDesc": "Fige une copie du workflow dans la compétence ; les modifications ultérieures du workflow ne s'appliquent pas. Elle s'exécute sur le même moteur que l'éditeur de workflows.",
-    "execCompiledHint": "La copie s'exécute dans le navigateur exactement comme le workflow (boucles, nœuds de code, répartiteurs, playbooks). Promouvez à nouveau le workflow pour rafraîchir la copie.",
+    "execCompiledDesc": "exécute le programme du workflow compilé pour le framework choisi via le runner local ; il est d'abord compilé s'il manque ou n'est plus à jour",
+    "execCompiledHint": "La compétence compilée refuse de s'exécuter si le workflow a changé depuis sa dernière compilation : compilez-le à nouveau depuis le menu Compiler.",
+    "execFramework": "Framework",
+    "engineUnavailable": "Le moteur de workflows n'est pas disponible.",
     "recurSuggest": "« {name} » a été exécuté {runs} fois en {days} jours : il pourrait devenir une compétence. Réglez Paramètres → Auto → Promotion en compétences sur Demander ou Auto pour la créer."
   },
   "title": "SynergyAI Studio",

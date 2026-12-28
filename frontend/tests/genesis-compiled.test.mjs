@@ -38,11 +38,12 @@ function loadGenesis({ editor = null } = {}) {
     };
     ctx.window = ctx;
     vm.createContext(ctx);
+    vm.runInContext(read('compiled-runner.js'), ctx);
     vm.runInContext(read('genesis-panel.js'), ctx);
     return ctx;
 }
 
-const PROMO = { skill_name: 'convert-all', description: 'Converts every item.', source_ref: 'workflow:12', execution: { mode: 'compiled' } };
+const PROMO = { skill_name: 'convert-all', description: 'Converts every item.', source_ref: 'workflow:12', execution: { mode: 'compiled', framework: 'langgraph' } };
 
 test('interpreted run.py runs the workflow by reference: no frozen copy in it', () => {
     const g = loadGenesis();
@@ -93,7 +94,6 @@ test('the starter runs the current workflow (an old interpreted run.py passes No
 
 function makeEditor() {
     const log = [];
-    const notes = [];
     const node = () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, remove() {}, setAttribute() {}, addEventListener() {} });
     const ctx = { console: { log() {}, warn() {}, error() {} },
         document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], createElement: node, body: node(), head: node() } };
@@ -110,7 +110,6 @@ function makeEditor() {
     Object.assign(ed, {
         apiBase: '/api', currentWorkflowId: 12, nodeExecutionData: {},
         getAuthHeaders: () => ({}),
-        showNotification: (m, type) => notes.push({ m, type }),
         _showGeneratingOverlay: () => ({ close: noop }),
         _persistIfDirty: async () => { log.push('persist'); },
         clearWorkflow() { log.push('clear'); },
@@ -120,11 +119,8 @@ function makeEditor() {
         _applyOrchestrationToCanvas: noop, renderSavedWorkflowsList: noop, hideHelpOverlay: noop,
         loadWorkflowSchedule: async () => {}, restoreLocalFolderForWorkflow: async () => {},
         _saveState: () => 'state', _reattachCompiled: noop,
-        _ensureRunFolder: async () => true,
-        executeWorkflowInBrowser: async (prompt) => { log.push('run ' + prompt + ' on ' + ed.currentWorkflowName); return { success: true, node_outputs: {} }; },
-        _withSaveButtonBusy: async () => { log.push('SAVED'); },
     });
-    return { ed, log, notes };
+    return { ed, log };
 }
 
 test('loadWorkflow has no data path: a workflow passed in is ignored and the current one is fetched', async () => {
@@ -163,4 +159,113 @@ test('without parameters, the run steps do not point at "the parameters document
     const withParams = g.__GENESIS_TEST__.skillMd({ ...PROMO, parameter_schema: { format: { type: 'string', default: 'pdf' } } });
     assert.match(withParams, /## Parameters/);
     assert.match(withParams, /parameters documented above/);
+});
+
+// ---- compiled = the workflow's program for a chosen framework ----
+
+/** The dialog over a fake DOM: `dialog.click()` approves, `dialog.select` is the framework choice. */
+function openDialog({ packages = [], mode = 'compiled', editor = null } = {}) {
+    const g = loadGenesis({ editor });
+    g.localFs = {
+        getStatus: async () => ({ state: 'granted' }),
+        resolvePath: async (path) => (packages.includes(path) ? {} : null),
+    };
+    g.written = [];
+    g.skillsFs = { mode: async () => 'folder', writeSkillFiles: async (name, files) => { g.written.push({ name, files }); } };
+    g.bodies = [];
+    g.fetch = async (url, opts = {}) => {
+        if (opts.body) g.bodies.push(JSON.parse(opts.body));
+        return { json: async () => ({ success: true, allowed: true, data: WORKFLOW }) };
+    };
+    const stub = (extra) => ({ on: {}, addEventListener(type, fn) { this.on[type] = fn; }, ...extra });
+    const select = stub({ value: 'langgraph' });
+    const parts = {
+        '.gen-btn-dismiss': stub(), '.gen-btn-approve': stub(), 'select[name="gen-framework"]': select,
+        'input[name="gen-exec-mode"]:checked': { value: mode },
+    };
+    const toasts = [];
+    g.document.createElement = () => ({ textContent: '', innerHTML: '', className: '', style: {},
+        appendChild() {}, remove() {}, addEventListener() {}, querySelector: (q) => parts[q] || null });
+    g.document.body.appendChild = (n) => toasts.push(n);
+    const p = { id: 5, skill_name: 'convert-all', description: 'Converts.', source_ref: 'workflow:12', eval_queries: [] };
+    g.genesisSystem.showProposal(p);
+    const click = () => parts['.gen-btn-approve'].on.click({ target: {} });
+    const toastText = () => toasts.map((n) => n.textContent).join('\n');
+    return { g, p, select, click, toastText, html: () => toasts[0].innerHTML };
+}
+
+function compilingEditor(refusal) {
+    const calls = [];
+    return { calls, editor: {
+        loadWorkflow() {},
+        async compileForSkill(id, framework) {
+            calls.push([id, framework]);
+            if (refusal) throw new Error(refusal);
+            return { root: 'convert_all_maf', version: 'v', compiled: true };
+        },
+    } };
+}
+
+test('the dialog offers the four frameworks, under their names', () => {
+    const d = openDialog();
+    for (const [value, label] of [['langgraph', 'LangGraph'], ['adk', 'ADK'], ['maf', 'MAF'], ['nooa', 'NOOA']]) {
+        assert.ok(d.html().includes(`<option value="${value}">${label}</option>`), label);
+    }
+});
+
+test('the default framework is the one already compiled, else LangGraph', async () => {
+    const adk = openDialog({ packages: ['python/scripts/convert_all_adk/api.py'] });
+    await settle();
+    assert.equal(adk.select.value, 'adk');
+    const none = openDialog();
+    await settle();
+    assert.equal(none.select.value, 'langgraph');
+});
+
+test('a framework picked by hand is not replaced by the default', async () => {
+    const d = openDialog({ packages: ['python/scripts/convert_all_adk/api.py'] });
+    d.select.value = 'nooa';
+    d.select.on.change();
+    await settle();
+    assert.equal(d.select.value, 'nooa');
+});
+
+test('a compiled build compiles the workflow, then writes a skill linking to the program', async () => {
+    const { calls, editor } = compilingEditor();
+    const d = openDialog({ editor });
+    await settle();
+    d.select.value = 'maf';
+    d.select.on.change();
+    await d.click();
+    assert.deepEqual(calls, [[12, 'maf']]);
+    assert.equal(d.g.written.length, 1);
+    const files = d.g.written[0].files;
+    assert.match(files['SKILL.md'], /^execution: compiled\nframework: maf$/m);
+    assert.match(files['SKILL.md'], /runs workflow #12's program compiled for MAF through the local runner/);
+    assert.match(files['SKILL.md'], /refuses to run when the workflow changed since its last compile/);
+    const py = files['scripts/run.py'];
+    assert.match(py, /^WORKFLOW_ID = 12$/m);
+    assert.match(py, /^FRAMEWORK = "maf"$/m);
+    assert.match(py, /getattr\(window, "genesisCompiledStart", None\)/);
+    assert.match(py, /starter\(WORKFLOW_ID, FRAMEWORK, prompt\)/);
+    assert.doesNotMatch(py, /genesisWorkflowStart|convert_all/);
+});
+
+test('a compiler refusal stops the build: no files, and the toast says why', async () => {
+    const { editor } = compilingEditor('Loop not supported');
+    const d = openDialog({ editor });
+    await d.click();
+    assert.deepEqual(d.g.written, []);
+    assert.match(d.toastText(), /Loop not supported/);
+    assert.equal(d.g.bodies.at(-1).outcome, 'failed');
+});
+
+test('an interpreted build compiles nothing', async () => {
+    const { calls, editor } = compilingEditor();
+    const d = openDialog({ mode: 'interpreted', editor });
+    await d.click();
+    assert.deepEqual(calls, []);
+    assert.match(d.g.written[0].files['SKILL.md'], /^execution: interpreted$/m);
+    assert.doesNotMatch(d.g.written[0].files['SKILL.md'], /framework:/);
+    assert.match(d.g.written[0].files['scripts/run.py'], /genesisWorkflowStart/);
 });

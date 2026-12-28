@@ -30,6 +30,8 @@
     const hdrs = () => ({ 'Authorization': `Bearer ${tok()}`, 'Content-Type': 'application/json' });
     // Flat estimate for an L0 build (write + optional short harden pass).
     const BUILD_ESTIMATE_USD = 0.25;
+    // Display names of CompiledRunner.FRAMEWORKS.
+    const FRAMEWORK_LABELS = { langgraph: 'LangGraph', adk: 'ADK', maf: 'MAF', nooa: 'NOOA' };
 
     /**
      * HTML escape helper — prevents stored XSS by converting LLM-derived
@@ -60,6 +62,8 @@
         .gen-ov-exec-title{font-weight:600;font-size:13px;margin-bottom:6px;color:#374151}
         .gen-exec-opt{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:#374151;margin:4px 0;cursor:pointer}
         .gen-exec-opt input{margin-top:2px}
+        .gen-exec-framework{display:flex;align-items:center;gap:8px;margin:4px 0 4px 22px;font-size:14px;color:#374151}
+        .gen-exec-framework select{font-size:14px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff}
         .gen-exec-hint{margin:6px 0 0;font-size:11px;color:#6b7280}
         #genesis-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);z-index:320;background:#1e293b;color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;opacity:0;transition:all .2s;pointer-events:none;max-width:80vw}
         #genesis-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -249,17 +253,18 @@
         // L1 dispatcher contract: the model composes ONE plain-language
         // instruction and hands it to scripts/run.py via --prompt.
         let howToRun = '';
+        const framework = compiled ? FRAMEWORK_LABELS[compiled.framework] : null;
         if (wfId !== null) {
             const which = compiled
-                ? `This skill runs workflow #${wfId}.`
+                ? `This skill runs workflow #${wfId}'s program compiled for ${framework} through the local runner. It refuses to run when the workflow changed since its last compile: compile it again from the Compile menu.`
                 : `This skill executes workflow #${wfId} by reference (edits in the workflow editor flow through automatically).`;
             // Only a skill with a Parameters section may point the model at it.
             const fillIn = params
                 ? ', explicitly filling in the parameters documented above (use defaults when the user did not specify one)'
                 : '';
-            howToRun = `\n## How to run\n\n${which}\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request${fillIn}.\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script starts the run and returns immediately; the full results are posted into the conversation automatically when the run completes. Tell the user the workflow is running — do NOT invent or predict results.\n\nDo NOT attempt to perform the workflow's steps yourself — the workflow engine runs them (a run may take several minutes; that is normal).\n`;
+            howToRun = `\n## How to run\n\n${which}\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request${fillIn}.\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script starts the run and returns immediately; the full results are posted into the conversation automatically when the run completes. Tell the user the workflow is running — do NOT invent or predict results.\n\nDo NOT attempt to perform the workflow's steps yourself — ${compiled ? 'the compiled program' : 'the workflow engine'} runs them (a run may take several minutes; that is normal).\n`;
         }
-        const execLine = compiled ? 'execution: compiled\n' : (wfId !== null ? 'execution: interpreted\n' : '');
+        const execLine = compiled ? `execution: compiled\nframework: ${compiled.framework}\n` : (wfId !== null ? 'execution: interpreted\n' : '');
         return `---\nname: ${p.skill_name}\ndescription: ${yamlDescription(p.description)}\nfetches_urls: false\n${execLine}---\n\n# ${p.skill_name}\n\n${p.description}\n${params}${howToRun}\n## Provenance\n\nCreated by skill genesis (${wfId !== null ? (compiled ? 'L1 compiled workflow' : 'L1 workflow dispatcher') : 'L0'}) from ${p.source_ref || 'user material'} on ${new Date().toISOString().slice(0, 10)}.\n\n## Eval queries\n\n\`\`\`json\n${JSON.stringify(p.eval_queries || [], null, 2)}\n\`\`\`\n`;
     }
 
@@ -320,6 +325,78 @@ if __name__ == "__main__":
 `;
     }
 
+    /**
+     * scripts/run.py for compiled skills: ask the app to run the workflow's program compiled for
+     * the chosen framework. It names the workflow only: no package folder, no copy of the graph.
+     */
+    function compiledRunPy(p, wfId, framework) {
+        return `#!/usr/bin/env python3
+"""Dispatcher for the '${p.skill_name}' skill. Generated by skill genesis (L1).
+
+Runs workflow #${wfId}'s program compiled for ${FRAMEWORK_LABELS[framework]} through the local runner.
+It refuses to run when the workflow changed since its last compile.
+"""
+
+import argparse
+import asyncio
+import json
+import sys
+
+from js import window
+
+WORKFLOW_ID = ${wfId}
+FRAMEWORK = "${framework}"
+
+
+async def _run(prompt: str) -> int:
+    # Fire-and-notify: start the run in the browser and EXIT so the shared
+    # Pyodide runtime is freed. The final output is posted into the
+    # conversation when the run ends.
+    starter = getattr(window, "genesisCompiledStart", None)
+    if starter is None:
+        print("WORKFLOW RUN FAILED: genesis runtime not loaded (refresh the app)", file=sys.stderr)
+        return 1
+    info = json.loads(str(starter(WORKFLOW_ID, FRAMEWORK, prompt)))
+    if not info.get("started"):
+        print(f"WORKFLOW RUN FAILED: {json.dumps(info)[:300]}", file=sys.stderr)
+        return 1
+    print(f"Workflow #{WORKFLOW_ID} STARTED in the background (run {info.get('run')}).")
+    print("The full results will be posted into this conversation automatically when the "
+          "run completes (a multi-agent run can take several minutes).")
+    print("Tell the user the workflow is running and that results will follow — "
+          "do NOT invent or predict the results.")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Run the compiled workflow with a composed prompt.")
+    ap.add_argument("--prompt", required=True,
+                    help="Full plain-language instruction for the workflow run")
+    args = ap.parse_args()
+    sys.exit(asyncio.run(_run(args.prompt)))
+
+
+if __name__ == "__main__":
+    main()
+`;
+    }
+
+    /** The first framework this workflow is already compiled for (its package has api.py), else LangGraph. */
+    async function defaultFramework(wfId) {
+        try {
+            const R = window.CompiledRunner;
+            const r = await fetch(window.apiUrl(`/workflows/${wfId}`), { headers: hdrs() });
+            const { name } = (await r.json()).data;
+            const mode = R.codegenMode(wfId);
+            for (const framework of R.FRAMEWORKS) {
+                if (await R.hasPackage(R.rootName(name, mode, framework))) return framework;
+            }
+        } catch (e) {
+            console.warn('[genesis] compiled packages not checked:', e);
+        }
+        return 'langgraph';
+    }
+
     /** Local-FS connection check — getStatus() returns { state, handle, name },
      * NOT a `.connected` flag; 'granted' is the only usable state. */
     async function requireLocalFs() {
@@ -339,10 +416,18 @@ if __name__ == "__main__":
         await requireLocalFs();
         const wfId = workflowIdOf(p);
 
-        // Compiled writes the same run.py as interpreted until the compiled program is built here.
+        const framework = wfId !== null && p.execution?.mode === 'compiled' ? p.execution.framework : null;
+        // Compile first: a refusal must stop the build before anything is written.
+        if (framework) {
+            const ed = await ensureWorkflowEditor();
+            if (!ed) throw new Error(t('genesis.engineUnavailable', 'The workflow engine is unavailable.'));
+            await ed.compileForSkill(wfId, framework);
+        }
         // Through skillsFs: the folder, or the skill store (a new skill there is private).
         const files = { 'SKILL.md': skillMd(p) };
-        if (wfId !== null) files['scripts/run.py'] = runPyTemplate(p, wfId);
+        if (wfId !== null) {
+            files['scripts/run.py'] = framework ? compiledRunPy(p, wfId, framework) : runPyTemplate(p, wfId);
+        }
         await window.skillsFs.writeSkillFiles(p.skill_name, files);
         return p.skill_name;
     }
@@ -443,22 +528,39 @@ if __name__ == "__main__":
                 </label>
                 <label class="gen-exec-opt">
                     <input type="radio" name="gen-exec-mode" value="compiled">
-                    <span><b>${t('genesis.execCompiled', 'Compiled')}</b> — ${t('genesis.execCompiledDesc', 'Freezes the workflow into a Python snapshot; later edits to the workflow do not apply. This script will be used by SKILL.md')}</span>
+                    <span><b>${t('genesis.execCompiled', 'Compiled')}</b> — ${t('genesis.execCompiledDesc', 'runs the workflow\'s program compiled for the chosen framework through the local runner; it is compiled first when missing or out of date')}</span>
                 </label>
-                <p class="gen-exec-hint">${t('genesis.execCompiledHint', 'The snapshot runs fully in the browser (agents via the backend, skills via the worker pool) — no external runner needed. Re-promote the workflow to refresh the snapshot.')}</p>
+                <label class="gen-exec-framework">${t('genesis.execFramework', 'Framework')}
+                    <select name="gen-framework">${window.CompiledRunner.FRAMEWORKS.map(f => `<option value="${f}">${FRAMEWORK_LABELS[f]}</option>`).join('')}</select>
+                </label>
+                <p class="gen-exec-hint">${t('genesis.execCompiledHint', 'The compiled skill refuses to run when the workflow changed since its last compile: compile it again from the Compile menu.')}</p>
             </div>` : ''}
             <div class="gen-ov-actions">
                 <button class="gen-btn-dismiss">${t('genesis.dismiss', 'Dismiss')}</button>
                 <button class="gen-btn-approve">${approveLabel}</button>
             </div>
         </div>`;
+        // The framework choice, preset to what is already compiled unless the user picks first.
+        let select = null;
+        let preset = null;
+        if (workflowIdOf(p) !== null && !p.is_merge) {
+            select = back.querySelector('select[name="gen-framework"]');
+            let picked = false;
+            select.addEventListener('change', () => { picked = true; });
+            preset = defaultFramework(workflowIdOf(p)).then((f) => { if (!picked) select.value = f; });
+        }
         back.querySelector('.gen-btn-dismiss').addEventListener('click', async () => {
             await dismiss(p.id); back.remove();
         });
         back.querySelector('.gen-btn-approve').addEventListener('click', async (e) => {
             e.target.disabled = true;
             const mode = back.querySelector('input[name="gen-exec-mode"]:checked')?.value || 'interpreted';
-            p.execution = { mode: mode === 'compiled' ? 'compiled' : 'interpreted' };
+            if (mode === 'compiled') {
+                await preset;
+                p.execution = { mode, framework: select.value };
+            } else {
+                p.execution = { mode: 'interpreted' };
+            }
             const ok = await buildOne(p);
             if (ok) back.remove(); else e.target.disabled = false;
         });

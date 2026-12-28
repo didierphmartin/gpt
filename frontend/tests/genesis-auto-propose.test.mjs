@@ -34,7 +34,7 @@ function loadGenesis(runAnswer) {
     };
     ctx.window = ctx;
     vm.createContext(ctx);
-    vm.runInContext(read('genesis-panel.js'), ctx);
+    for (const f of ['compiled-runner.js', 'genesis-panel.js']) vm.runInContext(read(f), ctx);
     return ctx;
 }
 
