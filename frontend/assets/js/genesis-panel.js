@@ -172,6 +172,18 @@
             }
             return JSON.stringify({ started: false, error: text });
         }
+        // Running opens the workflow on the editor's canvas: never while another workflow runs there (it would
+        // replace that run mid-way, and two workflows whose skills call each other would never stop).
+        if (window.workflowEditor?.workflowRunActive) {
+            const text = t('genesis.workflowBusy', "Workflow #{{id}} can't start while another workflow is running. To put one workflow inside another, use a Workflow node.")
+                .replace('{{id}}', workflowId);
+            if (window.chatApp && typeof window.chatApp.addMessage === 'function') {
+                window.chatApp.addMessage('assistant', text);
+            } else {
+                toast(text, 'error');
+            }
+            return JSON.stringify({ started: false, error: text });
+        }
         const runNo = ++_genRunSeq;
         (async () => {
             const label = `workflow #${workflowId} (skill run ${runNo})`;

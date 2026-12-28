@@ -20613,7 +20613,24 @@ class WorkflowEditor {
         return false;
     }
 
-    async executeWorkflowInBrowser(userPrompt, { onProgress, headless = false, conversation = false } = {}) {
+    /**
+     * True while a workflow runs in this editor: a browser run (counted, so nested calls stay counted) or a
+     * compiled run. A skill made from a workflow opens that workflow on the canvas, so it refuses meanwhile.
+     */
+    get workflowRunActive() {
+        return (this._wfBrowserRuns || 0) > 0 || !!this._runCompiledEs;
+    }
+
+    async executeWorkflowInBrowser(userPrompt, opts = {}) {
+        this._wfBrowserRuns = (this._wfBrowserRuns || 0) + 1;
+        try {
+            return await this._executeWorkflowInBrowser(userPrompt, opts);
+        } finally {
+            this._wfBrowserRuns -= 1;
+        }
+    }
+
+    async _executeWorkflowInBrowser(userPrompt, { onProgress, headless = false, conversation = false } = {}) {
         this.lastUserPrompt = userPrompt;
         if (this._isSwarm()) {
             // A swarm has no topological order, so neither caller can walk it —

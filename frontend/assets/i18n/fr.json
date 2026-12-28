@@ -120,6 +120,7 @@
   },
   "genesis": {
     "promoteAgain": "Cette compétence a été créée avec une version antérieure de la promotion en compétence. Promouvez à nouveau le workflow #{{id}} pour la mettre à jour.",
+    "workflowBusy": "Le workflow #{{id}} ne peut pas démarrer pendant l'exécution d'un autre workflow. Pour placer un workflow dans un autre, utilisez un nœud Workflow.",
     "compiledOpenFailed": "Le workflow #{{id}} n'a pas pu être ouvert, il n'a donc pas été compilé.",
     "compiledSwarm": "Un workflow swarm (conversation) ne peut pas encore être une compétence compilée : choisissez Interprété.",
     "compiledOutOfDate": "Le workflow #{{id}} a changé depuis sa compilation pour {{framework}}. Recompilez-le (menu Compiler) ou promouvez-le à nouveau.",
