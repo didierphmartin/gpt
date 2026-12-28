@@ -100,14 +100,34 @@ test('no compiled package, or only the one of the old name after a rename: not c
     }
 });
 
-test('out of date, or the compiler now refuses the workflow: changed since it was compiled', async () => {
-    for (const options of [{ current: [] }, { version: async () => { throw new Error('Loop not supported'); } }]) {
+test('out of date: changed since it was compiled; a compiler that now refuses also gives its reason', async () => {
+    for (const [options, expected] of [
+        [{ current: [] }, CHANGED],
+        [{ current: [], version: async () => { throw new Error('Loop not supported $&'); } }, `${CHANGED}\n\nLoop not supported $&`],
+    ]) {
         const g = load(options);
         g.started();
         await settle();
-        assert.deepEqual(g.texts(), [CHANGED]);
+        assert.deepEqual(g.texts(), [expected]);
         assert.equal(g.did('start').length, 0);
     }
+});
+
+test('no answer from the server is a failure, not a change of the workflow', async () => {
+    const g = load({ version: async () => { throw new TypeError('Failed to fetch'); } });
+    g.started();
+    await settle();
+    assert.deepEqual(g.texts(), ['⚠️ Workflow #12 (LangGraph) failed: Failed to fetch']);
+    assert.equal(g.did('status').length, 0);
+    assert.equal(g.did('start').length, 0);
+});
+
+test('a refusal for a workflow with no compiled package: not compiled', async () => {
+    const g = load({ folders: [], version: async () => { throw new Error('Loop not supported'); } });
+    g.started();
+    await settle();
+    assert.deepEqual(g.texts(), [NOT_COMPILED]);
+    assert.equal(g.did('start').length, 0);
 });
 
 test('the framework is named in the texts', async () => {

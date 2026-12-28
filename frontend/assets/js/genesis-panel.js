@@ -259,19 +259,18 @@
                 if (!resp.ok || !body.data) throw new Error(body.error || `HTTP ${resp.status}`);
                 const mode = R.codegenMode(id);
                 const root = R.rootName(body.data.name, mode, framework);
-                let state;
-                try {
-                    state = await R.status({ workflowId: id, framework, root, version: await R.currentVersion(id, framework, mode) });
-                } catch (e) {
-                    console.warn('[genesis] the workflow no longer compiles:', e);
-                    state = 'out_of_date';
-                }
+                let version = null, refusal = null;
+                try { version = await R.currentVersion(id, framework, mode); } catch (e) { refusal = e; }
+                if (refusal?.name === 'TypeError') throw refusal; // no answer from the server
+                // A null version matches no recorded one: a refused workflow is missing or out of date.
+                const state = await R.status({ workflowId: id, framework, root, version });
                 if (state === 'missing') {
                     post(text('compiledMissing', 'Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu), or promote it again.'));
                     return;
                 }
                 if (state !== 'up_to_date') {
-                    post(text('compiledOutOfDate', 'Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.'));
+                    const changed = text('compiledOutOfDate', 'Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.');
+                    post(refusal ? `${changed}\n\n${refusal.message}` : changed);
                     return;
                 }
                 toast(`▶ Running workflow #${id} (skill run ${runNo})…`, 'info');
