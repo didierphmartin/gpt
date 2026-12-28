@@ -13,7 +13,14 @@ function load({ stored = {}, files = new Map(), fetch } = {}) {
         console, TextEncoder, crypto: webcrypto, fetch,
         apiUrl: (path) => '/api/' + path.replace(/^\//, ''),
         localStorage: { getItem: (k) => (k in stored ? stored[k] : null) },
+        console: { error() {} },
         localFs: {
+            getRootHandle: async () => ({ name: 'synergyAI' }),
+            runnerShell: {
+                cd: (name) => `cd ${name}`,
+                python: (args) => `python ${args}`,
+                then: (...cmds) => cmds.join(' && '),
+            },
             async resolvePath(path, { kind = 'directory' } = {}) {
                 if (kind !== 'file' || !files.has(path)) return null;
                 return { getFile: async () => ({ text: async () => files.get(path) }) };
@@ -151,4 +158,143 @@ test('status: missing, out of date, up to date', async () => {
     assert.equal(await state(), 'out_of_date');
     put({ ...current, workflow_id: 13 });
     assert.equal(await state(), 'out_of_date');
+});
+
+// ---- the runner client --------------------------------------------------
+
+/** A runner or run server: `route(url)` gives {status, body}; every request is remembered. */
+function server(route) {
+    const calls = [];
+    const fetch = async (url, init) => {
+        calls.push({ url, init });
+        const { status = 200, body = {} } = route(url);
+        const text = typeof body === 'string' ? body : JSON.stringify(body);
+        return { ok: status >= 200 && status < 300, status, text: async () => text, json: async () => JSON.parse(text) };
+    };
+    return { calls, fetch };
+}
+
+/** An EventSource the test drives: `opened` resolves with the instance run() created. */
+function fakeEventSource() {
+    let created;
+    const opened = new Promise((resolve) => { created = resolve; });
+    class Source {
+        constructor(url) { this.url = url; this.closed = false; this.listeners = {}; created(this); }
+        addEventListener(type, fn) { this.listeners[type] = fn; }
+        close() { this.closed = true; }
+        /** A named frame; without `data` it is a dropped connection. */
+        emit(type, data) { this.listeners[type](data === undefined ? {} : { data: JSON.stringify(data) }); }
+        message(data) { this.onmessage({ data: typeof data === 'string' ? data : JSON.stringify(data) }); }
+    }
+    return { Source, opened };
+}
+
+test('health: true when the runner answers, false otherwise', async () => {
+    const up = server(() => ({}));
+    assert.equal(await load({ fetch: up.fetch }).health(), true);
+    assert.equal(up.calls[0].url, 'http://127.0.0.1:8765/health');
+    assert.equal(await load({ fetch: server(() => ({ status: 500 })).fetch }).health(), false);
+    assert.equal(await load({ fetch: async () => { throw new TypeError('refused'); } }).health(), false);
+});
+
+test('start posts the folder and returns the run server url', async () => {
+    const api = server(() => ({ body: { url: 'http://127.0.0.1:9001/' } }));
+    const r = load({ fetch: api.fetch });
+    assert.equal(r.base, 'http://127.0.0.1:8765');
+    assert.equal(await r.start('convert_all_modular'), 'http://127.0.0.1:9001/');
+    assert.equal(api.calls[0].url, 'http://127.0.0.1:8765/api/workflow-server/start');
+    assert.equal(api.calls[0].init.method, 'POST');
+    assert.deepEqual(JSON.parse(api.calls[0].init.body), { folder: 'convert_all_modular' });
+});
+
+test('start explains an older runner and passes the server text on otherwise', async () => {
+    const start = (answer) => load({ fetch: server(() => answer).fetch }).start('x');
+    await assert.rejects(start({ status: 404, body: 'Not Found' }),
+        /older version \(no workflow-server route\)\. Restart it .* then: cd synergyAI && python main\.py$/);
+    await assert.rejects(start({ status: 400, body: { error: 'no api.py' } }), { message: 'no api.py' });
+    await assert.rejects(start({ status: 500, body: 'crashed' }), { message: 'crashed' });
+    await assert.rejects(start({ status: 500, body: '' }), { message: 'HTTP 500' });
+});
+
+test('verify accepts this workflow speaking run/1', async () => {
+    const api = server(() => ({ body: { workflow_id: 12, protocol: 'run/1', version: '12-20261228' } }));
+    const target = await load({ fetch: api.fetch }).verify('http://127.0.0.1:9001', 12);
+    assert.equal(api.calls[0].url, 'http://127.0.0.1:9001/.well-known/workflow.json');
+    assert.equal(target.base, 'http://127.0.0.1:9001');
+    assert.equal(target.version, '12-20261228');
+});
+
+test('verify refuses another workflow, another protocol, no identity and an unsaved workflow', async () => {
+    const verify = (answer, id = 12) => load({ fetch: server(() => answer).fetch }).verify('http://x/', id);
+    await assert.rejects(verify({ body: { workflow_id: 44, protocol: 'run/1' } }),
+        { message: 'http://x/ is serving workflow 44, not 12 — stop that process' });
+    await assert.rejects(verify({ body: { workflow_id: 12, protocol: 'run/2' } }),
+        { message: 'http://x/ speaks protocol run/2, this editor speaks run/1' });
+    await assert.rejects(verify({ status: 404 }), { message: 'http://x/ did not serve its identity' });
+    await assert.rejects(verify({}, null), { message: 'Save the workflow first.' });
+});
+
+/** run() against a run server that accepts the POST, its EventSource opened. */
+async function openRun({ options = {}, prompt = 'hi' } = {}) {
+    const api = server(() => ({ body: { run_id: 'r1' } }));
+    const es = fakeEventSource();
+    const events = [];
+    const target = { base: 'http://127.0.0.1:9001' };
+    const result = load({ fetch: api.fetch }).run(target, prompt,
+        { onEvent: (ev) => events.push(ev), EventSourceImpl: es.Source, ...options });
+    return { api, events, target, result, source: await es.opened };
+}
+
+test('run posts the prompt, forwards messages and resolves with the done frame', async () => {
+    const { api, events, target, result, source } = await openRun();
+    assert.equal(api.calls[0].url, 'http://127.0.0.1:9001/runs');
+    assert.deepEqual(JSON.parse(api.calls[0].init.body), { prompt: 'hi' });
+    assert.equal(target.runId, 'r1');
+    assert.equal(source.url, 'http://127.0.0.1:9001/runs/r1/events');
+
+    source.message({ type: 'node_start' });
+    source.message('not json');
+    source.emit('done', { output: 'ok' });
+    assert.equal((await result).output, 'ok');
+    assert.equal(JSON.stringify(events), '[{"type":"node_start"}]');
+    assert.equal(source.closed, true);
+});
+
+test('run sends a session when given one', async () => {
+    const { api, result, source } = await openRun({ options: { session: 's1' } });
+    assert.deepEqual(JSON.parse(api.calls[0].init.body), { prompt: 'hi', session: 's1' });
+    source.emit('done', {});
+    await result;
+});
+
+test('run keeps streaming when the event handler fails', async () => {
+    const { result, source } = await openRun({ options: { onEvent: () => { throw new Error('ui'); } } });
+    source.message({ type: 'node_start' });
+    source.emit('done', { output: 'ok' });
+    assert.equal((await result).output, 'ok');
+});
+
+test('run rejects with the error frame', async () => {
+    const { result, source } = await openRun();
+    source.emit('error', { error: 'boom' });
+    await assert.rejects(result, { message: 'boom' });
+    assert.equal(source.closed, true);
+});
+
+test('run gives up on a dead server after three reconnects with nothing between', async () => {
+    const { result, source } = await openRun();
+    source.emit('error');
+    source.emit('error');
+    source.message({ type: 'alive' });   // resets the count
+    source.emit('error');
+    source.emit('error');
+    assert.equal(source.closed, false);
+    source.emit('error');
+    await assert.rejects(result, /lost the run server at http:\/\/127\.0\.0\.1:9001\/runs\/r1\/events \(3 failed reconnects, no events\)/);
+    assert.equal(source.closed, true);
+});
+
+test('run rejects a refused POST with the server text', async () => {
+    const r = load({ fetch: server(() => ({ status: 409, body: 'busy' })).fetch });
+    await assert.rejects(r.run({ base: 'http://x' }, 'hi', { EventSourceImpl: fakeEventSource().Source }), { message: 'busy' });
 });

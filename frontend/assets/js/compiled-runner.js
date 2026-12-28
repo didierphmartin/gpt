@@ -1,7 +1,7 @@
 /**
  * window.CompiledRunner: a workflow's compiled package under synergyAI/python/scripts/<root>/.
- * Where it lives, and whether it is still the workflow's current code. Shared by the workflow
- * editor and compiled skills.
+ * Where it lives, whether it is still the workflow's current code, and how to run it through the
+ * local runner. Shared by the workflow editor and compiled skills.
  */
 (function () {
     'use strict';
@@ -10,6 +10,9 @@
 
     // Docs, not code: they differ with the MCP server settings, not with the program.
     const DOC_FILES = new Set(['README.md', 'ARCHITECTURE.md']);
+
+    // The local runner, which starts a package's run server.
+    const BASE = 'http://127.0.0.1:8765';
 
     const packageDir = (root) => `python/scripts/${root}`;
 
@@ -91,7 +94,136 @@
         return current ? 'up_to_date' : 'out_of_date';
     }
 
+    /** Whether the local runner answers. */
+    async function health() {
+        try {
+            return (await fetch(`${BASE}/health`)).ok;
+        } catch (_) { return false; }
+    }
+
+    /** What a refused request says: the server's `error`, else its text. */
+    async function failureText(resp) {
+        const text = await resp.text();
+        try {
+            const e = JSON.parse(text)?.error;
+            if (typeof e === 'string' && e) return e;
+        } catch (_) { /* not JSON: the body is the text */ }
+        return text || `HTTP ${resp.status}`;
+    }
+
+    /** `cd` into the synergyAI folder, then start the runner. */
+    async function runnerStartCmd() {
+        const name = (await window.localFs.getRootHandle?.())?.name || 'synergyAI';
+        const sh = window.localFs.runnerShell;
+        return sh.then(sh.cd(name), sh.python('main.py'));
+    }
+
+    /** Ask the local runner to start (or reuse) the package's run server. Returns its url. */
+    async function start(root) {
+        const resp = await fetch(`${BASE}/api/workflow-server/start`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ folder: root }),
+        });
+        if (resp.status === 404) {
+            // The route exists in the runner's source but not in the process
+            // answering right now: it was started before the runner was updated
+            // and uvicorn does not reload. Say so — a bare "Not Found" here sends
+            // people looking for a bug in the workflow instead of restarting.
+            throw new Error('the local runner is running an older version (no workflow-server route). '
+                + `Restart it — stop the running runner, then: ${await runnerStartCmd()}`);
+        }
+        if (!resp.ok) throw new Error(await failureText(resp));
+        return (await resp.json()).url;
+    }
+
+    /**
+     * Check that the run server at `url` is this workflow's compile and speaks run/1.
+     * Returns {base, version}.
+     */
+    async function verify(url, workflowId) {
+        if (!workflowId) {
+            throw new Error(window.i18n?.t('workflow.output.saveFirst') || 'Save the workflow first.');
+        }
+        const base = url.endsWith('/') ? url : url + '/';
+        // A stale process squatting on the port answers 200 too — check identity
+        // before trusting it, or we run yesterday's graph against today's canvas.
+        const cardResp = await fetch(`${base}.well-known/workflow.json`);
+        if (!cardResp.ok) throw new Error(`${base} did not serve its identity`);
+        const card = await cardResp.json();
+        if (String(card.workflow_id) !== String(workflowId)) {
+            throw new Error(`${base} is serving workflow ${card.workflow_id}, not ${workflowId} — stop that process`);
+        }
+        if (card.protocol !== 'run/1') {
+            throw new Error(`${base} speaks protocol ${card.protocol}, this editor speaks run/1`);
+        }
+        return { base: base.replace(/\/$/, ''), version: card.version };
+    }
+
+    /**
+     * One run on a run server: POST /runs, then its events until a terminal frame. Sets
+     * target.runId, gives every plain message to `onEvent` and resolves with the `done` frame.
+     */
+    async function run(target, prompt, {
+        session = null, onEvent = null, EventSourceImpl = window.EventSource,
+    } = {}) {
+        const started = await fetch(`${target.base}/runs`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(session != null ? { prompt, session } : { prompt }),
+        });
+        if (!started.ok) throw new Error((await started.text()) || `HTTP ${started.status}`);
+        const { run_id: runId } = await started.json();
+        target.runId = runId;
+
+        let es;
+        try {
+            return await new Promise((resolve, reject) => {
+                const eventsUrl = `${target.base}/runs/${runId}/events`;
+                // EventSource retries a dropped connection silently and forever,
+                // so a run server that CRASHED looks exactly like a slow one: no
+                // terminal frame ever arrives and this promise never settles.
+                // Count reconnects that deliver nothing and give up after a few.
+                let deadRetries = 0;
+                es = new EventSourceImpl(eventsUrl);
+                es.addEventListener('done', (m) => {
+                    try { resolve(JSON.parse(m.data)); } catch (e) { reject(e); }
+                });
+                es.addEventListener('error', (m) => {
+                    // A transport error has no data; a protocol error does.
+                    if (!m.data) {
+                        // EventSource reconnects on its own — but only a
+                        // reconnect that then delivers a frame proves the
+                        // server is still there. Three in a row with nothing
+                        // in between means it is gone.
+                        if (++deadRetries >= 3) {
+                            reject(new Error(
+                                `lost the run server at ${eventsUrl} (${deadRetries} failed reconnects, no events) — `
+                                + 'it probably crashed; check the workflow server log'));
+                        }
+                        return;
+                    }
+                    try {
+                        const ev = JSON.parse(m.data);
+                        reject(new Error(ev.error || 'run failed'));
+                    } catch (e) { reject(e); }
+                });
+                es.onmessage = (m) => {
+                    deadRetries = 0;   // a frame arrived: the connection is alive
+                    let ev;
+                    try { ev = JSON.parse(m.data); } catch (_) { return; /* keep streaming */ }
+                    // A failing handler (sync or async) must not kill the stream.
+                    new Promise((done) => done(onEvent?.(ev)))
+                        .catch((err) => console.error('run event handling failed', err));
+                };
+            });
+        } finally {
+            es?.close();
+        }
+    }
+
     window.CompiledRunner = {
         FRAMEWORKS, rootName, codegenMode, fingerprint, generateUrl, currentVersion, readVersion, hasPackage, status,
+        base: BASE, health, start, verify, run,
     };
 })();
