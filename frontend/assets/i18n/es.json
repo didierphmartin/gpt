@@ -119,6 +119,7 @@
     "skillsWord": "habilidad(es)"
   },
   "genesis": {
+    "compiledOpenFailed": "No se pudo abrir el workflow #{{id}}, así que no se compiló.",
     "compiledSwarm": "Un workflow swarm (conversación) aún no puede ser una habilidad compilada: elige Interpretado.",
     "title": "Promoción a habilidades",
     "subtitle": "Convierte conversaciones y workflows repetidos en habilidades. Sugerir solo lista candidatos; Preguntar requiere tu aprobación antes de crear; Auto crea dentro del presupuesto.",

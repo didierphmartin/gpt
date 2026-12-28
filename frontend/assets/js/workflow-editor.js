@@ -5757,6 +5757,10 @@ class WorkflowEditor {
      */
     async compileForSkill(workflowId, framework) {
         if (String(this.currentWorkflowId) !== String(workflowId)) await this.loadWorkflow(workflowId);
+        // loadWorkflow reports its own failures and returns: compiling now would build whatever is open.
+        if (String(this.currentWorkflowId) !== String(workflowId)) {
+            throw new Error(this.t('genesis.compiledOpenFailed', { id: workflowId }));
+        }
         if (this._isSwarm()) throw new Error(this.t('genesis.compiledSwarm'));
         const mode = this._codegenOptions().mode === 'a2a' ? 'a2a' : 'modular';
         const root = this._compiledRootName(framework === 'langgraph' ? null : framework);

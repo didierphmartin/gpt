@@ -119,6 +119,7 @@
     "skillsWord": "skill(s)"
   },
   "genesis": {
+    "compiledOpenFailed": "Workflow #{{id}} could not be opened, so it was not compiled.",
     "compiledSwarm": "A swarm (conversation) workflow cannot be a compiled skill yet: choose Interpreted.",
     "title": "Skill promotion",
     "subtitle": "Turn repeated conversations and workflows into skills. Suggest lists candidates only; Ask requires your approval before building; Auto builds within budget.",

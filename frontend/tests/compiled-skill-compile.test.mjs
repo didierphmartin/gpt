@@ -113,6 +113,18 @@ test('compileForSkill: opens the promoted workflow', async () => {
     assert.equal(log.filter((l) => l[0] === 'load').length, 1);
 });
 
+test('compileForSkill: a workflow that could not be opened is not compiled', async () => {
+    for (const leftOpen of [5, null]) {   // the fetch failed before / after the canvas was cleared
+        const { ed, log } = makeEditor({ current: 5 });
+        ed.loadWorkflow = async (id) => { log.push(['load', id]); ed.currentWorkflowId = leftOpen; };
+        let wrote = 0;
+        ed._writeManifest = async () => { wrote++; };
+        await assert.rejects(ed.compileForSkill(12, 'adk'), { message: 'genesis.compiledOpenFailed' });
+        assert.equal(wrote, 0);
+        assert.deepEqual(log, [['load', 12]]);
+    }
+});
+
 test('compileForSkill: the open workflow is not reloaded', async () => {
     const { ed, log } = makeEditor({ current: 12 });
     ed._writeManifest = async () => {};

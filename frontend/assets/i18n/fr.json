@@ -119,6 +119,7 @@
     "skillsWord": "compétence(s)"
   },
   "genesis": {
+    "compiledOpenFailed": "Le workflow #{{id}} n'a pas pu être ouvert, il n'a donc pas été compilé.",
     "compiledSwarm": "Un workflow swarm (conversation) ne peut pas encore être une compétence compilée : choisissez Interprété.",
     "title": "Promotion en compétences",
     "subtitle": "Transformez les conversations et workflows répétés en compétences. Suggérer se contente de lister des candidats ; Demander exige votre approbation avant la création ; Auto crée dans la limite du budget.",
