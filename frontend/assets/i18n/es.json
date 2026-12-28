@@ -1500,6 +1500,7 @@
       "responseToUser": "Respuesta al usuario",
       "autoSaved": "Workflow guardado",
       "autoSaveFailed": "Error al guardar automáticamente — usa Guardar Workflow para reintentar",
+      "frozenCopyNoSave": "Esta es la copia congelada que ejecutó una habilidad compilada. No se puede guardar: vuelve a abrir el workflow para editarlo.",
       "changesPendingSave": "Haz clic en Guardar Workflow para conservar tus cambios"
     },
     "agentForm": {

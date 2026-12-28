@@ -15006,7 +15006,7 @@ class WorkflowEditor {
         // second save, whose reload would land after whatever the caller opens next.
         if (this._saveInFlight) { try { await this._saveInFlight; } catch (_) {} }
         if (!this._workflowDirty) return;
-        if (!this.currentWorkflowId || this.currentWorkflowLocked) { this._workflowDirty = false; return; }
+        if (!this.currentWorkflowId || this.currentWorkflowLocked || this._frozenCopy) { this._workflowDirty = false; return; }
         if (this._unchangedSinceLoad()) { this._workflowDirty = false; return; }
         try {
             await this.saveWorkflow();
@@ -15047,6 +15047,10 @@ class WorkflowEditor {
             return this._saveInFlight;
         }
         if (this._refuseIfLocked()) return;
+        if (this._frozenCopy) {
+            this.showNotification(this.t('workflow.messages.frozenCopyNoSave'), 'warning');
+            return;
+        }
         this._saveInFlight = (async () => {
             try {
                 const result = await this._withSaveButtonBusy(() => this._saveWorkflowImpl());
@@ -15293,7 +15297,9 @@ class WorkflowEditor {
     /**
      * Load a workflow from backend
      */
-    async loadWorkflow(workflowId, { quiet = false, twin = false } = {}) {
+    // data: the workflow as GET /workflows/{id} served it at some earlier time (a compiled skill's frozen
+    // copy). It is put on the canvas instead of the current version, and saves are refused while it is there.
+    async loadWorkflow(workflowId, { quiet = false, twin = false, data: frozen = null } = {}) {
         // Recalling a workflow takes seconds (dirty-flush + fetch + graph
         // render) — show the shared spinner overlay for the whole span so the
         // click has immediate feedback. Closed in finally, success or error.
@@ -15306,17 +15312,20 @@ class WorkflowEditor {
             // Not for the quiet reload a Save makes of what it just wrote: that reload runs
             // INSIDE the save, and _persistIfDirty waits for the save in flight -- itself.
             if (!quiet) await this._persistIfDirty();
-            console.log('[WorkflowEditor] Loading workflow ID:', workflowId);
-            // Add cache-busting parameter to prevent stale data
-            const response = await fetch(`${this.apiBase}/workflows/${workflowId}?_=${Date.now()}`, {
-                headers: this.getAuthHeaders(),
-                cache: 'no-store'
-            });
+            console.log('[WorkflowEditor] Loading workflow ID:', workflowId, frozen ? '(frozen copy)' : '');
+            let workflowData = frozen;
+            if (!workflowData) {
+                // Add cache-busting parameter to prevent stale data
+                const response = await fetch(`${this.apiBase}/workflows/${workflowId}?_=${Date.now()}`, {
+                    headers: this.getAuthHeaders(),
+                    cache: 'no-store'
+                });
 
-            if (!response.ok) throw new Error('Failed to load workflow');
+                if (!response.ok) throw new Error('Failed to load workflow');
 
-            const data = await response.json();
-            const workflowData = data.data || data;
+                const data = await response.json();
+                workflowData = data.data || data;
+            }
 
             console.log('[WorkflowEditor] Loaded workflow data:', workflowData);
             console.log('[WorkflowEditor] workflowData.id:', workflowData.id, 'workflowData.name:', workflowData.name);
@@ -15335,6 +15344,8 @@ class WorkflowEditor {
             this.currentWorkflowName = workflowData.name;
             this.currentWorkflowDescription = workflowData.description || '';
             this.currentWorkflowIsRobot = !!workflowData.is_robot;
+            // A frozen copy must never be written over the workflow it was taken from.
+            this._frozenCopy = !!frozen;
             this._twinMode = !!twin || workflowData.kind === 'twin';      // twin mode: Start and Output only in the palette
             this.currentWorkflowUserId = workflowData.user_id ?? null;   // a Workflow node's B must have the same owner
             this._wfNodeBCache = null;                                    // B may have changed since it was read
@@ -16292,10 +16303,11 @@ class WorkflowEditor {
      * @param {{ onProgress?: (event: object) => void }} [opts]
      * @returns {Promise<{ result: object|null, outputs: object|null }>}
      */
-    async runHeadless(workflowId, userPrompt, { onProgress } = {}) {
+    async runHeadless(workflowId, userPrompt, { onProgress, frozen = null } = {}) {
         // Populate the drawflow graph — the browser-driven orchestrator
-        // walks this.editor's nodes.
-        await this.loadWorkflow(workflowId);
+        // walks this.editor's nodes. frozen: a compiled skill's copy of the
+        // workflow, run by this same engine instead of the current version.
+        await this.loadWorkflow(workflowId, { data: frozen });
         // Not a click in the editor, so Chrome cannot be asked: a lapsed folder grant stops the run here,
         // with the message, rather than mid-run at "Could not resolve outputs/ directory".
         let refusal = '';
@@ -21653,6 +21665,7 @@ class WorkflowEditor {
         // close the conversation the user is in.
         if (!keepSession) this._swarmSessionEnd();
         this.currentWorkflowId = null;
+        this._frozenCopy = false;   // a frozen copy ends with the canvas that held it
         this._renderAutomationBanner(null);
         this.currentWorkflowIsRobot = false;
         this.currentWorkflowUserId = null;

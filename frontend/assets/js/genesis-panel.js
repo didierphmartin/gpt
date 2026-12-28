@@ -154,10 +154,12 @@
      * when the workflow completes, the output is posted into the conversation.
      */
     let _genRunSeq = 0;
-    function genesisWorkflowStart(workflowId, prompt) {
+    function genesisWorkflowStart(workflowId, prompt, frozenJson = null) {
         const runNo = ++_genRunSeq;
+        // A compiled skill's frozen copy (JSON text): run instead of the current version.
+        const frozen = frozenJson ? JSON.parse(String(frozenJson)) : null;
         (async () => {
-            const label = `workflow #${workflowId} (skill run ${runNo})`;
+            const label = `${frozen ? 'compiled copy of ' : ''}workflow #${workflowId} (skill run ${runNo})`;
             try {
                 const ed = await ensureWorkflowEditor();
                 if (!ed) {
@@ -165,7 +167,7 @@
                     return;
                 }
                 toast(`▶ Running ${label}…`, 'info');
-                const run = await ed.runHeadless(Number(workflowId), String(prompt)) || {};
+                const run = await ed.runHeadless(Number(workflowId), String(prompt), { frozen }) || {};
                 const result = run.result;
                 // runHeadless resolves with result:null when the stream ended on a
                 // workflow_error (e.g. a bridge skill timeout) instead of
@@ -208,126 +210,6 @@
     }
     window.genesisWorkflowStart = genesisWorkflowStart;
 
-    /**
-     * What a compiled snapshot (run.py) hands back to the page for the nodes
-     * it cannot run in Python by itself, so they run as a canvas run runs them:
-     * a code node in the editor's code worker (its harness, its MCP tool files),
-     * a playbook node on the server's playbook endpoint with its gates in the
-     * editor's gate modal. The methods come from a bare WorkflowEditor object
-     * (the prototype only): no canvas, no panel switch, the chat stays on screen.
-     */
-    let snapEngine = null;
-    function snapshotEngine() {
-        if (!snapEngine) {
-            if (!window.WorkflowEditor) throw new Error('workflow engine not loaded (refresh the app)');
-            snapEngine = Object.create(window.WorkflowEditor.prototype);
-        }
-        return snapEngine;
-    }
-
-    // One snapshot run's code-node envelopes (text, data, files with their
-    // contents) by node id: kept here because file contents may be bytes.
-    const snapRuns = new Map();
-    let snapSeq = 0;
-    function snapshotBegin() { const id = ++snapSeq; snapRuns.set(id, {}); return id; }
-    function snapshotEnd(id) { snapRuns.delete(Number(id)); }
-
-    /** One code node: {node, parents (CodeNode.parentsFor shape), prompt, workflow_id} → {ok, route, output_text, error}. */
-    async function snapshotRunCode(runId, reqJson) {
-        const q = JSON.parse(reqJson);
-        const d = q.node || {};
-        const exits = d.exits || ['next'];
-        const envs = snapRuns.get(Number(runId)) || {};
-        const eng = snapshotEngine();
-        let r;
-        let received = [];
-        if (d.code_component_missing) {
-            r = window.CodeNode.failureResult(exits, `Code component ${d.code_component_id ? '#' + d.code_component_id + ' ' : ''}not found (node ${d.name || 'Code'}).`);
-        } else {
-            const { parents, inputFiles } = window.CodeNode.withEnvelopes(q.parents || [], envs);
-            // _codeNodeExecute never throws: a timeout or worker failure comes back harness-shaped.
-            r = await eng._codeNodeExecute({ ...window.CodeNode.runRequest(d, parents, q.prompt || '', q.workflow_id), inputFiles });
-            let fromTools = [];
-            try {
-                fromTools = await eng._wfToolFiles(r.tool_files);
-            } catch (e) {
-                r = window.CodeNode.failureResult(exits, String((e && e.message) || e));
-            }
-            received = [...parents.flatMap((p) => (envs[p.id] && envs[p.id].files) || []), ...fromTools];
-        }
-        if (r.ok) {
-            const made = window.CodeNode.envelopeFromRun(r, received, window.NodeEnvelope.DATA_LIMIT);
-            if (made.error) r = { ok: false, error: made.error };
-            else envs[String(d.id)] = made.envelope;
-        }
-        return JSON.stringify({ ok: !!r.ok, route: r.route || null, output_text: r.output_text ?? '', error: r.error || '' });
-    }
-
-    /** One playbook node: {node_config, prompt, parent_text, workflow_id} → {success, output, exit}. */
-    async function snapshotRunPlaybook(reqJson) {
-        const q = JSON.parse(reqJson);
-        const cfg = q.node_config || {};
-        const hasExits = Array.isArray(cfg.exits) && cfg.exits.length > 0;
-        try {
-            const resp = await fetch(window.apiUrl('/workflows/playbook-node/run'), {
-                method: 'POST',
-                headers: { ...hdrs(), 'Accept': 'text/event-stream' },
-                body: JSON.stringify({ node_config: cfg, prompt: q.prompt || '',
-                    ...(q.parent_text != null ? { parent_text: q.parent_text } : {}),
-                    ...(q.workflow_id ? { workflow_id: Number(q.workflow_id) } : {}) }),
-            });
-            if (!resp.ok || !resp.body) throw new Error(`playbook run HTTP ${resp.status}`);
-            const reader = resp.body.getReader();
-            const decoder = new TextDecoder();
-            let buf = '';
-            let final = null;
-            read:
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buf += decoder.decode(value, { stream: true });
-                let sep;
-                while ((sep = buf.indexOf('\n\n')) !== -1) {
-                    const block = buf.slice(0, sep);
-                    buf = buf.slice(sep + 2);
-                    let type = 'message';
-                    let data = '';
-                    for (const line of block.split('\n')) {
-                        if (line.startsWith('event:')) type = line.slice(6).trim();
-                        else if (line.startsWith('data:')) data += (data ? '\n' : '') + line.slice(5).trim();
-                    }
-                    if (!data) continue;
-                    let ev;
-                    try { ev = JSON.parse(data); } catch (_) { continue; }
-                    if (type === 'done') { final = ev; break read; }
-                    if (type === 'error') throw new Error((ev && ev.error) || 'Playbook run failed');
-                    // A human gate holds the server run until its answer is posted.
-                    if (ev && ev.type === 'gate_request') {
-                        const answer = await snapshotEngine()._showPlaybookGateModal(ev);
-                        await fetch(window.apiUrl('/workflows/tool-result'), {
-                            method: 'POST', headers: hdrs(),
-                            body: JSON.stringify({ tool_call_id: ev.tool_call_id, ...answer }),
-                        });
-                    }
-                }
-            }
-            if (!final) throw new Error('the playbook run ended without a result');
-            // The server's output is already the run's transcript (PlaybookNodeRunner::renderTranscript).
-            return JSON.stringify({ success: true, output: final.output || '', exit: final.exit || null });
-        } catch (e) {
-            const msg = String((e && e.message) || e);
-            // As _runNodeAsPlaybookUnit: a node with exits reports the outcome-rule shape, an old node 'Error: ...'.
-            let text = hasExits ? `Playbook failed: error:${msg.replace(/\s+/g, ' ').trim()}` : 'Error: ' + msg;
-            if (cfg.playbook_source === 'input' || hasExits) {
-                const job = window.PlaybookCollection.jobLine(q.parent_text);
-                if (job) text += '\n\n' + job;
-            }
-            return JSON.stringify({ success: false, output: text, exit: 'failed' });
-        }
-    }
-
-    window.genesisSnapshot = { begin: snapshotBegin, end: snapshotEnd, runCode: snapshotRunCode, runPlaybook: snapshotRunPlaybook };
-
 
     /** Workflow-backed promotion? (class 2 rows carry source_ref 'workflow:<id>') */
     function workflowIdOf(p) {
@@ -343,78 +225,21 @@
      * edges are [from, to] pairs.
      */
     /**
-     * What a code or playbook node needs to run as a canvas run runs it: the
-     * code node's harness request fields (GET /workflows fills a component's
-     * code in), the playbook's run config (by reference when it is linked).
+     * Freeze a workflow for a compiled skill: GET /workflows/{id} exactly as
+     * the editor loads it (the server has already filled in each linked code
+     * component's code and each playbook's text). The skill hands this copy
+     * to the editor's own engine (runHeadless with `frozen`), so a compiled
+     * skill behaves exactly as an interpreted one -- loops, code nodes,
+     * dispatchers, playbooks, failures -- only on the workflow as it was.
      */
-    function snapshotKindFields(type, cfg) {
-        if (type === 'code') {
-            return { code: cfg.code || '', exits: Array.isArray(cfg.exits) && cfg.exits.length ? cfg.exits : ['next'],
-                mcp_servers: cfg.mcp_servers || [], timeout_s: cfg.timeout_s || 30, args: cfg.args || {},
-                arg_decls: cfg.arg_decls || [], code_component_id: cfg.code_component_id || null,
-                code_component_missing: !!cfg.code_component_missing };
-        }
-        if (type === 'playbook') {
-            const pc = window.PlaybookCollection.runNodeConfig(cfg);
-            return { exits: pc.exits || [], playbook_config: pc };
-        }
-        return {};
-    }
-
-    async function fetchWorkflowGraphSnapshot(wfId) {
+    async function fetchFrozenWorkflow(wfId) {
         const r = await fetch(window.apiUrl(`/workflows/${wfId}`), { headers: hdrs() });
         if (!r.ok) throw new Error(`Could not load workflow ${wfId} (HTTP ${r.status}).`);
         const wf = (await r.json()).data || {};
-        let g = wf.graph || {};
-        if (typeof g === 'string') { try { g = JSON.parse(g); } catch (_) { g = {}; } }
-        const nodes = (g.nodes || []).map((n) => {
-            const cfg = n.config || {};
-            const picked = window.SkillPick.normalize(cfg);
-            const first = picked.filter((e) => e.order !== null && e.order !== undefined).sort((a, b) => a.order - b.order)[0];
-            return {
-                id: String(n.id),
-                type: n.node_type || n.type || 'agent',
-                name: cfg.agent_name || cfg.name || '',
-                provider: cfg.agent_provider || cfg.provider || '',
-                model: cfg.model || '',
-                instructions: cfg.instructions || cfg.systemPrompt || '',
-                skill: (first && first.dir_name) || '',
-                skills: picked.map((e) => e.dir_name),
-                // Full node fidelity — the browser engine sends these per
-                // node; omitting them made snapshot agents run with default
-                // token caps (shorter outputs) and without their MCP tools.
-                max_tokens: (cfg.settings && cfg.settings.max_tokens) || null,
-                temperature: (cfg.settings && typeof cfg.settings.temperature === 'number')
-                    ? cfg.settings.temperature : null,
-                tools: Array.isArray(cfg.tools) && cfg.tools.length ? cfg.tools : null,
-                description: cfg.description || '',
-                // Dispatcher routing, as the browser engine reads it (agent form
-                // settings). Without these the snapshot ran a dispatcher as an
-                // ordinary agent and fanned out to every branch.
-                agent_type: cfg.agent_type || '',
-                routing_mode: String((cfg.settings && cfg.settings.routing_mode) ?? '').trim(),
-                min_confidence: window.DecisionRouting.minConfidence(cfg.settings),
-                unclear_branch: String((cfg.settings && cfg.settings.unclear_branch) ?? '').trim(),
-                ...snapshotKindFields(n.node_type || n.type, cfg),
-            };
-        });
-        // [from, to, from_port]: a code or playbook node's exit k leaves on port output_k.
-        const edges = (g.edges || g.connections || []).map((e) => [String(e.from), String(e.to), String(e.from_port || 'output_1')]);
-        if (!nodes.length) throw new Error(`Workflow ${wfId} has no nodes to compile.`);
-        return { workflow_id: wfId, name: wf.name || '', nodes, edges };
-    }
-
-    /** scripts list per bound skill (read off the local FS) — the snapshot
-     * sends these as skill_metadata so /chat exposes run_skill_script. */
-    async function collectSkillScripts(graph) {
-        const out = {};
-        if (!window.skillsFs) return out;
-        for (const n of graph.nodes) {
-            if (!n.skill || out[n.skill]) continue;
-            try { out[n.skill] = await window.skillsFs.listSkillScripts(n.skill) || []; }
-            catch (_) { out[n.skill] = []; }
+        if (!(wf.graph && Array.isArray(wf.graph.nodes) && wf.graph.nodes.length)) {
+            throw new Error(`Workflow ${wfId} has no nodes to compile.`);
         }
-        return out;
+        return wf;
     }
 
     function skillMd(p) {
@@ -425,36 +250,41 @@
             : '';
         const wfId = workflowIdOf(p);
         const compiled = p.execution && p.execution.mode === 'compiled' ? p.execution : null;
-        // L1 dispatcher contract. Interpreted: the skill executes the workflow
-        // by reference through the browser engine (edits flow through).
-        // Compiled: the skill runs a Python snapshot generated at promotion
-        // time in the local Python runner (frozen; edits do NOT flow through).
-        // Either way the model composes ONE plain-language instruction and
-        // hands it to scripts/run.py via --prompt.
+        // L1 dispatcher contract. Both modes run the workflow on the editor's
+        // own engine (runHeadless), so they behave the same. Interpreted: the
+        // current workflow, by reference (edits flow through). Compiled: the
+        // copy frozen into scripts/run.py at promotion time (edits do NOT flow
+        // through). Either way the model composes ONE plain-language
+        // instruction and hands it to scripts/run.py via --prompt.
         let howToRun = '';
-        if (wfId !== null && compiled) {
-            howToRun = `\n## How to run\n\nThis skill runs a COMPILED Pyodide snapshot of workflow #${wfId} — the graph was frozen into \`scripts/run.py\` at promotion time and executes fully in the browser (agent turns via the backend, skills via the worker pool). Later edits to the workflow do NOT affect this skill; re-promote to refresh. No external runner is required.\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request, explicitly filling in the parameters documented above (use defaults when the user did not specify one).\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script runs the whole workflow (a multi-agent run can take several minutes; that is normal), writes the final document to /outputs/ and announces it with a "wrote <path>" line — the platform renders that document (HTML or Markdown) for the user automatically.\n4. After it returns: give the user a SHORT 2-3 sentence summary and point to the rendered document. Do NOT re-paste the document body and do NOT invent results before the script returns.\n\nDo NOT attempt to perform the workflow's steps yourself.\n`;
-        } else if (wfId !== null) {
-            howToRun = `\n## How to run\n\nThis skill executes workflow #${wfId} by reference (edits in the workflow editor flow through automatically).\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request, explicitly filling in the parameters documented above (use defaults when the user did not specify one).\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script starts the run and returns immediately; the full results are posted into the conversation automatically when the run completes. Tell the user the workflow is running — do NOT invent or predict results.\n\nDo NOT attempt to perform the workflow's steps yourself — the workflow engine runs them (a run may take several minutes; that is normal).\n`;
+        if (wfId !== null) {
+            const which = compiled
+                ? `This skill runs a COMPILED copy of workflow #${wfId}: the workflow was frozen into \`scripts/run.py\` at promotion time and runs on the same engine as the workflow editor. Later edits to the workflow do NOT affect this skill; re-promote to refresh.`
+                : `This skill executes workflow #${wfId} by reference (edits in the workflow editor flow through automatically).`;
+            howToRun = `\n## How to run\n\n${which}\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request, explicitly filling in the parameters documented above (use defaults when the user did not specify one).\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script starts the run and returns immediately; the full results are posted into the conversation automatically when the run completes. Tell the user the workflow is running — do NOT invent or predict results.\n\nDo NOT attempt to perform the workflow's steps yourself — the workflow engine runs them (a run may take several minutes; that is normal).\n`;
         }
-        const execLine = compiled ? 'execution: compiled-pyodide\n' : (wfId !== null ? 'execution: interpreted\n' : '');
-        return `---\nname: ${p.skill_name}\ndescription: ${String(p.description).replace(/\n/g, ' ')}\nfetches_urls: false\n${execLine}---\n\n# ${p.skill_name}\n\n${p.description}\n${params}${howToRun}\n## Provenance\n\nCreated by skill genesis (${wfId !== null ? (compiled ? 'L1 compiled Pyodide snapshot' : 'L1 workflow dispatcher') : 'L0'}) from ${p.source_ref || 'user material'} on ${new Date().toISOString().slice(0, 10)}.\n\n## Eval queries\n\n\`\`\`json\n${JSON.stringify(p.eval_queries || [], null, 2)}\n\`\`\`\n`;
+        const execLine = compiled ? 'execution: compiled\n' : (wfId !== null ? 'execution: interpreted\n' : '');
+        return `---\nname: ${p.skill_name}\ndescription: ${String(p.description).replace(/\n/g, ' ')}\nfetches_urls: false\n${execLine}---\n\n# ${p.skill_name}\n\n${p.description}\n${params}${howToRun}\n## Provenance\n\nCreated by skill genesis (${wfId !== null ? (compiled ? 'L1 compiled workflow copy' : 'L1 workflow dispatcher') : 'L0'}) from ${p.source_ref || 'user material'} on ${new Date().toISOString().slice(0, 10)}.\n\n## Eval queries\n\n\`\`\`json\n${JSON.stringify(p.eval_queries || [], null, 2)}\n\`\`\`\n`;
     }
 
     /**
-     * scripts/run.py for workflow-backed skills: submit the referenced
-     * workflow with the composed prompt as its input variables and print the
-     * outputs. Runs inside Pyodide — pyfetch + window proxies, same idioms as
-     * skill-creator's improve_description.py (incl. asyncio.run and the
-     * APP_CONFIG.API_BASE_URL base so PHP/Node backend selection is honored).
+     * scripts/run.py for workflow-backed skills: start the workflow on the
+     * editor's engine with the composed prompt; the outputs are posted into
+     * the conversation when the run ends. frozen (compiled mode): the
+     * workflow as GET /workflows/{id} served it at promotion time, embedded
+     * here and run instead of the current version.
      */
-    function runPyTemplate(p, wfId) {
+    function runPyTemplate(p, wfId, frozen = null) {
+        const about = frozen
+            ? `Runs a COMPILED copy of workflow #${wfId}, frozen below at promotion
+time, on the workflow editor's own engine. Later edits to the workflow
+do not apply; re-promote to refresh.`
+            : `Runs workflow #${wfId} by reference on the workflow editor's engine:
+edits made in the workflow editor apply automatically.`;
         return `#!/usr/bin/env python3
-"""Dispatcher for the '${p.skill_name}' skill.
+"""Dispatcher for the '${p.skill_name}' skill. Generated by skill genesis (L1).
 
-Submits workflow #${wfId} with a caller-composed prompt and relays the
-outputs. Generated by skill genesis (L1). The workflow reference is
-canonical: edits made in the workflow editor apply automatically.
+${about}
 """
 
 import argparse
@@ -465,6 +295,8 @@ import sys
 from js import window
 
 WORKFLOW_ID = ${wfId}
+# The frozen workflow (compiled mode), as JSON text; None = the current version.
+FROZEN = ${frozen ? JSON.stringify(JSON.stringify(frozen)) : 'None'}
 
 
 async def _run(prompt: str) -> int:
@@ -476,7 +308,7 @@ async def _run(prompt: str) -> int:
     if starter is None:
         print("WORKFLOW RUN FAILED: genesis runtime not loaded (refresh the app)", file=sys.stderr)
         return 1
-    info = json.loads(str(starter(WORKFLOW_ID, prompt)))
+    info = json.loads(str(starter(WORKFLOW_ID, prompt, FROZEN)))
     if not info.get("started"):
         print(f"WORKFLOW RUN FAILED: {json.dumps(info)[:300]}", file=sys.stderr)
         return 1
@@ -494,638 +326,6 @@ def main():
                     help="Full plain-language instruction for the workflow run")
     args = ap.parse_args()
     sys.exit(asyncio.run(_run(args.prompt)))
-
-
-if __name__ == "__main__":
-    main()
-`;
-    }
-
-    /**
-     * scripts/run.py for COMPILED workflow skills: a self-contained Pyodide
-     * snapshot. The workflow's graph is frozen as JSON and executed by an
-     * embedded asyncio engine that runs entirely IN THE BROWSER: agent nodes
-     * call the backend /chat (same-origin — no CORS, keys stay server-side),
-     * parallel layers via asyncio.gather, bound-skill tool calls through the
-     * worker pool (window.chatApp._runViaPool). No external runner required.
-     * The final output is returned directly as this script's stdout.
-     */
-    function pyodideSnapshotRunPy(p, wfId, graph, skillScripts) {
-        const graphLit = JSON.stringify(JSON.stringify(graph));
-        const scriptsLit = JSON.stringify(JSON.stringify(skillScripts || {}));
-        return `#!/usr/bin/env python3
-"""Compiled Pyodide snapshot of workflow #${wfId} ('${graph.name || p.skill_name}').
-
-Generated by skill genesis (L1 compiled/pyodide). The graph below is FROZEN
-at promotion time — later edits to the workflow do not apply; re-promote to
-refresh. Runs fully in the browser: /chat for agent turns, the Pyodide
-worker pool for skill tool calls, the page's code worker for code nodes,
-the server's playbook endpoint for playbook nodes. Routing follows the
-workflow engine: a dispatcher picks one branch, a code or playbook node's
-exit picks its children, a failed node stops the chain.
-"""
-
-import argparse
-import asyncio
-import json
-import sys
-
-import js
-from js import window
-from pyodide.ffi import to_js
-from pyodide.http import pyfetch
-
-GRAPH = json.loads(${graphLit})
-SKILL_SCRIPTS = json.loads(${scriptsLit})
-SKILL_NAME = ${JSON.stringify(p.skill_name)}
-MAX_ROUNDS = 8
-TRIM = 4000
-
-
-def _api(path):
-    base = "/gpt/backend/api/v1"
-    try:
-        cfg = getattr(window, "APP_CONFIG", None)
-        if cfg is not None and getattr(cfg, "API_BASE_URL", None):
-            base = str(cfg.API_BASE_URL)
-    except Exception:
-        pass
-    return base.rstrip("/") + path
-
-
-async def _post_chat(body):
-    resp = await pyfetch(
-        _api("/chat"),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + str(window.authManager.token),
-        },
-        body=json.dumps(body),
-    )
-    return json.loads(await resp.string())
-
-
-async def _run_skill(inp, node):
-    """Nested run_skill_script → the worker pool (parallel-safe, off the
-    main runtime this snapshot occupies)."""
-    chat_app = getattr(window, "chatApp", None)
-    if chat_app is None or not hasattr(chat_app, "_runViaPool"):
-        return {"success": False,
-                "error": "skill bridge unavailable (snapshot must run on the main thread)"}
-    dir_name = (inp.get("dir_name") or node.get("skill") or "").strip()
-    req = {
-        "dirName": dir_name,
-        "script": inp.get("script"),
-        "argv": inp.get("argv") or [],
-        "inputFiles": inp.get("input_files") or None,
-        "readOutputs": inp.get("read_outputs") or None,
-    }
-    try:
-        res = await chat_app._runViaPool(to_js(req, dict_converter=js.Object.fromEntries))
-        py = res.to_py() if hasattr(res, "to_py") else res
-        outs = {}
-        for k, v in (py.get("outputs") or {}).items():
-            outs[k] = v[:TRIM] if isinstance(v, str) else "[binary output]"
-        return {
-            "success": (py.get("exitCode") or 0) == 0,
-            "output": {
-                "exit_code": py.get("exitCode") or 0,
-                "stdout": (py.get("stdout") or "")[:TRIM],
-                "log_messages": (py.get("stderr") or "")[:TRIM],
-                "outputs": outs,
-            },
-        }
-    except Exception as e:
-        return {"success": False, "error": str(e)[:500]}
-
-
-def _name(node):
-    return node.get("name") or ("Agent " + node["id"])
-
-
-def _default_instructions(node):
-    """A blank node's role line (twin of _wfDefaultInstructions): it must not
-    inherit the chat persona. Also the question a decision model is asked."""
-    desc = (node.get("description") or "").strip()
-    return ('You are "%s"%s, an agent in the workflow "%s". '
-            "Handle the request you receive directly and completely, in the role your name implies."
-            % (_name(node), (", " + desc) if desc else "", GRAPH.get("name") or ""))
-
-
-def _dispatch_prompt(targets):
-    return ("## Routing\\n"
-            "You are a dispatcher. Your only job is to decide which ONE of these agents should handle the request:\\n"
-            + "\\n".join("  - " + t["name"] for t in targets) + "\\n"
-            "Read the request, then call the route_to function with target set to that agent's exact name "
-            "(optionally add notes). You MUST call route_to — answering in prose does not route the request. "
-            "Never call it more than once.")
-
-
-def _dispatch_tool(targets):
-    names = [t["name"] for t in targets]
-    return {
-        "name": "route_to",
-        "description": ("REQUIRED tool to hand the request to exactly one downstream agent. Pick the agent whose "
-                        "role matches the request. Available targets: %s. The chosen agent receives the original "
-                        "request, plus your notes." % ", ".join(names)),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "target": {"type": "string", "enum": names,
-                           "description": "Name of the agent to route to. MUST be one of the listed values."},
-                "notes": {"type": "string",
-                          "description": "Optional short note for the target agent (what you understood, what to focus on)."},
-            },
-            "required": ["target"],
-        },
-    }
-
-
-def _routed_prompt(target_name, from_name, notes):
-    n = (notes or "").strip()
-    return ("## Routed request\\n"
-            'The dispatcher "%s" reviewed this request and routed it to you, "%s", '
-            'because it falls under your responsibility. Handle it yourself as "%s". '
-            "Do not redirect the requester to another department or agent, and do not ask who should handle it."
-            % (from_name, target_name, target_name)
-            + ("\\nNotes from the dispatcher: " + n if n else ""))
-
-
-def _resolve_route(calls, targets):
-    for c in calls or []:
-        if c.get("name") != "route_to":
-            continue
-        inp = c.get("input") or c.get("arguments") or {}
-        want = str(inp.get("target") or "").strip().lower()
-        for t in targets:
-            if t["name"].strip().lower() == want:
-                return {"id": t["id"], "name": t["name"], "notes": str(inp.get("notes") or "").strip()}
-    return None
-
-
-async def _get_json(path):
-    try:
-        resp = await pyfetch(_api(path), method="GET",
-                             headers={"Authorization": "Bearer " + str(window.authManager.token)})
-        if not resp.ok:
-            return None
-        return json.loads(await resp.string())
-    except Exception:
-        return None
-
-
-_DECISION_LIST = {}
-
-
-async def _decision_list():
-    """GET /dispatch/providers once per run; None when it cannot be read."""
-    if "v" not in _DECISION_LIST:
-        j = await _get_json("/dispatch/providers")
-        _DECISION_LIST["v"] = None if (j is None or j.get("success") is False) else {
-            "default": j.get("default"), "model_only": j.get("model_only") is True}
-    return _DECISION_LIST["v"]
-
-
-async def _routing_key(node):
-    """DecisionRouting.effectiveKey: None = the model routes (route_to);
-    a key = that decision provider only; "" = unset and the list unreadable."""
-    saved = node.get("routing_mode") or ""
-    if saved == "llm":
-        return None
-    lst = await _decision_list()
-    if lst is not None and lst["model_only"]:
-        return None
-    key = saved if saved else (lst["default"] if lst is not None else "")
-    return key  # a None default = no decision provider allowed = the model
-
-
-async def _decision_route(key, node, text, targets):
-    """POST /dispatch/route — the server holds the decision-model key."""
-    body = {
-        "provider": key,
-        "request": text,
-        "targets": [{"id": t["id"], "name": t["name"]} for t in targets],
-        "question": _default_instructions(node),
-        "min_confidence": node.get("min_confidence", 0.6),
-    }
-    try:
-        resp = await pyfetch(
-            _api("/dispatch/route"),
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + str(window.authManager.token),
-            },
-            body=json.dumps(body),
-        )
-        try:
-            j = json.loads(await resp.string())
-        except Exception:
-            j = None
-        if not resp.ok or not j or j.get("success") is False:
-            return {"outcome": "error", "target": None, "confidence": None,
-                    "reason": (j and (j.get("message") or j.get("error"))) or ("HTTP %s" % resp.status)}
-        return j
-    except Exception as e:
-        return {"outcome": "error", "target": None, "confidence": None, "reason": str(e)[:300]}
-
-
-NOT_CLASSIFIED = ("unclear", "low_confidence")
-
-
-async def _run_dispatcher(node, context, targets):
-    """A dispatcher picks ONE branch (twin of the browser engine):
-    {"output", "route": {id, name, notes}}, {"output", "halt": True} (a
-    decision model did not route: no branch runs), {"output", "unrouted":
-    True} (the model did not call route_to: the branches fan out) or
-    {"output", "failed": True} (its model call failed: the chain stops)."""
-    key = await _routing_key(node)
-    if key is None:
-        r = await _run_agent(node, context, targets=targets)
-        if not r.get("ok", True):
-            return {"output": r["text"], "failed": True}
-        if "route" in r:
-            route = r["route"]
-            notes = route.get("notes") or ""
-            return {"output": context + ("\\n\\n## Dispatcher notes\\n" + notes if notes else ""), "route": route}
-        return {"output": "Error: dispatcher did not route the request. Expected route_to with target in [%s]."
-                          % ", ".join(t["name"] for t in targets), "unrouted": True}
-    jr = ({"outcome": "unavailable", "target": None, "confidence": None,
-           "reason": "could not read the decision providers"}
-          if key == "" else await _decision_route(key, node, context, targets))
-    hit = None
-    if jr.get("outcome") == "routed" and jr.get("target"):
-        tid = str(jr["target"].get("id"))
-        tname = jr["target"].get("name")
-        hit = (next((t for t in targets if t["id"] == tid), None)
-               or next((t for t in targets if t["name"] == tname), None))
-    if hit is None and jr.get("outcome") in NOT_CLASSIFIED and node.get("unclear_branch"):
-        hit = next((t for t in targets if t["name"] == node["unclear_branch"]), None)
-    if hit is not None:
-        # A decision model writes no notes: the child gets the dispatcher's input alone.
-        return {"output": context, "route": {"id": hit["id"], "name": hit["name"], "notes": ""}}
-    who = key or "decision model"
-    why = "%s: %s" % (jr.get("outcome"), jr.get("reason") or "no reason given")
-    label = "Not classified" if jr.get("outcome") in NOT_CLASSIFIED else "Error"
-    return {"output": '%s: dispatcher "%s" did not route the request (%s: %s).' % (label, _name(node), who, why),
-            "halt": True}
-
-
-async def _run_agent(node, context, targets=None, routed_by=None):
-    """One agent node = one /chat conversation, looping tool rounds until
-    the model returns final text (mirrors the browser engine's chat-unit).
-    Returns {"ok", "text"} (ok False = the node failed: the chain stops),
-    or, with targets (an LLM dispatcher, which is offered route_to),
-    {"route": ...} once the model calls it."""
-    body_base = {
-        "provider": node.get("provider") or "openai",
-        "streaming": False,
-        "verification_enabled": False,
-        "compare_enabled": False,
-    }
-    if node.get("model"):
-        body_base["model"] = node["model"]
-    # Node instructions go in as the SYSTEM PROMPT (full authority) — same
-    # as the browser engine — not concatenated into the user message.
-    instructions = (node.get("instructions") or "").strip() or _default_instructions(node)
-    if routed_by:
-        instructions += "\\n\\n" + _routed_prompt(_name(node), routed_by["from"], routed_by["notes"])
-    if targets:
-        instructions += "\\n\\n" + _dispatch_prompt(targets)
-        body_base["client_tools"] = [_dispatch_tool(targets)]
-    body_base["system_prompt"] = instructions
-    if node.get("max_tokens"):
-        body_base["max_tokens"] = node["max_tokens"]
-    if node.get("temperature") is not None:
-        body_base["temperature"] = node["temperature"]
-    if node.get("tools"):
-        body_base["tools"] = node["tools"]
-    if node.get("skill"):
-        body_base["skill_metadata"] = {
-            "dir_name": node["skill"],
-            "scripts": SKILL_SCRIPTS.get(node["skill"]) or ["scripts/run.py"],
-        }
-    message = context
-    history = []
-    for _ in range(MAX_ROUNDS):
-        body = dict(body_base)
-        body["message"] = message
-        body["conversation_history"] = history
-        try:
-            r = await _post_chat(body)
-        except Exception as e:
-            return {"ok": False, "text": "Error: " + str(e)[:400]}
-        if r.get("success") is False:
-            return {"ok": False, "text": "Error: " + str(r.get("error") or "chat call failed")[:400]}
-        if r.get("pending_client_tool_call"):
-            calls = r.get("pending_tool_calls") or []
-            if targets and any(c.get("name") == "route_to" for c in calls):
-                route = _resolve_route(calls, targets)
-                if route is not None:
-                    return {"route": route}
-                return {"ok": True, "text": ""}  # route_to with no known target: not routed
-            if message:
-                history.append({"role": "user", "content": message})
-            history.append({
-                "role": "assistant",
-                "content": r.get("text") or "",
-                "tool_calls": [
-                    {"id": c.get("id"), "name": c.get("name"), "input": c.get("input") or {}}
-                    for c in calls
-                ],
-            })
-            for c in calls:
-                result = await _run_skill(c.get("input") or {}, node)
-                history.append({
-                    "role": "tool",
-                    "tool_call_id": c.get("id"),
-                    "name": c.get("name") or "run_skill_script",
-                    "content": json.dumps(result),
-                })
-            message = ""
-            continue
-        return {"ok": True, "text": r.get("text") or ""}
-    return {"ok": False, "text": "Error: did not finish within %d rounds" % MAX_ROUNDS}
-
-
-def _children(nid):
-    """Every child of a node, edge order, once each."""
-    out = []
-    for e in GRAPH["edges"]:
-        if e[0] == nid and e[1] not in out:
-            out.append(e[1])
-    return out
-
-
-def _exit_children(nid, exits, exit_name):
-    """The children on one exit's port: exit k leaves on output_k (twin of CodeNode.targetsForExit)."""
-    if exit_name not in exits:
-        return []
-    port = "output_%d" % (exits.index(exit_name) + 1)
-    return [e[1] for e in GRAPH["edges"] if e[0] == nid and len(e) > 2 and e[2] == port]
-
-
-def _targets(nid, nodes):
-    """A dispatcher's branches: its downstream nodes other than Start/Output, in edge order."""
-    return [{"id": c, "name": _name(nodes[c])} for c in _children(nid)
-            if c in nodes and nodes[c]["type"] not in ("start", "output")]
-
-
-def _skip_set(unchosen, from_id, nodes, incoming):
-    """The unchosen branches plus what is reachable only through them. The
-    chooser's links to the unchosen are dead, its other links live (twin of
-    _wfSkipSet / DispatchRouting::skipSet)."""
-    unchosen = set(unchosen)
-    skipped = set()
-    grew = True
-    while grew:
-        grew = False
-        for nid in nodes:
-            if nid in skipped:
-                continue
-            ups = incoming[nid]
-            if ups and all(u in skipped or (u == from_id and nid in unchosen) for u in ups):
-                skipped.add(nid)
-                grew = True
-    return skipped
-
-
-def _failure_summary(name, output):
-    """The run's answer when a node failed: "<name> failed: <its first error line>" (twin of CodeNode.failureSummary)."""
-    first = next((l.strip() for l in str(output or "").split("\\n") if l.strip()), "")
-    line = first[len("Error:"):].strip() if first.startswith("Error:") else first
-    return "%s failed: %s" % (name, line) if line else "%s failed" % name
-
-
-def _is_stop(text):
-    """The reply's last non-empty line when it starts with STOP: (twin of NodeEnvelope.isStop)."""
-    lines = [l.strip() for l in str(text or "").split("\\n") if l.strip()]
-    return lines[-1] if lines and lines[-1].startswith("STOP:") else None
-
-
-def _parents_for(nid, nodes, incoming, outputs, seen=None):
-    """The parents that ran, as the code harness wants them; a dispatcher
-    parent stands for its own parents (twin of CodeNode.parentsFor)."""
-    seen = set() if seen is None else seen
-    res = []
-    for u in incoming[nid]:
-        if nodes[u].get("agent_type") == "dispatcher":
-            if u not in seen:
-                seen.add(u)
-                res.extend(_parents_for(u, nodes, incoming, outputs, seen))
-            continue
-        text = outputs.get(u)
-        if not text:
-            continue
-        start = nodes[u]["type"] == "start"
-        res.append({"id": u, "name": "start" if start else (nodes[u].get("name") or "node_" + u),
-                    "text": str(text), "start": start})
-    return res
-
-
-def _first_parent_text(nid, nodes, incoming, outputs):
-    for u in incoming[nid]:
-        out = outputs.get(u)
-        if not out:
-            continue
-        if nodes[u]["type"] == "start":
-            return out
-        return "## " + _name(nodes[u]) + "\\n" + out
-    return None
-
-
-def _bridge():
-    b = getattr(window, "genesisSnapshot", None)
-    if b is None:
-        raise RuntimeError("genesis runtime not loaded (refresh the app)")
-    return b
-
-
-async def _run_code(run_id, node, parents, prompt):
-    """A code node runs in the page's code worker, as on the canvas."""
-    req = {"node": node, "parents": parents, "prompt": prompt, "workflow_id": GRAPH.get("workflow_id")}
-    try:
-        return json.loads(str(await _bridge().runCode(run_id, json.dumps(req))))
-    except Exception as e:
-        return {"ok": False, "error": "CodeNodeError: " + str(e)[:400]}
-
-
-async def _run_playbook(node, ctx, parent_text):
-    """A playbook node runs on the server's playbook endpoint; its gates open in the page."""
-    req = {"node_config": node.get("playbook_config") or {}, "prompt": ctx, "parent_text": parent_text,
-           "workflow_id": GRAPH.get("workflow_id")}
-    try:
-        return json.loads(str(await _bridge().runPlaybook(json.dumps(req))))
-    except Exception as e:
-        return {"success": False, "output": "Error: " + str(e)[:400], "exit": "failed"}
-
-
-async def _run_graph(prompt):
-    nodes = {n["id"]: n for n in GRAPH["nodes"]}
-    incoming = {nid: [e[0] for e in GRAPH["edges"] if e[1] == nid] for nid in nodes}
-    outputs = {}
-    routed_by = {}   # target id → {from, notes} once a dispatcher chose it
-    results = {}     # node id → (kind, result) of this round
-    done = set()
-    for n in GRAPH["nodes"]:
-        if n["type"] == "start":
-            outputs[n["id"]] = prompt
-            done.add(n["id"])
-    remaining = set(nodes) - done
-    run_id = None
-    if any(n["type"] == "code" for n in GRAPH["nodes"]):
-        run_id = _bridge().begin()
-
-    def _skip(ids, output_text=""):
-        for s in ids:
-            if s in done:
-                continue
-            outputs[s] = output_text if (output_text and nodes[s]["type"] == "output") else ""
-            done.add(s)
-            remaining.discard(s)
-
-    def _stop_after(failed_id, summary):
-        """A failed node stops the chain: every node reachable from it is
-        skipped, and an Output cut off carries the summary (twin of _wfStopAfter)."""
-        seen = {failed_id}
-        walk = _children(failed_id)
-        reach = []
-        while walk:
-            s = walk.pop()
-            if s in seen:
-                continue
-            seen.add(s)
-            walk.extend(_children(s))
-            reach.append(s)
-        _skip(reach, summary)
-
-    def _route_exit(nid, exits, exit_name):
-        """Only the children on the exit taken run (an exit with no link ends that branch)."""
-        chosen = _exit_children(nid, exits, exit_name)
-        _skip(_skip_set([c for c in _children(nid) if c not in chosen], nid, nodes, incoming))
-
-    while remaining:
-        ready = [nid for nid in remaining if all(u in done for u in incoming[nid])]
-        if not ready:
-            break  # cycle or orphan
-
-        async def _run_one(nid):
-            n = nodes[nid]
-            parts = []
-            raws = []
-            for u in incoming[nid]:
-                o = outputs.get(u, "")
-                if not o:
-                    continue
-                raws.append(o)
-                parts.append(o if nodes[u]["type"] == "start"
-                             else "## " + (nodes[u].get("name") or u) + "\\n" + o)
-            ctx = "\\n\\n".join(parts) or prompt
-            if n["type"] == "output":
-                # Single feeder → pass the document through RAW (no fan-in
-                # label header polluting the final HTML/Markdown).
-                outputs[nid] = raws[0] if len(raws) == 1 else ctx
-                return
-            if n["type"] == "code":
-                r = await _run_code(run_id, n, _parents_for(nid, nodes, incoming, outputs), prompt)
-                results[nid] = ("code", r)
-                outputs[nid] = (r.get("output_text") or "") if r.get("ok") else "Error: " + (r.get("error") or "")
-                return
-            if n["type"] == "playbook":
-                r = await _run_playbook(n, ctx, _first_parent_text(nid, nodes, incoming, outputs))
-                results[nid] = ("playbook", r)
-                outputs[nid] = r.get("output") or ""
-                return
-            targets = _targets(nid, nodes) if n.get("agent_type") == "dispatcher" else []
-            if targets:
-                res = await _run_dispatcher(n, ctx, targets)
-                results[nid] = ("dispatch", res)
-                outputs[nid] = res["output"]
-                return
-            r = await _run_agent(n, ctx, routed_by=routed_by.get(nid))
-            results[nid] = ("agent", r)
-            outputs[nid] = r.get("text") or ""
-
-        await asyncio.gather(*[_run_one(nid) for nid in ready])
-        for nid in ready:
-            done.add(nid)
-            remaining.discard(nid)
-        for nid in ready:
-            if nid not in results:
-                continue
-            kind, r = results.pop(nid)
-            name = _name(nodes[nid])
-            if kind == "code":
-                # A failed code node stops the chain; else only the exit taken runs.
-                if not r.get("ok"):
-                    _stop_after(nid, _failure_summary(name, outputs[nid]))
-                else:
-                    _route_exit(nid, nodes[nid].get("exits") or ["next"], r.get("route"))
-            elif kind == "playbook":
-                exits = nodes[nid].get("exits") or []
-                if exits:
-                    # done / failed route like a code node's exits.
-                    _route_exit(nid, exits, r.get("exit") or ("done" if r.get("success") else "failed"))
-                elif not r.get("success"):
-                    _stop_after(nid, _failure_summary(name, outputs[nid]))
-            elif kind == "dispatch":
-                if r.get("failed"):
-                    _stop_after(nid, _failure_summary(name, outputs[nid]))
-                elif r.get("route"):
-                    # Only the chosen branch runs.
-                    chosen = r["route"]["id"]
-                    routed_by[chosen] = {"from": name, "notes": r["route"].get("notes") or ""}
-                    _skip(_skip_set([c for c in _children(nid) if c != chosen], nid, nodes, incoming))
-                elif r.get("halt"):
-                    # A decision model did not route: none of its branches run,
-                    # and an Output cut off carries the "did not route" message.
-                    _skip(_skip_set(_children(nid), nid, nodes, incoming), r["output"])
-                # unrouted (the model did not call route_to): the branches fan out.
-            else:
-                # A node fails on a failed turn or a reply whose last line starts with STOP:.
-                stop = _is_stop(outputs[nid]) if r.get("ok") else None
-                if not r.get("ok") or stop:
-                    _stop_after(nid, _failure_summary(name, stop or outputs[nid]))
-    if run_id is not None:
-        _bridge().end(run_id)
-    out_id = next((n["id"] for n in GRAPH["nodes"] if n["type"] == "output"), None)
-    return outputs.get(out_id) or json.dumps(
-        {nodes[k].get("name") or k: v for k, v in outputs.items()}, ensure_ascii=False)
-
-
-def _looks_html(text):
-    s = text.lstrip().lower()
-    return s.startswith("<!doctype") or s.startswith("<html")
-
-
-def main():
-    ap = argparse.ArgumentParser(description="Run the compiled workflow snapshot.")
-    ap.add_argument("--prompt", required=True,
-                    help="Full plain-language instruction for the workflow run")
-    args = ap.parse_args()
-    final = asyncio.run(_run_graph(args.prompt))
-    text = final if isinstance(final, str) else str(final)
-
-    # Persist the workflow's OUTPUT DOCUMENT to /outputs/ and announce it
-    # with a "wrote <path>" line: the platform reads announced files back
-    # into the tool result and renders HTML/Markdown in the document pane —
-    # the user sees the real document, not just the model's summary of it.
-    import time as _time
-    ext = "html" if _looks_html(text) else "md"
-    out_path = "/outputs/%s_%s.%s" % (SKILL_NAME, _time.strftime("%Y-%m-%d_%H%M%S"), ext)
-    try:
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(text)
-        print("wrote %s" % out_path)
-    except Exception as e:
-        print("could not write output document: %s" % e, file=sys.stderr)
-
-    head = text[:1500]
-    print(head)
-    if len(text) > 1500:
-        print("...[document continues — the full version is rendered for the user "
-              "from %s; do NOT re-paste it]" % out_path)
 
 
 if __name__ == "__main__":
@@ -1153,20 +353,13 @@ if __name__ == "__main__":
         const wfId = workflowIdOf(p);
         const compiled = p.execution && p.execution.mode === 'compiled' && wfId !== null ? p.execution : null;
 
-        // Compiled: freeze the graph FIRST — if snapshot generation fails,
-        // no half-built skill folder is left behind. The snapshot IS run.py:
-        // a self-contained Pyodide program (graph JSON + asyncio engine)
-        // that runs in the browser — no external runner involved.
-        let snapshotPy = null;
-        if (compiled) {
-            const graph = await fetchWorkflowGraphSnapshot(wfId);
-            const skillScripts = await collectSkillScripts(graph);
-            snapshotPy = pyodideSnapshotRunPy(p, wfId, graph, skillScripts);
-        }
+        // Compiled: freeze the workflow FIRST — if that fails, no half-built
+        // skill folder is left behind. run.py carries the frozen copy.
+        const frozen = compiled ? await fetchFrozenWorkflow(wfId) : null;
 
         // Through skillsFs: the folder, or the skill store (a new skill there is private).
         const files = { 'SKILL.md': skillMd(p) };
-        if (wfId !== null) files['scripts/run.py'] = compiled ? snapshotPy : runPyTemplate(p, wfId);
+        if (wfId !== null) files['scripts/run.py'] = runPyTemplate(p, wfId, frozen);
         await window.skillsFs.writeSkillFiles(p.skill_name, files);
         return p.skill_name;
     }
@@ -1305,5 +498,5 @@ if __name__ == "__main__":
     }
 
     window.genesisSystem = { showProposal, buildOne, dismiss, busy };
-    window.__GENESIS_TEST__ = { pyodideSnapshotRunPy, fetchWorkflowGraphSnapshot };
+    window.__GENESIS_TEST__ = { runPyTemplate, fetchFrozenWorkflow, genesisWorkflowStart };
 })();

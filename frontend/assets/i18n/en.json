@@ -1500,6 +1500,7 @@
       "responseToUser": "Response to user",
       "autoSaved": "Workflow saved",
       "autoSaveFailed": "Auto-save failed — use Save Workflow to retry",
+      "frozenCopyNoSave": "This is the frozen copy a compiled skill ran. It cannot be saved: open the workflow again to edit it.",
       "changesPendingSave": "Click Save Workflow to persist your changes"
     },
     "agentForm": {

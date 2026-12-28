@@ -1500,6 +1500,7 @@
       "responseToUser": "Réponse à l'utilisateur",
       "autoSaved": "Workflow enregistré",
       "autoSaveFailed": "Échec de l'enregistrement automatique — utilisez Enregistrer le workflow pour réessayer",
+      "frozenCopyNoSave": "Ceci est la copie figée qu'une compétence compilée a exécutée. Elle ne peut pas être enregistrée : rouvrez le workflow pour le modifier.",
       "changesPendingSave": "Cliquez sur Enregistrer le workflow pour conserver vos modifications"
     },
     "agentForm": {
