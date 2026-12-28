@@ -166,6 +166,7 @@
     "execCompiledDesc": "ejecuta el programa del workflow compilado para el framework elegido mediante el runner local; se compila antes si falta o está desactualizado",
     "execCompiledHint": "La habilidad compilada se niega a ejecutarse si el workflow cambió desde su última compilación: compílelo de nuevo desde el menú Compilar.",
     "execFramework": "Framework",
+    "compiling": "Compilando para {{framework}}…",
     "engineUnavailable": "El motor de workflows no está disponible.",
     "recurSuggest": "«{name}» se ejecutó {runs} veces en {days} días: podría convertirse en una habilidad. Ponga Ajustes → Auto → Promoción a habilidades en Preguntar o Auto para crearla."
   },

@@ -166,6 +166,7 @@
     "execCompiledDesc": "exécute le programme du workflow compilé pour le framework choisi via le runner local ; il est d'abord compilé s'il manque ou n'est plus à jour",
     "execCompiledHint": "La compétence compilée refuse de s'exécuter si le workflow a changé depuis sa dernière compilation : compilez-le à nouveau depuis le menu Compiler.",
     "execFramework": "Framework",
+    "compiling": "Compilation pour {{framework}}…",
     "engineUnavailable": "Le moteur de workflows n'est pas disponible.",
     "recurSuggest": "« {name} » a été exécuté {runs} fois en {days} jours : il pourrait devenir une compétence. Réglez Paramètres → Auto → Promotion en compétences sur Demander ou Auto pour la créer."
   },

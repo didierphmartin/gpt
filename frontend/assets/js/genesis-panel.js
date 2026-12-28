@@ -57,7 +57,7 @@
         .gen-ov-actions button{padding:8px 16px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;border:none}
         .gen-btn-dismiss{background:#fff;border:1px solid #cbd5e1!important;color:#475569}
         .gen-btn-approve{background:#4f46e5;color:#fff}
-        .gen-btn-approve[disabled]{opacity:.6;cursor:default}
+        .gen-btn-approve[disabled],.gen-btn-dismiss[disabled]{opacity:.6;cursor:default}
         .gen-ov-exec{margin:12px 0;padding:10px;border:1px solid #e5e7eb;border-radius:8px;background:#f9fafb}
         .gen-ov-exec-title{font-weight:600;font-size:13px;margin-bottom:6px;color:#374151}
         .gen-exec-opt{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:#374151;margin:4px 0;cursor:pointer}
@@ -69,6 +69,7 @@
         #genesis-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
         #genesis-toast.genesis-toast-error{background:#b91c1c}
         #genesis-toast.genesis-toast-ok{background:#15803d}
+        #genesis-toast.genesis-toast-warn{background:#fef3c7;color:#92400e;border-left:4px solid #f59e0b;font-size:14px;font-weight:700}
         .gen-busy, .gen-busy *{cursor:progress !important}
         #gen-cursor-spin{position:fixed;z-index:400;width:16px;height:16px;border:2.5px solid #4f46e5;border-top-color:transparent;border-radius:50%;animation:gen-spin .7s linear infinite;pointer-events:none;left:-100px;top:-100px}
         @keyframes gen-spin{to{transform:rotate(360deg)}}`;
@@ -128,7 +129,7 @@
         toastEl.textContent = msg;
         toastEl.className = `genesis-toast-${kind || 'info'} show`;
         clearTimeout(toastEl._t);
-        toastEl._t = setTimeout(() => { toastEl.className = toastEl.className.replace(' show', ''); }, 4000);
+        toastEl._t = setTimeout(() => { toastEl.className = toastEl.className.replace(' show', ''); }, kind === 'warn' ? 12000 : 4000);
     }
 
     /**
@@ -422,6 +423,10 @@ if __name__ == "__main__":
             const ed = await ensureWorkflowEditor();
             if (!ed) throw new Error(t('genesis.engineUnavailable', 'The workflow engine is unavailable.'));
             await ed.compileForSkill(wfId, framework);
+            // The compile's warning (the editor hands it out as an HTML banner), kept for the final toast.
+            const banner = document.createElement('div');
+            banner.innerHTML = ed._takeCompileNotice?.() || '';
+            p.compileNotice = banner.textContent.trim();
         }
         // Through skillsFs: the folder, or the skill store (a new skill there is private).
         const files = { 'SKILL.md': skillMd(p) };
@@ -481,9 +486,12 @@ if __name__ == "__main__":
             body: JSON.stringify({ promotion_id: p.id, actual_usd: 0, outcome, skill_dir: skillDir }),
         }).catch(() => {});
         if (outcome === 'born' || outcome === 'merged') {
-            toast(outcome === 'merged'
+            const done = outcome === 'merged'
                 ? `${t('genesis.merged', 'Eval cases added')}: ${skillDir}`
-                : `${t('genesis.built', 'Skill created')}: ${skillDir}`, 'ok');
+                : `${t('genesis.built', 'Skill created')}: ${skillDir}`;
+            // One toast element: a warning of its own would be replaced at once, so it rides along.
+            if (p.compileNotice) toast(`${done}. ${p.compileNotice}`, 'warn');
+            else toast(done, 'ok');
             if (window.skillsManager && typeof window.skillsManager.loadTree === 'function') {
                 window.skillsManager.loadTree().catch(() => {});
             }
@@ -549,11 +557,15 @@ if __name__ == "__main__":
             select.addEventListener('change', () => { picked = true; });
             preset = defaultFramework(workflowIdOf(p)).then((f) => { if (!picked) select.value = f; });
         }
-        back.querySelector('.gen-btn-dismiss').addEventListener('click', async () => {
+        const approve = back.querySelector('.gen-btn-approve');
+        const dismissBtn = back.querySelector('.gen-btn-dismiss');
+        dismissBtn.addEventListener('click', async () => {
             await dismiss(p.id); back.remove();
         });
-        back.querySelector('.gen-btn-approve').addEventListener('click', async (e) => {
-            e.target.disabled = true;
+        approve.addEventListener('click', async () => {
+            // Dismiss too: it would remove the dialog while the build goes on.
+            approve.disabled = dismissBtn.disabled = true;
+            const label = approve.textContent;
             const mode = back.querySelector('input[name="gen-exec-mode"]:checked')?.value || 'interpreted';
             if (mode === 'compiled') {
                 await preset;
@@ -561,8 +573,23 @@ if __name__ == "__main__":
             } else {
                 p.execution = { mode: 'interpreted' };
             }
-            const ok = await buildOne(p);
-            if (ok) back.remove(); else e.target.disabled = false;
+            if (mode === 'compiled') {
+                approve.textContent = t('genesis.compiling', 'Compiling for {{framework}}…')
+                    .replace('{{framework}}', FRAMEWORK_LABELS[p.execution.framework]);
+                busy(true);
+            }
+            let ok = false;
+            try {
+                ok = await buildOne(p);
+            } finally {
+                if (mode === 'compiled') busy(false);
+                if (ok) {
+                    back.remove();
+                } else {
+                    approve.disabled = dismissBtn.disabled = false;
+                    approve.textContent = label;
+                }
+            }
         });
         // Clicking the backdrop must NOT silently cancel the promotion —
         // that pattern ate three promotion attempts in one afternoon (form

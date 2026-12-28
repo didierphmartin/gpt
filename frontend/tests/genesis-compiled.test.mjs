@@ -184,14 +184,21 @@ function openDialog({ packages = [], mode = 'compiled', editor = null } = {}) {
         'input[name="gen-exec-mode"]:checked': { value: mode },
     };
     const toasts = [];
-    g.document.createElement = () => ({ textContent: '', innerHTML: '', className: '', style: {},
+    // innerHTML sets textContent to the text without tags, as the DOM does.
+    g.document.createElement = () => ({ textContent: '', html: '', className: '', style: {},
+        get innerHTML() { return this.html; },
+        set innerHTML(v) { this.html = v; this.textContent = v.replace(/<[^>]*>/g, ''); },
         appendChild() {}, remove() {}, addEventListener() {}, querySelector: (q) => parts[q] || null });
+    g.document.documentElement = { classList: { add() {}, remove() {} } };
+    g.document.removeEventListener = () => {};
     g.document.body.appendChild = (n) => toasts.push(n);
     const p = { id: 5, skill_name: 'convert-all', description: 'Converts.', source_ref: 'workflow:12', eval_queries: [] };
     g.genesisSystem.showProposal(p);
     const click = () => parts['.gen-btn-approve'].on.click({ target: {} });
     const toastText = () => toasts.map((n) => n.textContent).join('\n');
-    return { g, p, select, click, toastText, html: () => toasts[0].innerHTML };
+    const approve = parts['.gen-btn-approve'];
+    const dismiss = parts['.gen-btn-dismiss'];
+    return { g, p, select, click, toastText, approve, dismiss, toasts, html: () => toasts[0].innerHTML };
 }
 
 function compilingEditor(refusal) {
@@ -268,4 +275,31 @@ test('an interpreted build compiles nothing', async () => {
     assert.match(d.g.written[0].files['SKILL.md'], /^execution: interpreted$/m);
     assert.doesNotMatch(d.g.written[0].files['SKILL.md'], /framework:/);
     assert.match(d.g.written[0].files['scripts/run.py'], /genesisWorkflowStart/);
+});
+
+test('while a compiled skill builds, both buttons are off and the dialog says it is compiling', async () => {
+    let fail;
+    const d = openDialog({ editor: { loadWorkflow() {}, compileForSkill: () => new Promise((_, reject) => { fail = reject; }) } });
+    d.approve.textContent = 'Create skill';
+    const done = d.click();
+    await settle();
+    assert.equal(d.approve.disabled, true);
+    assert.equal(d.dismiss.disabled, true);
+    assert.equal(d.approve.textContent, 'Compiling for LangGraph…');
+    fail(new Error('Loop not supported'));
+    await done;
+    assert.equal(d.approve.disabled, false);
+    assert.equal(d.dismiss.disabled, false);
+    assert.equal(d.approve.textContent, 'Create skill');
+});
+
+test('the compile warning is shown with the created skill', async () => {
+    const { editor } = compilingEditor();
+    let notice = '<div class="compile-notice" role="alert">No Copilot token.</div>';
+    editor._takeCompileNotice = () => { const n = notice; notice = ''; return n; };
+    const d = openDialog({ editor });
+    await d.click();
+    const toast = d.toasts.find((n) => n.id === 'genesis-toast');
+    assert.equal(toast.textContent, 'Skill created: convert-all. No Copilot token.');
+    assert.match(toast.className, /genesis-toast-warn/);
 });
