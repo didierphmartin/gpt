@@ -159,3 +159,34 @@ test('a frozen copy on the canvas is never saved over the workflow', async () =>
     await ed.saveWorkflow();
     assert.ok(log.includes('SAVED'));
 });
+
+// SKILL.md must be strict YAML: the automatic description has "agents: A, B" (a mapping error unquoted).
+test('SKILL.md frontmatter parses in strict YAML and in our own reader, description intact', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const g = loadGenesis();
+    const descr = "Runs the 'Convert all' agent workflow (2 agents: Enumerator, Convert) on a \"user\" prompt.\nC:\\tmp";
+    const md = g.__GENESIS_TEST__.skillMd({ ...PROMO, description: descr });
+    const front = md.split('\n---\n')[0].replace(/^---\n/, '');
+    const py = 'import sys, json, yaml; print(json.dumps(yaml.safe_load(sys.stdin.read())))';
+    let parsed;
+    try { parsed = JSON.parse(execFileSync('python3', ['-c', py], { input: front }).toString()); }
+    catch (e) { if (/No module named/.test(String(e.stderr))) return; throw e; }   // no PyYAML here: skip
+    const expected = "Runs the 'Convert all' agent workflow (2 agents: Enumerator, Convert) on a 'user' prompt. C:/tmp";
+    assert.equal(parsed.description, expected);
+    assert.equal(parsed.name, 'convert-all');
+    // skills-fs.js strips the one outer quote pair and unescapes nothing: same text.
+    const ctx = { window: {}, console, TextDecoder, TextEncoder };
+    vm.createContext(ctx);
+    vm.runInContext(read('skills-fs.js'), ctx);
+    assert.equal(ctx.window.skillsFs.parseFrontmatter(md).meta.description, expected);
+});
+
+test('without parameters, the run steps do not point at "the parameters documented above"', () => {
+    const g = loadGenesis();
+    const bare = g.__GENESIS_TEST__.skillMd({ ...PROMO, parameter_schema: null });
+    assert.doesNotMatch(bare, /parameters documented above/);
+    assert.doesNotMatch(bare, /## Parameters/);
+    const withParams = g.__GENESIS_TEST__.skillMd({ ...PROMO, parameter_schema: { format: { type: 'string', default: 'pdf' } } });
+    assert.match(withParams, /## Parameters/);
+    assert.match(withParams, /parameters documented above/);
+});

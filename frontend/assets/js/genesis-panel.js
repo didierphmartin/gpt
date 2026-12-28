@@ -242,6 +242,17 @@
         return wf;
     }
 
+    /**
+     * The description as a strict-YAML double-quoted scalar ("agents: A, B"
+     * is a mapping error unquoted, PyYAML refuses it). Our own readers
+     * (skills-fs.js, SkillStore PHP/TS/Python) strip one outer quote pair and
+     * unescape nothing, so the value must need no escapes: " becomes ' and
+     * \\ becomes /, newlines become spaces.
+     */
+    function yamlDescription(d) {
+        return '"' + String(d == null ? '' : d).replace(/\r?\n/g, ' ').replace(/"/g, "'").replace(/\\/g, '/') + '"';
+    }
+
     function skillMd(p) {
         const params = p.parameter_schema
             ? '\n## Parameters\n' + Object.entries(p.parameter_schema).map(([k, v]) =>
@@ -261,10 +272,14 @@
             const which = compiled
                 ? `This skill runs a COMPILED copy of workflow #${wfId}: the workflow was frozen into \`scripts/run.py\` at promotion time and runs on the same engine as the workflow editor. Later edits to the workflow do NOT affect this skill; re-promote to refresh.`
                 : `This skill executes workflow #${wfId} by reference (edits in the workflow editor flow through automatically).`;
-            howToRun = `\n## How to run\n\n${which}\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request, explicitly filling in the parameters documented above (use defaults when the user did not specify one).\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script starts the run and returns immediately; the full results are posted into the conversation automatically when the run completes. Tell the user the workflow is running — do NOT invent or predict results.\n\nDo NOT attempt to perform the workflow's steps yourself — the workflow engine runs them (a run may take several minutes; that is normal).\n`;
+            // Only a skill with a Parameters section may point the model at it.
+            const fillIn = params
+                ? ', explicitly filling in the parameters documented above (use defaults when the user did not specify one)'
+                : '';
+            howToRun = `\n## How to run\n\n${which}\n\nOn every invocation you MUST:\n1. Compose a single plain-language instruction for the workflow from the user's request${fillIn}.\n2. Call \`run_skill_script\` with script \`scripts/run.py\` and argv \`["--prompt", "<your composed instruction>"]\`.\n3. The script starts the run and returns immediately; the full results are posted into the conversation automatically when the run completes. Tell the user the workflow is running — do NOT invent or predict results.\n\nDo NOT attempt to perform the workflow's steps yourself — the workflow engine runs them (a run may take several minutes; that is normal).\n`;
         }
         const execLine = compiled ? 'execution: compiled\n' : (wfId !== null ? 'execution: interpreted\n' : '');
-        return `---\nname: ${p.skill_name}\ndescription: ${String(p.description).replace(/\n/g, ' ')}\nfetches_urls: false\n${execLine}---\n\n# ${p.skill_name}\n\n${p.description}\n${params}${howToRun}\n## Provenance\n\nCreated by skill genesis (${wfId !== null ? (compiled ? 'L1 compiled workflow copy' : 'L1 workflow dispatcher') : 'L0'}) from ${p.source_ref || 'user material'} on ${new Date().toISOString().slice(0, 10)}.\n\n## Eval queries\n\n\`\`\`json\n${JSON.stringify(p.eval_queries || [], null, 2)}\n\`\`\`\n`;
+        return `---\nname: ${p.skill_name}\ndescription: ${yamlDescription(p.description)}\nfetches_urls: false\n${execLine}---\n\n# ${p.skill_name}\n\n${p.description}\n${params}${howToRun}\n## Provenance\n\nCreated by skill genesis (${wfId !== null ? (compiled ? 'L1 compiled workflow copy' : 'L1 workflow dispatcher') : 'L0'}) from ${p.source_ref || 'user material'} on ${new Date().toISOString().slice(0, 10)}.\n\n## Eval queries\n\n\`\`\`json\n${JSON.stringify(p.eval_queries || [], null, 2)}\n\`\`\`\n`;
     }
 
     /**
@@ -537,5 +552,5 @@ if __name__ == "__main__":
     }
 
     window.genesisSystem = { showProposal, buildOne, dismiss, busy, afterWorkflowRun };
-    window.__GENESIS_TEST__ = { runPyTemplate, fetchFrozenWorkflow, genesisWorkflowStart };
+    window.__GENESIS_TEST__ = { runPyTemplate, fetchFrozenWorkflow, genesisWorkflowStart, skillMd };
 })();
