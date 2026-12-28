@@ -5422,10 +5422,9 @@ class WorkflowEditor {
         return window.localFs.runnerShell.cd(name, subpath);
     }
 
-    /** `cd` into the runner's folder, then start the runner. */
+    /** `cd` into the runner's folder, then start the runner: one command, CompiledRunner's. */
     _runnerStartCmd() {
-        const sh = window.localFs.runnerShell;
-        return sh.then(this._runnerCd(), sh.python('main.py'));
+        return window.CompiledRunner.runnerStartCmd();
     }
 
     /**
@@ -5747,7 +5746,8 @@ class WorkflowEditor {
         const mode = this._codegenOptions().mode === 'a2a' ? 'a2a' : 'modular';
         // A swarm's LangGraph folder is <safe>_modular_swarm (generateSwarm() appends '_swarm'): without
         // it "Stop the run server" posted <safe>_modular and a swarm's server could never be stopped.
-        return window.CompiledRunner.rootName(this.currentWorkflowName, mode, target || 'langgraph', this._isSwarm());
+        return window.CompiledRunner.rootName(this.currentWorkflowName, mode, target || 'langgraph', this._isSwarm(),
+            this.currentWorkflowId);
     }
 
     /**
@@ -5769,7 +5769,11 @@ class WorkflowEditor {
         if (await R.status({ workflowId, framework, root, version }) === 'up_to_date') {
             return { root, version, compiled: false };
         }
-        await this._writeManifest(mode, framework);
+        const data = await this._writeManifest(mode, framework);
+        // The skill runs the package from `root`: one written elsewhere would never run.
+        if (data?.root !== root) {
+            throw new Error(this.t('genesis.compiledRootMismatch', { written: data?.root, expected: root }));
+        }
         return { root, version, compiled: true };
     }
 
@@ -6197,7 +6201,8 @@ class WorkflowEditor {
         const record = {
             workflow_id: Number(this.currentWorkflowId),
             framework,
-            version: await window.CompiledRunner.fingerprint(data.files),
+            version: await window.CompiledRunner.fingerprint(data.files,
+                await window.CompiledRunner.nodeIds(this.currentWorkflowId)),
             compiled_at: new Date().toISOString(),
         };
         const w = await (await dir.getFileHandle('compiled_version.json', { create: true })).createWritable();
@@ -6830,9 +6835,9 @@ class WorkflowEditor {
      * answerable in the browser, so the primary action is starting the runner.
      * The direct command is offered second, for a run without the UI.
      */
-    _showCompiledRunnerNotRunningModal(root, framework = null) {
+    async _showCompiledRunnerNotRunningModal(root, framework = null) {
         const sh = window.localFs.runnerShell;
-        const startCmd = this._runnerStartCmd();
+        const startCmd = await this._runnerStartCmd();
         const directCmd = root
             ? sh.then(this._runnerCd(`scripts/${root}`), sh.python('workflow.py', 2))
             : '';

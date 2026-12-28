@@ -16,10 +16,18 @@
 
     const packageDir = (root) => `python/scripts/${root}`;
 
-    /** The package folder name; `framework` 'langgraph' is named after the codegen mode, the others after the framework. */
-    function rootName(workflowName, mode, framework, swarm = false) {
-        const safe = (workflowName || 'workflow').replace(/[^a-z0-9_]+/gi, '_').toLowerCase();
-        if (framework !== 'langgraph') return mode === 'a2a' ? `${safe}_${framework}_a2a` : `${safe}_${framework}`;
+    /**
+     * The package folder name; `framework` 'langgraph' is named after the codegen mode, the others after the framework.
+     * LangGraph's name is LangGraphGenerator::safeVar's: every run of non-[A-Za-z0-9] becomes one '_', the ends are
+     * trimmed of '_', lowercased; nothing left means `workflow_<workflowId>`.
+     */
+    function rootName(workflowName, mode, framework, swarm = false, workflowId = null) {
+        if (framework !== 'langgraph') {
+            const safe = (workflowName || 'workflow').replace(/[^a-z0-9_]+/gi, '_').toLowerCase();
+            return mode === 'a2a' ? `${safe}_${framework}_a2a` : `${safe}_${framework}`;
+        }
+        const safe = String(workflowName || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase()
+            || `workflow_${workflowId}`;
         return swarm ? `${safe}_${mode}_swarm` : `${safe}_${mode}`;
     }
 
@@ -39,11 +47,27 @@
             .replace(/WORKFLOW_VERSION = .*/g, 'WORKFLOW_VERSION = ""');
     }
 
-    /** SHA-256 hex of a generated package's `files`: the same value means compiling again would give the same code. */
-    async function fingerprint(files) {
+    /**
+     * `text` with each node id (a whole number: no digit on either side, so node_1710_poet counts) replaced by
+     * N<its index in `nodeIds`). Saving a workflow re-inserts its nodes under new ids; the code is the same.
+     */
+    function unnumbered(text, nodeIds) {
+        const ids = [...new Set(nodeIds.map(String).filter(Boolean))];
+        if (!ids.length) return text;
+        const index = new Map(nodeIds.map((id, i) => [String(id), i]).reverse());
+        const escaped = ids.sort((a, b) => b.length - a.length).map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        return text.replace(new RegExp(`(?<![0-9])(?:${escaped.join('|')})(?![0-9])`, 'g'), (id) => `N${index.get(id)}`);
+    }
+
+    /**
+     * SHA-256 hex of a generated package's `files`: the same value means compiling again would give the same code.
+     * `nodeIds` (the workflow's node ids, graph order) are normalised, so a save that only renumbers nodes is no change.
+     */
+    async function fingerprint(files, nodeIds = []) {
+        const ids = Array.from(nodeIds || [], String);
         const list = files
             .filter((f) => !DOC_FILES.has(f.path.split('/').pop()))
-            .map((f) => ({ code: undated(f.code), path: f.path }))
+            .map((f) => ({ code: unnumbered(undated(f.code), ids), path: unnumbered(f.path, ids) }))
             .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(list)));
         return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -56,17 +80,32 @@
         return `${apiBase.replace(/\/+$/, '')}/workflows/${workflowId}/generate-${target}?${flag}`;
     }
 
-    /** The fingerprint of what compiling the workflow would give now. Throws the server's refusal. */
-    async function currentVersion(workflowId, framework, mode) {
-        const resp = await fetch(generateUrl(window.apiUrl(''), workflowId, framework, mode), {
+    /** GET `url` from the backend with the user's token; its `data`, or the server's refusal thrown. */
+    async function backendData(url) {
+        const resp = await fetch(url, {
             headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` },
         });
         const text = await resp.text();
         let body = null;
         try { body = JSON.parse(text); } catch (_) { /* not JSON: the body is the message */ }
         if (!resp.ok || body?.success === false) throw new Error(body?.error || text || `HTTP ${resp.status}`);
-        if (!Array.isArray(body?.data?.files)) throw new Error('Unexpected manifest response');
-        return fingerprint(body.data.files);
+        return body?.data;
+    }
+
+    /** The workflow's node ids as strings, in graph order (what fingerprint normalises). */
+    async function nodeIds(workflowId) {
+        const data = await backendData(`${window.apiUrl('').replace(/\/+$/, '')}/workflows/${workflowId}`);
+        return (data?.graph?.nodes || []).map((n) => String(n.id));
+    }
+
+    /** The fingerprint of what compiling the workflow would give now. Throws the server's refusal. */
+    async function currentVersion(workflowId, framework, mode) {
+        const [data, ids] = await Promise.all([
+            backendData(generateUrl(window.apiUrl(''), workflowId, framework, mode)),
+            nodeIds(workflowId),
+        ]);
+        if (!Array.isArray(data?.files)) throw new Error('Unexpected manifest response');
+        return fingerprint(data.files, ids);
     }
 
     function fileHandle(path) {
@@ -96,6 +135,7 @@
 
     /** Whether the local runner answers. */
     async function health() {
+        if (window.APP_CONFIG?.GPT_EDITION === 'guest') return false;   // the guest edition has no local runner
         try {
             return (await fetch(`${BASE}/health`)).ok;
         } catch (_) { return false; }
@@ -226,7 +266,7 @@
     }
 
     window.CompiledRunner = {
-        FRAMEWORKS, rootName, codegenMode, fingerprint, generateUrl, currentVersion, readVersion, hasPackage, status,
+        FRAMEWORKS, rootName, codegenMode, fingerprint, generateUrl, nodeIds, currentVersion, readVersion, hasPackage, status,
         base: BASE, health, failureText, runnerStartCmd, start, verify, run,
     };
 })();

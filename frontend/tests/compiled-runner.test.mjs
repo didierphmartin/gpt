@@ -8,9 +8,9 @@ import vm from 'node:vm';
 const SRC = () => readFileSync(new URL('../assets/js/compiled-runner.js', import.meta.url), 'utf8');
 
 /** `stored` = localStorage entries, `files` = path → text under the synergyAI folder, `fetch` = the backend. */
-function load({ stored = {}, files = new Map(), fetch } = {}) {
+function load({ stored = {}, files = new Map(), fetch, config } = {}) {
     const ctx = {
-        console, TextEncoder, crypto: webcrypto, fetch,
+        console, TextEncoder, crypto: webcrypto, fetch, APP_CONFIG: config,
         apiUrl: (path) => '/api/' + path.replace(/^\//, ''),
         localStorage: { getItem: (k) => (k in stored ? stored[k] : null) },
         console: { error() {} },
@@ -58,7 +58,19 @@ test('rootName follows the editor folder rule', () => {
     assert.equal(r.rootName('Convert all', 'a2a', 'nooa'), 'convert_all_nooa_a2a');
     assert.equal(r.rootName('Convert all', 'modular', 'langgraph', true), 'convert_all_modular_swarm');
     assert.equal(r.rootName('Convert all', 'modular', 'maf', true), 'convert_all_maf');
-    assert.equal(r.rootName('', 'modular', 'langgraph'), 'workflow_modular');
+    assert.equal(r.rootName('', 'modular', 'langgraph', false, 12), 'workflow_12_modular');
+});
+
+test('rootName for LangGraph mirrors the server safeVar (LangGraphGenerator::safeVar)', () => {
+    const r = load();
+    const lg = (name) => r.rootName(name, 'modular', 'langgraph', false, 12);
+    assert.equal(lg('Dispatcher (demo)'), 'dispatcher_demo_modular');
+    assert.equal(lg('Résumé'), 'r_sum_modular');
+    assert.equal(lg('a _ b'), 'a_b_modular');
+    assert.equal(lg('(!!) ...'), 'workflow_12_modular');
+    assert.equal(lg('—Draft—'), 'draft_modular');
+    assert.equal(r.rootName('Dispatcher (demo)', 'a2a', 'langgraph', false, 12), 'dispatcher_demo_a2a');
+    assert.equal(r.rootName('Dispatcher (demo)', 'modular', 'langgraph', true, 12), 'dispatcher_demo_modular_swarm');
 });
 
 test('codegenMode reads the stored choice as the editor does', () => {
@@ -91,6 +103,36 @@ test('fingerprint ignores docs and the compile date, not code', async () => {
     assert.notEqual(await r.fingerprint([...pkg(), { path: 'extra.py', code: '' }]), base);
 });
 
+/** The same package as compiled from another save: every node id renumbered (saveGraph re-inserts the nodes). */
+const NODE_PKG = (ids, prompt = 'Write a poem.') => [
+    { path: 'workflow.py', code: `"""Node ${ids[0]} (Poet)."""\nNODES = {\n    "${ids[0]}": {"display": "Poet", "next": "${ids[1]}"},\n    "${ids[1]}": {"display": "Critic"},\n}\nPROMPT_${ids[0]} = "${prompt}"\nMAX = 17050\n` },
+    { path: 'agents/node.py', code: `# module for node ${ids[1]}\nNAME = "node_${ids[1]}_critic"\n` },
+];
+
+test('fingerprint is the same for the same code with renumbered node ids', async () => {
+    const r = load();
+    const before = await r.fingerprint(NODE_PKG(['1705', '17']), ['1705', '17']);
+    // 17050 is not a whole-word id: it stays, and the 17 inside it is not replaced.
+    assert.equal(await r.fingerprint(NODE_PKG(['1709', '1710']), [1709, 1710]), before);
+    assert.notEqual(await r.fingerprint(NODE_PKG(['1709', '1710']), []), before);
+});
+
+test('fingerprint with node ids still sees a changed instruction', async () => {
+    const r = load();
+    const before = await r.fingerprint(NODE_PKG(['1705', '1706']), ['1705', '1706']);
+    assert.notEqual(await r.fingerprint(NODE_PKG(['1709', '1710'], 'Write a sonnet.'), ['1709', '1710']), before);
+});
+
+test('nodeIds lists the workflow graph node ids in graph order', async () => {
+    const api = backend({ success: true, data: { id: 12, graph: { nodes: [{ id: 1710 }, { id: 1709 }] } } });
+    const r = load({ fetch: api.fetch, stored: { token: 'tok' } });
+    assert.deepEqual([...await r.nodeIds(12)], ['1710', '1709']);
+    assert.equal(api.calls[0].url, '/api/workflows/12');
+    assert.equal(api.calls[0].init.headers.Authorization, 'Bearer tok');
+    await assert.rejects(load({ fetch: backend({ error: 'Not yours' }, { ok: false, status: 403 }).fetch }).nodeIds(12),
+        { message: 'Not yours' });
+});
+
 test('generateUrl follows the editor compile endpoints', () => {
     const r = load();
     assert.equal(r.generateUrl('/api', 12, 'langgraph', 'modular'), '/api/workflows/12/generate-python?modular=1');
@@ -109,16 +151,30 @@ function backend(body, { ok = true, status = 200 } = {}) {
     return { calls, fetch };
 }
 
-test('currentVersion fingerprints what the compile endpoint returns', async () => {
-    const api = backend({ success: true, data: { root: 'convert_all_modular', files: pkg() } });
-    const r = load({ fetch: api.fetch, stored: { token: 'tok' } });
-    assert.equal(await r.currentVersion(12, 'langgraph', 'modular'), await r.fingerprint(pkg()));
-    assert.equal(api.calls[0].url, '/api/workflows/12/generate-python?modular=1');
-    assert.equal(api.calls[0].init.headers.Authorization, 'Bearer tok');
+test('currentVersion fingerprints what the compile endpoint returns, node ids normalised', async () => {
+    const calls = [];
+    const fetch = async (url, init) => {
+        calls.push({ url, init });
+        const body = url.includes('/generate-')
+            ? { success: true, data: { root: 'poem_modular', files: NODE_PKG(['1709', '1710']) } }
+            : { success: true, data: { id: 12, graph: { nodes: [{ id: 1709 }, { id: 1710 }] } } };
+        return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+    };
+    const r = load({ fetch, stored: { token: 'tok' } });
+    assert.equal(await r.currentVersion(12, 'langgraph', 'modular'),
+        await r.fingerprint(NODE_PKG(['1', '2']), ['1', '2']));
+    const gen = calls.find((c) => c.url.includes('/generate-'));
+    assert.equal(gen.url, '/api/workflows/12/generate-python?modular=1');
+    assert.equal(gen.init.headers.Authorization, 'Bearer tok');
 });
 
 test('currentVersion throws the server text on a refusal or failure', async () => {
-    const run = (api) => load({ fetch: api.fetch }).currentVersion(12, 'adk', 'modular');
+    // The graph answers; the compile endpoint refuses.
+    const run = (api) => load({
+        fetch: (url, init) => (url.includes('/generate-')
+            ? api.fetch(url, init)
+            : backend({ success: true, data: { graph: { nodes: [] } } }).fetch(url, init)),
+    }).currentVersion(12, 'adk', 'modular');
     await assert.rejects(run(backend({ success: false, error: 'Loop not supported' })), { message: 'Loop not supported' });
     await assert.rejects(run(backend({ error: 'Not yours' }, { ok: false, status: 403 })), { message: 'Not yours' });
     await assert.rejects(run(backend('', { ok: false, status: 500 })), { message: 'HTTP 500' });
@@ -195,6 +251,13 @@ test('health: true when the runner answers, false otherwise', async () => {
     assert.equal(up.calls[0].url, 'http://127.0.0.1:8765/health');
     assert.equal(await load({ fetch: server(() => ({ status: 500 })).fetch }).health(), false);
     assert.equal(await load({ fetch: async () => { throw new TypeError('refused'); } }).health(), false);
+});
+
+test('health: the guest edition has no local runner and asks nothing', async () => {
+    const up = server(() => ({}));
+    const r = load({ fetch: up.fetch, config: { GPT_EDITION: 'guest' } });
+    assert.equal(await r.health(), false);
+    assert.equal(up.calls.length, 0);
 });
 
 test('start posts the folder and returns the run server url', async () => {

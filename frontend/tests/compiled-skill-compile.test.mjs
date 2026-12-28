@@ -12,7 +12,7 @@ const runnerSrc = read('compiled-runner.js');
 
 const FILES = [
     { path: 'api.py', code: 'WORKFLOW_VERSION = "12-20261228"\n' },
-    { path: 'workflow.py', code: 'PROMPT = "Convert."\n' },
+    { path: 'workflow.py', code: 'NODES = {"1709": "Convert"}\nPROMPT = "Convert."\n' },
     { path: 'README.md', code: '# Convert all\n' },
 ];
 
@@ -54,6 +54,7 @@ function makeEditor({ stored = {}, files = new Map(), current = 12, swarm = fals
     const R = ctx.CompiledRunner;
     R.currentVersion = async (...a) => { log.push(['currentVersion', ...a]); return 'v-now'; };
     R.status = async (o) => { log.push(['status', { ...o }]); return status; };
+    R.nodeIds = async (id) => { log.push(['nodeIds', id]); return ['1709', '1710']; };
     const ed = Object.create(ctx.WorkflowEditor.prototype);
     Object.assign(ed, {
         currentWorkflowId: current, currentWorkflowName: 'Convert all', orchestration: swarm ? 'swarm' : 'workflow',
@@ -81,7 +82,7 @@ for (const status of ['out_of_date', 'missing']) {
     test(`compileForSkill: ${status} -> _writeManifest('modular', 'adk') once, compiled true`, async () => {
         const { ed } = makeEditor({ status });
         const calls = [];
-        ed._writeManifest = async (...a) => { calls.push(a); };
+        ed._writeManifest = async (...a) => { calls.push(a); return { root: 'convert_all_adk' }; };
         const out = await ed.compileForSkill(12, 'adk');
         assert.deepEqual(calls, [['modular', 'adk']]);
         assert.equal(out.compiled, true);
@@ -92,7 +93,7 @@ for (const status of ['out_of_date', 'missing']) {
 test('compileForSkill: a stored A2A choice compiles the a2a layout', async () => {
     const { ed, log } = makeEditor({ stored: { 'wf:12:codegen': '{"mode":"a2a"}' } });
     const calls = [];
-    ed._writeManifest = async (...a) => { calls.push(a); };
+    ed._writeManifest = async (...a) => { calls.push(a); return { root: 'convert_all_adk_a2a' }; };
     const out = await ed.compileForSkill(12, 'adk');
     assert.deepEqual(calls, [['a2a', 'adk']]);
     assert.equal(out.root, 'convert_all_adk_a2a');
@@ -107,7 +108,7 @@ test('compileForSkill: LangGraph names the folder after the codegen mode', async
 
 test('compileForSkill: opens the promoted workflow', async () => {
     const { ed, log } = makeEditor({ current: 5 });
-    ed._writeManifest = async () => {};
+    ed._writeManifest = async () => ({ root: 'convert_all_adk' });
     await ed.compileForSkill(12, 'adk');
     assert.deepEqual(log[0], ['load', 12]);
     assert.equal(log.filter((l) => l[0] === 'load').length, 1);
@@ -127,7 +128,7 @@ test('compileForSkill: a workflow that could not be opened is not compiled', asy
 
 test('compileForSkill: the open workflow is not reloaded', async () => {
     const { ed, log } = makeEditor({ current: 12 });
-    ed._writeManifest = async () => {};
+    ed._writeManifest = async () => ({ root: 'convert_all_adk' });
     await ed.compileForSkill(12, 'adk');
     assert.equal(log.filter((l) => l[0] === 'load').length, 0);
 });
@@ -147,8 +148,29 @@ test('compileForSkill: a compiler refusal propagates unchanged', async () => {
     await assert.rejects(ed.compileForSkill(12, 'adk'), { message: 'Agent "Convert" has no model' });
 });
 
+test('compileForSkill: a package written under another folder than the one it will be run from is refused', async () => {
+    const { ed } = makeEditor({ status: 'missing' });
+    ed.currentWorkflowName = 'Dispatcher (demo)';
+    ed._writeManifest = async () => ({ root: 'dispatcher_demo__modular' });
+    await assert.rejects(ed.compileForSkill(12, 'langgraph'), { message: 'genesis.compiledRootMismatch' });
+    ed._writeManifest = async () => ({ root: 'dispatcher_demo_modular' });
+    assert.equal((await ed.compileForSkill(12, 'langgraph')).root, 'dispatcher_demo_modular');
+});
+
+test('compileForSkill: an all-punctuation name is named workflow_<id>, as the server does', async () => {
+    const { ed } = makeEditor({ status: 'up_to_date' });
+    ed.currentWorkflowName = '(!!)';
+    assert.equal((await ed.compileForSkill(12, 'langgraph')).root, 'workflow_12_modular');
+});
+
+test('_runnerStartCmd is CompiledRunner.runnerStartCmd', async () => {
+    const { ed, R } = makeEditor();
+    R.runnerStartCmd = async () => 'cd X && python main.py';
+    assert.equal(await ed._runnerStartCmd(), 'cd X && python main.py');
+});
+
 test('_writeManifest writes compiled_version.json with the fingerprint of the written files', async () => {
-    const { ed, files, R } = makeEditor();
+    const { ed, files, R, log } = makeEditor();
     const data = await ed._writeManifest('modular', 'adk');
     assert.equal(data.root, 'convert_all_adk');
     assert.equal(files.get('python/scripts/convert_all_adk/api.py'), FILES[0].code);
@@ -156,7 +178,9 @@ test('_writeManifest writes compiled_version.json with the fingerprint of the wr
     assert.deepEqual(Object.keys(v).sort(), ['compiled_at', 'framework', 'version', 'workflow_id']);
     assert.equal(v.workflow_id, 12);
     assert.equal(v.framework, 'adk');
-    assert.equal(v.version, await R.fingerprint(FILES));
+    assert.equal(v.version, await R.fingerprint(FILES, ['1709', '1710']));
+    assert.notEqual(v.version, await R.fingerprint(FILES));
+    assert.deepEqual(log.filter((l) => l[0] === 'nodeIds'), [['nodeIds', 12]]);
     assert.equal(new Date(v.compiled_at).toISOString(), v.compiled_at);
 });
 

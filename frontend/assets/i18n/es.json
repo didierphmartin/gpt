@@ -121,13 +121,15 @@
   "genesis": {
     "promoteAgain": "Esta habilidad se creó con una versión anterior de la promoción a habilidad. Vuelve a promover el workflow #{{id}} para actualizarla.",
     "compiledOpenFailed": "No se pudo abrir el workflow #{{id}}, así que no se compiló.",
-    "compiledSwarm": "Un workflow swarm (conversación) aún no puede ser una habilidad compilada: elige Interpretado.",
+    "compiledSwarm": "Un workflow swarm (conversación) aún no puede ser una habilidad compilada: elija Interpretado.",
     "compiledOutOfDate": "El workflow #{{id}} cambió desde que se compiló para {{framework}}. Vuelva a compilarlo (menú Compilar) o promuévalo de nuevo.",
-    "compiledMissing": "El workflow #{{id}} no está compilado para {{framework}}. Compílalo (menú Compilar) o promuévalo de nuevo.",
+    "compiledMissing": "El workflow #{{id}} no está compilado para {{framework}}. Compílelo (menú Compilar) o promuévalo de nuevo.",
     "compiledRunnerDown": "El ejecutor local no está en marcha. Inícielo con: {{cmd}}",
-    "compiledGate": "Este workflow pide la aprobación de una persona durante la ejecución, y una ejecución de habilidad no puede responderla. Ejecútelo desde el editor de workflows.",
+    "compiledGate": "Este workflow pide la aprobación de una persona durante la ejecución, y una ejecución de habilidad no puede responderla: se rechazó. Para aprobarla, ejecute el workflow desde el editor de workflows.",
     "compiledDone": "🧬 **Workflow #{{id}} completado** ({{framework}})",
     "compiledFailed": "⚠️ El workflow #{{id}} ({{framework}}) falló: {{message}}",
+    "compiledRootMismatch": "El programa compilado se escribió en python/scripts/{{written}}/, pero la habilidad lo busca en python/scripts/{{expected}}/, así que nunca se ejecutaría. No se creó la habilidad.",
+    "compiledFolderAccess": "El workflow #{{id}} se ejecuta desde su carpeta local synergyAI, que este navegador quizá aún no pueda abrir. Permita el acceso a la carpeta (Ajustes → Almacenamiento, o el aviso de carpeta que muestra la aplicación) y vuelva a pedirlo.",
     "title": "Promoción a habilidades",
     "subtitle": "Convierte conversaciones y workflows repetidos en habilidades. Sugerir solo lista candidatos; Preguntar requiere tu aprobación antes de crear; Auto crea dentro del presupuesto.",
     "mode": {

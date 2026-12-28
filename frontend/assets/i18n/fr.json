@@ -125,9 +125,11 @@
     "compiledOutOfDate": "Le workflow #{{id}} a changé depuis sa compilation pour {{framework}}. Recompilez-le (menu Compiler) ou promouvez-le à nouveau.",
     "compiledMissing": "Le workflow #{{id}} n'est pas compilé pour {{framework}}. Compilez-le (menu Compiler) ou promouvez-le à nouveau.",
     "compiledRunnerDown": "Le runner local n'est pas lancé. Démarrez-le avec : {{cmd}}",
-    "compiledGate": "Ce workflow demande l'approbation d'une personne pendant son exécution, à laquelle une exécution de compétence ne peut pas répondre. Lancez-le depuis l'éditeur de workflows.",
+    "compiledGate": "Ce workflow demande l’approbation d’une personne pendant son exécution, à laquelle une exécution de compétence ne peut pas répondre : elle a été refusée. Pour l’approuver, exécutez le workflow depuis l’éditeur de workflows.",
     "compiledDone": "🧬 **Workflow #{{id}} terminé** ({{framework}})",
     "compiledFailed": "⚠️ Le workflow #{{id}} ({{framework}}) a échoué : {{message}}",
+    "compiledRootMismatch": "Le programme compilé a été écrit dans python/scripts/{{written}}/, mais la compétence le cherche dans python/scripts/{{expected}}/ : il ne s’exécuterait jamais. La compétence n’a pas été créée.",
+    "compiledFolderAccess": "Le workflow #{{id}} s’exécute depuis votre dossier local synergyAI, que ce navigateur ne peut peut-être pas encore ouvrir. Autorisez l’accès au dossier (Paramètres → Stockage, ou la demande d’accès au dossier affichée par l’application), puis redemandez.",
     "title": "Promotion en compétences",
     "subtitle": "Transformez les conversations et workflows répétés en compétences. Suggérer se contente de lister des candidats ; Demander exige votre approbation avant la création ; Auto crée dans la limite du budget.",
     "mode": {

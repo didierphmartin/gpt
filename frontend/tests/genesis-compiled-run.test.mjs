@@ -16,7 +16,7 @@ const CMD = 'cd synergyAI && python3 main.py';
  */
 function load({
     healthy = true, name = 'Convert all', folders = ['convert_all_modular'], current = folders,
-    version = async () => 'v1', run = async () => ({ output: 'the result $& {{id}}' }),
+    version = async () => 'v1', run = async () => ({ output: 'the result $& {{id}}' }), folderState = 'granted',
 } = {}) {
     const el = () => ({ textContent: '', innerHTML: '', className: '', appendChild() {}, remove() {} });
     const calls = [];
@@ -26,7 +26,11 @@ function load({
         document: { createElement: el, head: el(), body: el(), getElementById: () => null, querySelectorAll: () => [], addEventListener() {} },
         addEventListener() {},
         apiUrl: (p) => '/api' + p,
-        fetch: async () => ({ ok: true, json: async () => ({ success: true, data: { id: 12, name } }) }),
+        fetch: async (url, init = {}) => {
+            calls.push(['fetch', url, init.method || 'GET', init.body ? JSON.parse(init.body) : null]);
+            return { ok: true, json: async () => ({ success: true, data: { id: 12, name } }) };
+        },
+        localFs: { getStatus: async () => ({ state: folderState }) },
         chatApp: { messages: [], addMessage(role, text) { this.messages.push({ role, text }); } },
         // The workflow editor must never be touched.
         get workflowEditor() { throw new Error('the workflow editor was touched'); },
@@ -34,10 +38,10 @@ function load({
     ctx.window = ctx;
     ctx.CompiledRunner = {
         FRAMEWORKS: ['langgraph', 'adk', 'maf', 'nooa'],
-        health: async () => healthy,
+        health: async () => { calls.push(['health']); return healthy; },
         runnerStartCmd: async () => CMD,
         codegenMode: () => 'modular',
-        rootName: (n, mode, framework) => n.replace(/ /g, '_').toLowerCase() + '_' + (framework === 'langgraph' ? mode : framework),
+        rootName: (n, mode, framework, swarm, id) => (calls.push(['rootName', n, mode, framework, swarm, id]), 0) || n.replace(/ /g, '_').toLowerCase() + '_' + (framework === 'langgraph' ? mode : framework),
         currentVersion: async (...a) => { calls.push(['currentVersion', ...a]); return version(); },
         async status({ workflowId, framework, root, version: v }) {
             calls.push(['status', workflowId, framework, root, v]);
@@ -46,7 +50,11 @@ function load({
         },
         async start(root) { calls.push(['start', root]); return 'http://127.0.0.1:9001/'; },
         async verify(url, id) { calls.push(['verify', url, id]); return { base: 'http://127.0.0.1:9001', version: '1' }; },
-        async run(target, prompt, opts) { calls.push(['run', target.base, prompt]); return run(opts); },
+        async run(target, prompt, opts) {
+            calls.push(['run', target.base, prompt]);
+            target.runId = 'r1';
+            return run(opts);
+        },
     };
     vm.createContext(ctx);
     vm.runInContext(read('genesis-panel.js'), ctx);
@@ -146,26 +154,67 @@ test('a failed run is reported', async () => {
     assert.deepEqual(g.texts(), ['⚠️ Workflow #12 (LangGraph) failed: boom $&']);
 });
 
-test('a gate_request is reported, the stream closed and nothing more is waited for or posted', async () => {
-    let closed = 0;
+const GATE = 'This workflow asks a person for approval during its run, which a skill run cannot answer: it was declined. To approve it, run the workflow from the workflow editor.';
+
+test('a gate_request is denied on the run server, said once, and the run is still followed to its end', async () => {
     let finish;
     const g = load({
         run: ({ onEvent, onStream }) => new Promise((resolve) => {
             finish = resolve;
-            onStream({ close() { closed++; } });
+            assert.equal(onStream, undefined);   // the stream is not closed early: the run is followed to its end
             onEvent({ type: 'message', text: 'working' });
-            onEvent({ type: 'gate_request', kind: 'approval' });
-            onEvent({ type: 'gate_request', kind: 'approval' });
+            onEvent({ type: 'gate_request', kind: 'approval', tool_call_id: 'g1' });
+            onEvent({ type: 'gate_request', kind: 'approval', tool_call_id: 'g2' });
         }),
     });
     g.started();
     await settle();
-    finish({ output: 'late' });
+    const posts = g.calls.filter((c) => c[0] === 'fetch' && c[2] === 'POST');
+    assert.deepEqual(posts.map((c) => c[1]), [
+        'http://127.0.0.1:9001/runs/r1/tool-result', 'http://127.0.0.1:9001/runs/r1/tool-result']);
+    assert.deepEqual(posts.map((c) => c[3]), [
+        { tool_call_id: 'g1', decision: 'denied', comment: GATE },
+        { tool_call_id: 'g2', decision: 'denied', comment: GATE }]);
+    assert.deepEqual(g.texts(), [GATE]);
+    finish({ output: 'done without approval' });
     await settle();
-    assert.equal(closed, 1);
-    assert.deepEqual(g.texts(), [
-        'This workflow asks a person for approval during its run, which a skill run cannot answer. Run it from the workflow editor.',
-    ]);
+    assert.deepEqual(g.texts(), [GATE, '🧬 **Workflow #12 completed** (LangGraph)\n\ndone without approval']);
+});
+
+test('a denied gate that fails the run reports the failure', async () => {
+    let fail;
+    const g = load({
+        run: ({ onEvent }) => new Promise((_, reject) => {
+            fail = reject;
+            onEvent({ type: 'gate_request', kind: 'approval', tool_call_id: 'g1' });
+        }),
+    });
+    g.started();
+    await settle();
+    fail(new Error('approval denied'));
+    await settle();
+    assert.deepEqual(g.texts(), [GATE, '⚠️ Workflow #12 (LangGraph) failed: approval denied']);
+});
+
+const NO_FOLDER = 'Workflow #12 runs from your local synergyAI folder, which this browser may not open yet. Allow folder access (Settings → Storage, or the folder prompt the app shows), then ask again.';
+
+test('a local folder this browser may not open: say to allow access, and nothing starts', async () => {
+    for (const folderState of ['prompt', 'denied', 'none']) {
+        const g = load({ folderState });
+        g.started();
+        await settle();
+        assert.deepEqual(g.texts(), [NO_FOLDER], folderState);
+        assert.equal(g.did('health').length, 0);
+        assert.equal(g.did('status').length, 0);
+        assert.equal(g.did('start').length, 0);
+    }
+});
+
+test('the folder name is the one the server gives, from the workflow id too', async () => {
+    const g = load();
+    g.started();
+    await settle();
+    assert.deepEqual(g.did('rootName'), [['rootName', 'Convert all', 'modular', 'langgraph', false, 12]]);
 });
 
 test('the texts are the translated ones', async () => {
@@ -178,7 +227,8 @@ test('the texts are the translated ones', async () => {
 
 test('the three languages have every compiled-run text, with the same placeholders', () => {
     const holes = (s) => (s.match(/\{\{\w+\}\}/g) || []).sort();
-    for (const key of ['compiledOutOfDate', 'compiledMissing', 'compiledRunnerDown', 'compiledGate', 'compiledDone', 'compiledFailed']) {
+    for (const key of ['compiledOutOfDate', 'compiledMissing', 'compiledRunnerDown', 'compiledGate', 'compiledDone', 'compiledFailed',
+        'compiledFolderAccess', 'compiledRootMismatch']) {
         assert.ok(EN.genesis[key], key);
         for (const lang of ['es', 'fr']) {
             const v = JSON.parse(readFileSync(new URL(`../assets/i18n/${lang}.json`, import.meta.url), 'utf8')).genesis[key];

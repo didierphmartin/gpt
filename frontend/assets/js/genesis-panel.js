@@ -246,9 +246,15 @@
             }
         };
         (async () => {
-            let gated = false;
             try {
                 const R = window.CompiledRunner;
+                // The package is read from the local folder: after a browser restart it needs access again,
+                // and without it every package would read as missing.
+                const folder = await window.localFs?.getStatus?.();
+                if (folder?.state !== 'granted') {
+                    post(text('compiledFolderAccess', 'Workflow #{{id}} runs from your local synergyAI folder, which this browser may not open yet. Allow folder access (Settings → Storage, or the folder prompt the app shows), then ask again.'));
+                    return;
+                }
                 if (!(await R.health())) {
                     post(text('compiledRunnerDown', 'The local runner is not running. Start it with: {{cmd}}',
                         { cmd: await R.runnerStartCmd() }));
@@ -258,7 +264,7 @@
                 const body = await resp.json();
                 if (!resp.ok || !body.data) throw new Error(body.error || `HTTP ${resp.status}`);
                 const mode = R.codegenMode(id);
-                const root = R.rootName(body.data.name, mode, framework);
+                const root = R.rootName(body.data.name, mode, framework, false, id);
                 let version = null, refusal = null;
                 try { version = await R.currentVersion(id, framework, mode); } catch (e) { refusal = e; }
                 if (refusal?.name === 'TypeError') throw refusal; // no answer from the server
@@ -275,20 +281,24 @@
                 }
                 toast(`▶ Running workflow #${id} (skill run ${runNo})…`, 'info');
                 const target = await R.verify(await R.start(root), id);
-                let stream = null;
+                let gated = false;
                 const done = await R.run(target, String(prompt), {
-                    onStream: (es) => { stream = es; },
-                    onEvent: (ev) => {
-                        if (ev?.type !== 'gate_request' || gated) return;
-                        // Nobody can answer from here: stop listening (the run server keeps its run).
-                        gated = true;
-                        stream?.close();
-                        post(text('compiledGate', 'This workflow asks a person for approval during its run, which a skill run cannot answer. Run it from the workflow editor.'));
+                    onEvent: async (ev) => {
+                        if (ev?.type !== 'gate_request') return;
+                        // Nobody can answer from here: decline it, or the run server approves it on its own after
+                        // its timeout while holding the run. The run goes on and its outcome is posted as usual.
+                        const gate = text('compiledGate', 'This workflow asks a person for approval during its run, which a skill run cannot answer: it was declined. To approve it, run the workflow from the workflow editor.');
+                        if (!gated) { gated = true; post(gate); }
+                        await fetch(`${target.base}/runs/${target.runId}/tool-result`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ tool_call_id: ev.tool_call_id, decision: 'denied', comment: gate }),
+                        });
                     },
                 });
-                if (!gated) post(`${text('compiledDone', '🧬 **Workflow #{{id}} completed** ({{framework}})')}\n\n${done.output || ''}`);
+                post(`${text('compiledDone', '🧬 **Workflow #{{id}} completed** ({{framework}})')}\n\n${done.output || ''}`);
             } catch (e) {
-                if (!gated) post(text('compiledFailed', '⚠️ Workflow #{{id}} ({{framework}}) failed: {{message}}', { message: String(e?.message || e) }));
+                post(text('compiledFailed', '⚠️ Workflow #{{id}} ({{framework}}) failed: {{message}}', { message: String(e?.message || e) }));
             }
         })();
         return JSON.stringify({ started: true, run: runNo });
@@ -459,7 +469,7 @@ if __name__ == "__main__":
             const { name } = (await r.json()).data;
             const mode = R.codegenMode(wfId);
             for (const framework of R.FRAMEWORKS) {
-                if (await R.hasPackage(R.rootName(name, mode, framework))) return framework;
+                if (await R.hasPackage(R.rootName(name, mode, framework, false, wfId))) return framework;
             }
         } catch (e) {
             console.warn('[genesis] compiled packages not checked:', e);
@@ -483,6 +493,7 @@ if __name__ == "__main__":
 
     /** Write skills/<name>/SKILL.md (+ scripts/run.py for workflow-backed skills). */
     async function writeSkillFolder(p) {
+        delete p.compileNotice;   // a retry must not show an earlier attempt's warning
         await requireLocalFs();
         const wfId = workflowIdOf(p);
 

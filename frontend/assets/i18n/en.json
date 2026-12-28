@@ -125,9 +125,11 @@
     "compiledOutOfDate": "Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.",
     "compiledMissing": "Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu), or promote it again.",
     "compiledRunnerDown": "The local runner is not running. Start it with: {{cmd}}",
-    "compiledGate": "This workflow asks a person for approval during its run, which a skill run cannot answer. Run it from the workflow editor.",
+    "compiledGate": "This workflow asks a person for approval during its run, which a skill run cannot answer: it was declined. To approve it, run the workflow from the workflow editor.",
     "compiledDone": "🧬 **Workflow #{{id}} completed** ({{framework}})",
     "compiledFailed": "⚠️ Workflow #{{id}} ({{framework}}) failed: {{message}}",
+    "compiledRootMismatch": "The compiled program was written to python/scripts/{{written}}/, but the skill looks for it in python/scripts/{{expected}}/, so it would never run. The skill was not created.",
+    "compiledFolderAccess": "Workflow #{{id}} runs from your local synergyAI folder, which this browser may not open yet. Allow folder access (Settings → Storage, or the folder prompt the app shows), then ask again.",
     "title": "Skill promotion",
     "subtitle": "Turn repeated conversations and workflows into skills. Suggest lists candidates only; Ask requires your approval before building; Auto builds within budget.",
     "mode": {

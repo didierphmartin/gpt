@@ -293,6 +293,15 @@ test('while a compiled skill builds, both buttons are off and the dialog says it
     assert.equal(d.approve.textContent, 'Create skill');
 });
 
+test('a retry as Interpreted carries no warning from an earlier compiled attempt', async () => {
+    const d = openDialog({ mode: 'interpreted', editor: compilingEditor().editor });
+    d.p.compileNotice = 'No Copilot token.';
+    await d.click();
+    assert.equal(d.p.compileNotice, undefined);
+    const toast = d.toasts.find((n) => n.id === 'genesis-toast');
+    assert.equal(toast.textContent, 'Skill created: convert-all');
+});
+
 test('the compile warning is shown with the created skill', async () => {
     const { editor } = compilingEditor();
     let notice = '<div class="compile-notice" role="alert">No Copilot token.</div>';
