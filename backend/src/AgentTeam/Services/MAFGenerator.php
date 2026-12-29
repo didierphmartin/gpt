@@ -126,7 +126,11 @@ class MAFGenerator
     {
         CompiledA2AEmit::refuse($analyzed);
         $analyzed['package'] = true;
-        $runNodes = array_map(fn() => self::A2A_RUN_NODE, CompiledA2AEmit::layout($analyzed));
+        $schemaNodes = self::schemaNodes($analyzed);
+        $runNodes = [];
+        foreach (CompiledA2AEmit::layout($analyzed) as $nid => $_) {
+            $runNodes[$nid] = isset($schemaNodes[(string) $nid]) ? self::withOutputSchemaA2A(self::A2A_RUN_NODE) : self::A2A_RUN_NODE;
+        }
         $files = CompiledPackage::files($analyzed, $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles,
             self::TARGET, 'a2a');
         $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
@@ -139,6 +143,198 @@ class MAFGenerator
                 ? ['code' => self::withCopilotBridgeStart($f['code'], 'the A2A orchestrator')] + $f : $f, $pkg['files']);
         }
         return CompiledArchitectureDoc::attach($pkg, $analyzed, 'maf', 'a2a');
+    }
+
+    /**
+     * The nodes whose final answer follows an output schema, by node id: { name, description, strict, schema }.
+     * A dispatcher is never one: its answer is its route (the editor's routing turn carries no schema either).
+     */
+    private static function schemaNodes(array $analyzed): array
+    {
+        $menus = WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
+        $out = [];
+        foreach ((array) ($analyzed['agents'] ?? []) as $id => $ag) {
+            if (is_array($ag['output_schema'] ?? null) && !isset($menus[(string) $id])) {
+                $out[(string) $id] = $ag['output_schema'];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * A compile refuses a node whose output schema this program cannot apply: a provider that cannot force one
+     * (GitHub Copilot mode rewrites every node's provider to the bridge, which ignores response_format), and a
+     * last skill step that runs a skill script -- that step's deliverable is the script's file or the authored
+     * document, which no response_format can shape.
+     */
+    private static function refuseUnappliedSchemas(array $analyzed): void
+    {
+        foreach (self::schemaNodes($analyzed) as $id => $schema) {
+            $ag = $analyzed['agents'][$id];
+            $name = (string) ($ag['name'] ?? "agent_{$id}");
+            $provider = (string) ($ag['provider'] ?? 'claude');
+            if ($provider === CopilotCompile::MODE) {
+                throw new RuntimeException('Node "' . $name . '": '
+                    . \Quantis\AIPortfolioAssistant\Services\OutputSchema::unsupportedMessage('GitHub Copilot'));
+            }
+            \Quantis\AIPortfolioAssistant\Services\OutputSchema::refuseUnsupported($schema, $provider, $name);
+            $skills = (array) ($ag['skills'] ?? []);
+            $last = $skills === [] ? null : $skills[array_key_last($skills)];
+            if (is_array($last) && trim((string) ($last['dir'] ?? '')) !== '') {
+                throw new RuntimeException('Node "' . $name . '": its output schema applies to its last skill step, "'
+                    . $last['dir'] . '", which runs a skill script; the Microsoft Agent Framework program cannot shape '
+                    . "a script's deliverable to a schema. Make an inline skill the last step, or remove the node's output schema.");
+            }
+        }
+    }
+
+    /** The OutputSchemas class: MAF's response_format for a node's schema, and the node's answer as JSON text. */
+    private static function outputSchemaBlock(): string
+    {
+        return <<<'PY'
+        class OutputSchemas:
+            """A node's output schema (its form's), forced on the provider by MAF's structured output.
+
+            The run's options carry response_format in OpenAI's json_schema shape, which every client here reads:
+            OpenAIChatCompletionClient sends it as is (OpenAI, Gemini's OpenAI endpoint), AnthropicClient turns its
+            "json_schema" into Claude's output_config.format. Tools still run; the final answer is the JSON.
+            """
+
+            @staticmethod
+            def run_options(schema: dict) -> dict:
+                """Agent.run options that force `schema` ({name, description, strict, schema}) on the answer."""
+                return {"response_format": {"type": "json_schema", "json_schema": {
+                    "name": schema["name"], "description": schema["description"],
+                    "strict": schema["strict"], "schema": schema["schema"]}}}
+
+            @staticmethod
+            def answer(node_name: str, response) -> str:
+                """The node's output: the structured answer as JSON text. An answer that is not JSON fails the node."""
+                try:
+                    value = response.value   # MAF parses the answer against the run's response_format
+                except Exception as e:
+                    raise RuntimeError(f'Node "{node_name}": its answer is not the JSON its output schema asks for '
+                                       f'({str(e)[:200]}).') from None
+                if value is None:
+                    raise RuntimeError(f'Node "{node_name}": it gave no answer, and its output schema asks for JSON.')
+                return json.dumps(value, ensure_ascii=False)
+        PY;
+    }
+
+    /** $code with each anchor replaced exactly once ($edits: anchor => replacement); $where names the block. */
+    private static function editedOnce(string $code, array $edits, string $where): string
+    {
+        foreach ($edits as $anchor => $with) {
+            if (substr_count($code, $anchor) !== 1) {
+                throw new \LogicException("MAF: {$where} no longer matches: " . trim(strtok($anchor, "\n")));
+            }
+            $code = str_replace($anchor, $with, $code);
+        }
+        return $code;
+    }
+
+    /**
+     * Output schemas: AgentNodeExecutor's agent turn forces the node's schema (a node without skills), else the
+     * last skill step does (SkillRuntime.run_step's output_schema).
+     */
+    private static function withOutputSchemaExecutor(string $block): string
+    {
+        return self::editedOnce($block, [
+            <<<'PY'
+                text = (await agent.run(self._framed_input())).text or ""
+                # Mandatory post-steps: every skill bound to this node in the editor.
+                for _skill in ad.get("skills", []):
+
+        PY => <<<'PY'
+                # The node's output schema shapes its final answer: this turn's, or its last skill step's.
+                _skills = ad.get("skills", [])
+                _schema = ad.get("output_schema")
+                if _schema and not _skills:
+                    text = OutputSchemas.answer(name, await agent.run(self._framed_input(),
+                                                                       options=OutputSchemas.run_options(_schema)))
+                else:
+                    text = (await agent.run(self._framed_input())).text or ""
+                # Mandatory post-steps: every skill bound to this node in the editor.
+                for _i, _skill in enumerate(_skills):
+
+        PY,
+            <<<'PY'
+                                                       ad["max_tokens"], ad["temperature"],
+                                                       ad.get("thinking"))
+                    ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
+
+        PY => <<<'PY'
+                                                       ad["max_tokens"], ad["temperature"],
+                                                       ad.get("thinking"),
+                                                       output_schema=_schema if _i == len(_skills) - 1 else None,
+                                                       node_name=name)
+                    ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
+
+        PY,
+        ], 'the agent executor');
+    }
+
+    /** Output schemas: SkillRuntime.run_step forces the node's schema on its (inline) step when it is the last one. */
+    private static function withOutputSchemaSkillStep(string $block): string
+    {
+        return self::editedOnce($block, [
+            "    async def run_step(cls, skill, prior, user_prompt, provider, model, max_tokens, temperature, thinking=None):\n"
+                => "    async def run_step(cls, skill, prior, user_prompt, provider, model, max_tokens, temperature, thinking=None,\n"
+                 . "                       output_schema=None, node_name=\"\"):\n",
+            "        \"skill skipped\", never to a stub replacing the node's real output.\n"
+                => "        \"skill skipped\", never to a stub replacing the node's real output.\n"
+                 . "        `output_schema` (the node's, on its last step only): the inline step's answer is that JSON,\n"
+                 . "        and an answer that is not fails the node instead of keeping `prior`.\n",
+            <<<'PY'
+                          default_options=opts)
+            try:
+                text = (await agent.run(material_msg)).text or ""
+
+PY => <<<'PY'
+                          default_options=opts)
+            if output_schema:
+                return OutputSchemas.answer(node_name, await agent.run(
+                    material_msg, options=OutputSchemas.run_options(output_schema)))
+            try:
+                text = (await agent.run(material_msg)).text or ""
+
+PY,
+        ], 'the skill step');
+    }
+
+    /** Output schemas: an A2A server's run_node for a node with a schema (its agent turn or its last skill step). */
+    private static function withOutputSchemaA2A(string $runNode): string
+    {
+        return self::editedOnce($runNode, [
+            "async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:\n"
+                . "    \"\"\"One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it).\"\"\"\n"
+                => "async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list, schema: dict | None = None) -> str:\n"
+                 . "    \"\"\"One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it);\n"
+                 . "    with `schema` (the node's output schema), its answer is that JSON.\"\"\"\n",
+            "    return (await agent.run(text)).text or \"\"\n"
+                => "    if schema:\n"
+                 . "        return OutputSchemas.answer(ad[\"name\"], await agent.run(text, options=OutputSchemas.run_options(schema)))\n"
+                 . "    return (await agent.run(text)).text or \"\"\n",
+            <<<'PY'
+    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None])
+    for skill in ad.get("skills", []):
+        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
+                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"))
+
+PY => <<<'PY'
+    # The node's output schema shapes its final answer: this turn's, or its last skill step's.
+    skills = ad.get("skills", [])
+    schema = ad.get("output_schema")
+    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None],
+                                 schema if not skills else None)
+    for i, skill in enumerate(skills):
+        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
+                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"),
+                                           output_schema=schema if i == len(skills) - 1 else None,
+                                           node_name=ad["name"])
+
+PY,
+        ], 'the A2A run_node');
     }
 
     /**
@@ -316,6 +512,8 @@ PY;
         // temperature against an exact allowed value then reject it ("only 0.6 is allowed").
         // Force the shortest round-tripping representation for all float emission here.
         ini_set('serialize_precision', '-1');
+        self::refuseUnappliedSchemas($analyzed);
+        $schemas = self::schemaNodes($analyzed) !== [];   // a node's output schema: OutputSchemas, and the turns that force it
         $parts = [];
         $copilot = CopilotCompile::isCopilot($analyzed);
         $parts[] = $copilot ? self::withCopilotBridgeStart(self::headerBlock($analyzed), 'the program header') : self::headerBlock($analyzed);
@@ -327,6 +525,13 @@ PY;
             'honored here. To support a new provider: add it to',
             'ProviderClients.OPENAI_COMPATIBLE (or a dedicated branch in make).');
         $parts[] = $copilot ? self::withCopilotClient(self::clientFactoryBlock()) : self::clientFactoryBlock();
+        if ($schemas) {
+            $parts[] = self::banner('OUTPUT SCHEMAS',
+                'A node with an output schema ends with that JSON: its run forces',
+                'it through MAF\'s response_format (AGENTS[...]["output_schema"]),',
+                'and its output is the answer as JSON text.');
+            $parts[] = self::outputSchemaBlock();
+        }
         if (!empty($analyzed['usedCatalog'])) {
             $parts[] = self::banner('MCP SERVER REGISTRY',
                 'Baked at generation time from the workflow editor config.',
@@ -375,7 +580,7 @@ PY;
                 'for script-first skills). A failed step degrades to "skill',
                 'skipped" — it can never destroy the node output.');
             $parts[] = PythonEmitHelpers::skillDepsBlock();   // SKILLS_DIR + _ensure_skill_deps
-            $parts[] = self::skillRunnerBlock();
+            $parts[] = $schemas ? self::withOutputSchemaSkillStep(self::skillRunnerBlock()) : self::skillRunnerBlock();
         }
         if (!empty($analyzed['playbooks'])) {
             $parts[] = self::banner('PLAYBOOK NODES',
@@ -419,7 +624,7 @@ PY;
             'the graph node implementations (fan-in barrier -> agent -> skills).',
             'To change a node\'s provider/model/tools: edit the workflow in the',
             'editor and re-generate — do not hand-edit AGENTS.');
-        $parts[] = self::agentsBlock($analyzed);
+        $parts[] = $schemas ? self::withOutputSchemaExecutor(self::agentsBlock($analyzed)) : self::agentsBlock($analyzed);
         // globalsBlock MUST precede orchestrationBlock: DEFAULT_PROMPT is used as
         // the default parameter value in `main()`'s signature, which Python resolves
         // at def-execution time (when the `async def main` line runs), so it must
@@ -1374,6 +1579,7 @@ PY;
         $entries = [];
         $literals = [];
         $defaultModels = (array) ($analyzed['providerDefaultModels'] ?? []);
+        $schemaNodes = self::schemaNodes($analyzed);
         $docById = [];
         foreach (PlaybookEmit::docNodes($analyzed) as $dn) {
             $docById[$dn['id']] = $dn;
@@ -1416,7 +1622,10 @@ PY;
                 . '"max_tokens": ' . (int) ($ag['max_tokens'] ?? 4096) . ', '
                 . '"temperature": ' . json_encode((float) ($ag['temperature'] ?? 0.7)) . ', '
                 . '"thinking": ' . (in_array($ag['thinking'] ?? null, ['on', 'off'], true)
-                                    ? PythonEmitHelpers::pyStr($ag['thinking']) : 'None') . '}';
+                                    ? PythonEmitHelpers::pyStr($ag['thinking']) : 'None')
+                // The node's output schema ({ name, description, strict, schema }): only on a node that has one.
+                . (isset($schemaNodes[(string) $id]) ? ', "output_schema": ' . PythonEmitHelpers::pyLiteral($schemaNodes[(string) $id]) : '')
+                . '}';
             $entries[] = '    ' . PythonEmitHelpers::pyStr((string) $id) . ': ' . $literals[(string) $id] . ',';
         }
         // Agents in separate files: each agents/<name>.py holds its own entry; workflow.py fills AGENTS.
