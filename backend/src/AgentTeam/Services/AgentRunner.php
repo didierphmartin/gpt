@@ -173,7 +173,7 @@ class AgentRunner
             // Resolved upstream by GraphWorkflowRunner from node config. A provider that cannot force it fails the node.
             if (!empty($context['output_schema']) && is_array($context['output_schema'])) {
                 if (!\Quantis\AIPortfolioAssistant\Services\OutputSchema::supportedBy($provider)) {
-                    throw new \RuntimeException(\Quantis\AIPortfolioAssistant\Services\OutputSchema::unsupportedMessage(ucfirst($agent->getProvider())));
+                    throw new \RuntimeException(\Quantis\AIPortfolioAssistant\Services\OutputSchema::refusal((string) $agent->getProvider(), $provider));
                 }
                 $options['output_schema'] = $context['output_schema'];
             }

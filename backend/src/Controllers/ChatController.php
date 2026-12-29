@@ -2789,8 +2789,9 @@ class ChatController
             if ($this->outputSchema !== null) {
                 $schemaProvider = $assistant->getLLMManager()->getProvider((string) $options['provider']);
                 if (!$schemaProvider || !\Quantis\AIPortfolioAssistant\Services\OutputSchema::supportedBy($schemaProvider)) {
-                    throw ProviderException::explained((string) $options['provider'],
-                        \Quantis\AIPortfolioAssistant\Services\OutputSchema::unsupportedMessage(ucfirst((string) $options['provider'])), 400);
+                    throw ProviderException::explained((string) $options['provider'], $schemaProvider
+                        ? \Quantis\AIPortfolioAssistant\Services\OutputSchema::refusal((string) $options['provider'], $schemaProvider)
+                        : \Quantis\AIPortfolioAssistant\Services\OutputSchema::unsupportedMessage((string) $options['provider']), 400);
                 }
                 $options['output_schema'] = $this->outputSchema;
             }

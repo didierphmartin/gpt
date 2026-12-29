@@ -24,8 +24,32 @@ def supported_by(provider) -> bool:
     return isinstance(provider, OutputSchemaCapable)
 
 
+_LABELS = {
+    'claude': 'Claude', 'anthropic': 'Claude', 'openai': 'OpenAI', 'gemini': 'Gemini', 'google': 'Gemini',
+    'deepseek': 'DeepSeek', 'grok': 'Grok', 'kimi': 'Kimi', 'glm': 'GLM', 'copilot': 'GitHub Copilot',
+}
+
+
+def label(provider: str) -> str:
+    """A provider key as people read it (claude -> Claude, openai -> OpenAI); unknown keys are capitalised."""
+    key = (provider or '').strip().lower()
+    return _LABELS.get(key, key[:1].upper() + key[1:])
+
+
 def unsupported_message(provider_name: str) -> str:
     """Why a node with an output schema cannot run on this provider."""
-    name = provider_name if provider_name.strip() else 'This provider'
+    name = label(provider_name) if provider_name.strip() else 'This provider'
     return (f"{name} can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, "
             "or remove its output schema.")
+
+
+def refusal(requested: str, provider) -> str:
+    """The refusal for a run: with GitHub Copilot chosen every provider is routed to it, so the message names Copilot."""
+    try:
+        answering = str(provider.getName()).lower()
+    except Exception:
+        answering = ''
+    if answering == 'copilot' and (requested or '').strip().lower() != 'copilot':
+        return (f"{label(requested)} runs through GitHub Copilot here, which can't apply an output schema. "
+                "Remove the node's output schema, or use your own Claude, OpenAI or Gemini key instead of Copilot.")
+    return unsupported_message(requested)

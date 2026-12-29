@@ -67,14 +67,39 @@ final class OutputSchema
     public static function refuseUnsupported(?array $schema, string $provider, string $nodeName): void
     {
         if ($schema !== null && !self::supportedByKey($provider)) {
-            throw new \RuntimeException('Node "' . $nodeName . '": ' . self::unsupportedMessage(ucfirst(strtolower($provider))));
+            throw new \RuntimeException('Node "' . $nodeName . '": ' . self::unsupportedMessage($provider));
         }
     }
 
     /** Why a node with an output schema cannot run on this provider. */
     public static function unsupportedMessage(string $providerName): string
     {
-        $name = trim($providerName) !== '' ? $providerName : 'This provider';
+        $name = trim($providerName) !== '' ? self::label($providerName) : 'This provider';
         return "{$name} can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, or remove its output schema.";
+    }
+
+    /**
+     * The refusal for a run: $requested is the node's provider, $provider the object that would answer. With
+     * GitHub Copilot chosen every provider is routed to it, so the message names Copilot, not the node's provider.
+     */
+    public static function refusal(string $requested, object $provider): string
+    {
+        if ($provider instanceof \Quantis\AIPortfolioAssistant\Contracts\AIProviderInterface
+            && strtolower($provider->getName()) === CopilotAccess::PROVIDER
+            && strtolower(trim($requested)) !== CopilotAccess::PROVIDER) {
+            return self::label($requested) . " runs through GitHub Copilot here, which can't apply an output schema. "
+                . "Remove the node's output schema, or use your own Claude, OpenAI or Gemini key instead of Copilot.";
+        }
+        return self::unsupportedMessage($requested);
+    }
+
+    /** A provider key as people read it (claude -> Claude, openai -> OpenAI); unknown keys are capitalised. */
+    public static function label(string $provider): string
+    {
+        $key = strtolower(trim($provider));
+        return [
+            'claude' => 'Claude', 'anthropic' => 'Claude', 'openai' => 'OpenAI', 'gemini' => 'Gemini', 'google' => 'Gemini',
+            'deepseek' => 'DeepSeek', 'grok' => 'Grok', 'kimi' => 'Kimi', 'glm' => 'GLM', CopilotAccess::PROVIDER => 'GitHub Copilot',
+        ][$key] ?? ucfirst($key);
     }
 }

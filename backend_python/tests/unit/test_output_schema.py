@@ -36,3 +36,20 @@ def test_only_claude_openai_and_gemini_can_force_a_schema():
 def test_the_refusal_names_the_provider_and_what_to_do():
     assert output_schema.unsupported_message('Kimi') == \
         "Kimi can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, or remove its output schema."
+
+
+class _Named:
+    def __init__(self, name):
+        self.name = name
+
+    def getName(self):
+        return self.name
+
+
+def test_with_copilot_chosen_the_refusal_names_copilot():
+    assert output_schema.refusal('claude', _Named('copilot')) == (
+        "Claude runs through GitHub Copilot here, which can't apply an output schema. "
+        "Remove the node's output schema, or use your own Claude, OpenAI or Gemini key instead of Copilot.")
+    assert output_schema.refusal('kimi', _Named('kimi')) == output_schema.unsupported_message('kimi')
+    assert output_schema.unsupported_message('openai').startswith('OpenAI can')
+    assert output_schema.unsupported_message('deepseek').startswith('DeepSeek can')

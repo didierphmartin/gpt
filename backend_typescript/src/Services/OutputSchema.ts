@@ -22,6 +22,17 @@ export function normalizeOutputSchema(inline: unknown): Record<string, any> | nu
   return null;
 }
 
+const LABELS: Record<string, string> = {
+  claude: 'Claude', anthropic: 'Claude', openai: 'OpenAI', gemini: 'Gemini', google: 'Gemini',
+  deepseek: 'DeepSeek', grok: 'Grok', kimi: 'Kimi', glm: 'GLM', copilot: 'GitHub Copilot',
+};
+
+/** A provider key as people read it (claude -> Claude, openai -> OpenAI); unknown keys are capitalised. */
+export function providerLabel(provider: string): string {
+  const key = (provider ?? '').trim().toLowerCase();
+  return LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
+}
+
 export function outputSchemaSupportedBy(provider: unknown): boolean {
   return !!provider && (provider as { outputSchemaCapable?: boolean }).outputSchemaCapable === true;
 }
@@ -35,7 +46,6 @@ export function outputSchemaUnsupportedMessage(providerName: string): string {
 /** Throws the refusal when a schema is set and the provider cannot force it. */
 export function assertOutputSchemaSupported(provider: unknown, providerKey: string, schema: unknown): void {
   if (schema && !outputSchemaSupportedBy(provider)) {
-    const label = providerKey ? providerKey.charAt(0).toUpperCase() + providerKey.slice(1) : '';
-    throw new Error(outputSchemaUnsupportedMessage(label));
+    throw new Error(outputSchemaUnsupportedMessage(providerLabel(providerKey)));
   }
 }

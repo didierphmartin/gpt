@@ -2826,7 +2826,8 @@ class ChatController:
                 schemaProvider = assistant.getLLMManager().getProvider(str(options['provider']))
                 if not schemaProvider or not output_schema.supported_by(schemaProvider):
                     raise ProviderException.explained(str(options['provider']),
-                        output_schema.unsupported_message(str(options['provider']).capitalize()), 400)
+                        output_schema.refusal(str(options['provider']), schemaProvider) if schemaProvider
+                        else output_schema.unsupported_message(str(options['provider'])), 400)
                 options['output_schema'] = self.outputSchema
             response = assistant.chat(message, userId, conversationHistory, options)
 

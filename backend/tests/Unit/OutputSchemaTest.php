@@ -81,4 +81,18 @@ final class OutputSchemaTest extends TestCase
         $this->assertSame(OutputSchema::normalize(self::SCHEMA), OutputSchema::ofNode(['output_schema' => self::SCHEMA, 'output_schema_id' => 9]));
         $this->assertNull(OutputSchema::ofNode(['output_schema_id' => 9]));   // no db: nothing to look up
     }
+
+    public function testWithCopilotChosenTheRefusalNamesCopilot(): void
+    {
+        $copilot = $this->createMock(\Quantis\AIPortfolioAssistant\Contracts\AIProviderInterface::class);
+        $copilot->method('getName')->willReturn('copilot');
+        $this->assertSame("Claude runs through GitHub Copilot here, which can't apply an output schema. "
+            . "Remove the node's output schema, or use your own Claude, OpenAI or Gemini key instead of Copilot.",
+            OutputSchema::refusal('claude', $copilot));
+        $kimi = $this->createMock(\Quantis\AIPortfolioAssistant\Contracts\AIProviderInterface::class);
+        $kimi->method('getName')->willReturn('kimi');
+        $this->assertSame(OutputSchema::unsupportedMessage('kimi'), OutputSchema::refusal('kimi', $kimi));
+        $this->assertStringStartsWith('OpenAI can', OutputSchema::unsupportedMessage('openai'));
+        $this->assertStringStartsWith('DeepSeek can', OutputSchema::unsupportedMessage('deepseek'));
+    }
 }

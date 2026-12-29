@@ -157,7 +157,7 @@ class AgentRunner:
             if not php_empty(outputSchema) and is_php_array(outputSchema):
                 # A provider that cannot force it fails the node.
                 if not output_schema.supported_by(provider):
-                    raise RuntimeError(output_schema.unsupported_message(str(agent.getProvider()).capitalize()))
+                    raise RuntimeError(output_schema.refusal(str(agent.getProvider()), provider))
                 options['output_schema'] = outputSchema
 
             # Build system prompt - workflow logic is defined in manager's instructions

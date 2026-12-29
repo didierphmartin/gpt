@@ -25,3 +25,11 @@ test('a provider that cannot force a schema refuses the node; no schema runs any
   assert.doesNotThrow(() => assertOutputSchemaSupported({ outputSchemaCapable: true }, 'claude', normalizeOutputSchema(SCHEMA)));
 });
 
+
+test('providers are named as people read them', async () => {
+  const { providerLabel } = await import('../src/Services/OutputSchema');
+  assert.equal(providerLabel('openai'), 'OpenAI');
+  assert.equal(providerLabel('deepseek'), 'DeepSeek');
+  assert.equal(providerLabel('copilot'), 'GitHub Copilot');
+  assert.equal(providerLabel('mistral'), 'Mistral');
+});
