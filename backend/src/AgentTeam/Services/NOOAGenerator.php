@@ -19,6 +19,9 @@ use PDO;
  *     method the LLM fulfils via NOOA's CodeAct strategy),
  *   - MCP servers attached natively via nooa.mcp.MCPManager (streamable-http),
  *   - mandatory skill post-steps on the shared _run_skill_script machinery,
+ *   - a node's output schema as its generation method's return type (OutputSchema:
+ *     the schema in NOOA's return_result tool, validated, retried on a mismatch;
+ *     the last skill step carries it when the node has skills),
  *   - a main() driver that awaits each topological layer, with
  *     asyncio.gather for layers holding several nodes (canvas fan-out) and a
  *     verbatim text merge for the Output node (fan-in).
@@ -147,7 +150,9 @@ class NOOAGenerator
     {
         CompiledA2AEmit::refuse($analyzed);
         $analyzed['package'] = true;
-        $runNodes = array_map(fn() => self::A2A_RUN_NODE, CompiledA2AEmit::layout($analyzed));
+        $runNode = self::schemaNodes($analyzed) !== [] ? self::withOutputSchema(self::A2A_RUN_NODE, 'the A2A run_node')
+            : self::A2A_RUN_NODE;
+        $runNodes = array_map(fn() => $runNode, CompiledA2AEmit::layout($analyzed));
         $files = CompiledPackage::files($analyzed, $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles,
             self::TARGET, 'a2a');
         $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
@@ -381,6 +386,16 @@ PY;
             'Console liveness: run banner, per-node start/done lines, a 15s',
             'heartbeat naming in-flight nodes, and the closing RUN SUMMARY.');
         $parts[] = self::progressBlock();
+        $schemaNodes = self::schemaNodes($analyzed);
+        if ($schemaNodes !== []) {
+            $parts[] = self::banner('OUTPUT SCHEMAS',
+                'A node with an output schema ends with a JSON answer matching it.',
+                'NOOA\'s own way: the generation method\'s return type. The type',
+                'carries the schema (the return_result tool shows it to the model)',
+                'and validates the value; on a mismatch NOOA hands the error back',
+                'and the model retries. The node\'s output is the answer\'s JSON.');
+            $parts[] = self::outputSchemaBlock($hasSkills);
+        }
         $parts[] = self::banner('AGENT NODE CLASSES + FROZEN METADATA',
             'One NOOA Agent class per editor node: the class docstring IS the',
             'node\'s system prompt (verbatim from the form), respond() is the',
@@ -392,7 +407,8 @@ PY;
             'run_agent(): frames the node input (original request + labelled',
             'parent outputs, date-grounded), runs the node class, then applies',
             'each bound skill as a MANDATORY post-step.');
-        $parts[] = self::runnerBlock($hasSkills);
+        $parts[] = $schemaNodes !== [] ? self::withOutputSchema(self::runnerBlock($hasSkills), 'run_agent')
+            : self::runnerBlock($hasSkills);
         if (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] !== []) {
             $parts[] = self::banner('DISPATCHER',
                 'run_dispatcher(): a dispatcher node\'s outgoing edges are a MENU,',
@@ -970,6 +986,152 @@ PY;
     // -------------------------------------------------------------------------
 
     /**
+     * The agent nodes whose output schema the program applies, by node id: [spec, skills (bool)]. A dispatcher is
+     * left out: its answer is its route, and a routing turn carries no schema (as in the editor).
+     */
+    private static function schemaNodes(array $analyzed): array
+    {
+        $menus = WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
+        $out = [];
+        foreach ((array) ($analyzed['agents'] ?? []) as $id => $ag) {
+            if (!empty($ag['output_schema']) && !isset($menus[(string) $id])) {
+                $out[(string) $id] = ['spec' => $ag['output_schema'], 'skills' => !empty($ag['skills'])];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * A node's schema as a Python literal. The schema reached PHP as decoded JSON, where an empty object ({}) and an
+     * empty list ([]) are the same array: the keywords whose value is always an object (or a schema) get {} back.
+     */
+    private static function schemaLiteral(array $spec): string
+    {
+        $maps = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'];   // name -> schema
+        $schemas = ['items', 'additionalProperties', 'not', 'if', 'then', 'else', 'contains', 'propertyNames'];
+        $objects = function (mixed $v, bool $inMap = false) use (&$objects, $maps, $schemas): mixed {
+            if (!is_array($v)) {
+                return $v;
+            }
+            $out = [];
+            foreach ($v as $k => $item) {
+                $map = !$inMap && is_string($k) && in_array($k, $maps, true);
+                $out[$k] = $objects($item, $map);
+                if ($item === [] && ($inMap || $map || (!$inMap && is_string($k) && in_array($k, $schemas, true)))) {
+                    $out[$k] = new \stdClass();
+                }
+            }
+            return $out;
+        };
+        $spec['schema'] = $objects($spec['schema'] ?? []) ?: new \stdClass();
+        return PythonEmitHelpers::pyLiteral([
+            'name' => (string) ($spec['name'] ?? 'output'),
+            'description' => (string) ($spec['description'] ?? ''),
+            'schema' => $spec['schema'],
+        ]);
+    }
+
+    /** The end of a schema node's generation docstring: what to return. No braces (NOOA expands {names} in it). */
+    private static function schemaReturnDoc(array $spec): string
+    {
+        $desc = trim((string) ($spec['description'] ?? ''));
+        return 'Return the answer as a JSON value (not prose) matching the output schema "'
+            . (string) ($spec['name'] ?? 'output') . '"' . ($desc !== '' ? ' (' . str_replace(['{', '}'], ['(', ')'], $desc) . ')' : '')
+            . ': the return_result tool\'s result parameter is that schema.';
+    }
+
+    /**
+     * $code (run_agent, or the A2A run_node) with its two node calls through OutputSchema: the node class's
+     * respond() (the answer's JSON when the node has a schema and no skills) and each skill step (the last one
+     * carries the schema). Only for a workflow with a schema node: without one the program is unchanged.
+     */
+    private static function withOutputSchema(string $code, string $where): string
+    {
+        $code = (string) preg_replace('/text = str\(await ad\["cls"\]\(\)\.respond\((.+)\) or ""\)\n/',
+            "text = await OutputSchema.respond(ad, \$1)\n", $code, -1, $responds);
+        if ($responds !== 1) {
+            throw new \LogicException("NOOA: the respond() call of {$where} no longer matches");
+        }
+        return str_replace('text = await run_skill(', 'text = await OutputSchema.skill_step(', $code);
+    }
+
+    /** The OutputSchema runtime class: the answer type of a schema, a node's call, and its last skill step. */
+    private static function outputSchemaBlock(bool $hasSkills): string
+    {
+        $skillStep = !$hasSkills ? '' : "\n\n" . <<<'PY'
+    @staticmethod
+    async def skill_step(skill, prior, request, ad) -> str:
+        """One skill step of a node. Without a schema, or before the last step, it is run_skill. The LAST step of a
+        node with a schema runs the node's final-step class (its apply() returns the schema's answer type): its
+        output is the answer's JSON. No fallback to the pre-skill text there: a step that cannot give an answer
+        matching the schema fails the node, naming it."""
+        if "output_schema" not in ad or skill is not ad["skills"][-1]:
+            return await run_skill(skill, prior, request, ad)
+        dir_name = skill.get("dir", "")
+        body = skill.get("inline") or (_read_skill_md(dir_name) if dir_name else "")
+        step = ad["final_step"](llm=make_llm(ad["provider"], ad["model"],
+                                             ad["max_tokens"], ad["temperature"], ad.get("thinking")))
+        step._dir = dir_name
+        task = ("=== SKILL INSTRUCTIONS ===\n" + str(body)
+                + "\n\n=== MATERIAL TO PROCESS ===\n" + str(prior)
+                + "\n\n=== ORIGINAL REQUEST (authoritative for target and parameters) ===\n"
+                + str(request))
+        answer = await OutputSchema.answer(ad, step.apply(task))
+        if dir_name:
+            _LAST_SKILL_OUTPUTS.pop(dir_name, None)   # the answer is the structured value, not a file
+        return answer
+PY;
+        return <<<'PY'
+from typing import Annotated, Any
+
+import jsonschema   # installed with nooa (litellm requires it)
+from pydantic import AfterValidator, Field, WithJsonSchema
+
+
+class OutputSchema:
+    """A node's output schema ({"name", "description", "schema"}, the JSON Schema from the editor)."""
+
+    @staticmethod
+    def answer_type(spec: dict):
+        """The return type of a node's generation method: a JSON value, shown to the model as the schema (the
+        return_result tool's `result`; NOOA keeps an Annotated type whole only when it holds a Field) and
+        validated against it. A mismatch is a ValueError, which NOOA hands back to the model to correct."""
+        schema = spec["schema"]
+        about = f"The node's answer: a JSON value matching the output schema {spec['name']!r}" + (
+            f" ({spec['description']})" if spec["description"] else "") + "."
+
+        def check(value):
+            try:
+                jsonschema.validate(value, schema)
+            except jsonschema.ValidationError as e:
+                at = "/".join(str(p) for p in e.absolute_path) or "the top level"
+                raise ValueError(f"the answer does not match the output schema {spec['name']!r} "
+                                 f"at {at}: {e.message}") from None
+            return value
+
+        return Annotated[Any, Field(description=about), WithJsonSchema(schema), AfterValidator(check)]
+
+    @staticmethod
+    async def answer(ad, generation) -> str:
+        """The JSON text of a schema-typed generation's answer; when there is none, the node fails, naming the
+        node and its schema."""
+        try:
+            value = await generation
+        except Exception as e:  # noqa: BLE001 -- the run reports which node and schema failed
+            raise RuntimeError(f"Node {ad['name']!r} (output schema {ad['output_schema']!r}): {e}") from e
+        return json.dumps(value, ensure_ascii=False)
+
+    @staticmethod
+    async def respond(ad, prompt: str) -> str:
+        """Run a node's class on its input. With a schema and no skills, respond() returns the schema's answer
+        type: the output is its JSON. With skills, the last skill step carries the schema instead."""
+        if "output_schema" not in ad or ad.get("skills"):
+            return str(await ad["cls"]().respond(prompt) or "")
+        return await OutputSchema.answer(ad, ad["cls"]().respond(prompt))
+PY . $skillStep;
+    }
+
+    /**
      * Python class name per agent node: CamelCased editor label, deduped,
      * reserved/invalid names replaced by Node<id>.
      */
@@ -977,6 +1139,9 @@ PY;
     {
         $reserved = ['Agent' => true, 'Progress' => true, 'SkillStepAgent' => true,
                      'MCP' => true, 'MCP_SERVERS' => true, 'OPENAI_COMPATIBLE' => true];
+        if (self::schemaNodes($analyzed) !== []) {
+            $reserved['OutputSchema'] = true;   // the runtime class of a workflow with an output schema
+        }
         $names = [];
         $used  = $reserved;
         foreach ($analyzed['agents'] as $id => $ag) {
@@ -1014,6 +1179,21 @@ PY;
         $docById    = [];
         foreach (PlaybookEmit::docNodes($analyzed) as $dn) {
             $docById[$dn['id']] = $dn;
+        }
+        // A schema node's answer type (<Class>Answer) and, with skills, its last step's class (<Class>FinalStep).
+        $schemaNodes = self::schemaNodes($analyzed);
+        $taken = array_flip(array_values($classNames)) + ['OutputSchema' => true, 'SkillStepAgent' => true];
+        $schemaName = function (string $id, string $suffix) use ($classNames, &$taken): string {
+            $name = $classNames[$id] . $suffix;
+            if (isset($taken[$name])) {
+                $name .= '_' . preg_replace('/[^A-Za-z0-9_]/', '_', $id);
+            }
+            $taken[$name] = true;
+            return $name;
+        };
+        foreach ($schemaNodes as $sid => $sn) {
+            $schemaNodes[$sid]['answer'] = $schemaName((string) $sid, 'Answer');
+            $schemaNodes[$sid]['final'] = $sn['skills'] ? $schemaName((string) $sid, 'FinalStep') : null;
         }
 
         foreach ($analyzed['agents'] as $id => $ag) {
@@ -1053,6 +1233,12 @@ PY;
             if (isset($docById[$id])) {
                 $lines[] = PythonEmitHelpers::nodeCommentBlock($docById[$id]);
             }
+            $sn = $schemaNodes[$id] ?? null;
+            if ($sn !== null) {
+                $lines[] = "{$sn['answer']} = OutputSchema.answer_type(" . self::schemaLiteral($sn['spec']) . ')';
+                $lines[] = '';
+                $lines[] = '';
+            }
             $lines[] = "class {$cls}(Agent, llm=make_llm(" . PythonEmitHelpers::pyStr($prov)
                 . ', ' . PythonEmitHelpers::pyStr($model) . ", {$maxT}, {$temp}, {$think})):";
             $lines[] = '    ' . PythonEmitHelpers::pyStr($prompt);
@@ -1071,10 +1257,28 @@ PY;
                 $doc .= ' Tools selected for this node: ' . implode(', ', $tools)
                      . ' — use these via the attached MCP server(s); other server tools are out of scope.';
             }
+            $ret = 'str';
+            if ($sn !== null && $sn['final'] === null) {
+                // No skills: this answer is the node's output, so respond() returns the schema's answer type.
+                $ret = $sn['answer'];
+                $doc = str_replace('Return the complete deliverable text.', self::schemaReturnDoc($sn['spec']), $doc);
+            }
             $lines[] = '';
-            $lines[] = '    async def respond(self, prompt: str) -> str:';
+            $lines[] = "    async def respond(self, prompt: str) -> {$ret}:";
             $lines[] = '        ' . PythonEmitHelpers::pyStr($doc);
             $lines[] = '        ...';
+            if ($sn !== null && $sn['final'] !== null) {
+                // Skills: the node's LAST skill step gives its final answer, so that step's apply() carries the schema.
+                $lines[] = '';
+                $lines[] = '';
+                $lines[] = "class {$sn['final']}(SkillStepAgent):";
+                $lines[] = "    # The last skill step of node {$id}: SkillStepAgent's instructions and tools, the node's output schema as its answer.";
+                $lines[] = '';
+                $lines[] = "    async def apply(self, task: str) -> {$sn['answer']}:";
+                $lines[] = '        ' . PythonEmitHelpers::pyStr('Execute the skill step described in the task. '
+                    . self::schemaReturnDoc($sn['spec']));
+                $lines[] = '        ...';
+            }
             $out[]   = implode("\n", $lines);
             $byId[$id] = [implode("\n", $lines)];
         }
@@ -1095,7 +1299,10 @@ PY;
                 . '"max_tokens": ' . $maxT . ', '
                 . '"temperature": ' . $temp . ', '
                 . '"thinking": ' . $think . ', '
-                . '"skills": ' . PythonEmitHelpers::jsonToPython($ag['skills'] ?? []) . '}';
+                . '"skills": ' . PythonEmitHelpers::jsonToPython($ag['skills'] ?? [])
+                . (isset($schemaNodes[$id]) ? ', "output_schema": ' . PythonEmitHelpers::pyStr((string) ($schemaNodes[$id]['spec']['name'] ?? 'output')) : '')
+                . (!empty($schemaNodes[$id]['final']) ? ', "final_step": ' . $schemaNodes[$id]['final'] : '')
+                . '}';
             $entries[] = '    ' . PythonEmitHelpers::pyStr($id) . ': ' . $literal . ',';
             $byId[$id][] = $literal;
         }
