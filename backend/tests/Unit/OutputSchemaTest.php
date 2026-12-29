@@ -112,4 +112,13 @@ final class OutputSchemaTest extends TestCase
         $plain = \AgentTeam\Services\CopilotCompile::apply(['agents' => [5 => ['name' => 'Writer', 'provider' => 'claude', 'output_schema' => null]]]);
         $this->assertSame('copilot', $plain['agents'][5]['provider']);
     }
+
+    public function testEmptyObjectsInASchemaStayObjects(): void
+    {
+        $decoded = json_decode('{"type":"object","properties":{"meta":{"type":"object","properties":{}}},"required":[]}', true);
+        $out = OutputSchema::normalize(['name' => 'x', 'schema' => $decoded]);
+        $this->assertSame('{"type":"object","properties":{"meta":{"type":"object","properties":{}}},"required":[]}',
+            json_encode($out['schema']));
+        $this->assertSame('{"type":"object","properties":{}}', json_encode(OutputSchema::normalize(['type' => 'object', 'properties' => []])['schema']));
+    }
 }

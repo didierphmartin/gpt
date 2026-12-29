@@ -25,13 +25,37 @@ final class OutputSchema
                 'name' => (string) ($inline['name'] ?? 'output') ?: 'output',
                 'description' => (string) ($inline['description'] ?? ''),
                 'strict' => (bool) ($inline['strict'] ?? true),
-                'schema' => $inline['schema'],
+                'schema' => self::objects($inline['schema']),
             ];
         }
         if (isset($inline['type']) || isset($inline['properties'])) {
-            return ['name' => 'output', 'description' => '', 'strict' => true, 'schema' => $inline];
+            return ['name' => 'output', 'description' => '', 'strict' => true, 'schema' => self::objects($inline)];
         }
         return null;
+    }
+
+    /** Keywords whose value is a JSON object of names (an empty one decodes to [] in PHP and must stay {}). */
+    private const NAME_MAPS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'];
+
+    /**
+     * The schema with its empty objects restored: json_decode(..., true) turns {} into [], and a provider then
+     * receives "properties": [] (invalid). Empty name maps become stdClass, so they encode as {} again.
+     */
+    private static function objects(array $schema): array
+    {
+        foreach ($schema as $k => $v) {
+            if (!is_array($v)) {
+                continue;
+            }
+            if (in_array($k, self::NAME_MAPS, true)) {
+                $schema[$k] = $v === [] ? new \stdClass() : array_map(fn($sub) => is_array($sub) ? self::objects($sub) : $sub, $v);
+            } elseif (array_is_list($v)) {
+                $schema[$k] = array_map(fn($sub) => is_array($sub) && !array_is_list($sub) ? self::objects($sub) : $sub, $v);
+            } else {
+                $schema[$k] = self::objects($v);
+            }
+        }
+        return $schema;
     }
 
     public static function supportedBy(object $provider): bool
