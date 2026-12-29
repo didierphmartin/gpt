@@ -16664,7 +16664,7 @@ class WorkflowEditor {
                     dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, nodeEffort, dispatchTargets, handoffStyle,
                     inputText: stepInput, history: stepHistory, instructions: stepInstructions, step, catalogue,
                     stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills, handoff,
-                    // Step 2+ keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
+                    // Every step keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
                     carryInput: true,
                     // The node's output schema shapes its final answer: the last step only.
                     outputSchema: k === Math.max(n, 1) ? (data.output_schema || null) : null,
@@ -16859,7 +16859,7 @@ class WorkflowEditor {
      * One step of a node run: the /chat round loop (client tool calls answered here) until the model replies.
      * ctx: {dfId, provider, model, nodeTools, nodeMaxTokens, nodeTemperature, nodeEffort, dispatchTargets, handoffStyle,
      *       inputText, history (pushed onto), instructions, step|null, catalogue, stepIndex, stepCount,
-     *       stagedFiles, maxRounds, tok {in,out} (added to), usedSkills (Set), carryInput (step 2+: push inputText
+     *       stagedFiles, maxRounds, tok {in,out} (added to), usedSkills (Set), carryInput (every step: push inputText
      *       as a user turn before the first tool round)}.
      * Returns {finalText, declared, stepFailedAfter, calls, r}, or {route} when a dispatcher called route_to
      * (route null = no valid target). Throws on an HTTP error or when maxRounds runs out.

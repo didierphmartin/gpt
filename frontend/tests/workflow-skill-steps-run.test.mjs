@@ -50,7 +50,6 @@ const call = (id, name, input) => ({ pending_client_tool_call: true, pending_too
 const done = (text) => ({ text, usage: { input_tokens: 1, output_tokens: 1 } });
 const node = (skills) => ({ id: 3, data: { agent_name: 'Writer', instructions: 'Be brief.', provider: 'openai', skills } });
 const editorSrc = read('workflow-editor.js');
-const INSTRUCTION_LINE = 'Only what you pass with pass_on(text, data, files) reaches the next node; your reply alone is passed as text.';
 
 test('two numbered skills run in order in one conversation; step 2 gets step 1\'s result', async () => {
     const { ed, bodies, runs } = makeRunner(editorSrc, { skills: SKILLS, replies: [
@@ -136,8 +135,9 @@ test('step 2\'s later rounds keep its message: user turn after step 1\'s turns, 
     ] });
     const res = await ed._runNodeAsChatUnit(node([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]), 'a memo');
     assert.equal(res.success, true);
-    // step 1 bodies unchanged: round 1 history = the tool round only, no user turn
-    assert.deepEqual(bodies[1].conversation_history.map(t => t.role), ['assistant', 'tool']);
+    // step 1 round 1: its message stays in the conversation, then the tool round
+    assert.deepEqual(bodies[1].conversation_history.map(t => t.role), ['user', 'assistant', 'tool']);
+    assert.equal(bodies[1].conversation_history[0].content, 'a memo');
     // step 2 round 0: the message goes as `message`, not duplicated in history
     assert.equal(bodies[2].message, 'HTML made');
     assert.equal(bodies[2].conversation_history.filter(t => t.role === 'user' && t.content === 'HTML made').length, 0);
@@ -181,7 +181,7 @@ const withDocs = (n, documents) => ({ ...n, data: { ...n.data, documents } });
 const bytesOf = (s) => new TextEncoder().encode(s).buffer;
 
 test('attached documents: staged for every script call of every step, and the instructions end with the line', async () => {
-    const { ed, bodies, runs } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+    const { ed, bodies, runs, ctx } = makeRunner(editorSrc, { skills: SKILLS, replies: [
         call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
         call('b', 'run_skill_script', { script: 'make.py' }), done('DOCX made'),
     ] });
@@ -195,18 +195,18 @@ test('attached documents: staged for every script call of every step, and the in
         const f = r.inputFiles['/scratch/attachments/example-layout.docx'];
         assert.equal(new TextDecoder().decode(f), 'DOC:/d1_example-layout.docx');
     }
-    for (const b of bodies) assert.ok(b.system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/example-layout.docx\n\n' + INSTRUCTION_LINE));
+    for (const b of bodies) assert.ok(b.system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/example-layout.docx\n\n' + ctx.NodeEnvelope.INSTRUCTION_LINE));
 });
 
 test('attached documents: a node with only checked skills gets the line; an unreadable one is skipped with a warn log', async () => {
-    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
+    const { ed, bodies, ctx } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('plain')] });
     ed.localFsAdapter = { readArrayBuffer: async (p) => { if (p.includes('bad')) throw new Error('gone'); return bytesOf('x'); } };
     const n = withDocs(node([{ dir_name: 'pdf', order: null }]), [
         { id: 'd1', name: 'a.txt', path: 'd1_a.txt', storage: 'local' },
         { id: 'd2', name: 'bad.txt', path: 'd2_bad.txt', storage: 'local' },
     ]);
     await ed._runNodeAsChatUnit(n, 'hi');
-    assert.ok(bodies[0].system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/a.txt\n\n' + INSTRUCTION_LINE));
+    assert.ok(bodies[0].system_prompt.endsWith('\n\nAttached to this node: /scratch/attachments/a.txt\n\n' + ctx.NodeEnvelope.INSTRUCTION_LINE));
     const warn = ed.nodeExecutionData['3'].activity.find(a => a.level === 'warn');
     assert.ok(/bad\.txt skipped: gone/.test(warn.message));
 });
