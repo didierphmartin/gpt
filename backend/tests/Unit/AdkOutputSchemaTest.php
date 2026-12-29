@@ -78,15 +78,41 @@ class AdkOutputSchemaTest extends TestCase
         self::assertStringContainsString("node_2 = SequentialAgent(\n    name=\"node_2\",\n    sub_agents=[node_2_agent, node_2_schema],\n)", $code);
     }
 
-    public function testSkillNodeGetsTheSchemaAfterItsLastSkillStep(): void
+    /** A tool-less (inline) last skill step carries the schema itself; its capture writes the node key. */
+    public function testToolLessLastSkillStepCarriesTheSchema(): void
     {
         $a = self::analyzed();
         $a['agents']['3']['skills'] = [['inline' => 'Make it short']];
         $code = ADKGenerator::emitAdk($a);
-        self::assertStringContainsString('node_3_skill_1 = _SkillCaptureAgent(name="node_3_skill_1", skill_dir="", llm_key="node_3_skill_1_llm", out_key="node_3_skill_1")', $code);
-        self::assertStringContainsString('instruction=_StructuredAnswer.instruction("node_3_skill_1", "A short report")', $code);
-        self::assertStringContainsString('sub_agents=[node_3_agent, node_3_skill_1_llm, node_3_skill_1, node_3_schema]', $code);
-        self::assertStringContainsString('# Node 3: agent then mandatory skill pipeline (LLM turn + capture per skill), then the output schema turn;', $code);
+        self::assertStringContainsString("node_3_agent = LlmAgent(\n", $code, 'the agent turn before the skill has no schema');
+        self::assertMatchesRegularExpression('/node_3_skill_1_llm = _SchemaLlmAgent\(\n(?:(?!\n\)).)*tools=\[\],\n    output_schema=_StructuredAnswer\.schema_for\("gemini", /s', $code);
+        self::assertStringContainsString('node_3_skill_1 = _SkillCaptureAgent(name="node_3_skill_1", skill_dir="", llm_key="node_3_skill_1_llm", out_key="node_3")', $code);
+        self::assertStringContainsString('sub_agents=[node_3_agent, node_3_skill_1_llm, node_3_skill_1]', $code);
+        self::assertStringNotContainsString('node_3_schema', $code, 'no structuring step after the skills');
+    }
+
+    /** A folder skill's last step (script tool): a produced file stays the output, else a tool-less schema turn. */
+    public function testScriptSkillLastStepKeepsItsFileElseGivesTheSchemaJson(): void
+    {
+        $a = self::analyzed();
+        $a['agents']['2']['skills'] = [['inline' => 'First'], ['dir' => 'html']];
+        $code = ADKGenerator::emitAdk($a);
+        self::assertStringContainsString("node_2_skill_1_llm = LlmAgent(\n", $code, 'an earlier skill step has no schema');
+        self::assertStringContainsString('node_2_skill_1 = _SkillCaptureAgent(name="node_2_skill_1", skill_dir="", llm_key="node_2_skill_1_llm", out_key="node_2_skill_1")', $code);
+        self::assertStringContainsString("node_2_skill_2_llm = LlmAgent(\n", $code, 'the script-tool turn keeps its tool and no schema');
+        self::assertStringContainsString("node_2_skill_2_schema = _SchemaLlmAgent(\n    name=\"node_2_skill_2_schema\",\n"
+            . "    model=_make_model(\"claude\", \"claude-sonnet-4-6\", thinking=None),\n"
+            . "    instruction=_StructuredAnswer.instruction(\"node_2_skill_2_llm\", \"A short report\"),\n    tools=[],\n", $code);
+        self::assertStringContainsString('node_2_skill_2 = _SchemaSkillCaptureAgent(name="node_2_skill_2", skill_dir="html", llm_key="node_2_skill_2_llm", out_key="node_2", sub_agents=[node_2_skill_2_schema])', $code);
+        self::assertStringContainsString('sub_agents=[node_2_agent, node_2_skill_1_llm, node_2_skill_1, node_2_skill_2_llm, node_2_skill_2]', $code);
+        self::assertStringContainsString('class _SchemaSkillCaptureAgent(_SkillCaptureAgent):', $code);
+        self::assertStringNotContainsString('node_2_schema', $code);
+        self::assertSame(0, MafParityTest::pyCompile($code)[0]);
+    }
+
+    public function testNoSkillCaptureClassWithoutSkills(): void
+    {
+        self::assertStringNotContainsString('_SchemaSkillCaptureAgent', ADKGenerator::emitAdk(self::analyzed()));
     }
 
     public function testADispatcherIgnoresItsSchema(): void
@@ -141,7 +167,11 @@ class AdkOutputSchemaTest extends TestCase
             file_put_contents("{$dir}/pkg/{$f['path']}", $f['code']);
         }
         file_put_contents("{$dir}/check.py", self::FAKE_RUN);
-        foreach (['single', 'pkg'] as $layout) {
+        $b = $a;
+        $b['agents']['3']['skills'] = [['dir' => 'html']];
+        mkdir("{$dir}/skill", 0777, true);
+        file_put_contents("{$dir}/skill/workflow.py", ADKGenerator::emitAdk($b));
+        foreach (['single', 'pkg', 'skill'] as $layout) {
             exec(escapeshellarg(self::PY) . ' -I ' . escapeshellarg("{$dir}/check.py") . ' ' . escapeshellarg("{$dir}/{$layout}") . ' 2>&1', $out, $rc);
             self::assertSame(0, $rc, $layout . ":\n" . implode("\n", array_slice($out, -30)));
             self::assertContains('ALL OK', $out, $layout);
@@ -175,6 +205,18 @@ def walk(a):
 for a in walk(mod.root_agent):
     if isinstance(a, LlmAgent):
         a.model = FakeLlm(model="fake", agent=a.name)
+if hasattr(mod, "node_3_skill_1"):   # node 3's last (script) skill step carries the schema
+    final = asyncio.run(mod.run_workflow("hello"))
+    assert json.loads(final) == {"title": "Été node_3_skill_1_schema", "tags": ["a"]}, final
+    assert CALLS["node_3_skill_1_llm"][0] is False and CALLS["node_3_skill_1_llm"][1], CALLS["node_3_skill_1_llm"]
+    assert CALLS["node_3_skill_1_schema"][:2] == (True, []) and "Prose from node_3_skill_1_llm" in CALLS["node_3_skill_1_schema"][2]
+    CALLS.clear()
+    mod._LAST_SKILL_OUTPUTS["html"] = ["<html>report</html>"]   # the skill's script produced a file
+    final = asyncio.run(mod.run_workflow("hello"))
+    assert final == "<html>report</html>", final
+    assert "node_3_skill_1_schema" not in CALLS, "a produced file stays the output: no schema turn"
+    print("ALL OK")
+    sys.exit(0)
 final = asyncio.run(mod.run_workflow("hello"))
 assert json.loads(final) == {"title": "Été node_3", "tags": ["a"]}, final
 assert "Été" in final

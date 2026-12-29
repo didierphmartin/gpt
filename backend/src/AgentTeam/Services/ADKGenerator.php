@@ -211,7 +211,7 @@ class ADKGenerator
                 '(Gemini response schema, LiteLLM response_format for the others).',
                 'A node with tools or skill steps ends with a tool-less structuring',
                 'turn that carries the schema. The node output is the JSON text.'));
-            $add('common', self::outputSchemaBlock());
+            $add('common', self::outputSchemaBlock($needsSkills));
         }
 
         // catalog must be defined after build_tools_from_catalog() (from adkToolBuilderBlock).
@@ -1359,14 +1359,16 @@ TXT;
 
             $thinkPy = in_array($thinking, ['on', 'off'], true) ? '"' . $thinking . '"' : 'None';
             $model = '_make_model("' . $ag['provider'] . '", "' . $ag['model'] . '", thinking=' . $thinkPy . ')';
-            // OUTPUT SCHEMA: a tool-less node without skills carries it on its own LlmAgent (one call); any other
-            // node ends with a structuring step, because ADK pairs a schema with tools only through its
-            // set_model_response tool, which for a dict schema declares a bare `response: object` (the schema's
-            // fields never reach the model).
+            // OUTPUT SCHEMA, the editor's rule: the node's LAST turn carries it -- the agent's, or with skill steps
+            // the last skill step's (a file that step produced stays the node output). A turn without tools carries
+            // it on its own LlmAgent (one call); a turn with tools is followed by a tool-less structuring turn,
+            // because ADK pairs a schema with tools only through its set_model_response tool, which for a dict
+            // schema declares a bare `response: object` (the schema's fields never reach the model).
             $schema      = self::outputSchemaOf($analyzed, (string) $id);
             $schemaPy    = $schema === null ? '' : self::outputSchemaPy($schema, (string) $ag['provider']);
+            $schemaDescPy = PythonEmitHelpers::pyStr((string) ($schema['description'] ?? ''));
             $schemaOnAgent = $schema !== null && !$hasSkills && $toolExprs === [];
-            $schemaStep    = $schema !== null && !$schemaOnAgent;
+            $schemaStep    = $schema !== null && !$hasSkills && !$schemaOnAgent;
             $wrapped     = $hasSkills || $schemaStep;   // node_<id> is a SequentialAgent of steps
             $agentVar    = $wrapped ? "node_{$id}_agent" : "node_{$id}";
             $agentOutKey = $wrapped ? "node_{$id}_agent" : "node_{$id}";
@@ -1418,7 +1420,8 @@ TXT;
                     $isLast  = ($stepNo === count($skills));
                     $llmVar  = "node_{$id}_skill_{$stepNo}_llm";       // the skill's LLM turn
                     $capVar  = "node_{$id}_skill_{$stepNo}";           // capture = the step's output
-                    $stepOut = $isLast && !$schemaStep ? "node_{$id}" : $capVar;   // last capture writes the node key
+                    $stepOut = $isLast ? "node_{$id}" : $capVar;       // last capture writes the node key
+                    $stepSchema = $isLast && $schema !== null;           // the last skill step carries the schema
                     if (isset($skill['dir'])) {
                         $dir        = addslashes($skill['dir']);
                         $dirLiteral = "\"{$dir}\"";
@@ -1432,11 +1435,15 @@ TXT;
                     }
                     // (a) the skill's LLM turn: applies the skill to the prior result, runs its script if any.
                     $entry .= "\n\n# Skill step {$stepNo} for node {$id}: LLM applies the skill; capture makes the node output the produced deliverable (else the LLM text).\n";
-                    $entry .= "{$llmVar} = LlmAgent(\n";
+                    $schemaOnLlm = $stepSchema && $toolPy === '[]';   // a tool-less skill turn: the schema on it
+                    $entry .= "{$llmVar} = " . ($schemaOnLlm ? '_SchemaLlmAgent' : 'LlmAgent') . "(\n";
                     $entry .= "    name=\"{$llmVar}\",\n";
                     $entry .= "    model={$model},\n";
                     $entry .= "    instruction={$instrExpr},\n";
                     $entry .= "    tools={$toolPy},\n";
+                    if ($schemaOnLlm) {
+                        $entry .= "    output_schema={$schemaPy},   # the node's output schema\n";
+                    }
                     // Documents flow through this step's OUTPUT (authored text and
                     // tool-call arguments both count) — inherit the node's budget so
                     // provider-default caps don't truncate document-carrying calls.
@@ -1450,7 +1457,16 @@ TXT;
                     $entry .= "    output_key=\"{$llmVar}\",\n";
                     $entry .= ")";
                     // (b) capture: node output = the produced file (via run_skill_script read_outputs), else the LLM text.
-                    $entry .= "\n{$capVar} = _SkillCaptureAgent(name=\"{$capVar}\", skill_dir={$dirLiteral}, llm_key=\"{$llmVar}\", out_key=\"{$stepOut}\")";
+                    if ($stepSchema && !$schemaOnLlm) {
+                        // The skill turn has its script tool: no file produced -> a tool-less turn gives its answer
+                        // as the schema's JSON; a produced file stays the node output.
+                        $structVar = "{$capVar}_schema";
+                        $entry .= "\n\n# Output schema for node {$id}: the produced file stays the output; else a tool-less turn gives the skill's answer as the schema's JSON.\n";
+                        $entry .= self::schemaTurnPy($structVar, $model, $llmVar, $schemaDescPy, $schemaPy, $ag, $stepOut);
+                        $entry .= "\n{$capVar} = _SchemaSkillCaptureAgent(name=\"{$capVar}\", skill_dir={$dirLiteral}, llm_key=\"{$llmVar}\", out_key=\"{$stepOut}\", sub_agents=[{$structVar}])";
+                    } else {
+                        $entry .= "\n{$capVar} = _SkillCaptureAgent(name=\"{$capVar}\", skill_dir={$dirLiteral}, llm_key=\"{$llmVar}\", out_key=\"{$stepOut}\")";
+                    }
                     $subAgents[] = $llmVar;
                     $subAgents[] = $capVar;
                     $prev        = $capVar;   // next skill reads the capture's output
@@ -1461,28 +1477,12 @@ TXT;
                 // reading the last step's output (the agent's, or the last skill capture's).
                 $schemaVar = "node_{$id}_schema";
                 $entry .= "\n\n# Output schema for node {$id}: a tool-less turn gives the final answer as the schema's JSON.\n";
-                $entry .= "{$schemaVar} = _SchemaLlmAgent(\n";
-                $entry .= "    name=\"{$schemaVar}\",\n";
-                $entry .= "    model={$model},\n";
-                $entry .= "    instruction=_StructuredAnswer.instruction(\"{$prev}\", "
-                    . PythonEmitHelpers::pyStr((string) ($schema['description'] ?? '')) . "),\n";
-                $entry .= "    tools=[],\n";
-                $entry .= "    output_schema={$schemaPy},   # the node's output schema\n";
-                if ($ag['temperature'] !== null || $ag['max_tokens'] !== null) {
-                    $ckwargs = [];
-                    if ($ag['temperature'] !== null) $ckwargs[] = "temperature=" . json_encode($ag['temperature']);
-                    if ($ag['max_tokens'] !== null)  $ckwargs[] = "max_output_tokens=" . json_encode($ag['max_tokens']);
-                    $entry .= "    generate_content_config=types.GenerateContentConfig(" . implode(", ", $ckwargs) . "),\n";
-                }
-                $entry .= "    include_contents='none',\n";
-                $entry .= "    output_key=\"node_{$id}\",\n";
-                $entry .= ")";
+                $entry .= self::schemaTurnPy($schemaVar, $model, $prev, $schemaDescPy, $schemaPy, $ag, "node_{$id}");
                 $subAgents[] = $schemaVar;
             }
             if ($wrapped) {
                 $subList = implode(', ', $subAgents);
-                $what = $hasSkills ? ('mandatory skill pipeline (LLM turn + capture per skill)' . ($schemaStep ? ', then the output schema turn' : ''))
-                    : 'the output schema turn';
+                $what = $hasSkills ? 'mandatory skill pipeline (LLM turn + capture per skill)' : 'the output schema turn';
                 $entry .= "\n\n# Node {$id}: agent then {$what}; this is what the layering references.\n";
                 $entry .= "node_{$id} = SequentialAgent(\n    name=\"node_{$id}\",\n    sub_agents=[{$subList}],\n)";
             }
@@ -1510,6 +1510,26 @@ TXT;
         return isset(WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'][$id]) ? null : $schema;
     }
 
+    /** A tool-less _SchemaLlmAgent turn on the node's model and budget: $inputKey's answer as the schema's JSON, to $outKey. */
+    private static function schemaTurnPy(string $var, string $model, string $inputKey, string $descPy, string $schemaPy, array $ag, string $outKey): string
+    {
+        $py  = "{$var} = _SchemaLlmAgent(\n";
+        $py .= "    name=\"{$var}\",\n";
+        $py .= "    model={$model},\n";
+        $py .= "    instruction=_StructuredAnswer.instruction(\"{$inputKey}\", {$descPy}),\n";
+        $py .= "    tools=[],\n";
+        $py .= "    output_schema={$schemaPy},   # the node's output schema\n";
+        if ($ag['temperature'] !== null || $ag['max_tokens'] !== null) {
+            $kw = [];
+            if ($ag['temperature'] !== null) $kw[] = "temperature=" . json_encode($ag['temperature']);
+            if ($ag['max_tokens'] !== null)  $kw[] = "max_output_tokens=" . json_encode($ag['max_tokens']);
+            $py .= "    generate_content_config=types.GenerateContentConfig(" . implode(", ", $kw) . "),\n";
+        }
+        $py .= "    include_contents='none',\n";
+        $py .= "    output_key=\"{$outKey}\",\n";
+        return $py . ")";
+    }
+
     /** The Python expression ADK's output_schema gets: the JSON Schema as a dict, shaped for the node's provider. */
     private static function outputSchemaPy(array $schema, string $provider): string
     {
@@ -1532,8 +1552,26 @@ TXT;
     }
 
     /** _StructuredAnswer (the schema per provider, the structuring turn's prompt) and _SchemaLlmAgent. */
-    private static function outputSchemaBlock(): string
+    private static function outputSchemaBlock(bool $withSkills): string
     {
+        // After the skill runtime (it subclasses _SkillCaptureAgent): only when the workflow has skill steps.
+        $skillCapture = !$withSkills ? '' : <<<'PY'
+
+
+class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
+    """The last skill step of a node with an output schema, when the skill turn has its script tool: the file the
+    skill produced stays the node output (as the editor keeps a step's declared document); otherwise its
+    sub-agent, a tool-less turn with the schema, gives the skill's answer as the schema's JSON."""
+
+    async def _run_async_impl(self, ctx):
+        if _LAST_SKILL_OUTPUTS.get(self.skill_dir):
+            async for event in super()._run_async_impl(ctx):
+                yield event
+            return
+        _LAST_SKILL_OUTPUTS.pop(self.skill_dir, None)
+        async for event in self.sub_agents[0].run_async(ctx):
+            yield event
+PY;
         return <<<'PY'
 class _StructuredAnswer:
     """A node's output schema, applied through ADK's LlmAgent(output_schema=...): ADK sends the JSON Schema to the
@@ -1622,7 +1660,7 @@ class _SchemaLlmAgent(LlmAgent):
             if not str(e).startswith("Invalid JSON"):
                 raise
             raise RuntimeError(f"{self.name}: the answer is not the JSON its output schema asks for ({e})") from e
-PY;
+PY . $skillCapture;
     }
 
     /**
