@@ -280,6 +280,13 @@ class LangGraphGenerator
                 . 'Compile this workflow as a single file or with agents in separate files.');
         }
         if (($facts['orchestration'] ?? 'workflow') === 'swarm') {
+            // A member's turn ends with a handoff or its answer, so its answer cannot be forced into a schema.
+            foreach ($facts['agentData'] as $ad) {
+                if (self::schemaOf($ad) !== null) {
+                    throw new RuntimeException('Node "' . $ad['display'] . '": an output schema is not supported by the swarm packaging yet. '
+                        . 'Remove its output schema, or turn off "Run as a swarm" in the workflow settings.');
+                }
+            }
             // §7 defers both. A2A swarm in particular is a different design —
             // handoffs crossing the network between agent servers — not a
             // packaging variation, so refusing is honest rather than lazy.
@@ -478,7 +485,7 @@ class LangGraphGenerator
         $lines[] = "# other LangChain tool -- it doesn't know about MCP internals.";
         $lines[] = $sep;
         $lines[] = '';
-        $lines[] = LangGraphRuntime::toolCatalogBlock() . LangGraphRuntime::skillRuntimeBlock();
+        $lines[] = LangGraphRuntime::toolCatalogBlock() . LangGraphRuntime::skillRuntimeBlock(false, self::anySchema($agentData));
         $lines[] = LangGraphRuntime::runEventsBlock();
         $lines[] = LangGraphRuntime::dispatcherBlock(self::decisionProtocolsUsed($agentData));
         if ($playbookData !== []) {
@@ -530,7 +537,7 @@ class LangGraphGenerator
 
         // ---------- node classes (one per node kind; run() builds NODES from them) ----------
         $lines[] = '';
-        $lines[] = LangGraphRuntime::nodeClassesBlock($playbookData !== [], $codeData !== []);
+        $lines[] = LangGraphRuntime::nodeClassesBlock($playbookData !== [], $codeData !== [], self::anySchema($agentData));
 
         // ---------- document converter ----------
         $lines[] = '';
@@ -2277,6 +2284,7 @@ PY;
         $isPlaybook = $kind === 'playbook';
         $def = $isPlaybook ? $facts['playbookData'][$nid] : $facts['agentData'][$nid];
         $wfName = $facts['wfName'];
+        $withSchema = !$isPlaybook && self::schemaOf($def) !== null;   // this server's node answers in an output schema
         $sep = '# ' . str_repeat('=', 62);
         $j = fn($v) => json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $esc = fn(string $s): string => str_replace(['\\', '"""'], ['\\\\', str_repeat("'", 3)], $s);
@@ -2363,7 +2371,7 @@ PY;
         $L[] = '';
         $L[] = LangGraphRuntime::mcpClientBlock();
         $L[] = $sep; $L[] = '# TOOL BUILDER + SKILL RUNTIME'; $L[] = $sep;
-        $L[] = LangGraphRuntime::toolCatalogBlock() . LangGraphRuntime::skillRuntimeBlock();
+        $L[] = LangGraphRuntime::toolCatalogBlock() . LangGraphRuntime::skillRuntimeBlock(false, $withSchema);
         $L[] = CompiledRuntimeEmit::handoffBlock();   // the node output contract the Node classes and NodePass use
         $L[] = LangGraphRuntime::runEventsBlock();
         $L[] = LangGraphRuntime::dispatcherBlock(self::decisionProtocolsUsed($facts['agentData'] ?? []));
@@ -2372,7 +2380,7 @@ PY;
             $L[] = LangGraphRuntime::runContextBlock();
             $L[] = LangGraphRuntime::playbookBlock();
         }
-        $L[] = LangGraphRuntime::nodeClassesBlock($isPlaybook);
+        $L[] = LangGraphRuntime::nodeClassesBlock($isPlaybook, false, $withSchema);
         $L[] = '';
         // ---- node definition ----
         $L[] = $sep; $L[] = '# NODE DEFINITION -- frozen from the workflow editor'; $L[] = $sep;
@@ -3720,7 +3728,7 @@ TXT;
         $L[] = $sep;
         $L[] = '# TOOL BUILDER + SKILL RUNTIME';
         $L[] = $sep;
-        $L[] = LangGraphRuntime::toolCatalogBlock() . LangGraphRuntime::skillRuntimeBlock($packaged);
+        $L[] = LangGraphRuntime::toolCatalogBlock() . LangGraphRuntime::skillRuntimeBlock($packaged, self::anySchema($facts['agentData']));
         $L[] = LangGraphRuntime::runEventsBlock();
         $L[] = $sep;
         $L[] = '# DISPATCHER RUNTIME';
@@ -3730,7 +3738,7 @@ TXT;
         if ($withPlaybooks) {
             $L[] = LangGraphRuntime::playbookBlock();
         }
-        $L[] = LangGraphRuntime::nodeClassesBlock($withPlaybooks, $facts['codeData'] !== []);
+        $L[] = LangGraphRuntime::nodeClassesBlock($withPlaybooks, $facts['codeData'] !== [], self::anySchema($facts['agentData']));
         $L[] = '';
         $L[] = $sep;
         $L[] = '# GRAPH STATE + CONTEXT BUILDING (used by WorkflowGraph)';
@@ -3933,6 +3941,10 @@ TXT;
             $L[] = $indent . '    "unclear_branch": ' . PythonEmitHelpers::pyStr((string) ($def['unclear_branch'] ?? '')) . ',';
             $L[] = $indent . '    "min_confidence": ' . self::pyFloor($def) . ',';
             $L[] = $indent . '    "decision": ' . self::decisionLiteral($def['decision'] ?? []) . ',';
+            if (($schema = self::schemaOf($def)) !== null) {
+                // { name, description, strict, schema }: the node's final answer is JSON following it (OutputSchema).
+                $L[] = $indent . '    "output_schema": ' . PythonEmitHelpers::pyLiteral($schema) . ',';
+            }
         }
         // An entry inside a dict literal (the single file's AGENTS / PLAYBOOKS) ends with a comma.
         $L[] = $indent . '}' . ($indent !== '' ? ',' : '');
@@ -4415,6 +4427,23 @@ PY;
             ];
         }
         return $out;
+    }
+
+    /** A node's output schema as its program applies it: none on a dispatcher, whose answer is its route. */
+    private static function schemaOf(array $ad): ?array
+    {
+        return empty($ad['dispatch']) ? ($ad['output_schema'] ?? null) : null;
+    }
+
+    /** Whether any agent node applies an output schema (the file then carries the schema runtime). */
+    private static function anySchema(array $agentData): bool
+    {
+        foreach ($agentData as $ad) {
+            if (self::schemaOf($ad) !== null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return list<string> protocols any dispatcher of this workflow may use (one adapter each). */

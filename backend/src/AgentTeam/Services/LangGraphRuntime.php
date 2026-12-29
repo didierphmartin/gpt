@@ -29,8 +29,12 @@ final class LangGraphRuntime
      * The classes look their collaborators up as module globals at call time
      * (_make_llm, TOOLS, SKILLS, Dispatcher, the playbook runtime, ...),
      * which is why a test that patches common._make_llm after import still reaches them.
+     *
+     * $withSchema (a node of the file has an output schema): OutputSchema is emitted and
+     * AgentNode.run forces the schema on its answer, or on its last skill step's. Pass the
+     * same flag to skillRuntimeBlock().
      */
-    public static function nodeClassesBlock(bool $withPlaybook, bool $withCode = false): string
+    public static function nodeClassesBlock(bool $withPlaybook, bool $withCode = false, bool $withSchema = false): string
     {
         $base = <<<'PY'
 # ==============================================================
@@ -472,9 +476,96 @@ PY;
             raise ValueError(f"unknown node kind: {cfg['kind']!r}")
 
 PY;
+        if ($withSchema) {
+            $base = self::outputSchemaClass() . self::rewrite($base, 'nodeClassesBlock', [
+                ['        agent = npass.react(self.llm, tools) if npass is not None else create_react_agent(self.llm, tools)' . "\n",
+                 "        # The node's output schema shapes this answer, unless skill steps follow: then it shapes the last step's.\n"
+                 . '        fmt = None if c.get("skills") else OutputSchema.response_format(c.get("output_schema"), c.get("provider", ""))' . "\n"
+                 . '        agent = npass.react(self.llm, tools, fmt) if npass is not None else create_react_agent(self.llm, tools, response_format=fmt)' . "\n", 1],
+                ['            text = self._final_text(result)' . "\n",
+                 '            text = OutputSchema.answer(result, self.display) if fmt else self._final_text(result)' . "\n", 1],
+                ['        text = self._final_text(result)' . "\n",
+                 '        text = OutputSchema.answer(result, self.display) if fmt else self._final_text(result)' . "\n", 1],
+                ['        for skill in c.get("skills", []):' . "\n" . '            text = await SKILLS.run_step(skill, text, self.llm)' . "\n",
+                 '        steps = c.get("skills", [])' . "\n"
+                 . '        for i, skill in enumerate(steps):' . "\n"
+                 . "            # The node's output schema shapes its last step's answer.\n"
+                 . '            last = OutputSchema.response_format(c.get("output_schema"), c.get("provider", "")) if i == len(steps) - 1 else None' . "\n"
+                 . '            text = await SKILLS.run_step(skill, text, self.llm, last)' . "\n", 1],
+            ]);
+        }
         return $base . ($withPlaybook ? $playbook : '') . ($withCode ? $code : '')
             . $kindHead . "\n" . ($withCode ? "    CODE = \"code\"\n" : '') . $makeHead
             . ($withPlaybook ? $playbookArm : '') . ($withCode ? $codeArm : '') . $factoryTail;
+    }
+
+    /**
+     * OutputSchema: how a node's output schema (its NODE / AGENTS entry's "output_schema", the editor's
+     * { name, description, strict, schema }) reaches the agent factory, and the node's answer it yields.
+     * Emitted, with the schema-aware AgentNode.run / NodePass.react / SkillRuntime.run_step, only into a
+     * file holding a node with a schema, so a workflow without one compiles as before.
+     */
+    private static function outputSchemaClass(): string
+    {
+        return <<<'PY'
+# ==============================================================
+# OUTPUT SCHEMA
+# A node with an output schema ends with a JSON answer that follows it. The agent factory forces it
+# natively: response_format= (langchain create_agent: the provider's structured output, or a
+# structured-output tool when the model cannot combine both with tools; langgraph create_react_agent:
+# one structured-output call after the loop). The node's output is the structured response as JSON
+# text, as a server run's.
+# ==============================================================
+
+
+class OutputSchema:
+    """A node's output schema as the agent factory's response_format, and the answer it produces."""
+
+    @staticmethod
+    def response_format(schema: dict | None, provider: str = ""):
+        """The JSON Schema, titled with the schema's name (the name the model sees) and carrying its
+        description; None for a node without a schema. OpenAI holds its answer to the schema only when
+        asked to (strict), as a server run asks from the schema's "strict": with langchain's create_agent
+        that is a ProviderStrategy(strict=True); langgraph's create_react_agent takes the schema itself."""
+        if not schema:
+            return None
+        fmt = {**schema["schema"], "title": schema.get("name") or "output"}
+        if schema.get("description"):
+            fmt["description"] = schema["description"]
+        if provider == "openai" and schema.get("strict", True) and str(create_react_agent.__module__).startswith("langchain."):
+            from langchain.agents.structured_output import ProviderStrategy
+            return ProviderStrategy(fmt, strict=True)
+        return fmt
+
+    @staticmethod
+    def answer(result: dict, where: str) -> str:
+        """An agent run's structured response as JSON text; a run that produced none fails the node."""
+        data = result.get("structured_response")
+        if data is None:
+            raise RuntimeError(f"{where} failed: the model gave no answer in the node's output schema")
+        return json.dumps(data, ensure_ascii=False)
+
+
+
+PY;
+    }
+
+    /**
+     * $block with each [search, replace, times] applied: a search found any other number of times means
+     * the block changed under the rewrite, which is an emitter error, never a silently different program.
+     *
+     * @param list<array{string, string, int}> $pairs
+     */
+    private static function rewrite(string $block, string $where, array $pairs): string
+    {
+        foreach ($pairs as [$search, $replace, $times]) {
+            $found = substr_count($block, $search);
+            if ($found !== $times) {
+                throw new \LogicException("{$where}: the output-schema rewrite expected {$times} match(es), found {$found}: " . trim($search));
+            }
+            $block = str_replace($search, $replace, $block);
+        }
+        return $block;
     }
 
     /**
@@ -3441,8 +3532,11 @@ PY;
      * of the LangChain tail of what was LangGraphGenerator::toolBuilderBlock()
      * (RUN_SKILL_SCRIPT_TOOL, _make_skill_tool, _run_skill_step), restructured into a
      * class. The PythonEmitHelpers blocks stay as they are for ADK, MAF and NOOA.
+     *
+     * $withSchema: NodePass.react() and run_step() take the node's output schema as a
+     * response_format (nodeClassesBlock()'s OutputSchema), so a node's last step can be forced.
      */
-    public static function skillRuntimeBlock(bool $packaged = false): string
+    public static function skillRuntimeBlock(bool $packaged = false, bool $withSchema = false): string
     {
         $block = <<<'PY'
 # ---------------------------------------------------------------------------
@@ -4100,6 +4194,31 @@ SKILLS = SkillRuntime(
 )
 
 PY;
+        if ($withSchema) {
+            $block = self::rewrite($block, 'skillRuntimeBlock', [
+                ["    def react(self, llm, tools: list):\n", "    def react(self, llm, tools: list, fmt=None):\n", 1],
+                ["        starts before a call of its round is not held back for it.\"\"\"\n",
+                 "        starts before a call of its round is not held back for it. fmt: the node's output schema as a\n"
+                 . "        response_format (OutputSchema), or None.\"\"\"\n", 1],
+                ['create_react_agent(llm, tools, middleware=[InOrder(self)])',
+                 'create_react_agent(llm, tools, middleware=[InOrder(self)], response_format=fmt)', 1],
+                ['create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))',
+                 'create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order), response_format=fmt)', 1],
+                ['create_react_agent(llm, [self._serialised(t) for t in tools])',
+                 'create_react_agent(llm, [self._serialised(t) for t in tools], response_format=fmt)', 1],
+                ["    async def run_step(self, skill: dict, prior: str, llm) -> str:\n",
+                 "    async def run_step(self, skill: dict, prior: str, llm, fmt=None) -> str:\n", 1],
+                ["        read_outputs) when it wrote one, else the LLM's text. Inline skill = an LLM transform.\"\"\"\n",
+                 "        read_outputs) when it wrote one, else the LLM's text. Inline skill = an LLM transform. fmt (the\n"
+                 . "        node's output schema, on its last step): the LLM's answer is forced into it, as JSON text.\"\"\"\n", 1],
+                ["        agent = npass.react(llm, tools) if npass is not None else create_react_agent(llm, tools)\n",
+                 "        agent = npass.react(llm, tools, fmt) if npass is not None else create_react_agent(llm, tools, response_format=fmt)\n", 1],
+                ["        produced = self._last_outputs.pop(dir_name, None) if dir_name else None\n",
+                 "        if fmt:\n"
+                 . "            text = OutputSchema.answer(result, f\"skill step {dir_name or 'inline'!r}\")\n"
+                 . "        produced = self._last_outputs.pop(dir_name, None) if dir_name else None\n", 1],
+            ]);
+        }
         if (!$packaged) {
             return $block;
         }
