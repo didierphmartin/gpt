@@ -93,6 +93,13 @@ final class OutputSchema
         return self::unsupportedMessage($requested);
     }
 
+    /** A compile in GitHub Copilot mode refuses a node with an output schema: the bridge cannot apply it. */
+    public static function copilotCompileRefusal(string $nodeName): string
+    {
+        return 'Node "' . $nodeName . "\" has an output schema, but this program would run through GitHub Copilot, which can't apply one. "
+            . "Remove the node's output schema, or compile with your own Claude, OpenAI or Gemini key instead of Copilot.";
+    }
+
     /** A provider key as people read it (claude -> Claude, openai -> OpenAI); any other name keeps its spelling, capitalised. */
     public static function label(string $provider): string
     {

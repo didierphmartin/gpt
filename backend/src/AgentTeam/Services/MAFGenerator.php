@@ -163,7 +163,7 @@ class MAFGenerator
 
     /**
      * A compile refuses a node whose output schema this program cannot apply: a provider that cannot force one
-     * (GitHub Copilot mode rewrites every node's provider to the bridge, which ignores response_format), and a
+     * (GitHub Copilot mode is refused earlier, in CopilotCompile::apply), and a
      * last skill step that runs a skill script -- that step's deliverable is the script's file or the authored
      * document, which no response_format can shape.
      */
@@ -173,10 +173,6 @@ class MAFGenerator
             $ag = $analyzed['agents'][$id];
             $name = (string) ($ag['name'] ?? "agent_{$id}");
             $provider = (string) ($ag['provider'] ?? 'claude');
-            if ($provider === CopilotCompile::MODE) {
-                throw new RuntimeException('Node "' . $name . '": '
-                    . \Quantis\AIPortfolioAssistant\Services\OutputSchema::unsupportedMessage('GitHub Copilot'));
-            }
             \Quantis\AIPortfolioAssistant\Services\OutputSchema::refuseUnsupported($schema, $provider, $name);
             $skills = (array) ($ag['skills'] ?? []);
             $last = $skills === [] ? null : $skills[array_key_last($skills)];

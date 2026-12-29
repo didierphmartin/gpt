@@ -95,4 +95,21 @@ final class OutputSchemaTest extends TestCase
         $this->assertStringStartsWith('OpenAI can', OutputSchema::unsupportedMessage('openai'));
         $this->assertStringStartsWith('DeepSeek can', OutputSchema::unsupportedMessage('deepseek'));
     }
+
+    public function testACopilotCompileRefusesASchemaNodeForEveryCompiler(): void
+    {
+        $schema = OutputSchema::normalize(self::SCHEMA);
+        foreach ([['agents' => [5 => ['name' => 'Writer', 'provider' => 'claude', 'output_schema' => $schema]]],
+                  ['agentData' => [5 => ['display' => 'Writer', 'provider' => 'claude', 'output_schema' => $schema]]]] as $analyzed) {
+            try {
+                \AgentTeam\Services\CopilotCompile::apply($analyzed);
+                $this->fail('a schema node compiled in Copilot mode');
+            } catch (\Quantis\AIPortfolioAssistant\Exceptions\CopilotRefusedException $e) {
+                $this->assertSame('Node "Writer" has an output schema, but this program would run through GitHub Copilot, which can\'t apply one. '
+                    . "Remove the node's output schema, or compile with your own Claude, OpenAI or Gemini key instead of Copilot.", $e->getMessage());
+            }
+        }
+        $plain = \AgentTeam\Services\CopilotCompile::apply(['agents' => [5 => ['name' => 'Writer', 'provider' => 'claude', 'output_schema' => null]]]);
+        $this->assertSame('copilot', $plain['agents'][5]['provider']);
+    }
 }

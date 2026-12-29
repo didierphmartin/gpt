@@ -83,6 +83,15 @@ final class CopilotCompile
                 throw new CopilotRefusedException("\"{$name}\" needs embeddings. " . CopilotAccess::NO_EMBEDDINGS);
             }
         }
+        // The Copilot bridge cannot force an output schema: a node with one is refused, never run with it ignored.
+        foreach (['agents', 'agentData'] as $key) {
+            foreach ((array) ($analyzed[$key] ?? []) as $id => $ag) {
+                if (is_array($ag['output_schema'] ?? null)) {
+                    $name = (string) (($ag['name'] ?? '') ?: ($ag['display'] ?? '') ?: "node {$id}");
+                    throw new CopilotRefusedException(\Quantis\AIPortfolioAssistant\Services\OutputSchema::copilotCompileRefusal($name));
+                }
+            }
+        }
         $analyzed['llm_access'] = self::MODE;
         foreach (['agents', 'playbooks', 'agentData', 'playbookData'] as $key) {
             foreach (array_keys((array) ($analyzed[$key] ?? [])) as $id) {
