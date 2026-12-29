@@ -27,10 +27,11 @@ const LABELS: Record<string, string> = {
   deepseek: 'DeepSeek', grok: 'Grok', kimi: 'Kimi', glm: 'GLM', copilot: 'GitHub Copilot',
 };
 
-/** A provider key as people read it (claude -> Claude, openai -> OpenAI); unknown keys are capitalised. */
+/** A provider key as people read it (claude -> Claude, openai -> OpenAI); any other name keeps its spelling, capitalised. */
 export function providerLabel(provider: string): string {
   const key = (provider ?? '').trim().toLowerCase();
-  return LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
+  const name = (provider ?? '').trim();
+  return LABELS[key] ?? name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 export function outputSchemaSupportedBy(provider: unknown): boolean {

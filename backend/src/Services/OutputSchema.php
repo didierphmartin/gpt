@@ -93,13 +93,13 @@ final class OutputSchema
         return self::unsupportedMessage($requested);
     }
 
-    /** A provider key as people read it (claude -> Claude, openai -> OpenAI); unknown keys are capitalised. */
+    /** A provider key as people read it (claude -> Claude, openai -> OpenAI); any other name keeps its spelling, capitalised. */
     public static function label(string $provider): string
     {
         $key = strtolower(trim($provider));
         return [
             'claude' => 'Claude', 'anthropic' => 'Claude', 'openai' => 'OpenAI', 'gemini' => 'Gemini', 'google' => 'Gemini',
             'deepseek' => 'DeepSeek', 'grok' => 'Grok', 'kimi' => 'Kimi', 'glm' => 'GLM', CopilotAccess::PROVIDER => 'GitHub Copilot',
-        ][$key] ?? ucfirst($key);
+        ][$key] ?? ucfirst(trim($provider));
     }
 }

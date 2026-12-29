@@ -31,9 +31,10 @@ _LABELS = {
 
 
 def label(provider: str) -> str:
-    """A provider key as people read it (claude -> Claude, openai -> OpenAI); unknown keys are capitalised."""
+    """A provider key as people read it (claude -> Claude, openai -> OpenAI); any other name keeps its spelling, capitalised."""
     key = (provider or '').strip().lower()
-    return _LABELS.get(key, key[:1].upper() + key[1:])
+    name = (provider or '').strip()
+    return _LABELS.get(key, name[:1].upper() + name[1:])
 
 
 def unsupported_message(provider_name: str) -> str:
