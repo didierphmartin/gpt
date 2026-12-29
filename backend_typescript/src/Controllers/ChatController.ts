@@ -1,4 +1,5 @@
 import { CopilotChoiceUnknownError } from '../Services/CopilotChoiceUnknownError';
+import { normalizeOutputSchema, assertOutputSchemaSupported } from '../Services/OutputSchema';
 import { Request, Response } from 'express';
 import { sql } from 'kysely';
 import { db } from '../db/pools';
@@ -138,6 +139,8 @@ interface ChatInput {
   /** The model the request names in `model` / `verifier_model` (the picker's model for provider 'copilot'), or null. */
   requestModel: string | null;
   verifierModel: string | null;
+  /** A workflow node's output schema (normalized): forced on the provider, or the node fails. Null = none. */
+  outputSchema?: Record<string, any> | null;
   /** Whose MCP servers this request's tools load from: the robot for a robot workflow's node, else the caller (null). */
   mcpUserId?: number | null;
 }
@@ -694,6 +697,7 @@ export class ChatController {
       const resolved = await this.resolveProvider(provider, userId, executor, { max_tokens: input.maxTokens, temperature: input.temperature },
         CopilotAccess.withRequestModel(provider, input.requestModel) ?? (await this.savedCopilotModel(provider, userId)));
       if (!resolved) throw new Error(`Provider '${provider}' not found`);
+      assertOutputSchemaSupported(resolved.impl, provider, input.outputSchema);
       started = Date.now();
       const result = await resolved.impl.chat(opts);
       const responseTimeMs = Date.now() - started;
@@ -1069,6 +1073,7 @@ export class ChatController {
       temperature: isNumeric(body.temperature) ? Number(body.temperature) : null,
       requestModel: ChatController.requestModel(body, 'model'),
       verifierModel: ChatController.requestModel(body, 'verifier_model'),
+      outputSchema: normalizeOutputSchema(body.output_schema),
     };
   }
 

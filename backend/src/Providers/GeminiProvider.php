@@ -23,7 +23,7 @@ use Quantis\AIPortfolioAssistant\Services\DebugLogger;
  * - API key passed as query parameter
  * - Different request/response structure
  */
-class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface
+class GeminiProvider implements AIProviderInterface, HttpRequestBuilderInterface, \Quantis\AIPortfolioAssistant\Contracts\OutputSchemaCapable
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;

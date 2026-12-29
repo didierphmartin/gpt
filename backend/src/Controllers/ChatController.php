@@ -43,6 +43,8 @@ class ChatController
     private ?string $mcpUserId = null;
     /** The request comes from a workflow node that takes a declared tool result as its output (`node_output`). */
     private bool $collectNodeOutput = false;
+    /** The workflow node's output schema (normalized), from the request; null = none. */
+    private ?array $outputSchema = null;
     /** Workflow-only: optional skills sent beside a step skill (see applyWorkflowSkillFields). */
     private array $skillCatalogue = [];
     private ?bool $skillStepDone = null;
@@ -1257,6 +1259,8 @@ class ChatController
 
         // Non-streaming response
         $this->collectNodeOutput = !empty($input['node_output']);
+        // A workflow node's output schema: forced on the provider, or the node fails (no provider ignores it).
+        $this->outputSchema = \Quantis\AIPortfolioAssistant\Services\OutputSchema::normalize($input['output_schema'] ?? null);
         return $this->handleRegularChat(
             $message,
             $conversationHistory,
@@ -2781,6 +2785,14 @@ class ChatController
 
             if (empty($options['provider'])) {
                 throw ProviderException::explained('', self::NO_PROVIDER_MESSAGE, 400);
+            }
+            if ($this->outputSchema !== null) {
+                $schemaProvider = $assistant->getLLMManager()->getProvider((string) $options['provider']);
+                if (!$schemaProvider || !\Quantis\AIPortfolioAssistant\Services\OutputSchema::supportedBy($schemaProvider)) {
+                    throw ProviderException::explained((string) $options['provider'],
+                        \Quantis\AIPortfolioAssistant\Services\OutputSchema::unsupportedMessage(ucfirst((string) $options['provider'])), 400);
+                }
+                $options['output_schema'] = $this->outputSchema;
             }
             $response = $assistant->chat($message, $userId, $conversationHistory, $options);
 

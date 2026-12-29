@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 
 from app.config_.configuration import Configuration
+from app.contracts.output_schema_capable import OutputSchemaCapable
 from app.contracts.ai_provider import AIProviderInterface
 from app.contracts.function_executor import FunctionExecutorInterface
 from app.contracts.http_request_builder import HttpRequestBuilderInterface
@@ -64,6 +65,7 @@ class ClaudeProvider(
     ClientSideToolsMixin,
     AIProviderInterface,
     HttpRequestBuilderInterface,
+    OutputSchemaCapable,
 ):
     """Claude AI Provider with native function calling support."""
 

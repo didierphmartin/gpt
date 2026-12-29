@@ -170,8 +170,11 @@ class AgentRunner
             }
 
             // Pass output_schema through for constrained decoding (structured outputs).
-            // Resolved upstream by GraphWorkflowRunner from node config.
+            // Resolved upstream by GraphWorkflowRunner from node config. A provider that cannot force it fails the node.
             if (!empty($context['output_schema']) && is_array($context['output_schema'])) {
+                if (!\Quantis\AIPortfolioAssistant\Services\OutputSchema::supportedBy($provider)) {
+                    throw new \RuntimeException(\Quantis\AIPortfolioAssistant\Services\OutputSchema::unsupportedMessage(ucfirst($agent->getProvider())));
+                }
                 $options['output_schema'] = $context['output_schema'];
             }
 

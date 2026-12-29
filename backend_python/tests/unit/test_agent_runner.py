@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from app.agent_team.models.agent import Agent
 from app.agent_team.services.agent_runner import AgentRunner
+from app.contracts.output_schema_capable import OutputSchemaCapable
 from app.support.phpjson import php_json_decode
 
 
@@ -501,8 +502,12 @@ def test_run_extra_tools_appended_after_agent_tools():
     assert [t['name'] for t in options['tools']] == ['search', 'run_skill_script']
 
 
+class FakeSchemaProvider(FakeProvider, OutputSchemaCapable):
+    pass
+
+
 def test_run_skill_metadata_and_output_schema_passthrough():
-    provider = FakeProvider()
+    provider = FakeSchemaProvider()
     llm = FakeLLMManager({'claude': provider})
     runner = _make_runner(llm_manager=llm)
     worker = _agent(id=2, provider='claude', agent_type='worker')
@@ -515,6 +520,18 @@ def test_run_skill_metadata_and_output_schema_passthrough():
     _, _, options = provider.chat_calls[0]
     assert options['skill_metadata'] == {'dir_name': 'html', 'scripts': ['create.py']}
     assert options['output_schema'] == {'type': 'object', 'properties': {}}
+
+
+def test_an_output_schema_on_a_provider_that_cannot_force_it_fails_the_node():
+    provider = FakeProvider()
+    runner = _make_runner(llm_manager=FakeLLMManager({'kimi': provider}))
+    worker = _agent(id=2, provider='kimi', agent_type='worker')
+
+    r = runner.run(worker, 'go', [], 3, {'output_schema': {'type': 'object', 'properties': {}}})
+
+    assert provider.chat_calls == []
+    assert r['success'] is False
+    assert "Kimi can't apply an output schema" in str(r.get('error') or r.get('text'))
 
 
 def test_run_tools_filter_empty_list_omits_tools_key():

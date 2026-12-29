@@ -14,6 +14,7 @@ import { ProviderFactory } from '../Providers/ProviderFactory';
 import { LLMProvider } from '../Contracts/LLMProvider';
 import { FunctionExecutor, ToolDefinition } from '../Contracts/FunctionExecutor';
 import { ChatOptions, ChatResult } from '../Contracts/types';
+import { assertOutputSchemaSupported } from '../Services/OutputSchema';
 
 /**
  * Exposes an explicit, pre-built tool-definition list to the provider while delegating actual tool
@@ -135,6 +136,8 @@ export class AgentRunner {
     try {
       // Get the LLM provider (applies the agent's model/temperature/max_tokens overrides)
       const provider = await this.resolveProvider(agent, userId);
+      // A node with an output schema runs only on a provider that can force it; else the node fails.
+      assertOutputSchemaSupported(provider, agent.provider, context.output_schema);
 
       // Set up unified function executor (built-in + MCP; managers also get delegation tools)
       const toolsFilter: string[] | null = context.tools_filter ?? null;
@@ -235,6 +238,7 @@ export class AgentRunner {
 
     try {
       const provider = await this.resolveProvider(agent, userId); // applies agent model/temperature/max_tokens
+      assertOutputSchemaSupported(provider, agent.provider, context.output_schema);
 
       const toolsFilter: string[] | null = context.tools_filter ?? null;
       await this.setupFunctionExecutor(provider, agent, userId, toolsFilter);

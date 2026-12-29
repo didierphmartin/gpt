@@ -10,6 +10,7 @@ entry points — `agent` (PHP 942-1008), `verify` (1009-1178) and
 and `_handleComparison` (2190-2359) phases they share event names with.
 """
 from __future__ import annotations
+from app.services import output_schema
 
 import copy
 import os
@@ -47,6 +48,8 @@ class ChatController:
         self.enabledProviderKeysCache: list[str] | None = None
         # A robot workflow's agent node loads its MCP tools from the robot's servers (chat() sets it).
         self.mcpUserId: str | None = None
+        # The workflow node's output schema (normalized), from the request; None = none.
+        self.outputSchema: dict | None = None
 
     # ------------------------------------------------------------------
     # Enabled provider keys
@@ -1258,6 +1261,9 @@ class ChatController:
                 self._requestModel(input_, 'model'),
                 self._requestModel(input_, 'verifier_model'),
             )
+
+        # A workflow node's output schema: forced on the provider, or the node fails (no provider ignores it).
+        self.outputSchema = output_schema.normalize(input_.get('output_schema'))
 
         # Non-streaming response
         return self._handleRegularChat(
@@ -2816,6 +2822,12 @@ class ChatController:
 
             if php_empty(options.get('provider')):
                 raise ProviderException.explained('', self.NO_PROVIDER_MESSAGE, 400)
+            if self.outputSchema is not None:
+                schemaProvider = assistant.getLLMManager().getProvider(str(options['provider']))
+                if not schemaProvider or not output_schema.supported_by(schemaProvider):
+                    raise ProviderException.explained(str(options['provider']),
+                        output_schema.unsupported_message(str(options['provider']).capitalize()), 400)
+                options['output_schema'] = self.outputSchema
             response = assistant.chat(message, userId, conversationHistory, options)
 
             responseTimeMs = int((time.time() - startTime) * 1000)

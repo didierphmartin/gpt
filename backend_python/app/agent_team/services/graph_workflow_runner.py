@@ -63,6 +63,7 @@ matching PHP's own `getParallelExecutor()`.
 """
 from __future__ import annotations
 
+from app.services import output_schema
 import base64
 import io
 import json
@@ -1833,17 +1834,10 @@ class GraphWorkflowRunner:
 
     def _resolveOutputSchema(self, config: dict, userId: int) -> dict | None:
         """Resolve the output schema configured on a node (PHP 1384-1420)."""
-        inline = config.get('output_schema')
-        if not php_empty(inline) and isinstance(inline, dict):
-            if 'schema' in inline:
-                return {
-                    'name': _coalesce(inline.get('name'), 'output'),
-                    'description': _coalesce(inline.get('description'), ''),
-                    'strict': php_bool(_coalesce(inline.get('strict'), True)),
-                    'schema': inline.get('schema'),
-                }
-            if 'type' in inline or 'properties' in inline:
-                return {'name': 'output', 'description': '', 'strict': True, 'schema': inline}
+        # Inline schema takes precedence ({name, schema} or a bare JSON Schema).
+        inline = output_schema.normalize(config.get('output_schema'))
+        if inline is not None:
+            return inline
 
         schemaId = config.get('output_schema_id')
         if not php_empty(schemaId) and self.schemaRepository:

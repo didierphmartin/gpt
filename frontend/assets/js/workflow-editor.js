@@ -16666,6 +16666,8 @@ class WorkflowEditor {
                     stepIndex: k, stepCount: n, stagedFiles: staged, maxRounds: MAX_ROUNDS, tok, usedSkills, handoff,
                     // Step 2+ keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
                     carryInput: true,
+                    // The node's output schema shapes its final answer: the last step only.
+                    outputSchema: k === Math.max(n, 1) ? (data.output_schema || null) : null,
                 });
 
                 if (res.route !== undefined) {
@@ -16927,6 +16929,9 @@ class WorkflowEditor {
             if (ctx.nodeMaxTokens != null) body.max_tokens = ctx.nodeMaxTokens;
             if (ctx.nodeTemperature != null) body.temperature = ctx.nodeTemperature;
             if (ctx.nodeEffort) body.effort = ctx.nodeEffort;
+            // The backend forces it on the provider, or fails the node when the provider cannot (a dispatcher's
+            // answer is its route, so a routing turn carries none).
+            if (ctx.outputSchema && !offerRoute) body.output_schema = ctx.outputSchema;
             // The node's checked skills, offered through discover_skill + run_skill_script (never forced).
             if (skillCatalogue.length) body.skill_catalogue = skillCatalogue;
             // The step's own script was tried: lifts the forced run_skill_script (a ✓ skill's run does not).

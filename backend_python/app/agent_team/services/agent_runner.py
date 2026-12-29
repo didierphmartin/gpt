@@ -12,6 +12,7 @@ reference is resolved at call time by the autoloader — Task 3 owns that
 module and its unit test; no test for it is written here.
 """
 from __future__ import annotations
+from app.services import output_schema
 
 import time
 from typing import Callable
@@ -154,6 +155,9 @@ class AgentRunner:
             # outputs). Resolved upstream by GraphWorkflowRunner from node config.
             outputSchema = context.get('output_schema')
             if not php_empty(outputSchema) and is_php_array(outputSchema):
+                # A provider that cannot force it fails the node.
+                if not output_schema.supported_by(provider):
+                    raise RuntimeError(output_schema.unsupported_message(str(agent.getProvider()).capitalize()))
                 options['output_schema'] = outputSchema
 
             # Build system prompt - workflow logic is defined in manager's instructions

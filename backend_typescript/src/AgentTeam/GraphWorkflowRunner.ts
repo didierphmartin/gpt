@@ -1,4 +1,5 @@
 import { CopilotAccess } from '../Services/CopilotAccess';
+import { normalizeOutputSchema } from '../Services/OutputSchema';
 import { randomBytes } from 'crypto';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
@@ -2833,20 +2834,9 @@ export class GraphWorkflowRunner {
   // ========================================================================
 
   private async resolveOutputSchema(config: any, userId: number): Promise<Record<string, any> | null> {
-    if (!phpEmpty(config.output_schema) && typeof config.output_schema === 'object') {
-      const inline = config.output_schema;
-      if (inline.schema !== undefined) {
-        return {
-          name: inline.name ?? 'output',
-          description: inline.description ?? '',
-          strict: Boolean(inline.strict ?? true),
-          schema: inline.schema,
-        };
-      }
-      if (inline.type !== undefined || inline.properties !== undefined) {
-        return { name: 'output', description: '', strict: true, schema: inline };
-      }
-    }
+    // Inline schema takes precedence ({ name, schema } or a bare JSON Schema).
+    const inline = normalizeOutputSchema(config.output_schema);
+    if (inline) return inline;
 
     if (!phpEmpty(config.output_schema_id)) {
       const schemaId = phpIntval(config.output_schema_id);

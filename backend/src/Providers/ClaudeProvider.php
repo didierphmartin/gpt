@@ -19,7 +19,7 @@ use Quantis\AIPortfolioAssistant\Services\DebugLogger;
 /**
  * Claude AI Provider with native function calling support
  */
-class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface
+class ClaudeProvider implements AIProviderInterface, HttpRequestBuilderInterface, \Quantis\AIPortfolioAssistant\Contracts\OutputSchemaCapable
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;

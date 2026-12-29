@@ -19,7 +19,7 @@ use Quantis\AIPortfolioAssistant\Services\DebugLogger;
 /**
  * OpenAI Provider with function calling support
  */
-class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface
+class OpenAIProvider implements AIProviderInterface, HttpRequestBuilderInterface, \Quantis\AIPortfolioAssistant\Contracts\OutputSchemaCapable
 {
     use ProviderRequestBuilderTrait;
     use \Quantis\AIPortfolioAssistant\Providers\Traits\ClientSideToolsTrait;

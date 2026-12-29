@@ -1937,27 +1937,9 @@ class GraphWorkflowRunner
      */
     private function resolveOutputSchema(array $config, int $userId): ?array
     {
-        // Inline schema takes precedence
-        if (!empty($config['output_schema']) && is_array($config['output_schema'])) {
-            $inline = $config['output_schema'];
-            // Allow either { name, schema } or a bare JSON Schema
-            if (isset($inline['schema'])) {
-                return [
-                    'name' => $inline['name'] ?? 'output',
-                    'description' => $inline['description'] ?? '',
-                    'strict' => (bool) ($inline['strict'] ?? true),
-                    'schema' => $inline['schema'],
-                ];
-            }
-            // Bare JSON Schema (top-level type/properties)
-            if (isset($inline['type']) || isset($inline['properties'])) {
-                return [
-                    'name' => 'output',
-                    'description' => '',
-                    'strict' => true,
-                    'schema' => $inline,
-                ];
-            }
+        // Inline schema takes precedence ({ name, schema } or a bare JSON Schema).
+        if ($inline = \Quantis\AIPortfolioAssistant\Services\OutputSchema::normalize($config['output_schema'] ?? null)) {
+            return $inline;
         }
 
         // Reference by id

@@ -1,0 +1,59 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Quantis\AIPortfolioAssistant\Tests\Unit;
+
+use PHPUnit\Framework\TestCase;
+use Quantis\AIPortfolioAssistant\Contracts\OutputSchemaCapable;
+use Quantis\AIPortfolioAssistant\Providers\ClaudeProvider;
+use Quantis\AIPortfolioAssistant\Providers\CustomProvider;
+use Quantis\AIPortfolioAssistant\Providers\DeepSeekProvider;
+use Quantis\AIPortfolioAssistant\Providers\GeminiProvider;
+use Quantis\AIPortfolioAssistant\Providers\GrokProvider;
+use Quantis\AIPortfolioAssistant\Providers\KimiProvider;
+use Quantis\AIPortfolioAssistant\Providers\OpenAIProvider;
+use Quantis\AIPortfolioAssistant\Services\OutputSchema;
+
+/** A node's output schema: one reading for every run, and only providers that can force it run it. */
+final class OutputSchemaTest extends TestCase
+{
+    private const SCHEMA = ['type' => 'object', 'properties' => ['title' => ['type' => 'string']], 'required' => ['title']];
+
+    public function testTheBuilderFormKeepsItsNameAndStrictness(): void
+    {
+        $this->assertSame(
+            ['name' => 'article', 'description' => 'An article', 'strict' => false, 'schema' => self::SCHEMA],
+            OutputSchema::normalize(['name' => 'article', 'description' => 'An article', 'strict' => false, 'schema' => self::SCHEMA])
+        );
+    }
+
+    public function testABareJsonSchemaIsNamedOutputAndStrict(): void
+    {
+        $this->assertSame(['name' => 'output', 'description' => '', 'strict' => true, 'schema' => self::SCHEMA],
+            OutputSchema::normalize(self::SCHEMA));
+    }
+
+    public function testNothingUsableIsNoSchema(): void
+    {
+        foreach ([null, [], 'x', ['name' => 'only a name']] as $v) {
+            $this->assertNull(OutputSchema::normalize($v));
+        }
+    }
+
+    public function testOnlyClaudeOpenAIAndGeminiCanForceASchema(): void
+    {
+        foreach ([ClaudeProvider::class, OpenAIProvider::class, GeminiProvider::class] as $c) {
+            $this->assertTrue((new \ReflectionClass($c))->implementsInterface(OutputSchemaCapable::class), $c);
+        }
+        foreach ([KimiProvider::class, GrokProvider::class, DeepSeekProvider::class, CustomProvider::class] as $c) {
+            $this->assertFalse((new \ReflectionClass($c))->implementsInterface(OutputSchemaCapable::class), $c);
+        }
+    }
+
+    public function testTheRefusalNamesTheProviderAndWhatToDo(): void
+    {
+        $this->assertSame("Kimi can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, or remove its output schema.",
+            OutputSchema::unsupportedMessage('Kimi'));
+    }
+}

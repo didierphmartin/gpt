@@ -281,3 +281,44 @@ test('dispatcher with one numbered skill or none: route_to on every round, as to
     assert.equal(JSON.stringify(none.bodies[0].client_tools),
         JSON.stringify([none.ed._wfDispatchTool(TARGETS, 'dispatch'), none.ctx.NodeEnvelope.passOnTool()]));
 });
+
+// ---- output schema: the node's schema shapes its final answer (the backend forces it or refuses) ----
+const SCHEMA = { name: 'memo', strict: true, schema: { type: 'object', properties: { title: { type: 'string' } } } };
+
+test('a plain node sends its output schema; the JSON answer is its output', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('{"title":"Hi"}')] });
+    const n = node(undefined);
+    n.data.output_schema = SCHEMA;
+    const res = await ed._runNodeAsChatUnit(n, 'a memo');
+    assert.deepEqual(JSON.parse(JSON.stringify(bodies[0].output_schema)), SCHEMA);
+    assert.equal(res.output, '{"title":"Hi"}');
+});
+
+test('with numbered skills only the last step carries the schema', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [
+        call('a', 'run_skill_script', { script: 'create.py' }), done('HTML made'),
+        call('b', 'run_skill_script', { script: 'make.py' }), done('{"title":"Hi"}'),
+    ] });
+    const n = node([{ dir_name: 'html', order: 1 }, { dir_name: 'docx', order: 2 }]);
+    n.data.output_schema = SCHEMA;
+    await ed._runNodeAsChatUnit(n, 'a memo');
+    assert.deepEqual(bodies.map((b) => !!b.output_schema), [false, false, true, true]);
+});
+
+test('a node without a schema sends none', async () => {
+    const { ed, bodies } = makeRunner(editorSrc, { skills: SKILLS, replies: [done('hi')] });
+    await ed._runNodeAsChatUnit(node(undefined), 'a memo');
+    assert.equal('output_schema' in bodies[0], false);
+});
+
+test('a provider that cannot force the schema fails the node with the backend\'s words', async () => {
+    const r = makeRunner(editorSrc, { skills: SKILLS, replies: [] });
+    r.ctx.fetch = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ success: false,
+        error: "Kimi can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, or remove its output schema." }) });
+    const n = node(undefined);
+    n.data.provider = 'kimi';
+    n.data.output_schema = SCHEMA;
+    const res = await r.ed._runNodeAsChatUnit(n, 'a memo');
+    assert.equal(res.success, false);
+    assert.match(res.output, /^Error: Kimi can't apply an output schema\. Pick Claude, OpenAI or Gemini for this node, or remove its output schema\. \(HTTP 400\)$/);
+});
