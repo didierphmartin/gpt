@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:177
+# backend/src/AgentTeam/Services/NOOAGenerator.php:183
 withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model client goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util as _importlib_util
@@ -14,7 +14,7 @@ withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     del _importlib_util, _copilot_spec, _copilot_bridge
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:206
+# backend/src/AgentTeam/Services/NOOAGenerator.php:212
 withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n = r'''        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base
         if p == "copilot" and not base:
             # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.
@@ -27,7 +27,7 @@ withCopilotClient____________________________________api_key_os_environ_get_env_
                                   api_key="copilot" if p == "copilot" else os.environ.get(env_key), **kwargs)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:240
+# backend/src/AgentTeam/Services/NOOAGenerator.php:246
 withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_ = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -41,7 +41,7 @@ withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n______
             raise RuntimeError(
                 f"Unknown provider {provider!r}. Supported:'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:267
+# backend/src/AgentTeam/Services/NOOAGenerator.php:273
 _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on NOOA: an agent's class on the request (then its skills), a dispatcher's
     choice (its decision model, else the chooser model), a playbook's interpreter."""
@@ -58,7 +58,7 @@ _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
         text = await run_skill(skill, text, request_text, ad)
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:450
+# backend/src/AgentTeam/Services/NOOAGenerator.php:467
 nooaParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): the banner and the liveness heartbeat."""
     Progress.begin(prompt)
@@ -70,7 +70,7 @@ def _cli_end(output: str) -> None:
     Progress.summary(len(output), None)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:512
+# backend/src/AgentTeam/Services/NOOAGenerator.php:529
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -112,7 +112,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:559
+# backend/src/AgentTeam/Services/NOOAGenerator.php:576
 dataFlowDoc__ret = r'''NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents) has no graph API -- agents are
 plain Python classes and orchestration is ordinary asyncio code. Every editor
 agent node below is one `class <Node>(Agent, llm=...)`: its class docstring
@@ -140,7 +140,7 @@ round from the running transcript of tool calls, and that transcript IS
 the node output. Its gates are answered by the host, the console, or
 PLAYBOOK_GATE_MODE (see PLAYBOOK RUNTIME).'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:650
+# backend/src/AgentTeam/Services/NOOAGenerator.php:667
 llmFactoryBlock__ret = r'''# provider -> (env var for the API key, base_url or None for the default)
 # <PREFIX>_BASE_URL in .env overrides the base_url (see make_llm);
 # litellm reads ANTHROPIC_BASE_URL for Claude itself.
@@ -208,7 +208,7 @@ def make_llm(provider, model, max_tokens, temperature, thinking=None):
         return get_llm_client(str(model), api_key=os.environ.get(env_key), **kwargs)
     raise RuntimeError(f"Unknown provider {provider!r} for model {model!r}")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:731
+# backend/src/AgentTeam/Services/NOOAGenerator.php:748
 mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
     """The MCP endpoint for a registered server: the first of _mcp_candidates(live URL)
     that answers 'initialize' with JSON-RPC; the last candidate when none does."""
@@ -226,7 +226,7 @@ mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
             pass
     return candidates[-1]'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:786
+# backend/src/AgentTeam/Services/NOOAGenerator.php:803
 skillBlock__nooaSpecific = r'''
 
 class SkillStepAgent(Agent):
@@ -306,7 +306,7 @@ async def run_skill(skill, prior, request, ad):
         return prior
     return text'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:876
+# backend/src/AgentTeam/Services/NOOAGenerator.php:893
 progressBlock__ret = r'''class Progress:
     """Console liveness for the whole run (compact ProgressReporter)."""
 
@@ -395,7 +395,100 @@ progressBlock__ret = r'''class Progress:
                   "settings) — the output is printed above.", flush=True)
         print("=" * 74, flush=True)'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1119
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1061
+outputSchemaBlock__ret = r'''    @staticmethod
+    async def skill_step(skill, prior, request, ad) -> str:
+        """One skill step of a node. Without a schema, or before the last step, it is run_skill. The LAST step of a
+        node with a schema runs the node's final-step class (its apply() returns the schema's answer type). A file
+        its script produced (read_outputs) stays the node's output, and then no schema answer is required (the
+        answer type accepts any value once the file exists). Otherwise the output is the answer's JSON, and a step
+        that cannot give an answer matching the schema fails the node, naming it (no fallback to the pre-skill
+        text)."""
+        if "output_schema" not in ad or skill is not ad["skills"][-1]:
+            return await run_skill(skill, prior, request, ad)
+        dir_name = skill.get("dir", "")
+        body = skill.get("inline") or (_read_skill_md(dir_name) if dir_name else "")
+        step = ad["final_step"](llm=make_llm(ad["provider"], ad["model"],
+                                             ad["max_tokens"], ad["temperature"], ad.get("thinking")))
+        step._dir = dir_name
+        task = ("=== SKILL INSTRUCTIONS ===\n" + str(body)
+                + "\n\n=== MATERIAL TO PROCESS ===\n" + str(prior)
+                + "\n\n=== ORIGINAL REQUEST (authoritative for target and parameters) ===\n"
+                + str(request))
+        if dir_name:
+            _LAST_SKILL_OUTPUTS.pop(dir_name, None)
+        token = OutputSchema.step_dir.set(dir_name)
+        try:
+            answer = await OutputSchema.answer(ad, step.apply(task))
+        except RuntimeError:
+            if not (dir_name and _LAST_SKILL_OUTPUTS.get(dir_name)):
+                raise
+            answer = None   # the step failed after its script produced the deliverable: the file is the output
+        finally:
+            OutputSchema.step_dir.reset(token)
+        produced = _LAST_SKILL_OUTPUTS.pop(dir_name, None) if dir_name else None
+        if produced:
+            print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+            return produced[-1]
+        return answer'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1098
+outputSchemaBlock__ret_2 = r'''import contextvars
+from typing import Annotated, Any
+
+import jsonschema   # installed with nooa (litellm requires it)
+from pydantic import AfterValidator, Field, WithJsonSchema
+
+
+class OutputSchema:
+    """A node's output schema ({"name", "description", "schema"}, the JSON Schema from the editor)."""
+
+    # The skill folder of the last skill step running in this task: once its script has produced a file, that
+    # file is the node's output and the answer type accepts any value.
+    step_dir = contextvars.ContextVar("output_schema_step_dir", default="")
+
+    @staticmethod
+    def answer_type(spec: dict):
+        """The return type of a node's generation method: a JSON value, shown to the model as the schema (the
+        return_result tool's `result`; NOOA keeps an Annotated type whole only when it holds a Field) and
+        validated against it. A mismatch is a ValueError, which NOOA hands back to the model to correct."""
+        schema = spec["schema"]
+        about = f"The node's answer: a JSON value matching the output schema {spec['name']!r}" + (
+            f" ({spec['description']})" if spec["description"] else "") + "."
+
+        def check(value):
+            step_dir = OutputSchema.step_dir.get()
+            if step_dir and _LAST_SKILL_OUTPUTS.get(step_dir):
+                return value   # the step's script produced the deliverable file: no schema answer needed
+            try:
+                jsonschema.validate(value, schema)
+            except jsonschema.ValidationError as e:
+                at = "/".join(str(p) for p in e.absolute_path) or "the top level"
+                raise ValueError(f"the answer does not match the output schema {spec['name']!r} "
+                                 f"at {at}: {e.message}") from None
+            return value
+
+        return Annotated[Any, Field(description=about), WithJsonSchema(schema), AfterValidator(check)]
+
+    @staticmethod
+    async def answer(ad, generation) -> str:
+        """The JSON text of a schema-typed generation's answer; when there is none, the node fails, naming the
+        node and its schema."""
+        try:
+            value = await generation
+        except Exception as e:  # noqa: BLE001 -- the run reports which node and schema failed
+            raise RuntimeError(f"Node {ad['name']!r} (output schema {ad['output_schema']!r}): {e}") from e
+        return json.dumps(value, ensure_ascii=False)
+
+    @staticmethod
+    async def respond(ad, prompt: str) -> str:
+        """Run a node's class on its input. With a schema and no skills, respond() returns the schema's answer
+        type: the output is its JSON. With skills, the last skill step carries the schema instead."""
+        if "output_schema" not in ad or ad.get("skills"):
+            return str(await ad["cls"]().respond(prompt) or "")
+        return await OutputSchema.answer(ad, ad["cls"]().respond(prompt))'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1350
 runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         _sd = _skill.get("dir") or "inline"
         Progress.note(f"{name}: running skill {_sd!r}…")
@@ -404,7 +497,7 @@ runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         Progress.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
                       f"in {time.monotonic() - _ts0:.1f}s")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1179
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1410
 dispatcherBlock__ret = (
     'async def run_dispatcher(node_id, parent_texts, request, menu):\n'
     '    """Pick ONE child from `menu` ([(child_id, display_name), ...]).\n'
@@ -466,7 +559,7 @@ dispatcherBlock__ret = (
     '    return chosen[0], task + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")'
 )
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1353
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1584
 driverBlock__py = r'''async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
     """(chosen child id | None, this node's text, not_classified): its decision model (Jev...) when its routing
     names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified;
@@ -614,7 +707,7 @@ async def _run_graph(prompt: str) -> str:
         _rec_done(GRAPH["output"], merged)
     return merged or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1523
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1754
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -663,6 +756,8 @@ SHA256 = {
     'mcpEndpointFn__ret': 'c8d039b416cc539d569e494338f2086fc35b5315c4fb6c5f153afac2e95d6b94',
     'skillBlock__nooaSpecific': '8e0af67690a8a1050f652217c8112372581e49f1b811fe7734dd3083f873b0ec',
     'progressBlock__ret': '69b73b72f89167c403abf089a6607c73f5ff82380654424d363b0b6410f9d604',
+    'outputSchemaBlock__ret': '9192f175fe883ae18e07fa219c914a59b5f92cc55c469932edf79f78d92d1b20',
+    'outputSchemaBlock__ret_2': '7a5bd231a69d0eca18516149d056c2c54032d3714f894fa698766d681bc0c890',
     'runnerBlock__ret': 'cd2f00e0b6eda5604ad7f258ef9b0b9cb7e4fbc1e48bcde3e78bd605bab8874e',
     'dispatcherBlock__ret': 'c17443150064eacb4aa694b5ada3f6c2f27b20b8e9d0169686d714e87a83f426',
     'driverBlock__py': 'b0f1f3938d08d2c10b7cdc0e3419b505070b8fdef0478ddb4490b6e5ed692d72',

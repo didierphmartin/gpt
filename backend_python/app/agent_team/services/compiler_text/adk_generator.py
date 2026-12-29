@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:355
+# backend/src/AgentTeam/Services/ADKGenerator.php:372
 copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model call goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util
@@ -12,7 +12,7 @@ copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     _copilot_spec.loader.exec_module(copilot_bridge)
     os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:373
+# backend/src/AgentTeam/Services/ADKGenerator.php:390
 withCopilotPlaybookArm__ret = r'''    match p:
         case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
@@ -26,7 +26,7 @@ withCopilotPlaybookArm__ret = r'''    match p:
         case "claude":
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:386
+# backend/src/AgentTeam/Services/ADKGenerator.php:407
 _class__A2A_RUN_NODE = r'''async def _adk_state(agent, text: str) -> dict:
     """Run one ADK agent on `text` in a session of its own; returns the session state after the run (the
     node's answer is state["node_<id>"])."""
@@ -61,7 +61,7 @@ async def run_node(request_text: str, trace) -> dict:
     state = await _adk_state(getattr(W, f"node_{nid}"), request_text)
     return {"text": str(state.get(f"node_{nid}", "")), "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:507
+# backend/src/AgentTeam/Services/ADKGenerator.php:528
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's ADK agent runs, their LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -107,7 +107,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:664
+# backend/src/AgentTeam/Services/ADKGenerator.php:685
 codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -154,7 +154,7 @@ codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:810
+# backend/src/AgentTeam/Services/ADKGenerator.php:831
 gateAgentBlock__ret = r'''class _Gate(BaseAgent):
     """Runs its node only when the workflow reached it: a parent ran (its state key exists) and,
     for a code node with several exits, the exit it took leads here. A node after a choice that
@@ -169,7 +169,7 @@ gateAgentBlock__ret = r'''class _Gate(BaseAgent):
         async for ev in self.sub_agents[0].run_async(ctx):
             yield ev'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:851
+# backend/src/AgentTeam/Services/ADKGenerator.php:872
 modelFactoryBlock__ret = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -187,7 +187,7 @@ modelFactoryBlock__ret = r'''        case "copilot":
         case _:
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:869
+# backend/src/AgentTeam/Services/ADKGenerator.php:894
 keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thinking: str | None = None):
     """Resolve a (provider, model) pair to an ADK model.
 
@@ -255,7 +255,7 @@ keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thin
             # Fallback: best-effort litellm prefixed spec.
             return LiteLlm(model=model if "/" in model else p + "/" + model)'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:973
+# backend/src/AgentTeam/Services/ADKGenerator.php:998
 skillRunnerBlock__py = (
     '# Skills use the same virtual dirs the browser interpreter provides: "/outputs"\n'
     '# (persisted, mounted to the host outputs folder, bucketed per skill group) and\n'
@@ -367,7 +367,7 @@ skillRunnerBlock__py = (
     'RUN_SKILL_SCRIPT_TOOL = FunctionTool(_run_skill_script)'
 )
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1083
+# backend/src/AgentTeam/Services/ADKGenerator.php:1108
 skillRunnerBlock__ret = r'''
 
 def _read_skill_md(dir_name: str) -> str:
@@ -440,7 +440,7 @@ class _SkillCaptureAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1194
+# backend/src/AgentTeam/Services/ADKGenerator.php:1219
 dataFlowDoc__ret = r'''HOW THIS FILE IS ORGANISED (top to bottom):
   1. _make_model(provider, model)  -- maps a node's provider+model to an ADK model
                                       (Gemini = native string; every other provider goes
@@ -480,7 +480,113 @@ A PLAYBOOK node is an interpreter, not an agent: the model re-decides each
 round from the running transcript of tool calls, and that transcript IS the
 node output, published to session.state like any other node's result.'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1444
+# backend/src/AgentTeam/Services/ADKGenerator.php:1558
+outputSchemaBlock__ret = r'''
+
+class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
+    """The last skill step of a node with an output schema, when the skill turn has its script tool: the file the
+    skill produced stays the node output (as the editor keeps a step's declared document); otherwise its
+    sub-agent, a tool-less turn with the schema, gives the skill's answer as the schema's JSON."""
+
+    async def _run_async_impl(self, ctx):
+        if _LAST_SKILL_OUTPUTS.get(self.skill_dir):
+            async for event in super()._run_async_impl(ctx):
+                yield event
+            return
+        _LAST_SKILL_OUTPUTS.pop(self.skill_dir, None)
+        async for event in self.sub_agents[0].run_async(ctx):
+            yield event'''
+
+# backend/src/AgentTeam/Services/ADKGenerator.php:1575
+outputSchemaBlock__ret_2 = r'''class _StructuredAnswer:
+    """A node's output schema, applied through ADK's LlmAgent(output_schema=...): ADK sends the JSON Schema to the
+    provider (Gemini: response schema; Claude / OpenAI through LiteLLM: response_format json_schema) and parses the
+    answer. A node with tools or skill steps gets a last, tool-less turn (instruction() below) that carries the
+    schema."""
+
+    # The fields google-genai's Schema takes (it inlines $defs / $ref itself); any other JSON Schema keyword
+    # ($schema, $id, oneOf...) makes it refuse the whole schema.
+    GENAI_KEYS = frozenset({f.alias or n for n, f in types.Schema.model_fields.items()} | {"$ref", "$defs"})
+    MAPS = ("properties", "$defs", "defs")   # name -> schema: the names are data, not keywords
+
+    @classmethod
+    def schema_for(cls, provider: str, schema: dict) -> dict:
+        """The schema as the node's model takes it: Gemini (native) gets google-genai's subset, the rest as is."""
+        schema = cls._one_type(schema)
+        match (provider or "").lower():
+            case "gemini" | "google" | "google-genai":
+                return cls._genai(schema)
+            case _:
+                return schema
+
+    @classmethod
+    def _one_type(cls, node):
+        """"type": ["string", "null"] as the equivalent anyOf of one type each. LlmAgent checks output_schema
+        against google-genai's Schema too, which crashes on a list of types (AttributeError, not a validation
+        error), whatever the provider."""
+        if isinstance(node, list):
+            return [cls._one_type(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        node = {key: cls._one_type(value) for key, value in node.items()}
+        kinds = node.get("type")
+        if not isinstance(kinds, list):
+            return node
+        rest = {key: value for key, value in node.items() if key != "type"}
+        branches = [{"type": "null"} if kind == "null" else {**rest, "type": kind} for kind in kinds]
+        return branches[0] if len(branches) == 1 else {"anyOf": branches}
+
+    @classmethod
+    def _genai(cls, node):
+        if isinstance(node, list):
+            return [cls._genai(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key not in cls.GENAI_KEYS:
+                continue
+            if key in cls.MAPS and isinstance(value, dict):
+                out[key] = {name: cls._genai(sub) for name, sub in value.items()}
+            else:
+                out[key] = cls._genai(value)
+        return out
+
+    @staticmethod
+    def instruction(input_key: str, description: str = ""):
+        """The structuring turn's prompt (a callable, used verbatim): the previous step's answer, as the schema's JSON."""
+        def _instr(ctx):
+            return ("Give the ANSWER below as JSON that follows the required output schema"
+                    + (" (" + description + ")" if description else "") + ". Keep its content and its language; "
+                    "do not add facts or commentary.\n\n=== ANSWER ===\n" + str(ctx.state.get(input_key, "")))
+        return _instr
+
+    @staticmethod
+    def as_text(value) -> str:
+        """The node output: the parsed answer as JSON text (what the next node, the Output node and the run read)."""
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+class _SchemaLlmAgent(LlmAgent):
+    """An LlmAgent with an output_schema whose output_key holds JSON TEXT: ADK stores the parsed answer (a dict);
+    the nodes of this workflow exchange text. The final event carries the same text."""
+
+    async def _run_async_impl(self, ctx):
+        try:
+            async for event in super()._run_async_impl(ctx):
+                delta = event.actions.state_delta if event.actions else None
+                if event.author == self.name and delta and self.output_key in delta:
+                    text = _StructuredAnswer.as_text(delta[self.output_key])
+                    delta[self.output_key] = text
+                    if event.content and event.content.parts:
+                        event.content = types.Content(role="model", parts=[types.Part(text=text)])
+                yield event
+        except ValueError as e:
+            if not str(e).startswith("Invalid JSON"):
+                raise
+            raise RuntimeError(f"{self.name}: the answer is not the JSON its output schema asks for ({e})") from e'''
+
+# backend/src/AgentTeam/Services/ADKGenerator.php:1674
 passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
     """Output (fan-in) node: emit the parent(s) result VERBATIM -- no LLM -- so
     formatting such as HTML is preserved. A single parent is passed through
@@ -504,7 +610,7 @@ passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1481
+# backend/src/AgentTeam/Services/ADKGenerator.php:1711
 playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
     """Runs one playbook node and publishes its transcript as the node output."""
     node_id: str = ""
@@ -522,7 +628,7 @@ playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1548
+# backend/src/AgentTeam/Services/ADKGenerator.php:1778
 dispatcherAgentBlock__ret = (
     'class _DispatcherAgent(BaseAgent):\n'
     '    """DISPATCHER node: run the chooser, then run ONLY the child it named.\n'
@@ -674,16 +780,18 @@ dispatcherAgentBlock__ret = (
 
 SHA256 = {
     'copilotBridgeStart__ret': '21fd95c518601603900a470b2e8a83f8007ddbd16ca05f4e9c5cf211830aeaa4',
-    'withCopilotPlaybookArm__ret': '5e0be71db5b099dd834e5bf86c529f0ac353c95af80c960285f7aa66c40e74d2',
+    'withCopilotPlaybookArm__ret': '63ec3d8558c2b437ce2cc61eeeb2d92ce573779990a984c2788fa0e0fa1cc8c3',
     '_class__A2A_RUN_NODE': '1176c0e25d0c26316e19b709fe261c56de2969e5616ba896bbd21c45772e9f83',
     'mlflowTracingBlock__ret': '289518777d566451ab869aaf9339d488b2c6c36271ad05b92b181ec2445f822e',
     'codeAgentBlock__ret': 'afe29ad56c25a6756f252671806dc5d7b0a734d3a89eaa2271f75770a81ea737',
     'gateAgentBlock__ret': '9a8c4b890236a666a2849499349b17bee6074ebb76b9dfc24462aa874441d162',
-    'modelFactoryBlock__ret': '8d1d9819a1911b019a49ea0bebf2d886d0e180e249011350e2507731bab59c94',
+    'modelFactoryBlock__ret': '6c9500032f62e6f1f0a12bb0e80ebcd5672c5934e4d36ca153f87fcac10c6f36',
     'keysModelFactoryBlock__ret': 'b2945dd7071d98c427960bcf6a3e0e0f1985292d5e4d4e4211d832d90befe8ad',
     'skillRunnerBlock__py': '363be419a1c6e7e525e8eef1c2e17022a41db1f9370fde83d1d219421aef32c7',
     'skillRunnerBlock__ret': '5e163f929f608ac74b31761df9bb996d4fda8fb46216fa71998aa0f1d563b967',
     'dataFlowDoc__ret': '8d62e5e875bad303abdd18de4775e3b28682a6d2201689ea4edab013e4e3b7b5',
+    'outputSchemaBlock__ret': 'a313cfb0e40bcfde8607076ef769bd308fa8877cb99b3861672997e89a927453',
+    'outputSchemaBlock__ret_2': '25f3d8a8e7d85d4231b936682c30e98fdd1400d6a54d69c2bc2ad19e7233663b',
     'passThroughAgentBlock__ret': '282fe3768ee5ad60e5c3c00a3ca45ab23e4dd6b0c4acd11602f0157d572d8090',
     'playbookAgentBlock__ret': '988a748490a103ef4d33cb7676129fb99cbef9f45254b5c44f33681fc3e458bd',
     'dispatcherAgentBlock__ret': 'adbbd243a728280f2e03d835c5e64386e13c5bc007fd369a2a6df9475ae09acd',

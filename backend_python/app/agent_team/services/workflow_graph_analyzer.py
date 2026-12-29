@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 
 from app.support.phpcompat import php_coalesce as _coalesce, php_empty, php_intval, php_strval, php_trim, is_numeric
+from app.services import output_schema
 from app.support.phpjson import php_json_decode
 
 # PHP `preg_match('/^\s*(?:#+\s*|\*\*)?Title:\s*(.+?)\s*(?:\*\*)?$/mi', ...)`
@@ -702,6 +703,12 @@ class WorkflowGraphAnalyzer:
                     # Swallow: matches Python's broad except in LangGraphGenerator.
                     pass
 
+            # The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
+            outputSchema = output_schema.of_node(c, self.db, php_intval(userId) if is_numeric(userId) else None)
+            output_schema.refuse_unsupported(
+                outputSchema,
+                php_strval(_coalesce(c.get('agent_provider'), c.get('provider'), c.get('llm_provider'), 'claude')),
+                php_strval(_coalesce(c.get('agent_name'), f'agent_{id_}')))
             settings = c.get('settings') if isinstance(c.get('settings'), dict) else {}
             thinking_raw = settings.get('thinking')
             agents[id_] = {
@@ -719,6 +726,8 @@ class WorkflowGraphAnalyzer:
                 'skill_content': php_strval(c.get('skill_content')),
                 'skills': self.skillsFromConfig(c),
                 'output_schema_id': c.get('output_schema_id'),
+                # { name, description, strict, schema } or None: the node's final answer must be this JSON.
+                'output_schema': outputSchema,
                 'documents': _coalesce(c.get('documents'), []),
             }
 

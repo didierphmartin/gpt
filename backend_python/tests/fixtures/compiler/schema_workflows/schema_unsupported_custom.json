@@ -1,0 +1,74 @@
+{
+ "description": "An unknown provider name keeps its spelling in the refusal",
+ "workflow": {
+  "id": 806,
+  "name": "Schema custom",
+  "user_id": "3"
+ },
+ "graph": {
+  "nodes": [
+   {
+    "id": "1",
+    "node_type": "start",
+    "config": {
+     "type": "start",
+     "prompt": "go"
+    }
+   },
+   {
+    "id": "2",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Writer",
+     "agent_type": "standard",
+     "instructions": "You are Writer.",
+     "agent_provider": "MyGateway",
+     "model": "x-1",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema": {
+      "type": "object",
+      "properties": {
+       "verdict": {
+        "type": "string",
+        "enum": [
+         "yes",
+         "no"
+        ]
+       }
+      },
+      "required": []
+     }
+    }
+   },
+   {
+    "id": "9",
+    "node_type": "output",
+    "config": {
+     "type": "output"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "1",
+    "to": "2",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "9",
+    "from_port": "output_1"
+   }
+  ]
+ },
+ "sql": [
+  "INSERT INTO mcp_servers (id, user_id, name, url, enabled) VALUES (1, '3', 'Web Search', 'http://localhost:9001/mcp', 1)",
+  "INSERT INTO mcp_server_tools VALUES (1, 1, 'search', 'Search the web', '{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}')",
+  "INSERT INTO system_llm_settings (provider_key, model, enabled) VALUES ('claude', 'claude-sonnet-4-5', 1)"
+ ]
+}

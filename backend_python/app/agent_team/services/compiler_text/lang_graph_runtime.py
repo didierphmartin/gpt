@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:35
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:39
 nodeClassesBlock__base = r'''# ==============================================================
 # NODE LOGIC
 # Node.run() executes a node once for one request text and returns
@@ -219,7 +219,7 @@ class DispatcherNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:251
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:255
 nodeClassesBlock__playbook = r'''# A playbook key: PlaybookStore::isValidKey()'s rule (lowercase words joined by single hyphens, at most 64).
 PLAYBOOK_KEY_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PHP_TRIM = " \t\n\r\0\x0b"   # the characters PHP's trim() strips, so the parent text decodes as on the server
@@ -330,7 +330,7 @@ class PlaybookNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:362
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:366
 nodeClassesBlock__code = r'''class CodeNode(Node):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -404,7 +404,7 @@ nodeClassesBlock__code = r'''class CodeNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:436
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:440
 nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     """The kinds of node make_node() builds; a node entry's "kind" holds one of these values.
 
@@ -415,7 +415,7 @@ nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     DISPATCHER = "dispatcher"
     PLAYBOOK = "playbook"'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:447
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:451
 nodeClassesBlock__makeHead = r'''
 
 def make_node(cfg: dict) -> Node:
@@ -428,22 +428,63 @@ def make_node(cfg: dict) -> Node:
             return DispatcherNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:460
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:464
 nodeClassesBlock__playbookArm = r'''        case NodeKind.PLAYBOOK:
             return PlaybookNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:465
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:469
 nodeClassesBlock__codeArm = r'''        case NodeKind.CODE:
             return CodeNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:470
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:474
 nodeClassesBlock__factoryTail = r'''        case _:
             raise ValueError(f"unknown node kind: {cfg['kind']!r}")
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:515
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:510
+outputSchemaClass__ret = r'''# ==============================================================
+# OUTPUT SCHEMA
+# A node with an output schema ends with a JSON answer that follows it. The agent factory forces it
+# natively: response_format= (langchain create_agent: the provider's structured output, or a
+# structured-output tool when the model cannot combine both with tools; langgraph create_react_agent:
+# one structured-output call after the loop). The node's output is the structured response as JSON
+# text, as a server run's.
+# ==============================================================
+
+
+class OutputSchema:
+    """A node's output schema as the agent factory's response_format, and the answer it produces."""
+
+    @staticmethod
+    def response_format(schema: dict | None, provider: str = ""):
+        """The JSON Schema, titled with the schema's name (the name the model sees) and carrying its
+        description; None for a node without a schema. OpenAI holds its answer to the schema only when
+        asked to (strict), as a server run asks from the schema's "strict": with langchain's create_agent
+        that is a ProviderStrategy(strict=True); langgraph's create_react_agent takes the schema itself."""
+        if not schema:
+            return None
+        fmt = {**schema["schema"], "title": schema.get("name") or "output"}
+        if schema.get("description"):
+            fmt["description"] = schema["description"]
+        if provider == "openai" and schema.get("strict", True) and str(create_react_agent.__module__).startswith("langchain."):
+            from langchain.agents.structured_output import ProviderStrategy
+            return ProviderStrategy(fmt, strict=True)
+        return fmt
+
+    @staticmethod
+    def answer(result: dict, where: str) -> str:
+        """An agent run's structured response as JSON text; a run that produced none fails the node."""
+        data = result.get("structured_response")
+        if data is None:
+            raise RuntimeError(f"{where} failed: the model gave no answer in the node's output schema")
+        return json.dumps(data, ensure_ascii=False)
+
+
+'''
+
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:606
 decisionHead__ret = r'''@dataclass(frozen=True)
 class DecisionResult:
     """What a decision adapter's route() found for one request: an outcome and the evidence behind it.
@@ -463,7 +504,7 @@ class DecisionResult:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:544
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:635
 adapterBlock__typesafe = r'''# TypeSafe Jev (twin of JevRouter.php). A System One model: it answers a closed
 # question with one of the options supplied -- never a value outside them.
 
@@ -589,7 +630,7 @@ class JevRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:670
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:761
 adapterBlock__openai = r'''# OpenAI Decisions API, GPT-6 Luna (twin of OpenAIDecisionRouter.php). Answers a
 # closed question with one of the values supplied -- never a value outside them.
 
@@ -709,7 +750,7 @@ class OpenAIDecisionRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:805
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:896
 dispatcherClasses__ret = r'''@dataclass(frozen=True)
 class RouteDecision:
     """A dispatcher's answer: the text its child receives, the chosen child's id and the notes.
@@ -880,7 +921,7 @@ class Dispatcher:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1018
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1109
 runRecordBlock__ret = r'''# ==============================================================
 # RUN RECORDS
 # Every run's events, in the format the SynergyAI server writes
@@ -1033,7 +1074,7 @@ NODE_OUT = RUN_OUT      # node_print() (the node runtime's [tool] / [run_skill_s
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1181
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1272
 liveFeedBlock__ret = r'''# ==============================================================
 # LIVE FEED (api.py's GET /live)
 # What a live view has not been sent yet of this program's runs, with the
@@ -1134,7 +1175,7 @@ def _live_finished(events: list[dict]) -> bool:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1292
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1383
 consoleBlock__ret = r'''# ==============================================================
 # CONSOLE VIEW
 # One run's progress as lines (the live overlay's texts), printed when
@@ -1218,7 +1259,7 @@ class ConsoleView:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1384
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1475
 runContextBlock__ret = r'''import contextvars
 
 # Per run, not per process: WorkflowGraph.run() sets them for the run's own task (and the
@@ -1230,7 +1271,7 @@ runContextBlock__ret = r'''import contextvars
 RUN_GATE_MODE: contextvars.ContextVar = contextvars.ContextVar("RUN_GATE_MODE", default="")
 PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB_TEXT", default=None)'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1409
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1500
 workflowGraphBlock__ret = r'''# ==============================================================
 # WORKFLOW GRAPH
 # WorkflowGraph builds the LangGraph and executes it on Flow.
@@ -1584,7 +1625,7 @@ class WorkflowGraph:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1781
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1872
 cronBlock__ret = r'''# ==============================================================
 # CRON LOOP (--cron)
 # CronExpression has the server scheduler's rules (CronExpression.php): 5
@@ -1993,7 +2034,7 @@ def run_cron(expr: str, run_once: Callable[[], str], *, drains: bool, max_runs: 
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2206
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2297
 watchBlock__ret = r'''# ==============================================================
 # WATCH LOOP (--watch)
 # Instead of a timer, an MCP tool decides when to run: the loop calls the
@@ -2196,7 +2237,7 @@ def run_watch(trigger: WatchTrigger, run_once: Callable[[], str], *, drains: boo
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2421
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2512
 listenerBlock__ret = r'''# ==============================================================
 # MODE AND LISTENER
 # choose_mode(): one run, --cron or --watch, from the flags and the
@@ -2308,7 +2349,7 @@ class Listener:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2542
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2633
 outputBlock__block = r'''# ==============================================================
 # OUTPUT STORAGE + RUN SUMMARY
 # ==============================================================
@@ -2361,12 +2402,12 @@ def print_run_summary(output: str, saved: str | None, started: float | None, dur
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2642
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2733
 copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     import copilot_bridge  # GitHub Copilot bridge, copied into this folder
     os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2675
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2766
 withCopilotArm__ret = r'''
 
 
@@ -2385,7 +2426,7 @@ def _copilot(model, temperature, max_tokens):
         max_tokens=max_tokens,
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2694
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2789
 keysLlmFactoryBlock__ret = r'''def _make_llm(provider: str, model: str, temperature: float = 0.7, max_tokens: int = 4096, thinking=None):
     """Build a LangChain chat model for the given provider/model.
 
@@ -2536,7 +2577,7 @@ def _glm(model, temperature, max_tokens):
         model_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2857
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2952
 documentConverterBlock__ret = r'''class DocumentConverter:
     """Read a file and return its contents as Markdown.
 
@@ -2678,7 +2719,7 @@ documentConverterBlock__ret = r'''class DocumentConverter:
 DOCUMENTS = DocumentConverter()
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3016
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3111
 mcpClientBlock__ret = r'''class McpClient:
     """The MCP client: calls a tool on an MCP server and returns its text.
 
@@ -2959,7 +3000,7 @@ mcpClientBlock__ret = r'''class McpClient:
 
 MCP = McpClient()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3310
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3405
 toolCatalogBlock__ret = r'''class ToolCatalog:
     """The workflow's tools, built once and shared: each node takes its own by name.
 
@@ -3077,7 +3118,7 @@ TOOLS = ToolCatalog(TOOL_CATALOG)
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3443
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3541
 skillRuntimeBlock__block = (
     '# ---------------------------------------------------------------------------\n'
     '# Local run_skill_script — execute a folder-backed skill\'s Python script as a\n'
@@ -3734,7 +3775,7 @@ skillRuntimeBlock__block = (
     ')\n'
 )
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4136
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4259
 runEventsBlock__ret = r'''# ==============================================================
 # EVENT SINK + GATE RENDEZVOUS
 # Inert until a host installs a sink (see api.py). With no sink the
@@ -3820,7 +3861,7 @@ emit_event = EVENTS.emit
 resolve_gate = EVENTS.resolve_gate
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4241
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4364
 playbookBlock__ret = r'''# ---------------------------------------------------------------------------
 # PLAYBOOK RUNTIME
 #
@@ -4205,6 +4246,7 @@ SHA256 = {
     'nodeClassesBlock__playbookArm': 'f964f69ab3792944c7eb94178dcb10fee451f946b070dc47ddad799daead2dad',
     'nodeClassesBlock__codeArm': 'ea3c4fa0eb952b48ffad42e612e7efb6f1d7f37639ff6453221a1a03636a6e24',
     'nodeClassesBlock__factoryTail': '08caf24fbec8f5c24b3cd45d2fe8e7502c6c2758ad044d77514228713cf30b0e',
+    'outputSchemaClass__ret': '02770e6443be1527f9a3615e4c83f93222e18deb4076cde6aaf5d88d5c84c599',
     'decisionHead__ret': '96a1f4c1973f28900757654c0f260fd2f48db347c0b2c25ca33df625b35a430d',
     'adapterBlock__typesafe': '069e0bccf242c69a280860f2df26dc4366fa1cce965402d1bc2f6cc56facc098',
     'adapterBlock__openai': '6cb660e917a6c8b1af0d0b0acc06255277bf028b6a30a22f3701991acc33109f',
@@ -4219,7 +4261,7 @@ SHA256 = {
     'listenerBlock__ret': 'e04b8b86d60663fbdab396fcfdff78c3ec8910d7dbf4121c6fbf0c35cc57a1c8',
     'outputBlock__block': '36d827e82ea5c05f093134bac180b24cec69d6cd514b723907a873fd8fbb3d88',
     'copilotBridgeStart__ret': '01806103a4c1c78b537b3a5e65604859e1df084c8f5a13af2062d142ec6c55d1',
-    'withCopilotArm__ret': 'cc12ddef6bf8519bbd67fa1989fd0eaa077272d817f55a1b344a485c26ee0eeb',
+    'withCopilotArm__ret': '616f2b3d2b948feec46ea07b38d965bd685c8882e02b33ad10fdd90e90d8849c',
     'keysLlmFactoryBlock__ret': 'd41e950ffde63ed53c896e1f1b71ff945becc11ae60495ccce916a4214b439b1',
     'documentConverterBlock__ret': 'db1d5dbeac20fc237d264a26865a34d74a3f80ddf8b49d7f1d363427a6318af9',
     'mcpClientBlock__ret': 'a25a48a30a800c4aa75e45ea4224c393f63d86dbe2eb996ab505fed22748e063',

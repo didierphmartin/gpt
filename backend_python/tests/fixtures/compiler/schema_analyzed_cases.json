@@ -1,0 +1,3038 @@
+{
+ "adk_none": {
+  "target": "adk",
+  "graph": {
+   "nodes": [
+    {
+     "id": "1",
+     "type": "start",
+     "config": {
+      "type": "start",
+      "prompt": "GO"
+     }
+    },
+    {
+     "id": "2",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Researcher",
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "selectedTools": [
+       "search"
+      ]
+     }
+    },
+    {
+     "id": "3",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Writer",
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "selectedTools": []
+     }
+    },
+    {
+     "id": "4",
+     "type": "output",
+     "config": {
+      "type": "output"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ]
+  },
+  "analyzed": {
+   "workflow": {
+    "id": 5,
+    "name": "schema_demo"
+   },
+   "generated_at": "2026-01-01 00:00:00 UTC",
+   "usedServers": {
+    "http://localhost:9/mcp": {
+     "name": "s"
+    }
+   },
+   "usedCatalog": {
+    "search": {
+     "server_url": "http://localhost:9/mcp",
+     "description": "Search",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "startPrompt": "GO",
+   "startDocuments": [],
+   "agents": {
+    "2": {
+     "name": "Researcher",
+     "systemPrompt": "You are Researcher",
+     "provider": "claude",
+     "model": "claude-sonnet-4-6",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [
+      "search"
+     ],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": null,
+     "documents": []
+    },
+    "3": {
+     "name": "Writer",
+     "systemPrompt": "You are Writer",
+     "provider": "gemini",
+     "model": "gemini-2.5-flash",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": null,
+     "documents": []
+    }
+   }
+  }
+ },
+ "adk_schema": {
+  "target": "adk",
+  "graph": {
+   "nodes": [
+    {
+     "id": "1",
+     "type": "start",
+     "config": {
+      "type": "start",
+      "prompt": "GO"
+     }
+    },
+    {
+     "id": "2",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Researcher",
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "selectedTools": [
+       "search"
+      ]
+     }
+    },
+    {
+     "id": "3",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Writer",
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "selectedTools": []
+     }
+    },
+    {
+     "id": "4",
+     "type": "output",
+     "config": {
+      "type": "output"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ]
+  },
+  "analyzed": {
+   "workflow": {
+    "id": 5,
+    "name": "schema_demo"
+   },
+   "generated_at": "2026-01-01 00:00:00 UTC",
+   "usedServers": {
+    "http://localhost:9/mcp": {
+     "name": "s"
+    }
+   },
+   "usedCatalog": {
+    "search": {
+     "server_url": "http://localhost:9/mcp",
+     "description": "Search",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "startPrompt": "GO",
+   "startDocuments": [],
+   "agents": {
+    "2": {
+     "name": "Researcher",
+     "systemPrompt": "You are Researcher",
+     "provider": "claude",
+     "model": "claude-sonnet-4-6",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [
+      "search"
+     ],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": []
+    },
+    "3": {
+     "name": "Writer",
+     "systemPrompt": "You are Writer",
+     "provider": "gemini",
+     "model": "gemini-2.5-flash",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": []
+    }
+   }
+  }
+ },
+ "adk_inline_last": {
+  "target": "adk",
+  "graph": {
+   "nodes": [
+    {
+     "id": "1",
+     "type": "start",
+     "config": {
+      "type": "start",
+      "prompt": "GO"
+     }
+    },
+    {
+     "id": "2",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Researcher",
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "selectedTools": [
+       "search"
+      ]
+     }
+    },
+    {
+     "id": "3",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Writer",
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "selectedTools": []
+     }
+    },
+    {
+     "id": "4",
+     "type": "output",
+     "config": {
+      "type": "output"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ]
+  },
+  "analyzed": {
+   "workflow": {
+    "id": 5,
+    "name": "schema_demo"
+   },
+   "generated_at": "2026-01-01 00:00:00 UTC",
+   "usedServers": {
+    "http://localhost:9/mcp": {
+     "name": "s"
+    }
+   },
+   "usedCatalog": {
+    "search": {
+     "server_url": "http://localhost:9/mcp",
+     "description": "Search",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "startPrompt": "GO",
+   "startDocuments": [],
+   "agents": {
+    "2": {
+     "name": "Researcher",
+     "systemPrompt": "You are Researcher",
+     "provider": "claude",
+     "model": "claude-sonnet-4-6",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [
+      "search"
+     ],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": []
+    },
+    "3": {
+     "name": "Writer",
+     "systemPrompt": "You are Writer",
+     "provider": "gemini",
+     "model": "gemini-2.5-flash",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": [],
+     "skills": [
+      {
+       "inline": "Make it short"
+      }
+     ]
+    }
+   }
+  }
+ },
+ "adk_script_last": {
+  "target": "adk",
+  "graph": {
+   "nodes": [
+    {
+     "id": "1",
+     "type": "start",
+     "config": {
+      "type": "start",
+      "prompt": "GO"
+     }
+    },
+    {
+     "id": "2",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Researcher",
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "selectedTools": [
+       "search"
+      ]
+     }
+    },
+    {
+     "id": "3",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Writer",
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "selectedTools": []
+     }
+    },
+    {
+     "id": "4",
+     "type": "output",
+     "config": {
+      "type": "output"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ]
+  },
+  "analyzed": {
+   "workflow": {
+    "id": 5,
+    "name": "schema_demo"
+   },
+   "generated_at": "2026-01-01 00:00:00 UTC",
+   "usedServers": {
+    "http://localhost:9/mcp": {
+     "name": "s"
+    }
+   },
+   "usedCatalog": {
+    "search": {
+     "server_url": "http://localhost:9/mcp",
+     "description": "Search",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "startPrompt": "GO",
+   "startDocuments": [],
+   "agents": {
+    "2": {
+     "name": "Researcher",
+     "systemPrompt": "You are Researcher",
+     "provider": "claude",
+     "model": "claude-sonnet-4-6",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [
+      "search"
+     ],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": [],
+     "skills": [
+      {
+       "inline": "First"
+      },
+      {
+       "dir": "html"
+      }
+     ]
+    },
+    "3": {
+     "name": "Writer",
+     "systemPrompt": "You are Writer",
+     "provider": "gemini",
+     "model": "gemini-2.5-flash",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": []
+    }
+   }
+  }
+ },
+ "adk_inline_after_script": {
+  "target": "adk",
+  "graph": {
+   "nodes": [
+    {
+     "id": "1",
+     "type": "start",
+     "config": {
+      "type": "start",
+      "prompt": "GO"
+     }
+    },
+    {
+     "id": "2",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Researcher",
+      "provider": "claude",
+      "model": "claude-sonnet-4-6",
+      "selectedTools": [
+       "search"
+      ]
+     }
+    },
+    {
+     "id": "3",
+     "type": "agent",
+     "config": {
+      "type": "agent",
+      "agent_name": "Writer",
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "selectedTools": []
+     }
+    },
+    {
+     "id": "4",
+     "type": "output",
+     "config": {
+      "type": "output"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ]
+  },
+  "analyzed": {
+   "workflow": {
+    "id": 5,
+    "name": "schema_demo"
+   },
+   "generated_at": "2026-01-01 00:00:00 UTC",
+   "usedServers": {
+    "http://localhost:9/mcp": {
+     "name": "s"
+    }
+   },
+   "usedCatalog": {
+    "search": {
+     "server_url": "http://localhost:9/mcp",
+     "description": "Search",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "q": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "startPrompt": "GO",
+   "startDocuments": [],
+   "agents": {
+    "2": {
+     "name": "Researcher",
+     "systemPrompt": "You are Researcher",
+     "provider": "claude",
+     "model": "claude-sonnet-4-6",
+     "temperature": 0.3,
+     "max_tokens": 1000,
+     "tools": [
+      "search"
+     ],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": [],
+     "skills": [
+      {
+       "dir": "lgtest"
+      },
+      {
+       "inline": "Last"
+      }
+     ]
+    },
+    "3": {
+     "name": "Writer",
+     "systemPrompt": "You are Writer",
+     "provider": "gemini",
+     "model": "gemini-2.5-flash",
+     "temperature": null,
+     "max_tokens": 1000,
+     "tools": [],
+     "skill_content": "",
+     "output_schema_id": null,
+     "output_schema": {
+      "name": "report",
+      "description": "A short report",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "documents": []
+    }
+   }
+  }
+ },
+ "maf_none": {
+  "target": "maf",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "maf_schema": {
+  "target": "maf",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": {
+      "name": "answer",
+      "description": "The answer",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "maf_inline_skill": {
+  "target": "maf",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [
+      {
+       "dir": "",
+       "inline": "Shorten it."
+      }
+     ],
+     "documents": [],
+     "output_schema": {
+      "name": "answer",
+      "description": "The answer",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "maf_script_skill": {
+  "target": "maf",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [
+      {
+       "dir": "",
+       "inline": "x"
+      },
+      {
+       "dir": "pdf-report"
+      }
+     ],
+     "documents": [],
+     "output_schema": {
+      "name": "answer",
+      "description": "The answer",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "maf_copilot": {
+  "target": "maf",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "copilot",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": {
+      "name": "answer",
+      "description": "The answer",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "copilot",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "maf_dispatcher": {
+  "target": "maf",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": {
+      "agent_type": "dispatcher"
+     }
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": {
+      "name": "answer",
+      "description": "The answer",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "claude",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "adk_maf_shape": {
+  "target": "adk",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "openai",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [
+      {
+       "inline": "One"
+      },
+      {
+       "dir": "html"
+      }
+     ],
+     "documents": [],
+     "output_schema": {
+      "name": "answer",
+      "description": "The answer",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "openai",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_maf_shape": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 7,
+    "name": "Schema Flow"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "2",
+     "to": "3"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    }
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "4"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "2"
+    ],
+    "4": [
+     "3"
+    ]
+   },
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "You are A.",
+     "provider": "openai",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [
+      {
+       "inline": "One"
+      },
+      {
+       "dir": "html"
+      }
+     ],
+     "documents": [],
+     "output_schema": {
+      "name": "answer",
+      "description": "The answer",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "You are B.",
+     "provider": "openai",
+     "model": "m-1",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": null
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "Go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_none": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 9,
+    "name": "Diamond"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "agent",
+     "config": []
+    },
+    "5": {
+     "id": "5",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2",
+     "3"
+    ],
+    [
+     "4"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "1"
+    ],
+    "4": [
+     "2",
+     "3"
+    ],
+    "5": [
+     "4"
+    ]
+   },
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "1",
+     "to": "3"
+    },
+    {
+     "from": "2",
+     "to": "4"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    },
+    {
+     "from": "4",
+     "to": "5"
+    }
+   ],
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "A",
+     "provider": "claude",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "B",
+     "provider": "openai",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "4": {
+     "name": "C",
+     "systemPrompt": "C",
+     "provider": "gemini",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [
+      {
+       "inline": "Draft it."
+      },
+      {
+       "inline": "Grade it."
+      }
+     ],
+     "documents": []
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_schema": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 9,
+    "name": "Diamond"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "agent",
+     "config": []
+    },
+    "5": {
+     "id": "5",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2",
+     "3"
+    ],
+    [
+     "4"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "1"
+    ],
+    "4": [
+     "2",
+     "3"
+    ],
+    "5": [
+     "4"
+    ]
+   },
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "1",
+     "to": "3"
+    },
+    {
+     "from": "2",
+     "to": "4"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    },
+    {
+     "from": "4",
+     "to": "5"
+    }
+   ],
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "A",
+     "provider": "claude",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "B",
+     "provider": "openai",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "4": {
+     "name": "C",
+     "systemPrompt": "C",
+     "provider": "gemini",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": {
+      "name": "verdict",
+      "description": "A {graded} verdict",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "grade",
+        "extra"
+       ],
+       "properties": {
+        "grade": {
+         "type": "integer",
+         "maximum": 5
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       }
+      }
+     }
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_skills": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 9,
+    "name": "Diamond"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "agent",
+     "config": []
+    },
+    "5": {
+     "id": "5",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2",
+     "3"
+    ],
+    [
+     "4"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "1"
+    ],
+    "4": [
+     "2",
+     "3"
+    ],
+    "5": [
+     "4"
+    ]
+   },
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "1",
+     "to": "3"
+    },
+    {
+     "from": "2",
+     "to": "4"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    },
+    {
+     "from": "4",
+     "to": "5"
+    }
+   ],
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "A",
+     "provider": "claude",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "B",
+     "provider": "openai",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "4": {
+     "name": "C",
+     "systemPrompt": "C",
+     "provider": "gemini",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [
+      {
+       "inline": "Draft it."
+      },
+      {
+       "inline": "Grade it."
+      }
+     ],
+     "documents": [],
+     "output_schema": {
+      "name": "verdict",
+      "description": "A {graded} verdict",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "grade",
+        "extra"
+       ],
+       "properties": {
+        "grade": {
+         "type": "integer",
+         "maximum": 5
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       }
+      }
+     }
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_script_last": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 9,
+    "name": "Diamond"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "agent",
+     "config": []
+    },
+    "5": {
+     "id": "5",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2",
+     "3"
+    ],
+    [
+     "4"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "1"
+    ],
+    "4": [
+     "2",
+     "3"
+    ],
+    "5": [
+     "4"
+    ]
+   },
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "1",
+     "to": "3"
+    },
+    {
+     "from": "2",
+     "to": "4"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    },
+    {
+     "from": "4",
+     "to": "5"
+    }
+   ],
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "A",
+     "provider": "claude",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "B",
+     "provider": "openai",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "4": {
+     "name": "C",
+     "systemPrompt": "C",
+     "provider": "gemini",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [
+      {
+       "inline": "Draft it."
+      },
+      {
+       "dir": "html"
+      }
+     ],
+     "documents": [],
+     "output_schema": {
+      "name": "verdict",
+      "description": "A {graded} verdict",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "grade",
+        "extra"
+       ],
+       "properties": {
+        "grade": {
+         "type": "integer",
+         "maximum": 5
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       }
+      }
+     }
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_empty_objects": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 9,
+    "name": "Diamond"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "agent",
+     "config": []
+    },
+    "5": {
+     "id": "5",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2",
+     "3"
+    ],
+    [
+     "4"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "1"
+    ],
+    "4": [
+     "2",
+     "3"
+    ],
+    "5": [
+     "4"
+    ]
+   },
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "1",
+     "to": "3"
+    },
+    {
+     "from": "2",
+     "to": "4"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    },
+    {
+     "from": "4",
+     "to": "5"
+    }
+   ],
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "A",
+     "provider": "claude",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "B",
+     "provider": "openai",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "4": {
+     "name": "C",
+     "systemPrompt": "C",
+     "provider": "gemini",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": {
+      "name": "verdict",
+      "description": "A {graded} verdict",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "required": [],
+       "properties": {
+        "required": [],
+        "list": {
+         "type": "array",
+         "items": []
+        }
+       }
+      }
+     }
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_name_clash": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 9,
+    "name": "Diamond"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "agent",
+     "config": []
+    },
+    "5": {
+     "id": "5",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2",
+     "3"
+    ],
+    [
+     "4"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "1"
+    ],
+    "4": [
+     "2",
+     "3"
+    ],
+    "5": [
+     "4"
+    ]
+   },
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "1",
+     "to": "3"
+    },
+    {
+     "from": "2",
+     "to": "4"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    },
+    {
+     "from": "4",
+     "to": "5"
+    }
+   ],
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "C Answer",
+     "systemPrompt": "A",
+     "provider": "claude",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "B",
+     "provider": "openai",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "4": {
+     "name": "C",
+     "systemPrompt": "C",
+     "provider": "gemini",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": {
+      "name": "verdict",
+      "description": "A {graded} verdict",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "grade",
+        "extra"
+       ],
+       "properties": {
+        "grade": {
+         "type": "integer",
+         "maximum": 5
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       }
+      }
+     }
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ },
+ "nooa_unsupported_passes_through": {
+  "target": "nooa",
+  "analyzed": {
+   "workflow": {
+    "id": 9,
+    "name": "Diamond"
+   },
+   "byId": {
+    "1": {
+     "id": "1",
+     "type": "start",
+     "config": []
+    },
+    "2": {
+     "id": "2",
+     "type": "agent",
+     "config": []
+    },
+    "3": {
+     "id": "3",
+     "type": "agent",
+     "config": []
+    },
+    "4": {
+     "id": "4",
+     "type": "agent",
+     "config": []
+    },
+    "5": {
+     "id": "5",
+     "type": "output",
+     "config": []
+    }
+   },
+   "order": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "layers": [
+    [
+     "1"
+    ],
+    [
+     "2",
+     "3"
+    ],
+    [
+     "4"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "parents": {
+    "2": [
+     "1"
+    ],
+    "3": [
+     "1"
+    ],
+    "4": [
+     "2",
+     "3"
+    ],
+    "5": [
+     "4"
+    ]
+   },
+   "edges": [
+    {
+     "from": "1",
+     "to": "2"
+    },
+    {
+     "from": "1",
+     "to": "3"
+    },
+    {
+     "from": "2",
+     "to": "4"
+    },
+    {
+     "from": "3",
+     "to": "4"
+    },
+    {
+     "from": "4",
+     "to": "5"
+    }
+   ],
+   "startNodeId": "1",
+   "agents": {
+    "2": {
+     "name": "A",
+     "systemPrompt": "A",
+     "provider": "claude",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "3": {
+     "name": "B",
+     "systemPrompt": "B",
+     "provider": "openai",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": []
+    },
+    "4": {
+     "name": "C",
+     "systemPrompt": "C",
+     "provider": "kimi",
+     "model": "m",
+     "temperature": null,
+     "max_tokens": null,
+     "tools": [],
+     "skill_content": "",
+     "skills": [],
+     "documents": [],
+     "output_schema": {
+      "name": "verdict",
+      "description": "A {graded} verdict",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "grade",
+        "extra"
+       ],
+       "properties": {
+        "grade": {
+         "type": "integer",
+         "maximum": 5
+        },
+        "extra": {
+         "type": "object",
+         "properties": []
+        }
+       }
+      }
+     }
+    }
+   },
+   "usedCatalog": [],
+   "usedServers": [],
+   "startPrompt": "go",
+   "startDocuments": [],
+   "outputStorageEnabled": false,
+   "outputFolder": null
+  }
+ }
+}

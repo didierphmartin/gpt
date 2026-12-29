@@ -16,7 +16,7 @@ from app.agent_team.services.compiled_a2a_emit import CompiledA2AEmit
 from app.agent_team.services.compiled_architecture_doc import CompiledArchitectureDoc
 from app.agent_team.services.compiled_package import CompiledPackage
 from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
-from app.agent_team.services.compiler_php import PhpObj, array_values, j, json_encode, json_to_python, obj, py_str, var_export_float
+from app.agent_team.services.compiler_php import PhpObj, array_values, j, json_encode, json_to_python, obj, py_literal, py_str, var_export_float
 from app.agent_team.services.compiler_text import adk_generator as T
 from app.agent_team.services.compiler_text import python_emit_helpers as T_PEH
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
@@ -216,6 +216,19 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             if analyzed.get('package'):
                 add('common', 'SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")   # the package\'s own skills/')
             add('common', cls._skillRunnerBlock())
+
+        # Emitted only when a node has an output schema (a dispatcher's never counts: its answer is its route),
+        # so a workflow without one compiles exactly as before.
+        needsSchema = any(cls._outputSchemaOf(analyzed, php_strval(sid)) is not None
+                          for sid in _d(analyzed.get('agents')))
+        if needsSchema:
+            add('common', b('OUTPUT SCHEMA',
+                            'A node with an output schema answers with JSON that follows it:',
+                            'ADK\'s LlmAgent(output_schema=...) asks the provider for that JSON',
+                            '(Gemini response schema, LiteLLM response_format for the others).',
+                            'A node with tools or skill steps ends with a tool-less structuring',
+                            'turn that carries the schema. The node output is the JSON text.'))
+            add('common', cls._outputSchemaBlock(needsSkills))
 
         # catalog must be defined after build_tools_from_catalog().
         add('common', '# The tool objects agents reference by name as catalog["<tool>"].')
@@ -664,7 +677,18 @@ def _agent_instruction(prompt: str, parent_keys: list):
 
             thinkPy = '"' + thinking + '"' if thinking in ('on', 'off') else 'None'
             model = '_make_model("' + php_strval(ag.get('provider')) + '", "' + ag['model'] + '", thinking=' + thinkPy + ')'
-            agentVar = f'node_{sid}_agent' if hasSkills else f'node_{sid}'
+            # OUTPUT SCHEMA, the editor's rule: the node's LAST turn carries it -- the agent's, or with skill steps
+            # the last skill step's (a file that step produced stays the node output). A turn without tools carries
+            # it on its own LlmAgent (one call); a turn with tools is followed by a tool-less structuring turn,
+            # because ADK pairs a schema with tools only through its set_model_response tool, which for a dict
+            # schema declares a bare `response: object` (the schema's fields never reach the model).
+            schema = cls._outputSchemaOf(analyzed, sid)
+            schemaPy = '' if schema is None else cls._outputSchemaPy(schema, php_strval(ag.get('provider')))
+            schemaDescPy = py_str(php_strval((schema or {}).get('description') if (schema or {}).get('description') is not None else ''))
+            schemaOnAgent = schema is not None and not hasSkills and not toolExprs
+            schemaStep = schema is not None and not hasSkills and not schemaOnAgent
+            wrapped = hasSkills or schemaStep   # node_<id> is a SequentialAgent of steps
+            agentVar = f'node_{sid}_agent' if wrapped else f'node_{sid}'
             agentOutKey = agentVar
 
             def gen_config() -> str:
@@ -678,11 +702,13 @@ def _agent_instruction(prompt: str, parent_keys: list):
             entry = (PythonEmitHelpers.nodeCommentBlock(docById[sid]) + '\n') if sid in docById else ''
             for cn in clampNotes:
                 entry += f'# constraint clamp: {cn}\n'
-            entry += f'{agentVar} = LlmAgent(\n'
+            entry += f'{agentVar} = ' + ('_SchemaLlmAgent' if schemaOnAgent else 'LlmAgent') + '(\n'
             entry += f'    name="{agentVar}",\n'
             entry += f'    model={model},\n'
             entry += '    instruction=_agent_instruction(' + py_str(instr) + f', {parentKeysPy}),\n'
             entry += f'    tools={toolsPy},\n'
+            if schemaOnAgent:
+                entry += f'    output_schema={schemaPy},   # the node\'s output schema\n'
             if ag.get('temperature') is not None or ag.get('max_tokens') is not None:
                 entry += gen_config()
             # CONTEXT ISOLATION: data flows between nodes ONLY through state.
@@ -690,15 +716,16 @@ def _agent_instruction(prompt: str, parent_keys: list):
             entry += f'    output_key="{agentOutKey}",\n'
             entry += ')'
 
+            prev = f'node_{sid}_agent'
+            subAgents = [f'node_{sid}_agent']
             if hasSkills:
-                prev = f'node_{sid}_agent'
-                subAgents = [f'node_{sid}_agent']
                 for k, skill in enumerate(skills):
                     stepNo = k + 1
                     isLast = stepNo == len(skills)
                     llmVar = f'node_{sid}_skill_{stepNo}_llm'
                     capVar = f'node_{sid}_skill_{stepNo}'
                     stepOut = f'node_{sid}' if isLast else capVar
+                    stepSchema = isLast and schema is not None   # the last skill step carries the schema
                     if skill.get('dir') is not None:
                         dir_ = _addslashes(php_strval(skill['dir']))
                         dirLiteral = f'"{dir_}"'
@@ -711,23 +738,45 @@ def _agent_instruction(prompt: str, parent_keys: list):
                         toolPy = '[]'
                     entry += (f'\n\n# Skill step {stepNo} for node {sid}: LLM applies the skill; capture makes the node '
                               'output the produced deliverable (else the LLM text).\n')
-                    entry += f'{llmVar} = LlmAgent(\n'
+                    schemaOnLlm = stepSchema and toolPy == '[]'   # a tool-less skill turn: the schema on it
+                    entry += f'{llmVar} = ' + ('_SchemaLlmAgent' if schemaOnLlm else 'LlmAgent') + '(\n'
                     entry += f'    name="{llmVar}",\n'
                     entry += f'    model={model},\n'
                     entry += f'    instruction={instrExpr},\n'
                     entry += f'    tools={toolPy},\n'
+                    if schemaOnLlm:
+                        entry += f'    output_schema={schemaPy},   # the node\'s output schema\n'
                     if ag.get('temperature') is not None or ag.get('max_tokens') is not None:
                         entry += gen_config()
                     entry += "    include_contents='none',\n"
                     entry += f'    output_key="{llmVar}",\n'
                     entry += ')'
-                    entry += (f'\n{capVar} = _SkillCaptureAgent(name="{capVar}", skill_dir={dirLiteral}, '
-                              f'llm_key="{llmVar}", out_key="{stepOut}")')
+                    if stepSchema and not schemaOnLlm:
+                        # The skill turn has its script tool: no file produced -> a tool-less turn gives its answer
+                        # as the schema's JSON; a produced file stays the node output.
+                        structVar = f'{capVar}_schema'
+                        entry += (f'\n\n# Output schema for node {sid}: the produced file stays the output; else a '
+                                  "tool-less turn gives the skill's answer as the schema's JSON.\n")
+                        entry += cls._schemaTurnPy(structVar, model, llmVar, schemaDescPy, schemaPy, ag, stepOut)
+                        entry += (f'\n{capVar} = _SchemaSkillCaptureAgent(name="{capVar}", skill_dir={dirLiteral}, '
+                                  f'llm_key="{llmVar}", out_key="{stepOut}", sub_agents=[{structVar}])')
+                    else:
+                        entry += (f'\n{capVar} = _SkillCaptureAgent(name="{capVar}", skill_dir={dirLiteral}, '
+                                  f'llm_key="{llmVar}", out_key="{stepOut}")')
                     subAgents += [llmVar, capVar]
                     prev = capVar
+            if schemaStep:
+                # The node's final answer as the schema's JSON: a tool-less turn on the node's model and budget,
+                # reading the last step's output (the agent's, or the last skill capture's).
+                schemaVar = f'node_{sid}_schema'
+                entry += (f'\n\n# Output schema for node {sid}: a tool-less turn gives the final answer as the '
+                          "schema's JSON.\n")
+                entry += cls._schemaTurnPy(schemaVar, model, prev, schemaDescPy, schemaPy, ag, f'node_{sid}')
+                subAgents.append(schemaVar)
+            if wrapped:
                 subList = ', '.join(subAgents)
-                entry += (f'\n\n# Node {sid}: agent then mandatory skill pipeline (LLM turn + capture per skill); '
-                          'this is what the layering references.\n')
+                what = 'mandatory skill pipeline (LLM turn + capture per skill)' if hasSkills else 'the output schema turn'
+                entry += f'\n\n# Node {sid}: agent then {what}; this is what the layering references.\n'
                 entry += f'node_{sid} = SequentialAgent(\n    name="node_{sid}",\n    sub_agents=[{subList}],\n)'
 
             out[sid] = entry
@@ -736,6 +785,64 @@ def _agent_instruction(prompt: str, parent_keys: list):
     @classmethod
     def _agentsBlock(cls, analyzed: dict) -> str:
         return '\n\n'.join(cls.agentEntries(analyzed).values())
+
+    @staticmethod
+    def _outputSchemaOf(analyzed: dict, id_: str):
+        """The node's output schema ({ name, description, strict, schema }, WorkflowGraphAnalyzer), or None. A
+        dispatcher has none: its answer is its route (the editor's routing turn carries no schema either)."""
+        agents = _d(analyzed.get('agents'))
+        ag = next((a for k, a in agents.items() if php_strval(k) == id_), None)
+        schema = ag.get('output_schema') if isinstance(ag, dict) else None
+        if not isinstance(schema, dict) or not isinstance(schema.get('schema'), dict):
+            return None
+        return None if id_ in WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus'] else schema
+
+    @staticmethod
+    def _schemaTurnPy(var: str, model: str, inputKey: str, descPy: str, schemaPy: str, ag: dict, outKey: str) -> str:
+        """A tool-less _SchemaLlmAgent turn on the node's model and budget: inputKey's answer as the schema's JSON,
+        to outKey."""
+        py = f'{var} = _SchemaLlmAgent(\n'
+        py += f'    name="{var}",\n'
+        py += f'    model={model},\n'
+        py += f'    instruction=_StructuredAnswer.instruction("{inputKey}", {descPy}),\n'
+        py += '    tools=[],\n'
+        py += f'    output_schema={schemaPy},   # the node\'s output schema\n'
+        if ag.get('temperature') is not None or ag.get('max_tokens') is not None:
+            kw = []
+            if ag.get('temperature') is not None:
+                kw.append('temperature=' + json_encode(ag['temperature']))
+            if ag.get('max_tokens') is not None:
+                kw.append('max_output_tokens=' + json_encode(ag['max_tokens']))
+            py += '    generate_content_config=types.GenerateContentConfig(' + ', '.join(kw) + '),\n'
+        py += "    include_contents='none',\n"
+        py += f'    output_key="{outKey}",\n'
+        return py + ')'
+
+    @classmethod
+    def _outputSchemaPy(cls, schema: dict, provider: str) -> str:
+        """The Python expression ADK's output_schema gets: the JSON Schema as a dict, shaped for the node's provider."""
+        return ('_StructuredAnswer.schema_for(' + py_str(provider) + ', '
+                + py_literal(cls._jsonSchemaMaps(schema['schema'])) + ')')
+
+    @classmethod
+    def _jsonSchemaMaps(cls, node):
+        """A JSON Schema's empty maps (properties, $defs, definitions, patternProperties) stay maps in the emitted
+        dict; every JSON object stays an object (compiler_php.PhpObj)."""
+        if isinstance(node, list):
+            return [cls._jsonSchemaMaps(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        out = PhpObj()
+        for k, v in node.items():
+            out[k] = (PhpObj() if k in ('properties', '$defs', 'definitions', 'patternProperties') and v == []
+                      else cls._jsonSchemaMaps(v))
+        return out
+
+    @staticmethod
+    def _outputSchemaBlock(withSkills: bool) -> str:
+        """_StructuredAnswer (the schema per provider, the structuring turn's prompt) and _SchemaLlmAgent; after the
+        skill runtime, _SchemaSkillCaptureAgent (it subclasses _SkillCaptureAgent) when the workflow has skill steps."""
+        return T.outputSchemaBlock__ret_2 + (T.outputSchemaBlock__ret if withSkills else '')
 
     @staticmethod
     def playbookInstancesEntries(analyzed: dict) -> dict:

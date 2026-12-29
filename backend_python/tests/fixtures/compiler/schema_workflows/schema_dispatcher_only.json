@@ -1,0 +1,128 @@
+{
+ "description": "Only the dispatcher has a schema: the program carries no schema runtime",
+ "workflow": {
+  "id": 804,
+  "name": "Dispatcher only",
+  "user_id": "3"
+ },
+ "graph": {
+  "nodes": [
+   {
+    "id": "1",
+    "node_type": "start",
+    "config": {
+     "type": "start",
+     "prompt": "go"
+    }
+   },
+   {
+    "id": "2",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Router",
+     "agent_type": "dispatcher",
+     "instructions": "You are Router.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema": {
+      "name": "memo",
+      "description": "A short memo",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "note": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "tags": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "extra": {
+         "type": "object",
+         "properties": {}
+        },
+        "any": {}
+       },
+       "required": [
+        "title",
+        "tags"
+       ],
+       "additionalProperties": false
+      }
+     }
+    }
+   },
+   {
+    "id": "3",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Billing",
+     "agent_type": "standard",
+     "instructions": "You are Billing.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     }
+    }
+   },
+   {
+    "id": "4",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Support",
+     "agent_type": "standard",
+     "instructions": "You are Support.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     }
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "1",
+    "to": "2",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "3",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "4",
+    "from_port": "output_1"
+   }
+  ]
+ },
+ "sql": [
+  "INSERT INTO mcp_servers (id, user_id, name, url, enabled) VALUES (1, '3', 'Web Search', 'http://localhost:9001/mcp', 1)",
+  "INSERT INTO mcp_server_tools VALUES (1, 1, 'search', 'Search the web', '{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}')",
+  "INSERT INTO system_llm_settings (provider_key, model, enabled) VALUES ('claude', 'claude-sonnet-4-5', 1)"
+ ]
+}

@@ -26,11 +26,33 @@ class LangGraphRuntime:
     # Python adapter class per decision protocol: the runtime twin of DecisionProtocols' 'adapter'.
     ADAPTER_CLASSES = {'typesafe': 'JevRouter', 'openai': 'OpenAIDecisionRouter'}
 
-    @staticmethod
-    def nodeClassesBlock(withPlaybook: bool, withCode: bool = False) -> str:
+    @classmethod
+    def nodeClassesBlock(cls, withPlaybook: bool, withCode: bool = False, withSchema: bool = False) -> str:
         """Node, its subclasses, NodeKind and make_node(); PlaybookNode / CodeNode and their
-        make_node() arms only when the file carries their runtime."""
-        return (T.nodeClassesBlock__base + (T.nodeClassesBlock__playbook if withPlaybook else '')
+        make_node() arms only when the file carries their runtime.
+
+        withSchema (a node of the file has an output schema): OutputSchema is emitted and
+        AgentNode.run forces the schema on its answer, or on its last skill step's. Pass the
+        same flag to skillRuntimeBlock()."""
+        base = T.nodeClassesBlock__base
+        if withSchema:
+            base = T.outputSchemaClass__ret + cls._rewrite(base, 'nodeClassesBlock', [
+                ('        agent = npass.react(self.llm, tools) if npass is not None else create_react_agent(self.llm, tools)\n',
+                 "        # The node's output schema shapes this answer, unless skill steps follow: then it shapes the last step's.\n"
+                 '        fmt = None if c.get("skills") else OutputSchema.response_format(c.get("output_schema"), c.get("provider", ""))\n'
+                 '        agent = npass.react(self.llm, tools, fmt) if npass is not None else create_react_agent(self.llm, tools, response_format=fmt)\n', 1),
+                ('            text = self._final_text(result)\n',
+                 '            text = OutputSchema.answer(result, self.display) if fmt else self._final_text(result)\n', 1),
+                ('        text = self._final_text(result)\n',
+                 '        text = OutputSchema.answer(result, self.display) if fmt else self._final_text(result)\n', 1),
+                ('        for skill in c.get("skills", []):\n            text = await SKILLS.run_step(skill, text, self.llm)\n',
+                 '        steps = c.get("skills", [])\n'
+                 '        for i, skill in enumerate(steps):\n'
+                 "            # The node's output schema shapes its last step's answer.\n"
+                 '            last = OutputSchema.response_format(c.get("output_schema"), c.get("provider", "")) if i == len(steps) - 1 else None\n'
+                 '            text = await SKILLS.run_step(skill, text, self.llm, last)\n', 1),
+            ])
+        return (base + (T.nodeClassesBlock__playbook if withPlaybook else '')
                 + (T.nodeClassesBlock__code if withCode else '')
                 + T.nodeClassesBlock__kindHead + '\n' + ('    CODE = "code"\n' if withCode else '')
                 + T.nodeClassesBlock__makeHead
@@ -201,9 +223,48 @@ class LangGraphRuntime:
         return T.toolCatalogBlock__ret
 
     @staticmethod
-    def skillRuntimeBlock(packaged: bool = False) -> str:
-        """SkillRuntime and SKILLS; packaged: skills/, outputs/ and scratch/ are the package's folders."""
+    def _rewrite(block: str, where: str, pairs: list) -> str:
+        """block with each (search, replace, times) applied: a search found any other number of times means
+        the block changed under the rewrite, which is an emitter error, never a silently different program."""
+        for search, replace, times in pairs:
+            found = block.count(search)
+            if found != times:
+                raise RuntimeError(f"{where}: the output-schema rewrite expected {times} match(es), found {found}: "
+                                   + search.strip())
+            block = block.replace(search, replace)
+        return block
+
+    @classmethod
+    def skillRuntimeBlock(cls, packaged: bool = False, withSchema: bool = False) -> str:
+        """SkillRuntime and SKILLS; packaged: skills/, outputs/ and scratch/ are the package's folders.
+
+        withSchema: NodePass.react() and run_step() take the node's output schema as a
+        response_format (nodeClassesBlock()'s OutputSchema), so a node's last step can be forced."""
         block = T.skillRuntimeBlock__block
+        if withSchema:
+            block = cls._rewrite(block, 'skillRuntimeBlock', [
+                ("    def react(self, llm, tools: list):\n", "    def react(self, llm, tools: list, fmt=None):\n", 1),
+                ("        starts before a call of its round is not held back for it.\"\"\"\n",
+                 "        starts before a call of its round is not held back for it. fmt: the node's output schema as a\n"
+                 "        response_format (OutputSchema), or None.\"\"\"\n", 1),
+                ('create_react_agent(llm, tools, middleware=[InOrder(self)])',
+                 'create_react_agent(llm, tools, middleware=[InOrder(self)], response_format=fmt)', 1),
+                ('create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order))',
+                 'create_react_agent(llm, ToolNode(tools, awrap_tool_call=self._in_order), response_format=fmt)', 1),
+                ('create_react_agent(llm, [self._serialised(t) for t in tools])',
+                 'create_react_agent(llm, [self._serialised(t) for t in tools], response_format=fmt)', 1),
+                ("    async def run_step(self, skill: dict, prior: str, llm) -> str:\n",
+                 "    async def run_step(self, skill: dict, prior: str, llm, fmt=None) -> str:\n", 1),
+                ("        read_outputs) when it wrote one, else the LLM's text. Inline skill = an LLM transform.\"\"\"\n",
+                 "        read_outputs) when it wrote one, else the LLM's text. Inline skill = an LLM transform. fmt (the\n"
+                 "        node's output schema, on its last step): the LLM's answer is forced into it, as JSON text.\"\"\"\n", 1),
+                ("        agent = npass.react(llm, tools) if npass is not None else create_react_agent(llm, tools)\n",
+                 "        agent = npass.react(llm, tools, fmt) if npass is not None else create_react_agent(llm, tools, response_format=fmt)\n", 1),
+                ("        produced = self._last_outputs.pop(dir_name, None) if dir_name else None\n",
+                 "        if fmt:\n"
+                 "            text = OutputSchema.answer(result, f\"skill step {dir_name or 'inline'!r}\")\n"
+                 "        produced = self._last_outputs.pop(dir_name, None) if dir_name else None\n", 1),
+            ])
         if not packaged:
             return block
         out, n = str_replace_count([

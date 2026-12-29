@@ -78,6 +78,14 @@ class CopilotCompile:
                 name = next((php_strval(v) for v in (cfg.get('agent_name'), cfg.get('name')) if php_bool(v)),
                             f'node {php_strval(nid)}')
                 raise CopilotRefusedException(f'"{name}" needs embeddings. ' + CopilotAccess.NO_EMBEDDINGS)
+        # The Copilot bridge cannot force an output schema: a node with one is refused, never run with it ignored.
+        from app.services.output_schema import copilot_compile_refusal
+        for key in ('agents', 'agentData'):
+            for nid, ag in php_items(analyzed.get(key)):
+                if isinstance(ag, dict) and isinstance(ag.get('output_schema'), dict):
+                    name = next((php_strval(v) for v in (ag.get('name'), ag.get('display')) if php_bool(v)),
+                                f'node {php_strval(nid)}')
+                    raise CopilotRefusedException(copilot_compile_refusal(name))
         out = dict(analyzed)
         out['llm_access'] = cls.MODE
         for key in ('agents', 'playbooks', 'agentData', 'playbookData'):

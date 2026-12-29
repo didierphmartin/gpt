@@ -37,7 +37,8 @@ from app.playbook.playbook_store import PlaybookStore
 from app.services.decision_providers import DecisionProviders
 from app.services.robot_account import RobotAccount
 from app.support.logger import error_log
-from app.support.phpcompat import is_numeric, php_floatval, php_intval, php_strval, php_trim
+from app.services import output_schema
+from app.support.phpcompat import is_numeric, php_empty, php_floatval, php_intval, php_strval, php_trim
 
 _PHP_TRIM = ' \t\n\r\x00\x0b'
 
@@ -168,6 +169,11 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
             raise RuntimeError('Code nodes are not supported by the swarm packaging yet. '
                                'Compile this workflow as a single file or with agents in separate files.')
         if orchestration == 'swarm':
+            # A member's turn ends with a handoff or its answer, so its answer cannot be forced into a schema.
+            for ad in facts['agentData'].values():
+                if self._schemaOf(ad) is not None:
+                    raise RuntimeError('Node "' + ad['display'] + '": an output schema is not supported by the swarm packaging yet. '
+                                       'Remove its output schema, or turn off "Run as a swarm" in the workflow settings.')
             if options.get('a2a'):
                 raise RuntimeError(
                     'A2A packaging is not supported for swarm workflows yet. Generate this swarm with "Agents in separate files".')
@@ -326,7 +332,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
                   '# input validation (from the JSON Schema), and a callable that',
                   '# invokes the MCP server. The LLM agent calls these like any',
                   "# other LangChain tool -- it doesn't know about MCP internals.", sep, '']
-        lines.append(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock())
+        lines.append(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(False, self._anySchema(agentData)))
         lines.append(LangGraphRuntime.runEventsBlock())
         lines.append(LangGraphRuntime.dispatcherBlock(self._decisionProtocolsUsed(agentData)))
         if playbookData:
@@ -359,7 +365,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
 
         # ---------- node classes ----------
         lines.append('')
-        lines.append(LangGraphRuntime.nodeClassesBlock(bool(playbookData), bool(codeData)))
+        lines.append(LangGraphRuntime.nodeClassesBlock(bool(playbookData), bool(codeData), self._anySchema(agentData)))
 
         # ---------- document converter ----------
         lines += ['', sep, '# DOCUMENT CONVERTER', '#', '# Reads a file at `path` and returns Markdown the LLM can read.',
@@ -729,9 +735,14 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
             routingMode = php_trim(php_strval(_first(routingSettings.get('routing_mode'), '')))
             fconf = _first(routingSettings.get('min_confidence'), routingSettings.get('jev_min_confidence'))
             thinking = cfgSettings.get('thinking')
+            # The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
+            outputSchema = output_schema.of_node(cfg, self.db, php_intval(userId) if is_numeric(userId) else None)
+            output_schema.refuse_unsupported(outputSchema, agentProvider, self._displayName(node))
             agentData[nid] = {
                 'display': self._displayName(node),
                 'system_prompt': systemPrompt,
+                # { name, description, strict, schema } or None: the node's final answer must be this JSON.
+                'output_schema': outputSchema,
                 'tool_names': toolNames,
                 'provider': agentProvider.lower(),
                 'model': agentModel,
@@ -1086,6 +1097,16 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
             for t in targets) + ']'
 
     @staticmethod
+    def _schemaOf(ad: dict):
+        """A node's output schema as its program applies it: none on a dispatcher, whose answer is its route."""
+        return ad.get('output_schema') if php_empty(ad.get('dispatch')) else None
+
+    @classmethod
+    def _anySchema(cls, agentData) -> bool:
+        """Whether any agent node applies an output schema (the file then carries the schema runtime)."""
+        return any(cls._schemaOf(ad) is not None for ad in (agentData or {}).values())
+
+    @staticmethod
     def _decisionLiteral(candidates: list) -> str:
         """A dispatcher's decision candidates as a one-line Python list literal."""
         return '[' + ', '.join(
@@ -1243,6 +1264,10 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
             L.append(indent + '    "unclear_branch": ' + py_str(php_strval(_first(d.get('unclear_branch'), ''))) + ',')
             L.append(indent + '    "min_confidence": ' + self._pyFloor(d) + ',')
             L.append(indent + '    "decision": ' + self._decisionLiteral(_first(d.get('decision'), [])) + ',')
+            schema = self._schemaOf(d)
+            if schema is not None:
+                # { name, description, strict, schema }: the node's final answer is JSON following it (OutputSchema).
+                L.append(indent + '    "output_schema": ' + py_literal(schema) + ',')
         # An entry inside a dict literal (the single file's AGENTS / PLAYBOOKS) ends with a comma.
         L.append(indent + '}' + (',' if indent != '' else ''))
         return '\n'.join(L)

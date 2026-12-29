@@ -23,7 +23,7 @@ from app.agent_team.services.compiled_a2a_emit import CompiledA2AEmit
 from app.agent_team.services.compiled_architecture_doc import CompiledArchitectureDoc
 from app.agent_team.services.compiled_package import CompiledPackage
 from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
-from app.agent_team.services.compiler_php import PhpObj, json_encode, json_to_python, obj, py_str
+from app.agent_team.services.compiler_php import PhpObj, json_encode, json_to_python, obj, py_literal, py_str
 from app.agent_team.services.compiler_text import nooa_generator as T
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
@@ -150,7 +150,9 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         CompiledA2AEmit.refuse(analyzed)
         analyzed = dict(analyzed)
         analyzed['package'] = True
-        runNodes = {k: T._class__A2A_RUN_NODE for k in CompiledA2AEmit.layout(analyzed)}
+        runNode = (cls._withOutputSchema(T._class__A2A_RUN_NODE, 'the A2A run_node') if cls._schemaNodes(analyzed)
+                   else T._class__A2A_RUN_NODE)
+        runNodes = {k: runNode for k in CompiledA2AEmit.layout(analyzed)}
         files = CompiledPackage.files(analyzed, skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
                                       documentFiles or [], cls.TARGET, 'a2a')
         pkg = CompiledA2AEmit.package(
@@ -301,6 +303,15 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                             'Console liveness: run banner, per-node start/done lines, a 15s',
                             'heartbeat naming in-flight nodes, and the closing RUN SUMMARY.'))
         parts.append(T.progressBlock__ret)
+        schemaNodes = cls._schemaNodes(analyzed)
+        if schemaNodes:
+            parts.append(banner('OUTPUT SCHEMAS',
+                                'A node with an output schema ends with a JSON answer matching it.',
+                                'NOOA\'s own way: the generation method\'s return type. The type',
+                                'carries the schema (the return_result tool shows it to the model)',
+                                'and validates the value; on a mismatch NOOA hands the error back',
+                                'and the model retries. The node\'s output is the answer\'s JSON.'))
+            parts.append(cls._outputSchemaBlock(hasSkills))
         parts.append(banner('AGENT NODE CLASSES + FROZEN METADATA',
                             'One NOOA Agent class per editor node: the class docstring IS the',
                             'node\'s system prompt (verbatim from the form), respond() is the',
@@ -312,7 +323,8 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                             'run_agent(): frames the node input (original request + labelled',
                             'parent outputs, date-grounded), runs the node class, then applies',
                             'each bound skill as a MANDATORY post-step.'))
-        parts.append(cls._runnerBlock(hasSkills))
+        parts.append(cls._withOutputSchema(cls._runnerBlock(hasSkills), 'run_agent') if schemaNodes
+                     else cls._runnerBlock(hasSkills))
         if hasMenus:
             parts.append(banner('DISPATCHER',
                                 'run_dispatcher(): a dispatcher node\'s outgoing edges are a MENU,',
@@ -480,9 +492,78 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
     # ---------- agent classes + AGENTS metadata ----------
 
     @staticmethod
+    def _schemaNodes(analyzed: dict) -> dict:
+        """The agent nodes whose output schema the program applies, by node id: {spec, skills (bool)}. A dispatcher is
+        left out: its answer is its route, and a routing turn carries no schema (as in the editor)."""
+        menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
+        out = {}
+        for id_, ag in dict(analyzed.get('agents') or {}).items():
+            if not php_empty(ag.get('output_schema')) and php_strval(id_) not in menus:
+                out[php_strval(id_)] = {'spec': ag['output_schema'], 'skills': not php_empty(ag.get('skills'))}
+        return out
+
+    @staticmethod
+    def _schemaLiteral(spec: dict) -> str:
+        """A node's schema as a Python literal ({name, description, schema}). The keywords whose value is always an
+        object (or a schema) hold {} for an empty value; every other JSON object stays an object (PhpObj)."""
+        maps = ('properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas')   # name -> schema
+        schemas = ('items', 'additionalProperties', 'not', 'if', 'then', 'else', 'contains', 'propertyNames')
+
+        def objects(v, inMap: bool = False):
+            if isinstance(v, list):
+                items = list(enumerate(v))
+            elif isinstance(v, dict):
+                items = list(v.items())
+            else:
+                return v
+            out = PhpObj() if isinstance(v, dict) else {}
+            for k, item in items:
+                isMap = not inMap and isinstance(k, str) and k in maps
+                out[k] = objects(item, isMap)
+                if item == [] and (inMap or isMap or (not inMap and isinstance(k, str) and k in schemas)):
+                    out[k] = PhpObj()
+            return [out[i] for i in range(len(v))] if isinstance(v, list) else out
+
+        schema = objects(_first(spec.get('schema'), []))
+        if not schema:
+            schema = PhpObj()
+        return py_literal(PhpObj([
+            ('name', php_strval(_first(spec.get('name'), 'output'))),
+            ('description', php_strval(_first(spec.get('description'), ''))),
+            ('schema', schema),
+        ]))
+
+    @staticmethod
+    def _schemaReturnDoc(spec: dict) -> str:
+        """The end of a schema node's generation docstring: what to return. No braces (NOOA expands {names} in it)."""
+        desc = php_strval(_first(spec.get('description'), '')).strip(' \t\n\r\x00\x0b')
+        return ('Return the answer as a JSON value (not prose) matching the output schema "'
+                + php_strval(_first(spec.get('name'), 'output')) + '"'
+                + (' (' + desc.replace('{', '(').replace('}', ')') + ')' if desc != '' else '')
+                + ': the return_result tool\'s result parameter is that schema.')
+
+    @staticmethod
+    def _withOutputSchema(code: str, where: str) -> str:
+        """code (run_agent, or the A2A run_node) with its two node calls through OutputSchema: the node class's
+        respond() (the answer's JSON when the node has a schema and no skills) and each skill step (the last one
+        carries the schema). Only for a workflow with a schema node: without one the program is unchanged."""
+        code, responds = re.subn(r'text = str\(await ad\["cls"\]\(\)\.respond\((.+)\) or ""\)\n',
+                                 lambda m: 'text = await OutputSchema.respond(ad, ' + m.group(1) + ')\n', code)
+        if responds != 1:
+            raise RuntimeError(f'NOOA: the respond() call of {where} no longer matches')
+        return code.replace('text = await run_skill(', 'text = await OutputSchema.skill_step(')
+
+    @staticmethod
+    def _outputSchemaBlock(hasSkills: bool) -> str:
+        """The OutputSchema runtime class: the answer type of a schema, a node's call, and its last skill step."""
+        return T.outputSchemaBlock__ret_2 + ('\n\n' + T.outputSchemaBlock__ret if hasSkills else '')
+
+    @staticmethod
     def _classNames(analyzed: dict) -> dict:
         """Python class name per agent node: CamelCased editor label, deduped, reserved/invalid names replaced by Node<id>."""
         reserved = {'Agent', 'Progress', 'SkillStepAgent', 'MCP', 'MCP_SERVERS', 'OPENAI_COMPATIBLE'}
+        if NOOAGenerator._schemaNodes(analyzed):
+            reserved.add('OutputSchema')   # the runtime class of a workflow with an output schema
         names: dict = {}
         used = set(reserved)
         for id_, ag in analyzed['agents'].items():
@@ -513,6 +594,20 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         catalog = analyzed.get('usedCatalog') or {}
         out = []
         docById = {dn['id']: dn for dn in PlaybookEmit.docNodes(analyzed)}
+        # A schema node's answer type (<Class>Answer) and, with skills, its last step's class (<Class>FinalStep).
+        schemaNodes = NOOAGenerator._schemaNodes(analyzed)
+        taken = set(classNames.values()) | {'OutputSchema', 'SkillStepAgent'}
+
+        def schemaName(sid: str, suffix: str) -> str:
+            name = classNames[sid] + suffix
+            if name in taken:
+                name += '_' + re.sub(r'[^A-Za-z0-9_]', '_', sid)
+            taken.add(name)
+            return name
+
+        for sid, sn in schemaNodes.items():
+            sn['answer'] = schemaName(sid, 'Answer')
+            sn['final'] = schemaName(sid, 'FinalStep') if sn['skills'] else None
 
         for id_, ag in analyzed['agents'].items():
             id_ = php_strval(id_)
@@ -544,6 +639,11 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             lines = []
             if id_ in docById:
                 lines.append(PythonEmitHelpers.nodeCommentBlock(docById[id_]))
+            sn = schemaNodes.get(id_)
+            if sn is not None:
+                lines.append(f"{sn['answer']} = OutputSchema.answer_type(" + NOOAGenerator._schemaLiteral(sn['spec']) + ')')
+                lines.append('')
+                lines.append('')
             lines.append(f'class {cls}(Agent, llm=make_llm(' + py_str(prov) + ', ' + py_str(model)
                          + f', {maxT}, {temp}, {think})):')
             lines.append('    ' + py_str(prompt))
@@ -557,10 +657,28 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             if tools:
                 doc += (' Tools selected for this node: ' + ', '.join(tools)
                         + ' — use these via the attached MCP server(s); other server tools are out of scope.')
+            ret = 'str'
+            if sn is not None and sn['final'] is None:
+                # No skills: this answer is the node's output, so respond() returns the schema's answer type.
+                ret = sn['answer']
+                doc = doc.replace('Return the complete deliverable text.', NOOAGenerator._schemaReturnDoc(sn['spec']))
             lines.append('')
-            lines.append('    async def respond(self, prompt: str) -> str:')
+            lines.append(f'    async def respond(self, prompt: str) -> {ret}:')
             lines.append('        ' + py_str(doc))
             lines.append('        ...')
+            if sn is not None and sn['final'] is not None:
+                # Skills: the node's LAST skill step gives its final answer, so that step's apply() carries the schema.
+                lines.append('')
+                lines.append('')
+                lines.append(f"class {sn['final']}(SkillStepAgent):")
+                lines.append(f'    # The last skill step of node {id_}: SkillStepAgent\'s instructions and tools, the node\'s output schema as its answer.')
+                lines.append('')
+                lines.append(f"    async def apply(self, task: str) -> {sn['answer']}:")
+                lines.append('        ' + py_str('Execute the skill step described in the task. '
+                                                  'If the skill defines a script that produces the deliverable, run it and list the file in '
+                                                  'read_outputs: that file is the node\'s output. Otherwise: '
+                                                  + NOOAGenerator._schemaReturnDoc(sn['spec'])))
+                lines.append('        ...')
             out.append('\n'.join(lines))
             byId[id_] = ['\n'.join(lines)]
 
@@ -576,7 +694,11 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                        + '"max_tokens": ' + str(_max_tokens(ag)) + ', '
                        + '"temperature": ' + _temp(ag) + ', '
                        + '"thinking": ' + _think(ag) + ', '
-                       + '"skills": ' + json_to_python(_first(ag.get('skills'), [])) + '}')
+                       + '"skills": ' + json_to_python(_first(ag.get('skills'), []))
+                       + (', "output_schema": ' + py_str(php_strval(_first(schemaNodes[id_]['spec'].get('name'), 'output')))
+                          if id_ in schemaNodes else '')
+                       + (', "final_step": ' + schemaNodes[id_]['final'] if id_ in schemaNodes and schemaNodes[id_]['final'] else '')
+                       + '}')
             entries.append('    ' + py_str(id_) + ': ' + literal + ',')
             byId[id_].append(literal)
         if not php_empty(analyzed.get('literalsOut')):

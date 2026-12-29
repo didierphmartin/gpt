@@ -288,6 +288,7 @@ class LangGraphLayouts:
         isPlaybook = kind == 'playbook'
         d = facts['playbookData'][nid] if isPlaybook else facts['agentData'][nid]
         wfName = facts['wfName']
+        withSchema = not isPlaybook and self._schemaOf(d) is not None   # this server's node answers in an output schema
         sep = SEP
 
         # Tool catalog restricted to this node.
@@ -363,7 +364,7 @@ class LangGraphLayouts:
         L.append('')
         L.append(LangGraphRuntime.mcpClientBlock())
         L += [sep, '# TOOL BUILDER + SKILL RUNTIME', sep]
-        L.append(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock())
+        L.append(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(False, withSchema))
         L.append(CompiledRuntimeEmit.handoffBlock())   # the node output contract the Node classes and NodePass use
         L.append(LangGraphRuntime.runEventsBlock())
         L.append(LangGraphRuntime.dispatcherBlock(self._decisionProtocolsUsed(facts.get('agentData') or {})))
@@ -371,7 +372,7 @@ class LangGraphLayouts:
         if isPlaybook:
             L.append(LangGraphRuntime.runContextBlock())
             L.append(LangGraphRuntime.playbookBlock())
-        L.append(LangGraphRuntime.nodeClassesBlock(isPlaybook))
+        L.append(LangGraphRuntime.nodeClassesBlock(isPlaybook, False, withSchema))
         L.append('')
         # ---- node definition ----
         L += [sep, '# NODE DEFINITION -- frozen from the workflow editor', sep]
@@ -1121,14 +1122,14 @@ class LangGraphLayouts:
             L.append(LangGraphRuntime.codeHarnessBlock(packaged))
             L.append('')
         L += [sep, '# TOOL BUILDER + SKILL RUNTIME', sep]
-        L.append(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(packaged))
+        L.append(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(packaged, self._anySchema(facts['agentData'])))
         L.append(LangGraphRuntime.runEventsBlock())
         L += [sep, '# DISPATCHER RUNTIME', sep]
         L.append(LangGraphRuntime.dispatcherBlock(self._decisionProtocolsUsed(facts.get('agentData') or {})))
         L.append(self._datetimeInjectorBlock())
         if withPlaybooks:
             L.append(LangGraphRuntime.playbookBlock())
-        L.append(LangGraphRuntime.nodeClassesBlock(withPlaybooks, bool(facts['codeData'])))
+        L.append(LangGraphRuntime.nodeClassesBlock(withPlaybooks, bool(facts['codeData']), self._anySchema(facts['agentData'])))
         L += ['', sep, '# GRAPH STATE + CONTEXT BUILDING (used by WorkflowGraph)', sep]
         L += [self._stateBlock(), '', self.contextBuilderBlock()]
         L += [sep, '# ATTACHMENT CONVERTER (Start-node documents)', sep]

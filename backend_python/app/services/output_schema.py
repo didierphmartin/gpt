@@ -96,3 +96,71 @@ def finish(provider, response: dict, schema: dict, base_options: dict | None = N
             usage[k] = int(usage.get(k) or 0) + int(v)
     response['usage'] = usage
     return response
+
+
+# ---------------------------------------------------------------------------
+# The compilers' side (twin of OutputSchema::supportedByKey / ofNode / refuseUnsupported / copilotCompileRefusal)
+# ---------------------------------------------------------------------------
+
+# Keywords whose value is a JSON object of names, each mapped to a sub-schema.
+_NAME_MAPS = ('properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas')
+# Keywords whose value is one sub-schema (an empty one, {}, means "anything").
+_SUB_SCHEMAS = ('items', 'additionalProperties', 'additionalItems', 'not', 'if', 'then', 'else',
+                'contains', 'propertyNames', 'unevaluatedProperties', 'unevaluatedItems')
+
+
+def _objects(value):
+    """A schema as the compilers emit it: every JSON object stays a JSON object (compiler_php.PhpObj; a plain
+    empty dict there encodes as PHP's []), and an empty list where PHP's OutputSchema::objects() restores {} (a
+    name map or a sub-schema, e.g. from a saved schema that went through php_array) is {} too."""
+    from app.agent_team.services.compiler_php import PhpObj
+    if isinstance(value, list):
+        return [_objects(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = PhpObj()
+    for k, v in value.items():
+        if v == [] and (k in _NAME_MAPS or k in _SUB_SCHEMAS):
+            out[k] = PhpObj()
+        else:
+            out[k] = _objects(v)
+    return out
+
+
+def supported_by_key(provider: str) -> bool:
+    """By provider key (the agent form's provider), for compilers that hold no provider instance."""
+    from app.providers.provider_request_factory import ProviderRequestFactory
+    cls = ProviderRequestFactory._providerClasses.get(str(provider or '').strip().lower())
+    return cls is not None and issubclass(cls, OutputSchemaCapable)
+
+
+def of_node(config: dict, db=None, user_id: int | None = None) -> dict | None:
+    """A node's schema for a compiler: its inline schema, else the saved one it names (output_schema_id, the
+    user's own). None for a dispatcher, whose answer is its route. The schema's objects are compiler_php.PhpObj,
+    so the emitted literal is PHP's byte for byte."""
+    config = config if isinstance(config, dict) else {}
+    if str(config.get('agent_type') or '') == 'dispatcher':
+        return None   # a dispatcher's answer is its route: its schema is never applied
+    found = normalize(config.get('output_schema'))
+    if found is None and config.get('output_schema_id') and db is not None:
+        from app.agent_team.services.workflow_schema_repository import WorkflowSchemaRepository
+        from app.support.phpcompat import php_intval
+        schema = WorkflowSchemaRepository(db).findById(php_intval(config['output_schema_id']))
+        if schema and (user_id is None or schema.getUserId() == user_id):
+            found = normalize(schema.toOutputSchema())
+    if found is None:
+        return None
+    return {**found, 'schema': _objects(found['schema'])}
+
+
+def refuse_unsupported(schema: dict | None, provider: str, node_name: str) -> None:
+    """A compile refuses a node with an output schema on a provider that cannot force it, as a run fails it."""
+    if schema is not None and not supported_by_key(provider):
+        raise RuntimeError(f'Node "{node_name}": ' + unsupported_message(provider))
+
+
+def copilot_compile_refusal(node_name: str) -> str:
+    """A compile in GitHub Copilot mode refuses a node with an output schema: the bridge cannot apply it."""
+    return (f'Node "{node_name}" has an output schema, but this program would run through GitHub Copilot, '
+            "which can't apply one. Remove the node's output schema, or compile with your own Claude, OpenAI or "
+            "Gemini key instead of Copilot.")

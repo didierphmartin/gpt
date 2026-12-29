@@ -89,3 +89,78 @@ def test_no_json_after_the_finishing_turn_fails_the_node():
     import pytest
     with pytest.raises(RuntimeError, match="did not give its answer in the node's output schema \"output\""):
         output_schema.finish(_Answers([{'text': 'Sorry'}]), {'text': 'prose'}, output_schema.normalize(SCHEMA))
+
+
+# ---- the compilers' side (PHP OutputSchemaTest: supportedByKey, refuseUnsupported, ofNode, Copilot compile) ----
+
+def test_compilers_know_support_by_provider_key():
+    for k in ('claude', 'anthropic', 'openai', 'gemini', 'google', 'Claude'):
+        assert output_schema.supported_by_key(k), k
+    for k in ('kimi', 'grok', 'deepseek', 'glm', 'nope', ''):
+        assert not output_schema.supported_by_key(k), k
+
+
+def test_a_compile_refuses_a_schema_node_on_a_provider_that_cannot_force_it():
+    import pytest
+    output_schema.refuse_unsupported(None, 'kimi', 'Writer')   # no schema: nothing to refuse
+    output_schema.refuse_unsupported(output_schema.normalize(SCHEMA), 'openai', 'Writer')
+    with pytest.raises(RuntimeError) as e:
+        output_schema.refuse_unsupported(output_schema.normalize(SCHEMA), 'kimi', 'Writer')
+    assert str(e.value) == ("Node \"Writer\": Kimi can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, "
+                            "or remove its output schema.")
+
+
+def test_a_compiler_reads_the_inline_schema_first():
+    assert output_schema.of_node({'output_schema': SCHEMA, 'output_schema_id': 9}) == output_schema.normalize(SCHEMA)
+    assert output_schema.of_node({'output_schema_id': 9}) is None   # no db: nothing to look up
+
+
+def test_a_dispatcher_has_no_schema_for_a_compiler():
+    assert output_schema.of_node({'agent_type': 'dispatcher', 'output_schema': SCHEMA}) is None
+
+
+def test_a_compiler_reads_a_saved_schema_of_the_user():
+    class Saved:
+        def __init__(self, uid):
+            self.uid = uid
+
+        def getUserId(self):
+            return self.uid
+
+        def toOutputSchema(self):
+            return {'name': 'saved', 'description': 'd', 'strict': False, 'schema': SCHEMA}
+
+    import app.agent_team.services.workflow_schema_repository as repo
+    original = repo.WorkflowSchemaRepository.findById
+    try:
+        repo.WorkflowSchemaRepository.findById = lambda self, id_: Saved(3) if id_ == 9 else None
+        assert output_schema.of_node({'output_schema_id': '9'}, object(), 3)['name'] == 'saved'
+        assert output_schema.of_node({'output_schema_id': 9}, object(), 4) is None   # someone else's
+    finally:
+        repo.WorkflowSchemaRepository.findById = original
+
+
+def test_a_compiled_schema_keeps_empty_objects_as_objects():
+    from app.agent_team.services.compiler_php import py_literal
+    got = output_schema.of_node({'output_schema': {'type': 'object', 'required': [],
+                                                   'properties': {'meta': {'type': 'object', 'properties': {}}, 'any': {}}}})
+    assert py_literal(got['schema']) == '{"type":"object","required":[],"properties":{"meta":{"type":"object","properties":{}},"any":{}}}'
+    # an empty list where PHP's normalize restores {} (a saved schema that went through php_array) is {} too
+    got = output_schema.of_node({'output_schema': {'type': 'object', 'properties': [], 'items': []}})
+    assert py_literal(got['schema']) == '{"type":"object","properties":{},"items":{}}'
+
+
+def test_a_copilot_compile_refuses_a_schema_node_for_every_compiler():
+    import pytest
+    from app.agent_team.services.copilot_compile import CopilotCompile
+    from app.exceptions import CopilotRefusedException
+    schema = output_schema.normalize(SCHEMA)
+    for analyzed in ({'agents': {5: {'name': 'Writer', 'provider': 'claude', 'output_schema': schema}}},
+                     {'agentData': {5: {'display': 'Writer', 'provider': 'claude', 'output_schema': schema}}}):
+        with pytest.raises(CopilotRefusedException) as e:
+            CopilotCompile.apply(analyzed)
+        assert str(e.value) == ('Node "Writer" has an output schema, but this program would run through GitHub Copilot, '
+                                "which can't apply one. Remove the node's output schema, or compile with your own Claude, "
+                                'OpenAI or Gemini key instead of Copilot.')
+    plain = CopilotCompile.apply({'agents': {5: {'name': 'Writer', 'provider': 'claude', 'output_schema': None}}})
+    assert plain['agents'][5]['provider'] == 'copilot'

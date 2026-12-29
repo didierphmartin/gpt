@@ -3,7 +3,151 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:156
+# backend/src/AgentTeam/Services/MAFGenerator.php:181
+outputSchemaBlock__ret = r'''class OutputSchemas:
+    """A node's output schema (its form's), forced on the provider by MAF's structured output.
+
+    The run's options carry response_format in OpenAI's json_schema shape, which every client here reads:
+    OpenAIChatCompletionClient sends it as is (OpenAI, Gemini's OpenAI endpoint), AnthropicClient turns its
+    "json_schema" into Claude's output_config.format. Tools still run; the final answer is the JSON.
+    """
+
+    @staticmethod
+    def run_options(schema: dict) -> dict:
+        """Agent.run options that force `schema` ({name, description, strict, schema}) on the answer."""
+        return {"response_format": {"type": "json_schema", "json_schema": {
+            "name": schema["name"], "description": schema["description"],
+            "strict": schema["strict"], "schema": schema["schema"]}}}
+
+    @staticmethod
+    def answer(node_name: str, response) -> str:
+        """The node's output: the structured answer as JSON text. An answer that is not JSON fails the node."""
+        try:
+            value = response.value   # MAF parses the answer against the run's response_format
+        except Exception as e:
+            raise RuntimeError(f'Node "{node_name}": its answer is not the JSON its output schema asks for '
+                               f'({str(e)[:200]}).') from None
+        if value is None:
+            raise RuntimeError(f'Node "{node_name}": it gave no answer, and its output schema asks for JSON.')
+        return json.dumps(value, ensure_ascii=False)'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:230
+withOutputSchemaExecutor__ret = r'''        text = (await agent.run(self._framed_input())).text or ""
+        # Mandatory post-steps: every skill bound to this node in the editor.
+        for _skill in ad.get("skills", []):
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:235
+withOutputSchemaExecutor__ret_2 = r'''        # The node's output schema shapes its final answer: this turn's, or its last skill step's.
+        _skills = ad.get("skills", [])
+        _schema = ad.get("output_schema")
+        if _schema and not _skills:
+            text = OutputSchemas.answer(name, await agent.run(self._framed_input(),
+                                                               options=OutputSchemas.run_options(_schema)))
+        else:
+            text = (await agent.run(self._framed_input())).text or ""
+        # Mandatory post-steps: every skill bound to this node in the editor.
+        for _i, _skill in enumerate(_skills):
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:248
+withOutputSchemaExecutor__ret_3 = r'''                                               ad["max_tokens"], ad["temperature"],
+                                               ad.get("thinking"))
+            ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:253
+withOutputSchemaExecutor__ret_4 = r'''                                               ad["max_tokens"], ad["temperature"],
+                                               ad.get("thinking"),
+                                               output_schema=_schema if _i == len(_skills) - 1 else None,
+                                               node_name=name)
+            ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:277
+withOutputSchemaSkillStep__ret = r'''                          default_options=opts)
+            try:
+                text = (await agent.run(material_msg)).text or ""
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:282
+withOutputSchemaSkillStep__ret_2 = r'''                          default_options=opts)
+            if output_schema:
+                return OutputSchemas.answer(node_name, await agent.run(
+                    material_msg, options=OutputSchemas.run_options(output_schema)))
+            try:
+                text = (await agent.run(material_msg)).text or ""
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:293
+withOutputSchemaSkillStep__ret_3 = r'''        try:
+            doc = (await author.run(material_msg)).text or ""
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:297
+withOutputSchemaSkillStep__ret_4 = r'''        try:
+            # The node's output schema: the full process below is this step's one turn, forced to the schema.
+            doc = "NEED-SCRIPTS" if output_schema else (await author.run(material_msg)).text or ""
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:303
+withOutputSchemaSkillStep__ret_5 = r'''            try:
+                text = (await full.run(material_msg)).text or ""
+            except Exception as e:
+                if cls._abort:
+                    raise RuntimeError(cls._abort[-1])
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:310
+withOutputSchemaSkillStep__ret_6 = r'''            _reply = None
+            try:
+                _reply = await full.run(material_msg, **({"options": OutputSchemas.run_options(output_schema)}
+                                                          if output_schema else {}))
+                text = _reply.text or ""
+            except Exception as e:
+                if cls._abort:
+                    raise RuntimeError(cls._abort[-1])
+                if output_schema:
+                    raise RuntimeError(f'Node "{node_name}": its last skill step {dir_name!r} failed, so it has no '
+                                       f'answer for its output schema ({str(e)[:160]}).') from None
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:324
+withOutputSchemaSkillStep__ret_7 = r'''                print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+                return produced[-1]
+            _txt = (text or "").strip()
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:329
+withOutputSchemaSkillStep__ret_8 = r'''                print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+                return produced[-1]
+            if output_schema:
+                # No file declared: the step's answer, the JSON its output schema asks for, is the output.
+                return OutputSchemas.answer(node_name, _reply)
+            _txt = (text or "").strip()
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:354
+withOutputSchemaA2A__ret = r'''    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None])
+    for skill in ad.get("skills", []):
+        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
+                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"))
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:360
+withOutputSchemaA2A__ret_2 = r'''    # The node's output schema shapes its final answer: this turn's, or its last skill step's.
+    skills = ad.get("skills", [])
+    schema = ad.get("output_schema")
+    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None],
+                                 schema if not skills else None)
+    for i, skill in enumerate(skills):
+        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
+                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"),
+                                           output_schema=schema if i == len(skills) - 1 else None,
+                                           node_name=ad["name"])
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:389
 withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every chat client goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util as _importlib_util
@@ -14,7 +158,19 @@ withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     del _importlib_util, _copilot_spec, _copilot_bridge
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:204
+# backend/src/AgentTeam/Services/MAFGenerator.php:414
+withCopilotClient__ret = r'''        if p == "copilot":
+            # GitHub Copilot: the program's copilot_bridge.py, at COPILOT_BASE_URL (set at program start).
+            if not os.environ.get("COPILOT_BASE_URL"):
+                # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.
+                raise RuntimeError(
+                    "GitHub Copilot: COPILOT_BASE_URL is empty, so no model can be reached. The program sets it "
+                    "when it starts copilot_bridge.py (in its folder); no provider is ever called directly.")
+            # The bridge takes no key; the OpenAI client requires one.
+            return ReasoningRoundTripClient(model=model, api_key="copilot", base_url=os.environ["COPILOT_BASE_URL"])
+'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:438
 withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_ = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -28,7 +184,7 @@ withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n______
             raise RuntimeError(
                 f"Unknown provider {provider!r}. Supported:'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:227
+# backend/src/AgentTeam/Services/MAFGenerator.php:465
 _class__A2A_RUN_NODE = r'''async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:
     """One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it)."""
     client = ProviderClients.make(ad["provider"], ad["model"])
@@ -71,7 +227,7 @@ async def run_node(request_text: str, trace) -> dict:
                                            ad["max_tokens"], ad["temperature"], ad.get("thinking"))
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:438
+# backend/src/AgentTeam/Services/MAFGenerator.php:685
 mafParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): run_workflow prints the banner (ProgressReporter.begin)."""
 
@@ -82,7 +238,7 @@ def _cli_end(output: str) -> None:
     ProgressReporter.summary(None)
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:641
+# backend/src/AgentTeam/Services/MAFGenerator.php:888
 mcpToolBuilderBlock__out = r'''import contextvars
 
 _CURRENT_NODE = contextvars.ContextVar("current_node", default="?")
@@ -109,7 +265,7 @@ def _reported_mcp_call(server_url, tool_name, args):
 
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:696
+# backend/src/AgentTeam/Services/MAFGenerator.php:943
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, chat client calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -152,7 +308,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:744
+# backend/src/AgentTeam/Services/MAFGenerator.php:991
 dataFlowDoc__ret = r'''The visual graph is compiled onto Microsoft Agent Framework's GRAPH-BASED
 workflow API (WorkflowBuilder / Executor / add_edge): every editor node
 becomes an Executor instance, every drawn connection one `add_edge(...)`
@@ -196,7 +352,7 @@ FILE MAP (in emission order)
   create_workflow()  -- the canvas, reconstructed 1:1.
   __main__           -- CLI entry.'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:856
+# backend/src/AgentTeam/Services/MAFGenerator.php:1103
 clientFactoryBlock__ret = r'''class ReasoningRoundTripClient(OpenAIChatCompletionClient):
     """OpenAIChatCompletionClient that round-trips DeepSeek's `reasoning_content`.
 
@@ -360,7 +516,7 @@ class ProviderClients:
             o["extra_body"] = extra
         return o'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:1041
+# backend/src/AgentTeam/Services/MAFGenerator.php:1288
 skillRunnerBlock__mafSpecific = r'''
 
 class SkillRuntime:
@@ -674,7 +830,7 @@ class SkillRuntime:
         print(f"  [skill] deliverable: phase A authored content (script produced no file)", flush=True)
         return doc'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:1423
+# backend/src/AgentTeam/Services/MAFGenerator.php:1674
 agentsBlock__runner = (
     'class ProgressReporter:\n'
     '    """Console progress feedback for the whole run.\n'
@@ -1230,7 +1386,7 @@ agentsBlock__runner = (
     '        await ctx.yield_output(merged)   # nothing reached the Output (no work to do): the answer is empty'
 )
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2161
+# backend/src/AgentTeam/Services/MAFGenerator.php:2412
 runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | None = None) -> str:
     """Run the workflow once and return its terminal output.
 
@@ -1266,7 +1422,7 @@ runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | N
     _text = _text or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
     return _text'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2202
+# backend/src/AgentTeam/Services/MAFGenerator.php:2453
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -1308,8 +1464,24 @@ if __name__ == "__main__":
     ProgressReporter.summary(_saved_path)'''
 
 SHA256 = {
+    'outputSchemaBlock__ret': '29945e7d74013387440eb53d1fb671e702839691cb9b0576a7c414c01615d34f',
+    'withOutputSchemaExecutor__ret': 'd9be585c50da9325cc7ba20e8551ddbb16e8516fd7c9836a84bdd4cd150ac53b',
+    'withOutputSchemaExecutor__ret_2': '07980ea5e0bbb749e7877b310d0cd1b36202811d91126fd3ba8a4f35420accbc',
+    'withOutputSchemaExecutor__ret_3': 'b77de92b44b2e84d845af65d553a1c7e36643817a5d2fb7cf7821e4acbcbbf73',
+    'withOutputSchemaExecutor__ret_4': 'c160cb46c58a4f18553001a63bb43fda8d3722d7ad281450207fc76e43d97c10',
+    'withOutputSchemaSkillStep__ret': '6a60d647633e66ac3b3f504ae7481be25b02f6e2f12d5c751c51f12d1e450cdb',
+    'withOutputSchemaSkillStep__ret_2': 'aad6ec5efd91cab383f235a9af9e03d8b3f54bfd380cd6ad0ebd47fb2c463e6a',
+    'withOutputSchemaSkillStep__ret_3': '73f13119a0ed9453f8957721d31182a6adfb6c03132df6a8479edae844599670',
+    'withOutputSchemaSkillStep__ret_4': 'e5251590c0a6c2b8712e0af453f36e7c55562671580e604002ad746841ebe98f',
+    'withOutputSchemaSkillStep__ret_5': 'c7c243252249d8ffeeeb61e3669ee772ecaf8865d5a0fec20dfc4583e414e08d',
+    'withOutputSchemaSkillStep__ret_6': '6e7e45817a702d081c3fcae9258d6e94fdda63a14101da192c9e5802ebc00f92',
+    'withOutputSchemaSkillStep__ret_7': 'c2990d21a9c42c70f88c59dfc7085f6e1c844fe20dc33836e462eb898f7fdba1',
+    'withOutputSchemaSkillStep__ret_8': '5772ca35b4aa493ce8039c10f3d65251b27970f7a3cec1b2aeda33274bfdd183',
+    'withOutputSchemaA2A__ret': 'a3dde6182b119ea2c2fa0223f207f8772535559e2a38596c237722c1e391066b',
+    'withOutputSchemaA2A__ret_2': '97b150fa4e38031505e98026db46de73d49333f34dc5f48c80af3a32243dfb45',
     'withCopilotBridgeStart__ret': 'df4193adcc7881a421a8b5ac153214a021a0ebb34e4c06595f6b0eb3b9fd7e9c',
-    'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': 'ed80ae3cd303707d4346da069a69061bf2bb971b500089baf73e7a3c7ae614ac',
+    'withCopilotClient__ret': '64658ba2f907a16d3b47b24dc415479eab6a802b5b653fe9999169472bb6d03d',
+    'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': '0973d3fff1c5ac7af91f22d934945abfebf48acbd868b927558dc47dc095b389',
     '_class__A2A_RUN_NODE': '7849214ddc91cc4fa078d4e381887f871254ed79bd397282a83ff4fbc0117535',
     'mafParts__ret': '700dbd787e968bb1ed13ed366209938cdece78520171909374079716fef0f4ab',
     'mcpToolBuilderBlock__out': '7e9dbd0ec01f8e8a59e30592d8abeca6d5562c48776a833e55da1806f23511ed',

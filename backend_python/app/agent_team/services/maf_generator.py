@@ -14,7 +14,7 @@ from app.agent_team.services.compiled_a2a_emit import CompiledA2AEmit
 from app.agent_team.services.compiled_architecture_doc import CompiledArchitectureDoc
 from app.agent_team.services.compiled_package import CompiledPackage
 from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
-from app.agent_team.services.compiler_php import json_encode, json_to_python, obj, py_str
+from app.agent_team.services.compiler_php import json_encode, json_to_python, obj, py_literal, py_str
 from app.agent_team.services.compiler_text import maf_generator as T
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
@@ -22,6 +22,7 @@ from app.agent_team.services.playbook_emit import PlaybookEmit
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
 from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
 from app.support.logger import error_log
+from app.services import output_schema
 from app.support.phpcompat import php_empty, php_floatval, php_intval, php_strval
 
 # Python reserved words: a property named after a keyword cannot be a named parameter.
@@ -132,7 +133,9 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         CompiledA2AEmit.refuse(analyzed)
         analyzed = dict(analyzed)
         analyzed['package'] = True
-        runNodes = {k: T._class__A2A_RUN_NODE for k in CompiledA2AEmit.layout(analyzed)}
+        schemaNodes = cls._schemaNodes(analyzed)
+        runNodes = {k: cls._withOutputSchemaA2A(T._class__A2A_RUN_NODE) if php_strval(k) in schemaNodes
+                    else T._class__A2A_RUN_NODE for k in CompiledA2AEmit.layout(analyzed)}
         files = CompiledPackage.files(analyzed, skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
                                       documentFiles or [], cls.TARGET, 'a2a')
         root = _safe_name(php_strval(analyzed['workflow']['name']).lower()) + '_maf_a2a'
@@ -145,6 +148,84 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a')
+
+    @staticmethod
+    def _schemaNodes(analyzed: dict) -> dict:
+        """The nodes whose final answer follows an output schema, by node id: { name, description, strict, schema }.
+        A dispatcher is never one: its answer is its route (the editor's routing turn carries no schema either)."""
+        menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
+        out = {}
+        for id_, ag in dict(analyzed.get('agents') or {}).items():
+            schema = ag.get('output_schema') if isinstance(ag, dict) else None
+            if isinstance(schema, dict) and php_strval(id_) not in menus:
+                out[php_strval(id_)] = schema
+        return out
+
+    @classmethod
+    def _refuseUnappliedSchemas(cls, analyzed: dict) -> None:
+        """A compile refuses a node whose output schema this program cannot apply: a provider that cannot force one
+        (GitHub Copilot mode is refused earlier, in CopilotCompile.apply)."""
+        agents = {php_strval(k): v for k, v in dict(analyzed.get('agents') or {}).items()}
+        for id_, schema in cls._schemaNodes(analyzed).items():
+            ag = agents[id_]
+            name = php_strval(_first(ag.get('name'), f'agent_{id_}'))
+            provider = php_strval(_first(ag.get('provider'), 'claude'))
+            output_schema.refuse_unsupported(schema, provider, name)
+
+    @staticmethod
+    def _editedOnce(code: str, edits: list, where: str) -> str:
+        """code with each anchor replaced exactly once (edits: [(anchor, replacement)]); where names the block."""
+        for anchor, with_ in edits:
+            if code.count(anchor) != 1:
+                raise RuntimeError(f'MAF: {where} no longer matches: ' + anchor.split('\n', 1)[0].strip())
+            code = code.replace(anchor, with_)
+        return code
+
+    @classmethod
+    def _withOutputSchemaExecutor(cls, block: str) -> str:
+        """Output schemas: AgentNodeExecutor's agent turn forces the node's schema (a node without skills), else the
+        last skill step does (SkillRuntime.run_step's output_schema)."""
+        return cls._editedOnce(block, [
+            (T.withOutputSchemaExecutor__ret, T.withOutputSchemaExecutor__ret_2),
+            (T.withOutputSchemaExecutor__ret_3, T.withOutputSchemaExecutor__ret_4),
+        ], 'the agent executor')
+
+    @classmethod
+    def _withOutputSchemaSkillStep(cls, block: str) -> str:
+        """Output schemas: SkillRuntime.run_step forces the node's schema on its (inline) step when it is the last one."""
+        return cls._editedOnce(block, [
+            ("    async def run_step(cls, skill, prior, user_prompt, provider, model, max_tokens, temperature, thinking=None):\n",
+             "    async def run_step(cls, skill, prior, user_prompt, provider, model, max_tokens, temperature, thinking=None,\n"
+             "                       output_schema=None, node_name=\"\"):\n"),
+            ("        \"skill skipped\", never to a stub replacing the node's real output.\n",
+             "        \"skill skipped\", never to a stub replacing the node's real output.\n"
+             "        `output_schema` (the node's, on its last step only) rides on this step's turn, as in the editor:\n"
+             "        an inline step's answer is that JSON; a script skill runs its full process in ONE turn forced to\n"
+             "        the schema, and a file its script declares (read_outputs) stays the output, else the JSON answer.\n"
+             "        A step that cannot give that JSON fails the node instead of keeping `prior`.\n"),
+            (T.withOutputSchemaSkillStep__ret, T.withOutputSchemaSkillStep__ret_2),
+            # A script skill with the schema: no tool-less authoring turn (its answer must be the JSON, the
+            # NEED-SCRIPTS reply cannot be), straight to the full process with the skill's tools.
+            (T.withOutputSchemaSkillStep__ret_3, T.withOutputSchemaSkillStep__ret_4),
+            (T.withOutputSchemaSkillStep__ret_5, T.withOutputSchemaSkillStep__ret_6),
+            (T.withOutputSchemaSkillStep__ret_7, T.withOutputSchemaSkillStep__ret_8),
+        ], 'the skill step')
+
+    @classmethod
+    def _withOutputSchemaA2A(cls, runNode: str) -> str:
+        """Output schemas: an A2A server's run_node for a node with a schema (its agent turn or its last skill step)."""
+        return cls._editedOnce(runNode, [
+            ("async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:\n"
+             "    \"\"\"One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it).\"\"\"\n",
+             "async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list, schema: dict | None = None) -> str:\n"
+             "    \"\"\"One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it);\n"
+             "    with `schema` (the node's output schema), its answer is that JSON.\"\"\"\n"),
+            ("    return (await agent.run(text)).text or \"\"\n",
+             "    if schema:\n"
+             "        return OutputSchemas.answer(ad[\"name\"], await agent.run(text, options=OutputSchemas.run_options(schema)))\n"
+             "    return (await agent.run(text)).text or \"\"\n"),
+            (T.withOutputSchemaA2A__ret, T.withOutputSchemaA2A__ret_2),
+        ], 'the A2A run_node')
 
     @staticmethod
     def _withCopilotPlaybookArm(support: str) -> str:
@@ -231,6 +312,8 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
     def _mafParts(cls, analyzed: dict) -> list:
         """The script as [runtime parts, assembly parts]: the package's common.py and workflow.py, in the single file's order."""
         b = cls._banner
+        cls._refuseUnappliedSchemas(analyzed)
+        schemas = cls._schemaNodes(analyzed) != {}   # a node's output schema: OutputSchemas, and the turns that force it
         parts = []
         copilot = CopilotCompile.isCopilot(analyzed)
         parts.append(cls._withCopilotBridgeStart(cls._headerBlock(analyzed), 'the program header') if copilot
@@ -243,6 +326,12 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                        'honored here. To support a new provider: add it to',
                        'ProviderClients.OPENAI_COMPATIBLE (or a dedicated branch in make).'))
         parts.append(cls._withCopilotClient(T.clientFactoryBlock__ret) if copilot else T.clientFactoryBlock__ret)
+        if schemas:
+            parts.append(b('OUTPUT SCHEMAS',
+                           'A node with an output schema ends with that JSON: its run forces',
+                           'it through MAF\'s response_format (AGENTS[...]["output_schema"]),',
+                           'and its output is the answer as JSON text.'))
+            parts.append(T.outputSchemaBlock__ret)
         if not php_empty(analyzed.get('usedCatalog')):
             parts.append(b('MCP SERVER REGISTRY',
                            'Baked at generation time from the workflow editor config.',
@@ -285,7 +374,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                            'for script-first skills). A failed step degrades to "skill',
                            'skipped" — it can never destroy the node output.'))
             parts.append(PythonEmitHelpers.skillDepsBlock())   # SKILLS_DIR + _ensure_skill_deps
-            parts.append(cls._skillRunnerBlock())
+            parts.append(cls._withOutputSchemaSkillStep(cls._skillRunnerBlock()) if schemas else cls._skillRunnerBlock())
         if not php_empty(analyzed.get('playbooks')):
             parts.append(b('PLAYBOOK NODES',
                            'A playbook node is an interpreter, not an agent: the model',
@@ -322,7 +411,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                        'the graph node implementations (fan-in barrier -> agent -> skills).',
                        "To change a node's provider/model/tools: edit the workflow in the",
                        'editor and re-generate — do not hand-edit AGENTS.'))
-        parts.append(cls._agentsBlock(analyzed))
+        parts.append(cls._withOutputSchemaExecutor(cls._agentsBlock(analyzed)) if schemas else cls._agentsBlock(analyzed))
         # globalsBlock MUST precede orchestrationBlock (DEFAULT_PROMPT is a default parameter value).
         parts.append(b('WORKFLOW GLOBALS',
                        'Identity + the Start node prompt baked as DEFAULT_PROMPT',
@@ -510,6 +599,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         entries = []
         literals: dict = {}
         defaultModels = dict(analyzed.get('providerDefaultModels') or {})
+        schemaNodes = MAFGenerator._schemaNodes(analyzed)
         docById = {}
         for dn in PlaybookEmit.docNodes(analyzed):
             docById[str(dn['id'])] = dn
@@ -542,7 +632,10 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                              + '"skills": ' + skillsPy + ', '
                              + '"max_tokens": ' + str(php_intval(_first(ag.get('max_tokens'), 4096))) + ', '
                              + '"temperature": ' + json_encode(php_floatval(_first(ag.get('temperature'), 0.7))) + ', '
-                             + '"thinking": ' + (py_str(thinking) if thinking in ('on', 'off') else 'None') + '}')
+                             + '"thinking": ' + (py_str(thinking) if thinking in ('on', 'off') else 'None')
+                             # The node's output schema ({ name, description, strict, schema }): only on a node that has one.
+                             + (', "output_schema": ' + py_literal(schemaNodes[sid]) if sid in schemaNodes else '')
+                             + '}')
             entries.append('    ' + py_str(sid) + ': ' + literals[sid] + ',')
         agents = ('AGENTS = {}   # node id -> settings, filled by workflow.py from agents/'
                   if not php_empty(analyzed.get('split')) else 'AGENTS = {\n' + '\n'.join(entries) + '\n}')
