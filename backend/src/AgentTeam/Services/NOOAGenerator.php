@@ -1062,9 +1062,11 @@ PY;
     @staticmethod
     async def skill_step(skill, prior, request, ad) -> str:
         """One skill step of a node. Without a schema, or before the last step, it is run_skill. The LAST step of a
-        node with a schema runs the node's final-step class (its apply() returns the schema's answer type): its
-        output is the answer's JSON. No fallback to the pre-skill text there: a step that cannot give an answer
-        matching the schema fails the node, naming it."""
+        node with a schema runs the node's final-step class (its apply() returns the schema's answer type). A file
+        its script produced (read_outputs) stays the node's output, and then no schema answer is required (the
+        answer type accepts any value once the file exists). Otherwise the output is the answer's JSON, and a step
+        that cannot give an answer matching the schema fails the node, naming it (no fallback to the pre-skill
+        text)."""
         if "output_schema" not in ad or skill is not ad["skills"][-1]:
             return await run_skill(skill, prior, request, ad)
         dir_name = skill.get("dir", "")
@@ -1076,12 +1078,25 @@ PY;
                 + "\n\n=== MATERIAL TO PROCESS ===\n" + str(prior)
                 + "\n\n=== ORIGINAL REQUEST (authoritative for target and parameters) ===\n"
                 + str(request))
-        answer = await OutputSchema.answer(ad, step.apply(task))
         if dir_name:
-            _LAST_SKILL_OUTPUTS.pop(dir_name, None)   # the answer is the structured value, not a file
+            _LAST_SKILL_OUTPUTS.pop(dir_name, None)
+        token = OutputSchema.step_dir.set(dir_name)
+        try:
+            answer = await OutputSchema.answer(ad, step.apply(task))
+        except RuntimeError:
+            if not (dir_name and _LAST_SKILL_OUTPUTS.get(dir_name)):
+                raise
+            answer = None   # the step failed after its script produced the deliverable: the file is the output
+        finally:
+            OutputSchema.step_dir.reset(token)
+        produced = _LAST_SKILL_OUTPUTS.pop(dir_name, None) if dir_name else None
+        if produced:
+            print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+            return produced[-1]
         return answer
 PY;
         return <<<'PY'
+import contextvars
 from typing import Annotated, Any
 
 import jsonschema   # installed with nooa (litellm requires it)
@@ -1090,6 +1105,10 @@ from pydantic import AfterValidator, Field, WithJsonSchema
 
 class OutputSchema:
     """A node's output schema ({"name", "description", "schema"}, the JSON Schema from the editor)."""
+
+    # The skill folder of the last skill step running in this task: once its script has produced a file, that
+    # file is the node's output and the answer type accepts any value.
+    step_dir = contextvars.ContextVar("output_schema_step_dir", default="")
 
     @staticmethod
     def answer_type(spec: dict):
@@ -1101,6 +1120,9 @@ class OutputSchema:
             f" ({spec['description']})" if spec["description"] else "") + "."
 
         def check(value):
+            step_dir = OutputSchema.step_dir.get()
+            if step_dir and _LAST_SKILL_OUTPUTS.get(step_dir):
+                return value   # the step's script produced the deliverable file: no schema answer needed
             try:
                 jsonschema.validate(value, schema)
             except jsonschema.ValidationError as e:
@@ -1276,7 +1298,8 @@ PY . $skillStep;
                 $lines[] = '';
                 $lines[] = "    async def apply(self, task: str) -> {$sn['answer']}:";
                 $lines[] = '        ' . PythonEmitHelpers::pyStr('Execute the skill step described in the task. '
-                    . self::schemaReturnDoc($sn['spec']));
+                    . 'If the skill defines a script that produces the deliverable, run it and list the file in '
+                    . 'read_outputs: that file is the node\'s output. Otherwise: ' . self::schemaReturnDoc($sn['spec']));
                 $lines[] = '        ...';
             }
             $out[]   = implode("\n", $lines);

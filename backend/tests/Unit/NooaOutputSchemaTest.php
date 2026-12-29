@@ -86,6 +86,69 @@ final class NooaOutputSchemaTest extends TestCase
         self::assertSame(0, MafParityTest::pyCompile($code)[0]);
     }
 
+    public function testAFileTheLastScriptStepProducedStaysTheOutput(): void
+    {
+        $code = NOOAGenerator::emitNooa(self::diamond(true));
+        // the answer type accepts any value once the step's script produced a file ...
+        self::assertStringContainsString("            step_dir = OutputSchema.step_dir.get()\n"
+            . "            if step_dir and _LAST_SKILL_OUTPUTS.get(step_dir):\n"
+            . "                return value", $code);
+        // ... and that file is the node's output, also when the step then gives no answer at all
+        self::assertStringContainsString("        except RuntimeError:\n"
+            . "            if not (dir_name and _LAST_SKILL_OUTPUTS.get(dir_name)):\n"
+            . "                raise", $code);
+        self::assertStringContainsString("        if produced:\n"
+            . "            print(f\"  [skill] deliverable: file produced by the '{dir_name}' script\", flush=True)\n"
+            . "            return produced[-1]\n"
+            . "        return answer\n", $code);
+        self::assertStringContainsString('list the file in read_outputs: that file is the node\'s output. Otherwise: Return the answer as a JSON value', $code);
+    }
+
+    /**
+     * The last skill step on NOOA's FakeLLMClient, when NOOA_PYTHON names a python with nooa 0.0.8 installed: its
+     * script produces a file -> the file (whatever the model returns, or when it returns nothing); no file -> JSON.
+     */
+    public function testTheLastSkillStepOnNooaItself(): void
+    {
+        $python = (string) getenv('NOOA_PYTHON');
+        if ($python === '') {
+            $this->markTestSkipped('NOOA_PYTHON (a python with nooa installed) is not set');
+        }
+        $a = self::diamond(true);
+        $a['agents']['4']['skills'] = [['inline' => 'Draft it.'], ['dir' => 'html']];
+        $dir = sys_get_temp_dir() . '/nooa_schema_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        file_put_contents("$dir/prog.py", NOOAGenerator::emitNooa($a));
+        file_put_contents("$dir/run.py", <<<'PY'
+import asyncio, importlib.util, json, os, sys
+for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"): os.environ.setdefault(k, "x")
+spec = importlib.util.spec_from_file_location("prog", sys.argv[1]); prog = importlib.util.module_from_spec(spec); spec.loader.exec_module(prog)
+from nooa.unifiedllm.fake import FakeLLMClient
+from nooa.unifiedllm.unifiedllm import LLMResponse, ToolCall
+def tc(name, args):
+    a = json.dumps(args)
+    return LLMResponse(raw_response=None, content="", tool_calls=[ToolCall(id="c", name=name, arguments=a)], finish_reason="tool_calls",
+                       assistant_message={"role": "assistant", "content": "", "tool_calls": [{"id": "c", "type": "function", "function": {"name": name, "arguments": a}}]})
+def script(dir_name, script, argv, _x, read_outputs):
+    prog._LAST_SKILL_OUTPUTS[dir_name] = ["<html>FILE</html>"]
+    return "rendered"
+prog._run_skill_script = script
+run = tc("execute_python", {"code": 'print(self.run_skill_script("r.py", [], ["/outputs/x.html"]))'})
+good = {"grade": 3, "extra": {}}
+for steps, want in (([run, tc("return_result", {"result": "done"})], "<html>FILE</html>"), ([run], "<html>FILE</html>"),
+                    ([tc("return_result", {"result": good})], json.dumps(good))):
+    fake = FakeLLMClient(steps)
+    prog.make_llm = lambda *a, **k: fake
+    ad = prog.AGENTS["4"]
+    out = asyncio.run(prog.OutputSchema.skill_step(ad["skills"][-1], "prior", "rate it", ad))
+    assert out == want, (out, want)
+print("ALL OK")
+PY);
+        exec(escapeshellarg($python) . ' -I ' . escapeshellarg("$dir/run.py") . ' ' . escapeshellarg("$dir/prog.py") . ' 2>&1', $out, $rc);
+        self::assertSame(0, $rc, implode("\n", array_slice($out, -20)));
+        self::assertContains('ALL OK', $out);
+    }
+
     public function testAgentsInFilesHoldTheAnswerTypeBesideTheClass(): void
     {
         $a = self::diamond(true);
