@@ -57,8 +57,13 @@ test('a saved Workflow node is rebuilt as one on load', () => {
 test('every workflow.workflowNode key the editor uses exists in en, es and fr', () => {
     // Full keys, plus the node code's short t('<key>') (its helper prefixes workflow.workflowNode.) and the computed ones.
     const used = new Set([...(editorSrc + read('workflow-package-ui.js')).matchAll(/workflow\.workflowNode\.([A-Za-z.]+[A-Za-z])/g)].map((m) => m[1]));
-    const region = editorSrc.slice(editorSrc.indexOf('    addWorkflowNode(x, y'), editorSrc.indexOf('    async showWorkflowNodeModal(') + 6000);
-    for (const m of region.matchAll(/(?<![.\w])t\('([A-Za-z.]+)'/g)) used.add(m[1]);
+    // The short t('<key>') only inside the methods that declare the workflowNode helper (other forms in between,
+    // e.g. the twin link/step forms, have their own t()).
+    const HELPER = "const t = (k, p) => this.t(`workflow.workflowNode.${k}`, p);";
+    for (let at = editorSrc.indexOf(HELPER); at >= 0; at = editorSrc.indexOf(HELPER, at + 1)) {
+        const body = editorSrc.slice(at, editorSrc.indexOf('\n    }\n', at));
+        for (const m of body.matchAll(/(?<![.\w])t\('([A-Za-z.]+)'/g)) used.add(m[1]);
+    }
     for (const k of ['missing', 'outputs', 'kind', 'startOption', 'owner']) used.add(`warn.${k}`);
     for (const k of ['swarm', 'realtime', 'ingestion']) used.add(`kinds.${k}`);
     assert.ok(used.size >= 20, `only ${used.size} keys used`);

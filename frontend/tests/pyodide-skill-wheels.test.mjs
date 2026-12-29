@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 const SkillRequires = createRequire(import.meta.url)('../assets/js/skill-requires.js');
+// The page and the worker both load input-files-paths.js before the runner (index.html, importScripts).
+const InputFilesPaths = createRequire(import.meta.url)('../assets/js/input-files-paths.js');
 
 const SRC = readFileSync(fileURLToPath(new URL('../assets/js/pyodide-runner.js', import.meta.url)), 'utf8');
 
@@ -55,7 +57,7 @@ function load({ skillsFs, i18n } = {}) {
   const py = fakePyodide();
   // The fake FS has no nativefs to patch: outputs-sync.js is tested against a real Pyodide (pyodide-outputs-sync.test.mjs).
   const OutputsSync = { install() {}, repopulate: async () => {} };
-  const window = { skillsFs, localFs, loadPyodide: async () => py, i18n, SkillRequires, OutputsSync };
+  const window = { skillsFs, localFs, loadPyodide: async () => py, i18n, SkillRequires, OutputsSync, InputFilesPaths };
   const ctx = vm.createContext({ window, document: { baseURI: 'http://x/gpt/' }, console, URL, TextEncoder, TextDecoder, Uint8Array, performance });
   vm.runInContext(SRC, ctx);
   return { runner: window.pyodideRunner, py };
@@ -398,7 +400,7 @@ const WORKER = readFileSync(fileURLToPath(new URL('../assets/js/pyodide.worker.j
 function loadWorker() {
   const py = fakePyodide();
   const replies = [];
-  const self = { location: 'http://x/gpt/assets/js/pyodide.worker.js', postMessage: (m) => replies.push(m), OutputsSync: { install() {}, repopulate: async () => {} } };
+  const self = { location: 'http://x/gpt/assets/js/pyodide.worker.js', postMessage: (m) => replies.push(m), OutputsSync: { install() {}, repopulate: async () => {} }, InputFilesPaths };
   const ctx = vm.createContext({ self, importScripts: () => {}, loadPyodide: async () => py, console, URL, TextEncoder, TextDecoder, Uint8Array, Date });
   vm.runInContext(WORKER, ctx);
   let id = 0;

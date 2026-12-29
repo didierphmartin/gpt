@@ -24,9 +24,9 @@ assert.deepStrictEqual(CN.targetsForExit('2', nodes, 'no_job', ['job', 'no_job']
 
 // parents: start flagged, a skipped parent (empty output) left out -- review focus 2
 assert.deepStrictEqual(CN.parentsFor('2', nodes, { 1: 'poll now', 9: '' }, kindOf),
-    [{ name: 'start', text: 'poll now', start: true }]);
+    [{ id: '1', name: 'start', text: 'poll now', start: true }]);
 assert.deepStrictEqual(CN.parentsFor('2', nodes, { 1: 'p', 9: 'x' }, kindOf),
-    [{ name: 'start', text: 'p', start: true }, { name: 'Skipped', text: 'x', start: false }]);
+    [{ id: '1', name: 'start', text: 'p', start: true }, { id: '9', name: 'Skipped', text: 'x', start: false }]);
 
 // edges keep their real port -- review focus 1
 assert.deepStrictEqual(CN.edgesFrom('2', nodes[2]), [
@@ -61,7 +61,7 @@ assert.ok(!('mcp_tools' in CN.TEMPLATES.poll_servicenow));
 // parent naming parity with compiled (LangGraphGenerator::displayName -> node_<id>)
 const anon = { 7: { data: { type: 'code' }, inputs: { input_1: { connections: [{ node: '8', input: 'output_1' }] } }, outputs: {} },
                8: { data: { type: 'code' }, inputs: {}, outputs: {} } };
-assert.deepStrictEqual(CN.parentsFor('7', anon, { 8: 'x' }, () => 'code'), [{ name: 'node_8', text: 'x', start: false }]);
+assert.deepStrictEqual(CN.parentsFor('7', anon, { 8: 'x' }, () => 'code'), [{ id: '8', name: 'node_8', text: 'x', start: false }]);
 
 // a dispatcher parent passes on what IT received (the email), not its agent-framed context
 const routed = {
@@ -73,7 +73,7 @@ const routed = {
 const routedKind = (u) => (u === '1' ? 'start' : (routed[u].data.type || 'agent'));
 const isDisp = (u) => routed[u]?.data?.agent_type === 'dispatcher';
 const routedOut = { 1: 'poll', 2: '{"id":"m1"}', 3: 'Original user request: "poll"\n### Input from: Poll\n{"id":"m1"}' };
-assert.deepStrictEqual(CN.parentsFor('4', routed, routedOut, routedKind, isDisp), [{ name: 'Poll', text: '{"id":"m1"}', start: false }]);
+assert.deepStrictEqual(CN.parentsFor('4', routed, routedOut, routedKind, isDisp), [{ id: '2', name: 'Poll', text: '{"id":"m1"}', start: false }]);
 // without the predicate (older callers) the dispatcher's own output is passed, as before
 assert.strictEqual(CN.parentsFor('4', routed, routedOut, routedKind)[0].name, 'triage');
 

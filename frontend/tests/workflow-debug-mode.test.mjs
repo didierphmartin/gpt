@@ -58,8 +58,8 @@ test('"Run again" (debug mode on) and "Reuse last output" (off) sit right of "Sa
 });
 
 test('the code form shows run_again in debug mode and reuse outside it', () => {
-    assert.match(src, /node && this\.debugMode \? `[^`]*data-f="run_again"/);
-    assert.match(src, /node && !this\.debugMode \? `[^`]*data-f="reuse"/);
+    assert.match(src, /node && !attached && this\.debugMode \? `[^`]*data-f="run_again"/);
+    assert.match(src, /node && !attached && !this\.debugMode \? `[^`]*data-f="reuse"/);
     assert.match(src, /f\('run_again'\)\.addEventListener\('change', \(\) => this\._setNodeRunAgain\(nodeId, f\('run_again'\)\.checked\)\)/);
     assert.match(src, /getElementById\('agent-node-run-again'\)\?\.addEventListener\('change'/);
 });

@@ -14,6 +14,8 @@ function extract(signature) {
     return file.slice(start, file.indexOf(END, start) + END.length).trim();
 }
 const src = [extract("    async _singleFiles(target = 'langgraph') {"),
+    extract('    _archFiles(scriptPath, data) {'),   // the single file's ARCHITECTURE.md entry (none sent here)
+    extract('    async _failureText(resp) {'),       // a refused compile's words (window.CompiledRunner, loaded below)
     extract("    async _fillInfoReadme(backdrop, target = 'langgraph') {"),
     extract('    async _serverSettingsForDocs() {'), extract('    async _compileFetch(url) {')].join(',\n');
 
@@ -21,6 +23,8 @@ const PKG = [{ path: 'requirements.txt', code: 'x' }, { path: '.env.example', co
 const g = globalThis;
 g.bodies = [];
 g.window = {};   // no settings readers: server_settings is []
+// The real CompiledRunner.failureText, as the page loads it.
+require('vm').runInThisContext(fs.readFileSync(path.resolve(__dirname, '../compiled-runner.js'), 'utf8'));
 g.fetch = async (url, init) => {
     g.fetched.push(url);
     g.bodies.push(init && init.body ? JSON.parse(init.body) : null);
@@ -85,6 +89,7 @@ function makeBackdrop() {
 
     // the compile is a POST carrying each readable server's settings: nodes, plain values, secrets as names only
     g.window = {
+        CompiledRunner: g.window.CompiledRunner,
         WorkflowPackage: { collectDependencies() {}, SECRET_FIELD_RE: /secret|token/i },
         McpServerSettings: { readAll: async (names) => [
             { name: 'Outlook', info: { host: false, values: { TENANT: 'contoso', APP_TOKEN: 'leak', CLIENT_SECRET: 'leak2' }, fields: [

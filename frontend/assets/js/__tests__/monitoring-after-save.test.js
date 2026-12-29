@@ -9,6 +9,8 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+// The extracted method reads optional modules from window (WorkflowLoops, WorkflowCollab): none loaded here.
+globalThis.window = globalThis.window || {};
 
 const file = fs.readFileSync(path.resolve(__dirname, '../workflow-editor.js'), 'utf8');
 const END = '\n    }\n';

@@ -1,8 +1,9 @@
 /**
  * Batch conversation: the one-shot contract, pinned.
  *
- * Extracts the REAL executeWorkflowInBrowser (and, from Task 2, _batchTurn)
- * out of frontend/assets/js/workflow-editor.js and drives them over a stubbed
+ * Loads the REAL WorkflowEditor (executeWorkflowInBrowser and every helper it
+ * calls), and extracts the REAL _batchTurn and send() path, out of
+ * frontend/assets/js/workflow-editor.js, and drives them over a stubbed
  * per-node executor. No DOM, no network, no live run.
  *
  * The assertion this file exists for is "no history, ever" (spec §8.1): a
@@ -41,12 +42,19 @@ const NODES = {
     '5': { data: {} },
 };
 
-const methodSrc = [
-    extract('    async executeWorkflowInBrowser(userPrompt, { onProgress, headless = false'),
-    // The REAL output-node rule: the run's answer depends on it, so a harness
-    // copy would pin the harness rather than the product.
-    extract('    _wfOutputValue(nodeId, nodes) {'),
-].join(',\n');
+// The REAL editor class, loaded as the page loads it, with the helper modules its run uses: the run calls many of
+// its own helpers, and a copy of two methods went stale with each one added. Only the canvas and the per-node
+// executor are stubbed below.
+const vm = require('vm');
+const JS = path.dirname(EDITOR);
+const runCtx = { console: { log() {}, warn() {}, error() {} }, document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] } };
+runCtx.window = runCtx; runCtx.self = runCtx;
+vm.createContext(runCtx);
+for (const f of ['skill-frontmatter.js', 'agent-turn.js', 'skill-pick.js', 'node-output.js', 'node-envelope.js', 'skill-steps.js',
+    'decision-routing.js', 'workflow-loops.js', 'last-run.js', 'code-node.js', 'twin-step.js', 'workflow-editor.js']) {
+    vm.runInContext(fs.readFileSync(path.join(JS, f), 'utf8'), runCtx);
+}
+const EditorProto = runCtx.WorkflowEditor.prototype;
 
 global.window = {};
 if (typeof globalThis.document === 'undefined') globalThis.document = { getElementById: () => null };
@@ -57,7 +65,7 @@ if (typeof globalThis.document === 'undefined') globalThis.document = { getEleme
 function makeEditor(respond) {
     const calls = [];
     const shown = [];
-    const obj = eval('({ ' + methodSrc + ' })');
+    const obj = Object.create(EditorProto);
     Object.assign(obj, {
         calls, shown,
         currentWorkflowId: 7,
@@ -81,6 +89,7 @@ function makeEditor(respond) {
             return this._wfUpstreamIds(id).map(u => this._wfOutputs[u]).filter(Boolean).join('\n');
         },
         updateStartNodeIndicator() {},
+        updateOutputNodeIndicator() {},
         highlightNode() {},
         // Edge painting is DOM in production; here it records the calls so the
         // decision sequence can be asserted without a canvas.
@@ -388,10 +397,12 @@ const openBatchSrc = extract('    async _openBatchSession() {');
 const openBatchNowSrc = extract('    async _openBatchSessionNow() {');
 // Leaving a compiled conversation stops its stream first (real method: editor fields only).
 const detachSrc = extract('    _detachCompiledStream() {');
+// send() hands the prompt to _pbSendTurn, which picks the transport (e30fe712): the real one, so its branch is pinned.
+const sendTurnSrc = extract('    async _pbSendTurn(text) {');
 
 function makeSessionEditor(mode) {
     const input = { value: '', disabled: false, focus() {} };
-    const obj = eval('({ ' + openBatchSrc + ', ' + openBatchNowSrc + ', ' + detachSrc + ' })');
+    const obj = eval('({ ' + openBatchSrc + ', ' + openBatchNowSrc + ', ' + detachSrc + ', ' + sendTurnSrc + ' })');
     Object.assign(obj, {
         dispatched: [],
         input,
@@ -410,6 +421,7 @@ function makeSessionEditor(mode) {
         _pbBubble() {},
         _pbPending() {},
         _pbUpdateSwarmStatus() {},
+        _ensureRunFolder: async () => true,   // the synergyAI folder is granted
         async _batchTurn() { this.dispatched.push('batch'); },
         async _compiledTurn(target, text, session) { this.dispatched.push({ compiled: { target, session } }); },
         async _swarmTurn() { this.dispatched.push('swarm'); },

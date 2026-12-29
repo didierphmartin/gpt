@@ -23,7 +23,7 @@ assert.strictEqual(PC.cache.get(7), null);
 PC.cache.put({ id: 7, pkey: 'okta-reset', title: 'Okta password reset', text });
 const nd = PC.nodeData({ name: 'Okta', playbook_id: '7', playbook: 'stale copy', agent_id: '3', model: 'm' });
 assert.deepStrictEqual(nd, { type: 'playbook', node_type: 'playbook', name: 'Okta', playbook_id: 7, agent_id: 3,
-    agent_provider: '', model: 'm', mcp_servers: [], writes_enabled: true, disabled: false });
+    agent_provider: '', model: 'm', mcp_servers: [], writes_enabled: true });
 assert.strictEqual(PC.nodeData({ writes_enabled: false }).writes_enabled, false);
 assert.strictEqual(PC.nodeData(null).name, 'Playbook');
 // a package import's cleared link: the flag stays until the node links a playbook again

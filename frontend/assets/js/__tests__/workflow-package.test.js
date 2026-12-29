@@ -819,7 +819,7 @@ assert.strictEqual(WP.safeFileName('a/b: c?'), 'a_b_c');
         playbookIds: [3],
     };
     const ns = [
-        { id: '1', node_type: 'agent', config: { bound_skill: { dir_name: 'GEO/geo-compare' }, tools: ['known_tool', 'ghost_tool'], playbook_id: 9 } },
+        { id: '1', node_type: 'agent', config: { bound_skill: { dir_name: 'GEO/geo-compare' }, tools: ['mcp_known_tool', 'mcp_ghost_tool', 'web_search'], playbook_id: 9 } },   // MCP tools saved mcp_-prefixed; a built-in is never missing
         { id: '2', node_type: 'code', config: { mcp_servers: ['Outlook', 'Workday'] } },
         { id: '3', node_type: 'vectorstore', config: { store: 'mcp:7' } },
         { id: '4', node_type: 'vectorstore', config: { store: 'mcp:1' } },
@@ -828,7 +828,7 @@ assert.strictEqual(WP.safeFileName('a/b: c?'), 'a_b_c');
         { id: '7', node_type: 'agent', config: { bound_skill: { dir_name: 'Other/skill' } } },
     ];
     const r = WP.missingByNode(ns, have);
-    assert.deepStrictEqual(r['1'], ['skill:GEO/geo-compare', 'tool:ghost_tool', 'playbook:9']);
+    assert.deepStrictEqual(r['1'], ['skill:GEO/geo-compare', 'tool:mcp_ghost_tool', 'playbook:9']);
     assert.deepStrictEqual(r['2'], ['server:Workday']);
     assert.deepStrictEqual(r['3'], ['store:7']);
     assert.deepStrictEqual(r['6'], ['playbook:4']);
