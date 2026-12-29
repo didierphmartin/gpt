@@ -1,8 +1,8 @@
 import { sql } from 'kysely';
 import { db } from '../db/pools';
 import {
-  JSON_UNESCAPED_UNICODE, PhpFloat, count, empty, entries, floatval, has, implode, in_array, intval, is_array, json_encode,
-  keysOf, oarr, preg_match, preg_replace, rtrim, str_replace, str_repeat, strtolower, strval, substr, toArr, toObject, values,
+  JSON_UNESCAPED_UNICODE, PhpFloat, count, empty, entries, floatval, has, implode, in_array, intval, isEmptyArr, is_array, json_encode,
+  keysOf, oarr, preg_match, preg_replace, rtrim, stdObj, str_replace, str_repeat, strtolower, strval, substr, toArr, toObject, values,
   var_export_scalar,
 } from './compiler/php';
 import { GraphAnalyzer } from './compiler/GraphAnalyzer';
@@ -256,6 +256,22 @@ export class ADKGenerator {
         add('common', 'SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")   # the package\'s own skills/');
       }
       add('common', ADKGenerator.skillRunnerBlock());
+    }
+
+    // Emitted only when a node has an output schema (a dispatcher's never counts: its answer is its route),
+    // so a workflow without one compiles exactly as before.
+    let needsSchema = false;
+    for (const [sid] of entries(analyzed['agents'])) {
+      if (ADKGenerator.outputSchemaOf(analyzed, strval(sid)) !== null) { needsSchema = true; break; }
+    }
+    if (needsSchema) {
+      add('common', ADKGenerator.banner('OUTPUT SCHEMA',
+        'A node with an output schema answers with JSON that follows it:',
+        'ADK\'s LlmAgent(output_schema=...) asks the provider for that JSON',
+        '(Gemini response schema, LiteLLM response_format for the others).',
+        'A node with tools or skill steps ends with a tool-less structuring',
+        'turn that carries the schema. The node output is the JSON text.'));
+      add('common', ADKGenerator.outputSchemaBlock(needsSkills));
     }
 
     // catalog must be defined after build_tools_from_catalog() (from adkToolBuilderBlock).
@@ -1267,8 +1283,19 @@ node output, published to session.state like any other node's result.`;
 
       const thinkPy = in_array(thinking, ['on', 'off'], true) ? '"' + strval(thinking) + '"' : 'None';
       const model = '_make_model("' + strval(ag['provider']) + '", "' + strval(ag['model']) + '", thinking=' + thinkPy + ')';
-      const agentVar = hasSkills ? `node_${id}_agent` : `node_${id}`;
-      const agentOutKey = hasSkills ? `node_${id}_agent` : `node_${id}`;
+      // OUTPUT SCHEMA, the editor's rule: the node's LAST turn carries it -- the agent's, or with skill steps
+      // the last skill step's (a file that step produced stays the node output). A turn without tools carries
+      // it on its own LlmAgent (one call); a turn with tools is followed by a tool-less structuring turn,
+      // because ADK pairs a schema with tools only through its set_model_response tool, which for a dict
+      // schema declares a bare `response: object` (the schema's fields never reach the model).
+      const schema = ADKGenerator.outputSchemaOf(analyzed, strval(id));
+      const schemaPy = schema === null ? '' : ADKGenerator.outputSchemaPy(schema, strval(ag['provider']));
+      const schemaDescPy = PythonEmitHelpers.pyStr(strval(schema?.['description'] ?? ''));
+      const schemaOnAgent = schema !== null && !hasSkills && toolExprs.length === 0;
+      const schemaStep = schema !== null && !hasSkills && !schemaOnAgent;
+      const wrapped = hasSkills || schemaStep;   // node_<id> is a SequentialAgent of steps
+      const agentVar = wrapped ? `node_${id}_agent` : `node_${id}`;
+      const agentOutKey = wrapped ? `node_${id}_agent` : `node_${id}`;
 
       const sampling = (): string | null => {
         if (temperature() === null && maxTokens() === null) return null;
@@ -1286,7 +1313,7 @@ node output, published to session.state like any other node's result.`;
       for (const cn of clampNotes) {
         entry += `# constraint clamp: ${cn}\n`;
       }
-      entry += `${agentVar} = LlmAgent(\n`;
+      entry += `${agentVar} = ` + (schemaOnAgent ? '_SchemaLlmAgent' : 'LlmAgent') + '(\n';
       entry += `    name="${agentVar}",\n`;
       entry += `    model=${model},\n`;
       // Ground the model in TODAY (runtime date, evaluated at import) — without
@@ -1295,6 +1322,9 @@ node output, published to session.state like any other node's result.`;
       // parents' outputs are appended from state at call time.
       entry += '    instruction=_agent_instruction(' + PythonEmitHelpers.pyStr(instr) + `, ${parentKeysPy}),\n`;
       entry += `    tools=${toolsPy},\n`;
+      if (schemaOnAgent) {
+        entry += `    output_schema=${schemaPy},   # the node's output schema\n`;
+      }
       // Emit the agent-form values verbatim — never override a form-stated
       // parameter. If a value is invalid for a model (e.g. Kimi K2 requires
       // temperature 0.6), that's surfaced to the user to fix in the form.
@@ -1307,15 +1337,16 @@ node output, published to session.state like any other node's result.`;
       entry += `    output_key="${agentOutKey}",\n`;
       entry += ')';
 
+      let prev = `node_${id}_agent`;
+      const subAgents = [`node_${id}_agent`];
       if (hasSkills) {
-        let prev = `node_${id}_agent`;
-        const subAgents = [`node_${id}_agent`];
         for (const [k, skill] of entries(skills)) {
           const stepNo = intval(k) + 1;
           const isLast = stepNo === count(skills);
           const llmVar = `node_${id}_skill_${stepNo}_llm`;   // the skill's LLM turn
           const capVar = `node_${id}_skill_${stepNo}`;       // capture = the step's output
           const stepOut = isLast ? `node_${id}` : capVar;    // last capture writes the node key
+          const stepSchema = isLast && schema !== null;          // the last skill step carries the schema
           let dirLiteral: string;
           let instrExpr: string;
           let toolPy: string;
@@ -1332,11 +1363,15 @@ node output, published to session.state like any other node's result.`;
           }
           // (a) the skill's LLM turn: applies the skill to the prior result, runs its script if any.
           entry += `\n\n# Skill step ${stepNo} for node ${id}: LLM applies the skill; capture makes the node output the produced deliverable (else the LLM text).\n`;
-          entry += `${llmVar} = LlmAgent(\n`;
+          const schemaOnLlm = stepSchema && toolPy === '[]';   // a tool-less skill turn: the schema on it
+          entry += `${llmVar} = ` + (schemaOnLlm ? '_SchemaLlmAgent' : 'LlmAgent') + '(\n';
           entry += `    name="${llmVar}",\n`;
           entry += `    model=${model},\n`;
           entry += `    instruction=${instrExpr},\n`;
           entry += `    tools=${toolPy},\n`;
+          if (schemaOnLlm) {
+            entry += `    output_schema=${schemaPy},   # the node's output schema\n`;
+          }
           // Documents flow through this step's OUTPUT (authored text and
           // tool-call arguments both count) — inherit the node's budget so
           // provider-default caps don't truncate document-carrying calls.
@@ -1345,13 +1380,33 @@ node output, published to session.state like any other node's result.`;
           entry += `    output_key="${llmVar}",\n`;
           entry += ')';
           // (b) capture: node output = the produced file (via run_skill_script read_outputs), else the LLM text.
-          entry += `\n${capVar} = _SkillCaptureAgent(name="${capVar}", skill_dir=${dirLiteral}, llm_key="${llmVar}", out_key="${stepOut}")`;
+          if (stepSchema && !schemaOnLlm) {
+            // The skill turn has its script tool: no file produced -> a tool-less turn gives its answer
+            // as the schema's JSON; a produced file stays the node output.
+            const structVar = `${capVar}_schema`;
+            entry += `\n\n# Output schema for node ${id}: the produced file stays the output; else a tool-less turn gives the skill's answer as the schema's JSON.\n`;
+            entry += ADKGenerator.schemaTurnPy(structVar, model, llmVar, schemaDescPy, schemaPy, sampling(), stepOut);
+            entry += `\n${capVar} = _SchemaSkillCaptureAgent(name="${capVar}", skill_dir=${dirLiteral}, llm_key="${llmVar}", out_key="${stepOut}", sub_agents=[${structVar}])`;
+          } else {
+            entry += `\n${capVar} = _SkillCaptureAgent(name="${capVar}", skill_dir=${dirLiteral}, llm_key="${llmVar}", out_key="${stepOut}")`;
+          }
           subAgents.push(llmVar);
           subAgents.push(capVar);
           prev = capVar;   // next skill reads the capture's output
         }
+      }
+      if (schemaStep) {
+        // The node's final answer as the schema's JSON: a tool-less turn on the node's model and budget,
+        // reading the last step's output (the agent's, or the last skill capture's).
+        const schemaVar = `node_${id}_schema`;
+        entry += `\n\n# Output schema for node ${id}: a tool-less turn gives the final answer as the schema's JSON.\n`;
+        entry += ADKGenerator.schemaTurnPy(schemaVar, model, prev, schemaDescPy, schemaPy, sampling(), `node_${id}`);
+        subAgents.push(schemaVar);
+      }
+      if (wrapped) {
         const subList = subAgents.join(', ');
-        entry += `\n\n# Node ${id}: agent then mandatory skill pipeline (LLM turn + capture per skill); this is what the layering references.\n`;
+        const what = hasSkills ? 'mandatory skill pipeline (LLM turn + capture per skill)' : 'the output schema turn';
+        entry += `\n\n# Node ${id}: agent then ${what}; this is what the layering references.\n`;
         entry += `node_${id} = SequentialAgent(\n    name="node_${id}",\n    sub_agents=[${subList}],\n)`;
       }
 
@@ -1362,6 +1417,160 @@ node output, published to session.state like any other node's result.`;
 
   private static agentsBlock(analyzed: any): string {
     return implode('\n\n', ADKGenerator.agentEntries(analyzed));
+  }
+
+  /**
+   * The node's output schema ({ name, description, strict, schema }, GraphAnalyzer), or null. A
+   * dispatcher has none: its answer is its route (the editor's routing turn carries no schema either).
+   */
+  private static outputSchemaOf(analyzed: any, id: string): any {
+    const schema = analyzed['agents']?.[id]?.['output_schema'] ?? null;
+    if (!is_array(schema) || !is_array(schema['schema'] ?? null)) {
+      return null;
+    }
+    return has(GraphAnalyzer.dispatchMenus(analyzed)['menus'], id) ? null : schema;
+  }
+
+  /** A tool-less _SchemaLlmAgent turn on the node's model and budget: inputKey's answer as the schema's JSON, to outKey. */
+  private static schemaTurnPy(v: string, model: string, inputKey: string, descPy: string, schemaPy: string,
+    sampling: string | null, outKey: string): string {
+    let py = `${v} = _SchemaLlmAgent(\n`;
+    py += `    name="${v}",\n`;
+    py += `    model=${model},\n`;
+    py += `    instruction=_StructuredAnswer.instruction("${inputKey}", ${descPy}),\n`;
+    py += '    tools=[],\n';
+    py += `    output_schema=${schemaPy},   # the node's output schema\n`;
+    py += sampling ?? '';
+    py += "    include_contents='none',\n";
+    py += `    output_key="${outKey}",\n`;
+    return py + ')';
+  }
+
+  /** The Python expression ADK's output_schema gets: the JSON Schema as a dict, shaped for the node's provider. */
+  private static outputSchemaPy(schema: any, provider: string): string {
+    return '_StructuredAnswer.schema_for(' + PythonEmitHelpers.pyStr(provider) + ', '
+      + PythonEmitHelpers.pyLiteral(ADKGenerator.jsonSchemaMaps(schema['schema'])) + ')';
+  }
+
+  /** A decoded JSON Schema's empty maps (properties: {} decodes to []) stay maps in the emitted dict. */
+  private static jsonSchemaMaps(node: any): any {
+    if (!is_array(node)) {
+      return node;
+    }
+    if (Array.isArray(node)) return node.map((v) => ADKGenerator.jsonSchemaMaps(v));
+    const out: any = oarr();
+    for (const [k, v] of entries(node)) {
+      out[k] = in_array(k, ['properties', '$defs', 'definitions', 'patternProperties'], true) && isEmptyArr(v) && is_array(v)
+        ? stdObj({}) : ADKGenerator.jsonSchemaMaps(v);
+    }
+    return out;
+  }
+
+  /** _StructuredAnswer (the schema per provider, the structuring turn's prompt) and _SchemaLlmAgent. */
+  private static outputSchemaBlock(withSkills: boolean): string {
+    // After the skill runtime (it subclasses _SkillCaptureAgent): only when the workflow has skill steps.
+    const skillCapture = !withSkills ? '' : String.raw`
+
+class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
+    """The last skill step of a node with an output schema, when the skill turn has its script tool: the file the
+    skill produced stays the node output (as the editor keeps a step's declared document); otherwise its
+    sub-agent, a tool-less turn with the schema, gives the skill's answer as the schema's JSON."""
+
+    async def _run_async_impl(self, ctx):
+        if _LAST_SKILL_OUTPUTS.get(self.skill_dir):
+            async for event in super()._run_async_impl(ctx):
+                yield event
+            return
+        _LAST_SKILL_OUTPUTS.pop(self.skill_dir, None)
+        async for event in self.sub_agents[0].run_async(ctx):
+            yield event`;
+    return String.raw`class _StructuredAnswer:
+    """A node's output schema, applied through ADK's LlmAgent(output_schema=...): ADK sends the JSON Schema to the
+    provider (Gemini: response schema; Claude / OpenAI through LiteLLM: response_format json_schema) and parses the
+    answer. A node with tools or skill steps gets a last, tool-less turn (instruction() below) that carries the
+    schema."""
+
+    # The fields google-genai's Schema takes (it inlines $defs / $ref itself); any other JSON Schema keyword
+    # ($schema, $id, oneOf...) makes it refuse the whole schema.
+    GENAI_KEYS = frozenset({f.alias or n for n, f in types.Schema.model_fields.items()} | {"$ref", "$defs"})
+    MAPS = ("properties", "$defs", "defs")   # name -> schema: the names are data, not keywords
+
+    @classmethod
+    def schema_for(cls, provider: str, schema: dict) -> dict:
+        """The schema as the node's model takes it: Gemini (native) gets google-genai's subset, the rest as is."""
+        schema = cls._one_type(schema)
+        match (provider or "").lower():
+            case "gemini" | "google" | "google-genai":
+                return cls._genai(schema)
+            case _:
+                return schema
+
+    @classmethod
+    def _one_type(cls, node):
+        """"type": ["string", "null"] as the equivalent anyOf of one type each. LlmAgent checks output_schema
+        against google-genai's Schema too, which crashes on a list of types (AttributeError, not a validation
+        error), whatever the provider."""
+        if isinstance(node, list):
+            return [cls._one_type(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        node = {key: cls._one_type(value) for key, value in node.items()}
+        kinds = node.get("type")
+        if not isinstance(kinds, list):
+            return node
+        rest = {key: value for key, value in node.items() if key != "type"}
+        branches = [{"type": "null"} if kind == "null" else {**rest, "type": kind} for kind in kinds]
+        return branches[0] if len(branches) == 1 else {"anyOf": branches}
+
+    @classmethod
+    def _genai(cls, node):
+        if isinstance(node, list):
+            return [cls._genai(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key not in cls.GENAI_KEYS:
+                continue
+            if key in cls.MAPS and isinstance(value, dict):
+                out[key] = {name: cls._genai(sub) for name, sub in value.items()}
+            else:
+                out[key] = cls._genai(value)
+        return out
+
+    @staticmethod
+    def instruction(input_key: str, description: str = ""):
+        """The structuring turn's prompt (a callable, used verbatim): the previous step's answer, as the schema's JSON."""
+        def _instr(ctx):
+            return ("Give the ANSWER below as JSON that follows the required output schema"
+                    + (" (" + description + ")" if description else "") + ". Keep its content and its language; "
+                    "do not add facts or commentary.\n\n=== ANSWER ===\n" + str(ctx.state.get(input_key, "")))
+        return _instr
+
+    @staticmethod
+    def as_text(value) -> str:
+        """The node output: the parsed answer as JSON text (what the next node, the Output node and the run read)."""
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+class _SchemaLlmAgent(LlmAgent):
+    """An LlmAgent with an output_schema whose output_key holds JSON TEXT: ADK stores the parsed answer (a dict);
+    the nodes of this workflow exchange text. The final event carries the same text."""
+
+    async def _run_async_impl(self, ctx):
+        try:
+            async for event in super()._run_async_impl(ctx):
+                delta = event.actions.state_delta if event.actions else None
+                if event.author == self.name and delta and self.output_key in delta:
+                    text = _StructuredAnswer.as_text(delta[self.output_key])
+                    delta[self.output_key] = text
+                    if event.content and event.content.parts:
+                        event.content = types.Content(role="model", parts=[types.Part(text=text)])
+                yield event
+        except ValueError as e:
+            if not str(e).startswith("Invalid JSON"):
+                raise
+            raise RuntimeError(f"{self.name}: the answer is not the JSON its output schema asks for ({e})") from e` + skillCapture;
   }
 
   /**

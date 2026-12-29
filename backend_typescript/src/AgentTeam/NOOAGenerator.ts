@@ -1,8 +1,8 @@
 import { sql } from 'kysely';
 import { db } from '../db/pools';
 import {
-  array_map, array_merge, copy, count, elvis, empty, entries, has, implode, in_array, intval, json_encode, F, oarr,
-  preg_match, preg_replace, preg_split, str_repeat, str_replace, strtolower, strtoupper, strval, substr, toArr, toObject,
+  array_map, array_merge, copy, count, elvis, empty, entries, has, implode, in_array, intval, isEmptyArr, is_array, json_encode, F, oarr,
+  preg_match, preg_replace, preg_split, stdObj, str_repeat, str_replace, strtolower, strtoupper, strval, substr, toArr, toObject,
   trim, union, values,
 } from './compiler/php';
 import { GraphAnalyzer } from './compiler/GraphAnalyzer';
@@ -809,7 +809,9 @@ export class NOOAGenerator {
     CompiledA2AEmit.refuse(analyzedIn);
     const analyzed: any = copy(analyzedIn);
     analyzed['package'] = true;
-    const runNodes = array_map(() => NOOAGenerator.A2A_RUN_NODE, CompiledA2AEmit.layout(analyzed));
+    const runNode = !isEmptyArr(NOOAGenerator.schemaNodes(analyzed)) ? NOOAGenerator.withOutputSchema(NOOAGenerator.A2A_RUN_NODE, 'the A2A run_node')
+      : NOOAGenerator.A2A_RUN_NODE;
+    const runNodes = array_map(() => runNode, CompiledA2AEmit.layout(analyzed));
     const files = await CompiledPackage.files(analyzed, skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles,
       NOOAGenerator.TARGET, 'a2a');
     const pkg: any = CompiledA2AEmit.package(analyzed, NOOAGenerator.packageFiles(analyzed), runNodes, files,
@@ -1018,6 +1020,16 @@ export class NOOAGenerator {
       'Console liveness: run banner, per-node start/done lines, a 15s',
       'heartbeat naming in-flight nodes, and the closing RUN SUMMARY.'));
     parts.push(NOOAGenerator.progressBlock());
+    const schemaNodes = NOOAGenerator.schemaNodes(analyzed);
+    if (!isEmptyArr(schemaNodes)) {
+      parts.push(B('OUTPUT SCHEMAS',
+        'A node with an output schema ends with a JSON answer matching it.',
+        'NOOA\'s own way: the generation method\'s return type. The type',
+        'carries the schema (the return_result tool shows it to the model)',
+        'and validates the value; on a mismatch NOOA hands the error back',
+        'and the model retries. The node\'s output is the answer\'s JSON.'));
+      parts.push(NOOAGenerator.outputSchemaBlock(hasSkills));
+    }
     parts.push(B('AGENT NODE CLASSES + FROZEN METADATA',
       'One NOOA Agent class per editor node: the class docstring IS the',
       'node\'s system prompt (verbatim from the form), respond() is the',
@@ -1029,7 +1041,8 @@ export class NOOAGenerator {
       'run_agent(): frames the node input (original request + labelled',
       'parent outputs, date-grounded), runs the node class, then applies',
       'each bound skill as a MANDATORY post-step.'));
-    parts.push(NOOAGenerator.runnerBlock(hasSkills));
+    parts.push(!isEmptyArr(schemaNodes) ? NOOAGenerator.withOutputSchema(NOOAGenerator.runnerBlock(hasSkills), 'run_agent')
+      : NOOAGenerator.runnerBlock(hasSkills));
     if (hasMenus) {
       parts.push(B('DISPATCHER',
         'run_dispatcher(): a dispatcher node\'s outgoing edges are a MENU,',
@@ -1228,12 +1241,181 @@ export class NOOAGenerator {
   // -------------------------------------------------------------------------
 
   /**
+   * The agent nodes whose output schema the program applies, by node id: {spec, skills (bool)}. A dispatcher is
+   * left out: its answer is its route, and a routing turn carries no schema (as in the editor).
+   */
+  private static schemaNodes(analyzed: any): any {
+    const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
+    const out: any = oarr();
+    for (const [id, ag] of entries(analyzed['agents'] ?? [])) {
+      if (!empty(ag?.['output_schema'] ?? null) && !has(menus, strval(id))) {
+        out[strval(id)] = { spec: ag['output_schema'], skills: !empty(ag['skills'] ?? null) };
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A node's schema as a Python literal. In PHP the schema is decoded JSON, where an empty object ({}) and an
+   * empty list ([]) are the same array: the keywords whose value is always an object (or a schema) get {} back.
+   */
+  private static schemaLiteral(spec: any): string {
+    const maps = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'];   // name -> schema
+    const schemas = ['items', 'additionalProperties', 'not', 'if', 'then', 'else', 'contains', 'propertyNames'];
+    // PHP is_string($k): an integer-like key is an int in a PHP array (a list's keys always are).
+    const isStrKey = (v: any, k: string): boolean => !Array.isArray(v) && !/^(0|-?[1-9][0-9]*)$/.test(k);
+    const objects = (v: any, inMap: boolean = false): any => {
+      if (!is_array(v)) {
+        return v;
+      }
+      const out: any = Array.isArray(v) ? [] : oarr();
+      for (const [k, item] of entries(v)) {
+        const map = !inMap && isStrKey(v, k) && in_array(k, maps, true);
+        let val = objects(item, map);
+        if (is_array(item) && count(item) === 0 && (inMap || map || (!inMap && isStrKey(v, k) && in_array(k, schemas, true)))) {
+          val = stdObj({});
+        }
+        if (Array.isArray(out)) out.push(val); else out[k] = val;
+      }
+      return out;
+    };
+    let schema = objects(spec['schema'] ?? []);
+    if (is_array(schema) && count(schema) === 0) schema = stdObj({});
+    return PythonEmitHelpers.pyLiteral({
+      name: strval(spec['name'] ?? 'output'),
+      description: strval(spec['description'] ?? ''),
+      schema,
+    });
+  }
+
+  /** The end of a schema node's generation docstring: what to return. No braces (NOOA expands {names} in it). */
+  private static schemaReturnDoc(spec: any): string {
+    const desc = trim(strval(spec['description'] ?? ''));
+    return 'Return the answer as a JSON value (not prose) matching the output schema "'
+      + strval(spec['name'] ?? 'output') + '"' + (desc !== '' ? ' (' + str_replace(['{', '}'], ['(', ')'], desc) + ')' : '')
+      + ': the return_result tool\'s result parameter is that schema.';
+  }
+
+  /**
+   * code (run_agent, or the A2A run_node) with its two node calls through OutputSchema: the node class's
+   * respond() (the answer's JSON when the node has a schema and no skills) and each skill step (the last one
+   * carries the schema). Only for a workflow with a schema node: without one the program is unchanged.
+   */
+  private static withOutputSchema(code: string, where: string): string {
+    let responds = 0;
+    code = code.replace(/text = str\(await ad\["cls"\]\(\)\.respond\((.+)\) or ""\)\n/g, (_m: string, arg: string) => {
+      responds++;
+      return `text = await OutputSchema.respond(ad, ${arg})\n`;
+    });
+    if (responds !== 1) {
+      throw new Error(`NOOA: the respond() call of ${where} no longer matches`);
+    }
+    return str_replace('text = await run_skill(', 'text = await OutputSchema.skill_step(', code);
+  }
+
+  /** The OutputSchema runtime class: the answer type of a schema, a node's call, and its last skill step. */
+  private static outputSchemaBlock(hasSkills: boolean): string {
+    const skillStep = !hasSkills ? '' : '\n\n' + `    @staticmethod
+    async def skill_step(skill, prior, request, ad) -> str:
+        """One skill step of a node. Without a schema, or before the last step, it is run_skill. The LAST step of a
+        node with a schema runs the node's final-step class (its apply() returns the schema's answer type). A file
+        its script produced (read_outputs) stays the node's output, and then no schema answer is required (the
+        answer type accepts any value once the file exists). Otherwise the output is the answer's JSON, and a step
+        that cannot give an answer matching the schema fails the node, naming it (no fallback to the pre-skill
+        text)."""
+        if "output_schema" not in ad or skill is not ad["skills"][-1]:
+            return await run_skill(skill, prior, request, ad)
+        dir_name = skill.get("dir", "")
+        body = skill.get("inline") or (_read_skill_md(dir_name) if dir_name else "")
+        step = ad["final_step"](llm=make_llm(ad["provider"], ad["model"],
+                                             ad["max_tokens"], ad["temperature"], ad.get("thinking")))
+        step._dir = dir_name
+        task = ("=== SKILL INSTRUCTIONS ===\\n" + str(body)
+                + "\\n\\n=== MATERIAL TO PROCESS ===\\n" + str(prior)
+                + "\\n\\n=== ORIGINAL REQUEST (authoritative for target and parameters) ===\\n"
+                + str(request))
+        if dir_name:
+            _LAST_SKILL_OUTPUTS.pop(dir_name, None)
+        token = OutputSchema.step_dir.set(dir_name)
+        try:
+            answer = await OutputSchema.answer(ad, step.apply(task))
+        except RuntimeError:
+            if not (dir_name and _LAST_SKILL_OUTPUTS.get(dir_name)):
+                raise
+            answer = None   # the step failed after its script produced the deliverable: the file is the output
+        finally:
+            OutputSchema.step_dir.reset(token)
+        produced = _LAST_SKILL_OUTPUTS.pop(dir_name, None) if dir_name else None
+        if produced:
+            print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+            return produced[-1]
+        return answer`;
+    return `import contextvars
+from typing import Annotated, Any
+
+import jsonschema   # installed with nooa (litellm requires it)
+from pydantic import AfterValidator, Field, WithJsonSchema
+
+
+class OutputSchema:
+    """A node's output schema ({"name", "description", "schema"}, the JSON Schema from the editor)."""
+
+    # The skill folder of the last skill step running in this task: once its script has produced a file, that
+    # file is the node's output and the answer type accepts any value.
+    step_dir = contextvars.ContextVar("output_schema_step_dir", default="")
+
+    @staticmethod
+    def answer_type(spec: dict):
+        """The return type of a node's generation method: a JSON value, shown to the model as the schema (the
+        return_result tool's \`result\`; NOOA keeps an Annotated type whole only when it holds a Field) and
+        validated against it. A mismatch is a ValueError, which NOOA hands back to the model to correct."""
+        schema = spec["schema"]
+        about = f"The node's answer: a JSON value matching the output schema {spec['name']!r}" + (
+            f" ({spec['description']})" if spec["description"] else "") + "."
+
+        def check(value):
+            step_dir = OutputSchema.step_dir.get()
+            if step_dir and _LAST_SKILL_OUTPUTS.get(step_dir):
+                return value   # the step's script produced the deliverable file: no schema answer needed
+            try:
+                jsonschema.validate(value, schema)
+            except jsonschema.ValidationError as e:
+                at = "/".join(str(p) for p in e.absolute_path) or "the top level"
+                raise ValueError(f"the answer does not match the output schema {spec['name']!r} "
+                                 f"at {at}: {e.message}") from None
+            return value
+
+        return Annotated[Any, Field(description=about), WithJsonSchema(schema), AfterValidator(check)]
+
+    @staticmethod
+    async def answer(ad, generation) -> str:
+        """The JSON text of a schema-typed generation's answer; when there is none, the node fails, naming the
+        node and its schema."""
+        try:
+            value = await generation
+        except Exception as e:  # noqa: BLE001 -- the run reports which node and schema failed
+            raise RuntimeError(f"Node {ad['name']!r} (output schema {ad['output_schema']!r}): {e}") from e
+        return json.dumps(value, ensure_ascii=False)
+
+    @staticmethod
+    async def respond(ad, prompt: str) -> str:
+        """Run a node's class on its input. With a schema and no skills, respond() returns the schema's answer
+        type: the output is its JSON. With skills, the last skill step carries the schema instead."""
+        if "output_schema" not in ad or ad.get("skills"):
+            return str(await ad["cls"]().respond(prompt) or "")
+        return await OutputSchema.answer(ad, ad["cls"]().respond(prompt))` + skillStep;
+  }
+
+  /**
    * Python class name per agent node: CamelCased editor label, deduped,
    * reserved/invalid names replaced by Node<id>.
    */
   private static classNames(analyzed: any): Record<string, string> {
     const reserved: Record<string, boolean> = { Agent: true, Progress: true, SkillStepAgent: true,
       MCP: true, MCP_SERVERS: true, OPENAI_COMPATIBLE: true };
+    if (!isEmptyArr(NOOAGenerator.schemaNodes(analyzed))) {
+      reserved['OutputSchema'] = true;   // the runtime class of a workflow with an output schema
+    }
     const names: any = oarr();
     const used: Record<string, boolean> = { ...reserved };
     for (const [id, ag] of entries(analyzed['agents'])) {
@@ -1281,6 +1463,24 @@ export class NOOAGenerator {
     for (const dn of PlaybookEmit.docNodes(analyzed)) {
       docById[strval(dn['id'])] = dn;
     }
+    // A schema node's answer type (<Class>Answer) and, with skills, its last step's class (<Class>FinalStep).
+    const schemaNodes = NOOAGenerator.schemaNodes(analyzed);
+    const taken: Record<string, boolean> = {};
+    for (const n of values(classNames)) taken[strval(n)] = true;
+    taken['OutputSchema'] = true;
+    taken['SkillStepAgent'] = true;
+    const schemaName = (sid: string, suffix: string): string => {
+      let name = classNames[sid] + suffix;
+      if (Object.hasOwn(taken, name)) {
+        name += '_' + identBytes(sid);
+      }
+      taken[name] = true;
+      return name;
+    };
+    for (const [sid, sn] of entries(schemaNodes)) {
+      sn['answer'] = schemaName(strval(sid), 'Answer');
+      sn['final'] = sn['skills'] ? schemaName(strval(sid), 'FinalStep') : null;
+    }
 
     for (const [id, ag] of entries(analyzed['agents'])) {
       const cls = classNames[id];
@@ -1317,6 +1517,12 @@ export class NOOAGenerator {
       if (has(docById, id)) {
         lines.push(PythonEmitHelpers.nodeCommentBlock(docById[id]));
       }
+      const sn = schemaNodes[id] ?? null;
+      if (sn !== null) {
+        lines.push(`${sn['answer']} = OutputSchema.answer_type(` + NOOAGenerator.schemaLiteral(sn['spec']) + ')');
+        lines.push('');
+        lines.push('');
+      }
       lines.push(`class ${cls}(Agent, llm=make_llm(` + PythonEmitHelpers.pyStr(prov)
         + ', ' + PythonEmitHelpers.pyStr(model) + `, ${maxT}, ${temp}, ${think})):`);
       lines.push('    ' + PythonEmitHelpers.pyStr(prompt));
@@ -1335,10 +1541,29 @@ export class NOOAGenerator {
         doc += ' Tools selected for this node: ' + implode(', ', tools)
           + ' — use these via the attached MCP server(s); other server tools are out of scope.';
       }
+      let ret = 'str';
+      if (sn !== null && sn['final'] === null) {
+        // No skills: this answer is the node's output, so respond() returns the schema's answer type.
+        ret = sn['answer'];
+        doc = str_replace('Return the complete deliverable text.', NOOAGenerator.schemaReturnDoc(sn['spec']), doc);
+      }
       lines.push('');
-      lines.push('    async def respond(self, prompt: str) -> str:');
+      lines.push(`    async def respond(self, prompt: str) -> ${ret}:`);
       lines.push('        ' + PythonEmitHelpers.pyStr(doc));
       lines.push('        ...');
+      if (sn !== null && sn['final'] !== null) {
+        // Skills: the node's LAST skill step gives its final answer, so that step's apply() carries the schema.
+        lines.push('');
+        lines.push('');
+        lines.push(`class ${sn['final']}(SkillStepAgent):`);
+        lines.push(`    # The last skill step of node ${id}: SkillStepAgent's instructions and tools, the node's output schema as its answer.`);
+        lines.push('');
+        lines.push(`    async def apply(self, task: str) -> ${sn['answer']}:`);
+        lines.push('        ' + PythonEmitHelpers.pyStr('Execute the skill step described in the task. '
+          + 'If the skill defines a script that produces the deliverable, run it and list the file in '
+          + 'read_outputs: that file is the node\'s output. Otherwise: ' + NOOAGenerator.schemaReturnDoc(sn['spec'])));
+        lines.push('        ...');
+      }
       out.push(lines.join('\n'));
       byId[id] = [lines.join('\n')];
     }
@@ -1357,7 +1582,10 @@ export class NOOAGenerator {
         + '"max_tokens": ' + maxT + ', '
         + '"temperature": ' + temp + ', '
         + '"thinking": ' + think + ', '
-        + '"skills": ' + PythonEmitHelpers.jsonToPython(ag['skills'] ?? []) + '}';
+        + '"skills": ' + PythonEmitHelpers.jsonToPython(ag['skills'] ?? [])
+        + (has(schemaNodes, id) ? ', "output_schema": ' + PythonEmitHelpers.pyStr(strval(schemaNodes[id]['spec']['name'] ?? 'output')) : '')
+        + (!empty(schemaNodes[id]?.['final'] ?? null) ? ', "final_step": ' + schemaNodes[id]['final'] : '')
+        + '}';
       ents.push('    ' + PythonEmitHelpers.pyStr(id) + ': ' + literal + ',');
       byId[id].push(literal);
     }

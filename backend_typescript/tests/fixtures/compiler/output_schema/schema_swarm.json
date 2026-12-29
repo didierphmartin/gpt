@@ -1,0 +1,113 @@
+{
+ "description": "Swarm packaging refuses a schema, naming the node",
+ "workflow": {
+  "id": 49,
+  "name": "Schema swarm",
+  "user_id": "3",
+  "orchestration": "swarm"
+ },
+ "user_id": "3",
+ "graph": {
+  "nodes": [
+   {
+    "id": "1",
+    "node_type": "start",
+    "config": {
+     "type": "start",
+     "prompt": "go"
+    }
+   },
+   {
+    "id": "2",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Planner",
+     "agent_type": "standard",
+     "instructions": "You are Planner.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema": {
+      "name": "memo",
+      "description": "A short {memo}",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "done": {
+         "type": "boolean"
+        },
+        "meta": {},
+        "tags": {
+         "type": "array",
+         "items": {}
+        },
+        "extra": {
+         "type": "object",
+         "properties": {},
+         "additionalProperties": {}
+        },
+        "either": {
+         "anyOf": [
+          {},
+          {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         ]
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "$defs": {}
+      }
+     }
+    }
+   },
+   {
+    "id": "3",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Booker",
+     "agent_type": "standard",
+     "instructions": "You are Booker.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     }
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "1",
+    "to": "2",
+    "from_port": "output_1"
+   },
+   {
+    "from": "1",
+    "to": "3",
+    "from_port": "output_1"
+   }
+  ]
+ },
+ "sql": [
+  "INSERT INTO system_llm_settings (provider_key, model, enabled) VALUES ('claude', 'claude-sonnet-4-5', 1)"
+ ],
+ "options": {}
+}

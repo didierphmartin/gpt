@@ -1,0 +1,244 @@
+{
+ "description": "Output schemas on every kind of agent node: tool-less (empty sub-schemas, description with braces), with an MCP tool (bare JSON Schema), with a script skill, with an inline skill, and a node without one whose class name collides with an answer type",
+ "workflow": {
+  "id": 44,
+  "name": "Schema run",
+  "user_id": "3"
+ },
+ "user_id": "3",
+ "graph": {
+  "nodes": [
+   {
+    "id": "1",
+    "node_type": "start",
+    "config": {
+     "type": "start",
+     "prompt": "go"
+    }
+   },
+   {
+    "id": "2",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Maker",
+     "agent_type": "standard",
+     "instructions": "You are Maker.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema": {
+      "name": "memo",
+      "description": "A short {memo}",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "done": {
+         "type": "boolean"
+        },
+        "meta": {},
+        "tags": {
+         "type": "array",
+         "items": {}
+        },
+        "extra": {
+         "type": "object",
+         "properties": {},
+         "additionalProperties": {}
+        },
+        "either": {
+         "anyOf": [
+          {},
+          {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         ]
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "$defs": {}
+      }
+     }
+    }
+   },
+   {
+    "id": "3",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Searcher",
+     "agent_type": "standard",
+     "instructions": "You are Searcher.",
+     "agent_provider": "openai",
+     "model": "gpt-5",
+     "tools": [
+      "mcp_get_news"
+     ],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema": {
+      "type": "object",
+      "properties": {
+       "answer": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "answer"
+      ]
+     }
+    }
+   },
+   {
+    "id": "4",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Writer",
+     "agent_type": "standard",
+     "instructions": "You are Writer.",
+     "agent_provider": "gemini",
+     "model": "gemini-2.5-pro",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "bound_skill": {
+      "dir_name": "html"
+     },
+     "output_schema": {
+      "name": "page",
+      "strict": false,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "answer": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "answer"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "id": "5",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Inline",
+     "agent_type": "standard",
+     "instructions": "You are Inline.",
+     "agent_provider": "anthropic",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "skill_content": "Rewrite the input as a memo.",
+     "output_schema": {
+      "name": "",
+      "schema": {
+       "type": "object",
+       "properties": {
+        "answer": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "answer"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "id": "6",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Maker Answer",
+     "agent_type": "standard",
+     "instructions": "You are Maker Answer.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     }
+    }
+   },
+   {
+    "id": "99",
+    "node_type": "output",
+    "config": {
+     "type": "output"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "1",
+    "to": "2",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "3",
+    "from_port": "output_1"
+   },
+   {
+    "from": "3",
+    "to": "4",
+    "from_port": "output_1"
+   },
+   {
+    "from": "4",
+    "to": "5",
+    "from_port": "output_1"
+   },
+   {
+    "from": "5",
+    "to": "6",
+    "from_port": "output_1"
+   },
+   {
+    "from": "6",
+    "to": "99",
+    "from_port": "output_1"
+   }
+  ]
+ },
+ "sql": [
+  "INSERT INTO mcp_servers (id, user_id, name, url, enabled) VALUES (9, NULL, 'News', 'http://localhost/news/', 1)",
+  "INSERT INTO mcp_server_tools VALUES (2, 9, 'get_news', 'News', '{\"type\":\"object\",\"properties\":{}}')",
+  "INSERT INTO system_llm_settings (provider_key, model, enabled) VALUES ('claude', 'claude-sonnet-4-5', 1)"
+ ],
+ "skills": {
+  "html": {
+   "SKILL.md": "---\nname: html\n---\nMake an HTML page.\n",
+   "scripts/make.py": "print('html')\n"
+  }
+ },
+ "options": {}
+}

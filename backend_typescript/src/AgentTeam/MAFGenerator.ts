@@ -13,6 +13,7 @@ import { CompiledArchitectureDoc } from './compiler/CompiledArchitectureDoc';
 import { CompiledPackage, CompiledTarget } from './compiler/CompiledPackage';
 import { PlaybookEmit } from './compiler/PlaybookEmit';
 import { CopilotCompile } from './compiler/CopilotCompile';
+import { OutputSchemaCompile } from './compiler/OutputSchemaCompile';
 import { RunServerEmitter } from './compiler/RunServerEmitter';
 import { LangGraphPackage, StartDocumentReader, SkillsRoot } from './compiler/LangGraphPackage';
 
@@ -181,7 +182,9 @@ export class MAFGenerator {
     CompiledA2AEmit.refuse(analyzedIn);
     const analyzed = copyOf(analyzedIn);
     analyzed['package'] = true;
-    const runNodes = oarr(entries(CompiledA2AEmit.layout(analyzed)).map(([nid]) => [nid, MAFGenerator.A2A_RUN_NODE] as [string, string]));
+    const schemaNodes = MAFGenerator.schemaNodes(analyzed);
+    const runNodes = oarr(entries(CompiledA2AEmit.layout(analyzed)).map(([nid]) => [nid,
+      has(schemaNodes, strval(nid)) ? MAFGenerator.withOutputSchemaA2A(MAFGenerator.A2A_RUN_NODE) : MAFGenerator.A2A_RUN_NODE] as [string, string]));
     const files = await CompiledPackage.files(analyzed, skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles,
       MAFGenerator.TARGET, 'a2a');
     const pkg: any = CompiledA2AEmit.package(analyzed, MAFGenerator.packageFiles(analyzed), runNodes, files,
@@ -197,6 +200,197 @@ export class MAFGenerator {
       });
     }
     return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a');
+  }
+
+  /**
+   * The nodes whose final answer follows an output schema, by node id: { name, description, strict, schema }.
+   * A dispatcher is never one: its answer is its route (the editor's routing turn carries no schema either).
+   */
+  private static schemaNodes(analyzed: any): any {
+    const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
+    const out: any = oarr();
+    for (const [id, ag] of entries(analyzed['agents'] ?? [])) {
+      if (is_array(ag?.['output_schema'] ?? null) && !has(menus, strval(id))) {
+        out[strval(id)] = ag['output_schema'];
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A compile refuses a node whose output schema this program cannot apply: a provider that cannot force one
+   * (GitHub Copilot mode is refused earlier, in CopilotCompile.apply).
+   */
+  private static refuseUnappliedSchemas(analyzed: any): void {
+    for (const [id, schema] of entries(MAFGenerator.schemaNodes(analyzed))) {
+      const ag = analyzed['agents'][id];
+      const name = strval(ag['name'] ?? `agent_${id}`);
+      const provider = strval(ag['provider'] ?? 'claude');
+      OutputSchemaCompile.refuseUnsupported(schema, provider, name);
+    }
+  }
+
+  /** The OutputSchemas class: MAF's response_format for a node's schema, and the node's answer as JSON text. */
+  private static outputSchemaBlock(): string {
+    return `class OutputSchemas:
+    """A node's output schema (its form's), forced on the provider by MAF's structured output.
+
+    The run's options carry response_format in OpenAI's json_schema shape, which every client here reads:
+    OpenAIChatCompletionClient sends it as is (OpenAI, Gemini's OpenAI endpoint), AnthropicClient turns its
+    "json_schema" into Claude's output_config.format. Tools still run; the final answer is the JSON.
+    """
+
+    @staticmethod
+    def run_options(schema: dict) -> dict:
+        """Agent.run options that force \`schema\` ({name, description, strict, schema}) on the answer."""
+        return {"response_format": {"type": "json_schema", "json_schema": {
+            "name": schema["name"], "description": schema["description"],
+            "strict": schema["strict"], "schema": schema["schema"]}}}
+
+    @staticmethod
+    def answer(node_name: str, response) -> str:
+        """The node's output: the structured answer as JSON text. An answer that is not JSON fails the node."""
+        try:
+            value = response.value   # MAF parses the answer against the run's response_format
+        except Exception as e:
+            raise RuntimeError(f'Node "{node_name}": its answer is not the JSON its output schema asks for '
+                               f'({str(e)[:200]}).') from None
+        if value is None:
+            raise RuntimeError(f'Node "{node_name}": it gave no answer, and its output schema asks for JSON.')
+        return json.dumps(value, ensure_ascii=False)`;
+  }
+
+  /** code with each anchor replaced exactly once (edits: [anchor, replacement]); where names the block. */
+  private static editedOnce(code: string, edits: Array<[string, string]>, where: string): string {
+    for (const [anchor, withText] of edits) {
+      if (code.split(anchor).length - 1 !== 1) {
+        throw new Error(`MAF: ${where} no longer matches: ` + anchor.split('\n')[0].trim());
+      }
+      code = code.split(anchor).join(withText);
+    }
+    return code;
+  }
+
+  /**
+   * Output schemas: AgentNodeExecutor's agent turn forces the node's schema (a node without skills), else the
+   * last skill step does (SkillRuntime.run_step's output_schema).
+   */
+  private static withOutputSchemaExecutor(block: string): string {
+    return MAFGenerator.editedOnce(block, [
+      [`        text = (await agent.run(self._framed_input())).text or ""
+        # Mandatory post-steps: every skill bound to this node in the editor.
+        for _skill in ad.get("skills", []):
+`, `        # The node's output schema shapes its final answer: this turn's, or its last skill step's.
+        _skills = ad.get("skills", [])
+        _schema = ad.get("output_schema")
+        if _schema and not _skills:
+            text = OutputSchemas.answer(name, await agent.run(self._framed_input(),
+                                                               options=OutputSchemas.run_options(_schema)))
+        else:
+            text = (await agent.run(self._framed_input())).text or ""
+        # Mandatory post-steps: every skill bound to this node in the editor.
+        for _i, _skill in enumerate(_skills):
+`],
+      [`                                               ad["max_tokens"], ad["temperature"],
+                                               ad.get("thinking"))
+            ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
+`, `                                               ad["max_tokens"], ad["temperature"],
+                                               ad.get("thinking"),
+                                               output_schema=_schema if _i == len(_skills) - 1 else None,
+                                               node_name=name)
+            ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
+`],
+    ], 'the agent executor');
+  }
+
+  /** Output schemas: SkillRuntime.run_step forces the node's schema on its (inline) step when it is the last one. */
+  private static withOutputSchemaSkillStep(block: string): string {
+    return MAFGenerator.editedOnce(block, [
+      ['    async def run_step(cls, skill, prior, user_prompt, provider, model, max_tokens, temperature, thinking=None):\n',
+        '    async def run_step(cls, skill, prior, user_prompt, provider, model, max_tokens, temperature, thinking=None,\n'
+        + '                       output_schema=None, node_name=""):\n'],
+      ['        "skill skipped", never to a stub replacing the node\'s real output.\n',
+        '        "skill skipped", never to a stub replacing the node\'s real output.\n'
+        + '        `output_schema` (the node\'s, on its last step only) rides on this step\'s turn, as in the editor:\n'
+        + '        an inline step\'s answer is that JSON; a script skill runs its full process in ONE turn forced to\n'
+        + '        the schema, and a file its script declares (read_outputs) stays the output, else the JSON answer.\n'
+        + '        A step that cannot give that JSON fails the node instead of keeping `prior`.\n'],
+      [`                          default_options=opts)
+            try:
+                text = (await agent.run(material_msg)).text or ""
+`, `                          default_options=opts)
+            if output_schema:
+                return OutputSchemas.answer(node_name, await agent.run(
+                    material_msg, options=OutputSchemas.run_options(output_schema)))
+            try:
+                text = (await agent.run(material_msg)).text or ""
+`],
+      // A script skill with the schema: no tool-less authoring turn (its answer must be the JSON, the
+      // NEED-SCRIPTS reply cannot be), straight to the full process with the skill's tools.
+      [`        try:
+            doc = (await author.run(material_msg)).text or ""
+`, `        try:
+            # The node's output schema: the full process below is this step's one turn, forced to the schema.
+            doc = "NEED-SCRIPTS" if output_schema else (await author.run(material_msg)).text or ""
+`],
+      [`            try:
+                text = (await full.run(material_msg)).text or ""
+            except Exception as e:
+                if cls._abort:
+                    raise RuntimeError(cls._abort[-1])
+`, `            _reply = None
+            try:
+                _reply = await full.run(material_msg, **({"options": OutputSchemas.run_options(output_schema)}
+                                                          if output_schema else {}))
+                text = _reply.text or ""
+            except Exception as e:
+                if cls._abort:
+                    raise RuntimeError(cls._abort[-1])
+                if output_schema:
+                    raise RuntimeError(f'Node "{node_name}": its last skill step {dir_name!r} failed, so it has no '
+                                       f'answer for its output schema ({str(e)[:160]}).') from None
+`],
+      [`                print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+                return produced[-1]
+            _txt = (text or "").strip()
+`, `                print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+                return produced[-1]
+            if output_schema:
+                # No file declared: the step's answer, the JSON its output schema asks for, is the output.
+                return OutputSchemas.answer(node_name, _reply)
+            _txt = (text or "").strip()
+`],
+    ], 'the skill step');
+  }
+
+  /** Output schemas: an A2A server's run_node for a node with a schema (its agent turn or its last skill step). */
+  private static withOutputSchemaA2A(runNode: string): string {
+    return MAFGenerator.editedOnce(runNode, [
+      ['async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:\n'
+        + '    """One MAF Agent turn with this node\'s provider, model, sampling and tools (as AgentNodeExecutor runs it)."""\n',
+        'async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list, schema: dict | None = None) -> str:\n'
+        + '    """One MAF Agent turn with this node\'s provider, model, sampling and tools (as AgentNodeExecutor runs it);\n'
+        + '    with `schema` (the node\'s output schema), its answer is that JSON."""\n'],
+      ['    return (await agent.run(text)).text or ""\n',
+        '    if schema:\n'
+        + '        return OutputSchemas.answer(ad["name"], await agent.run(text, options=OutputSchemas.run_options(schema)))\n'
+        + '    return (await agent.run(text)).text or ""\n'],
+      [`    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None])
+    for skill in ad.get("skills", []):
+        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
+                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"))
+`, `    # The node's output schema shapes its final answer: this turn's, or its last skill step's.
+    skills = ad.get("skills", [])
+    schema = ad.get("output_schema")
+    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None],
+                                 schema if not skills else None)
+    for i, skill in enumerate(skills):
+        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
+                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"),
+                                           output_schema=schema if i == len(skills) - 1 else None,
+                                           node_name=ad["name"])
+`],
+    ], 'the A2A run_node');
   }
 
   /** str_replace of every anchor occurrence, after checking it occurs exactly once (else Error naming the site). */
@@ -374,6 +568,8 @@ def _cli_end(output: str) -> None:
   /** The script as [runtime parts, assembly parts]: the package's common.py and workflow.py, in the single file's order. */
   private static mafParts(analyzed: any): [string[], string[]] {
     // (PHP forces serialize_precision=-1 here; php.ts's json_encode always writes the shortest round-trip float.)
+    MAFGenerator.refuseUnappliedSchemas(analyzed);
+    const schemas = !isEmptyArr(MAFGenerator.schemaNodes(analyzed));   // a node's output schema: OutputSchemas, and the turns that force it
     const B = MAFGenerator.banner;
     const parts: string[] = [];
     const copilot = CopilotCompile.isCopilot(analyzed);
@@ -386,6 +582,13 @@ def _cli_end(output: str) -> None:
       'honored here. To support a new provider: add it to',
       'ProviderClients.OPENAI_COMPATIBLE (or a dedicated branch in make).'));
     parts.push(copilot ? MAFGenerator.withCopilotClient(MAFGenerator.clientFactoryBlock()) : MAFGenerator.clientFactoryBlock());
+    if (schemas) {
+      parts.push(B('OUTPUT SCHEMAS',
+        'A node with an output schema ends with that JSON: its run forces',
+        'it through MAF\'s response_format (AGENTS[...]["output_schema"]),',
+        'and its output is the answer as JSON text.'));
+      parts.push(MAFGenerator.outputSchemaBlock());
+    }
     if (!empty(analyzed['usedCatalog'])) {
       parts.push(B('MCP SERVER REGISTRY',
         'Baked at generation time from the workflow editor config.',
@@ -434,7 +637,7 @@ def _cli_end(output: str) -> None:
         'for script-first skills). A failed step degrades to "skill',
         'skipped" — it can never destroy the node output.'));
       parts.push(PythonEmitHelpers.skillDepsBlock());   // SKILLS_DIR + _ensure_skill_deps
-      parts.push(MAFGenerator.skillRunnerBlock());
+      parts.push(schemas ? MAFGenerator.withOutputSchemaSkillStep(MAFGenerator.skillRunnerBlock()) : MAFGenerator.skillRunnerBlock());
     }
     if (!empty(analyzed['playbooks'])) {
       parts.push(B('PLAYBOOK NODES',
@@ -478,7 +681,7 @@ def _cli_end(output: str) -> None:
       'the graph node implementations (fan-in barrier -> agent -> skills).',
       'To change a node\'s provider/model/tools: edit the workflow in the',
       'editor and re-generate — do not hand-edit AGENTS.'));
-    parts.push(MAFGenerator.agentsBlock(analyzed) as string);
+    parts.push(schemas ? MAFGenerator.withOutputSchemaExecutor(MAFGenerator.agentsBlock(analyzed) as string) : MAFGenerator.agentsBlock(analyzed) as string);
     // globalsBlock MUST precede orchestrationBlock: DEFAULT_PROMPT is used as
     // the default parameter value in `main()`'s signature, which Python resolves
     // at def-execution time (when the `async def main` line runs), so it must
@@ -1334,6 +1537,7 @@ class SkillRuntime:
     const entriesOut: string[] = [];
     const literals: any = oarr();
     const defaultModels = toArr(analyzed['providerDefaultModels'] ?? []);
+    const schemaNodes = MAFGenerator.schemaNodes(analyzed);
     const docById: any = oarr();
     for (const dn of values(PlaybookEmit.docNodes(analyzed))) {
       docById[strval(dn['id'])] = dn;
@@ -1377,7 +1581,10 @@ class SkillRuntime:
         + '"max_tokens": ' + intval(ag['max_tokens'] ?? 4096) + ', '
         + '"temperature": ' + json_encode(F(ag['temperature'] ?? 0.7)) + ', '
         + '"thinking": ' + (in_array(thinking, ['on', 'off'], true)
-          ? PythonEmitHelpers.pyStr(thinking) : 'None') + '}';
+          ? PythonEmitHelpers.pyStr(thinking) : 'None')
+        // The node's output schema ({ name, description, strict, schema }): only on a node that has one.
+        + (has(schemaNodes, strval(id)) ? ', "output_schema": ' + PythonEmitHelpers.pyLiteral(schemaNodes[strval(id)]) : '')
+        + '}';
       entriesOut.push('    ' + PythonEmitHelpers.pyStr(strval(id)) + ': ' + literals[strval(id)] + ',');
     }
     // Agents in separate files: each agents/<name>.py holds its own entry; workflow.py fills AGENTS.

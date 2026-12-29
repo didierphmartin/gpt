@@ -8,6 +8,7 @@ import {
   is_numeric, toObject,
 } from './php';
 import { CodeNodeEmit } from '../CodeNodeEmit';
+import { OutputSchemaCompile } from './OutputSchemaCompile';
 
 /**
  * WorkflowGraphAnalyzer for the LangGraph compiler: the shared DSL-analysis front half, ported from
@@ -627,6 +628,11 @@ export class GraphAnalyzer {
           // Swallow, as PHP does.
         }
       }
+      // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
+      const outputSchema = await OutputSchemaCompile.ofNode(c, this.ex, OutputSchemaCompile.userIdOf(userId));
+      OutputSchemaCompile.refuseUnsupported(outputSchema,
+        strval(coalesce(dig(c, 'agent_provider'), dig(c, 'provider'), dig(c, 'llm_provider'), 'claude')),
+        strval(coalesce(dig(c, 'agent_name'), `agent_${id}`)));
       const thinking = dig(c, 'settings', 'thinking');
       agents[id] = {
         name: strval(coalesce(dig(c, 'agent_name'), `agent_${id}`)),
@@ -640,6 +646,8 @@ export class GraphAnalyzer {
         skill_content: strval(coalesce(dig(c, 'skill_content'), '')),
         skills: GraphAnalyzer.skillsFromConfig(c),
         output_schema_id: dig(c, 'output_schema_id'),
+        // { name, description, strict, schema } or null: the node's final answer must be this JSON.
+        output_schema: outputSchema,
         documents: coalesce(dig(c, 'documents'), []),
       };
     }

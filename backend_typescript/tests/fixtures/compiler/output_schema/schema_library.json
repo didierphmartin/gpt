@@ -1,0 +1,122 @@
+{
+ "description": "A saved schema (output_schema_id) of the user applies; another user's is ignored; an inline schema wins over an id",
+ "workflow": {
+  "id": 48,
+  "name": "Schema library",
+  "user_id": "3"
+ },
+ "user_id": "3",
+ "graph": {
+  "nodes": [
+   {
+    "id": "1",
+    "node_type": "start",
+    "config": {
+     "type": "start",
+     "prompt": "go"
+    }
+   },
+   {
+    "id": "2",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Ticketer",
+     "agent_type": "standard",
+     "instructions": "You are Ticketer.",
+     "agent_provider": "openai",
+     "model": "gpt-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema_id": 5
+    }
+   },
+   {
+    "id": "3",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Foreign",
+     "agent_type": "standard",
+     "instructions": "You are Foreign.",
+     "agent_provider": "claude",
+     "model": "claude-sonnet-4-5",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema_id": "6"
+    }
+   },
+   {
+    "id": "4",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Both",
+     "agent_type": "standard",
+     "instructions": "You are Both.",
+     "agent_provider": "gemini",
+     "model": "gemini-2.5-flash",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema_id": 5,
+     "output_schema": {
+      "type": "object",
+      "properties": {
+       "answer": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "answer"
+      ]
+     }
+    }
+   },
+   {
+    "id": "99",
+    "node_type": "output",
+    "config": {
+     "type": "output"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "1",
+    "to": "2",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "3",
+    "from_port": "output_1"
+   },
+   {
+    "from": "3",
+    "to": "4",
+    "from_port": "output_1"
+   },
+   {
+    "from": "4",
+    "to": "99",
+    "from_port": "output_1"
+   }
+  ]
+ },
+ "sql": [
+  "INSERT INTO system_llm_settings (provider_key, model, enabled) VALUES ('claude', 'claude-sonnet-4-5', 1)",
+  "CREATE TABLE workflow_schemas (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, description TEXT, schema_json TEXT, strict INTEGER, created_at TEXT, updated_at TEXT)",
+  "INSERT INTO workflow_schemas (id, user_id, name, description, schema_json, strict) VALUES (5, 3, 'ticket', 'A ticket', '{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"labels\":{}},\"required\":[\"id\"]}', 0)",
+  "INSERT INTO workflow_schemas (id, user_id, name, description, schema_json, strict) VALUES (6, 4, 'foreign', '', '{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\"}}}', 1)"
+ ],
+ "options": {}
+}

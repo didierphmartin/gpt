@@ -12,6 +12,7 @@ import { GraphAnalyzer } from './compiler/GraphAnalyzer';
 import { PythonEmitHelpers } from './compiler/PythonEmitHelpers';
 import { LangGraphRuntime } from './compiler/LangGraphRuntime';
 import { CopilotCompile } from './compiler/CopilotCompile';
+import { OutputSchemaCompile } from './compiler/OutputSchemaCompile';
 import { CompiledRuntimeEmit } from './compiler/CompiledRuntimeEmit';
 import { LangGraphPackage, SkillsRoot } from './compiler/LangGraphPackage';
 import { LangGraphArchitectureDoc } from './compiler/LangGraphArchitectureDoc';
@@ -223,6 +224,13 @@ export class LangGraphGenerator {
                 + 'Compile this workflow as a single file or with agents in separate files.');
         }
         if ((facts['orchestration'] ?? 'workflow') === 'swarm') {
+            // A member's turn ends with a handoff or its answer, so its answer cannot be forced into a schema.
+            for (const ad of values(facts['agentData'])) {
+                if (LangGraphGenerator.schemaOf(ad) !== null) {
+                    throw new Error('Node "' + ad['display'] + '": an output schema is not supported by the swarm packaging yet. '
+                        + 'Remove its output schema, or turn off "Run as a swarm" in the workflow settings.');
+                }
+            }
             // §7 defers both. A2A swarm in particular is a different design —
             // handoffs crossing the network between agent servers — not a
             // packaging variation, so refusing is honest rather than lazy.
@@ -399,7 +407,7 @@ export class LangGraphGenerator {
         lines.push('# other LangChain tool -- it doesn\'t know about MCP internals.');
         lines.push(sep);
         lines.push('');
-        lines.push(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock());
+        lines.push(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(false, LangGraphGenerator.anySchema(agentData)));
         lines.push(LangGraphRuntime.runEventsBlock());
         lines.push(LangGraphRuntime.dispatcherBlock(LangGraphGenerator.decisionProtocolsUsed(agentData)));
         if (!isEmptyArr(playbookData)) {
@@ -451,7 +459,7 @@ export class LangGraphGenerator {
 
         // ---------- node classes (one per node kind; run() builds NODES from them) ----------
         lines.push('');
-        lines.push(LangGraphRuntime.nodeClassesBlock(!isEmptyArr(playbookData), !isEmptyArr(codeData)));
+        lines.push(LangGraphRuntime.nodeClassesBlock(!isEmptyArr(playbookData), !isEmptyArr(codeData), LangGraphGenerator.anySchema(agentData)));
 
         // ---------- document converter ----------
         lines.push('');
@@ -995,11 +1003,16 @@ export class LangGraphGenerator {
             for (const tn of toolNames) {
                 allNeededTools[tn] = true;
             }
+            // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
+            const outputSchema = await OutputSchemaCompile.ofNode(cfg, db, OutputSchemaCompile.userIdOf(userId));
+            OutputSchemaCompile.refuseUnsupported(outputSchema, agentProvider, LangGraphGenerator.displayName(node));
             const minConf = routingSettings['min_confidence'] ?? routingSettings['jev_min_confidence'] ?? null;
             const mode = trim(strval(routingSettings['routing_mode'] ?? ''));
             agentData[nid] = {
                 display: LangGraphGenerator.displayName(node),
                 system_prompt: systemPrompt,
+                // { name, description, strict, schema } or null: the node's final answer must be this JSON.
+                output_schema: outputSchema,
                 tool_names: toolNames,
                 provider: strtolower(agentProvider),
                 model: agentModel,
@@ -2093,6 +2106,7 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         isPlaybook = kind === 'playbook';
         def = isPlaybook ? facts['playbookData'][nid] : facts['agentData'][nid];
         wfName = facts['wfName'];
+        const withSchema = !isPlaybook && LangGraphGenerator.schemaOf(def) !== null;   // this server's node answers in an output schema
         sep = '# ' + str_repeat('=', 62);
         j = (v: any) => json_encode(v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         esc = (s: any) => str_replace(['\\', '"""'], ['\\\\', str_repeat('\'', 3)], s);
@@ -2178,7 +2192,7 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         L.push('');
         L.push(LangGraphRuntime.mcpClientBlock());
         L.push(sep); L.push('# TOOL BUILDER + SKILL RUNTIME'); L.push(sep);
-        L.push(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock());
+        L.push(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(false, withSchema));
         L.push(CompiledRuntimeEmit.handoffBlock());   // the node output contract the Node classes and NodePass use
         L.push(LangGraphRuntime.runEventsBlock());
         L.push(LangGraphRuntime.dispatcherBlock(LangGraphGenerator.decisionProtocolsUsed(facts['agentData'] ?? [])));
@@ -2187,7 +2201,7 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
             L.push(LangGraphRuntime.runContextBlock());
             L.push(LangGraphRuntime.playbookBlock());
         }
-        L.push(LangGraphRuntime.nodeClassesBlock(isPlaybook));
+        L.push(LangGraphRuntime.nodeClassesBlock(isPlaybook, false, withSchema));
         L.push('');
         // ---- node definition ----
         L.push(sep); L.push('# NODE DEFINITION -- frozen from the workflow editor'); L.push(sep);
@@ -3488,7 +3502,7 @@ once instead of copied per node.`;
         L.push(sep);
         L.push('# TOOL BUILDER + SKILL RUNTIME');
         L.push(sep);
-        L.push(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(packaged));
+        L.push(LangGraphRuntime.toolCatalogBlock() + LangGraphRuntime.skillRuntimeBlock(packaged, LangGraphGenerator.anySchema(facts['agentData'])));
         L.push(LangGraphRuntime.runEventsBlock());
         L.push(sep);
         L.push('# DISPATCHER RUNTIME');
@@ -3498,7 +3512,7 @@ once instead of copied per node.`;
         if (withPlaybooks) {
             L.push(LangGraphRuntime.playbookBlock());
         }
-        L.push(LangGraphRuntime.nodeClassesBlock(withPlaybooks, !isEmptyArr(facts['codeData'])));
+        L.push(LangGraphRuntime.nodeClassesBlock(withPlaybooks, !isEmptyArr(facts['codeData']), LangGraphGenerator.anySchema(facts['agentData'])));
         L.push('');
         L.push(sep);
         L.push('# GRAPH STATE + CONTEXT BUILDING (used by WorkflowGraph)');
@@ -3695,6 +3709,11 @@ once instead of copied per node.`;
             L.push(indent + '    "unclear_branch": ' + PythonEmitHelpers.pyStr(strval((def['unclear_branch'] ?? ''))) + ',');
             L.push(indent + '    "min_confidence": ' + LangGraphGenerator.pyFloor(def) + ',');
             L.push(indent + '    "decision": ' + LangGraphGenerator.decisionLiteral(def['decision'] ?? []) + ',');
+            const schema = LangGraphGenerator.schemaOf(def);
+            if (schema !== null) {
+                // { name, description, strict, schema }: the node's final answer is JSON following it (OutputSchema).
+                L.push(indent + '    "output_schema": ' + PythonEmitHelpers.pyLiteral(schema) + ',');
+            }
         }
         // An entry inside a dict literal (the single file's AGENTS / PLAYBOOKS) ends with a comma.
         L.push(indent + '}' + (indent !== '' ? ',' : ''));
@@ -4167,6 +4186,19 @@ if __name__ == "__main__":
             });
         }
         return out;
+    }
+
+    /** A node's output schema as its program applies it: none on a dispatcher, whose answer is its route. */
+    private static schemaOf(ad: any): any {
+        return empty(ad?.['dispatch'] ?? null) ? (ad?.['output_schema'] ?? null) : null;
+    }
+
+    /** Whether any agent node applies an output schema (the file then carries the schema runtime). */
+    private static anySchema(agentData: any): boolean {
+        for (const ad of values(agentData)) {
+            if (LangGraphGenerator.schemaOf(ad) !== null) return true;
+        }
+        return false;
     }
 
     /** @return list<string> protocols any dispatcher of this workflow may use (one adapter each). */

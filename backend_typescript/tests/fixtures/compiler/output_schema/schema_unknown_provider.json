@@ -1,0 +1,102 @@
+{
+ "description": "An unknown provider keeps its spelling in the refusal",
+ "workflow": {
+  "id": 47,
+  "name": "Schema refused 2",
+  "user_id": "3"
+ },
+ "user_id": "3",
+ "graph": {
+  "nodes": [
+   {
+    "id": "1",
+    "node_type": "start",
+    "config": {
+     "type": "start",
+     "prompt": "go"
+    }
+   },
+   {
+    "id": "2",
+    "node_type": "agent",
+    "config": {
+     "type": "agent-template",
+     "agent_name": "Local",
+     "agent_type": "standard",
+     "instructions": "You are Local.",
+     "agent_provider": "mistral",
+     "model": "m-1",
+     "tools": [],
+     "settings": {
+      "temperature": 0.7,
+      "max_tokens": 4096
+     },
+     "output_schema": {
+      "name": "memo",
+      "description": "A short {memo}",
+      "strict": true,
+      "schema": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "done": {
+         "type": "boolean"
+        },
+        "meta": {},
+        "tags": {
+         "type": "array",
+         "items": {}
+        },
+        "extra": {
+         "type": "object",
+         "properties": {},
+         "additionalProperties": {}
+        },
+        "either": {
+         "anyOf": [
+          {},
+          {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         ]
+        }
+       },
+       "required": [
+        "title"
+       ],
+       "$defs": {}
+      }
+     }
+    }
+   },
+   {
+    "id": "99",
+    "node_type": "output",
+    "config": {
+     "type": "output"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "from": "1",
+    "to": "2",
+    "from_port": "output_1"
+   },
+   {
+    "from": "2",
+    "to": "99",
+    "from_port": "output_1"
+   }
+  ]
+ },
+ "sql": [
+  "INSERT INTO system_llm_settings (provider_key, model, enabled) VALUES ('claude', 'claude-sonnet-4-5', 1)"
+ ],
+ "options": {}
+}

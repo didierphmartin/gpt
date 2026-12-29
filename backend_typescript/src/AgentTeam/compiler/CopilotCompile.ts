@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import type { CopilotConfig } from '../../Services/CopilotAccess';
 import { GraphAnalyzer } from './GraphAnalyzer';
+import { OutputSchemaCompile } from './OutputSchemaCompile';
 import { empty, entries, is_array, isOrdered, oarr, strval, trim, truthy } from './php';
 
 /** frontend/assets/py/copilot_bridge.py (PHP: BRIDGE, from backend/src/AgentTeam/Services). */
@@ -85,6 +86,17 @@ export class CopilotCompile {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { CopilotAccess, CopilotRefusedError } = require('../../Services/CopilotAccess');
         throw new CopilotRefusedError(`"${name}" needs embeddings. ` + CopilotAccess.NO_EMBEDDINGS);
+      }
+    }
+    // The Copilot bridge cannot force an output schema: a node with one is refused, never run with it ignored.
+    for (const key of ['agents', 'agentData']) {
+      for (const [id, ag] of entries(analyzed?.[key] ?? [])) {
+        if (is_array(ag?.['output_schema'] ?? null)) {
+          const name = strval([ag['name'] ?? '', ag['display'] ?? ''].find((v) => truthy(v)) ?? `node ${id}`);
+          // eslint-disable-next-line @typescript-eslint/no-var-requires
+          const { CopilotRefusedError } = require('../../Services/CopilotAccess');
+          throw new CopilotRefusedError(OutputSchemaCompile.copilotCompileRefusal(name));
+        }
       }
     }
     const out = copyLevel(analyzed);
