@@ -89,10 +89,17 @@ final class MafOutputSchemaTest extends TestCase
         self::assertSame(0, MafParityTest::pyCompile($code)[0]);
     }
 
-    public function testALastScriptSkillStepIsRefused(): void
+    /** A last script step carries the schema on its one turn; a file its script declares stays the output. */
+    public function testALastScriptSkillStepCarriesTheSchema(): void
     {
-        $this->expectExceptionMessage('Node "A": its output schema applies to its last skill step, "pdf-report"');
-        MAFGenerator::emitMaf(self::analyzed(self::SCHEMA, [['dir' => '', 'inline' => 'x'], ['dir' => 'pdf-report']]));
+        $code = MAFGenerator::emitMaf(self::analyzed(self::SCHEMA, [['dir' => '', 'inline' => 'x'], ['dir' => 'pdf-report']]));
+        self::assertStringContainsString('doc = "NEED-SCRIPTS" if output_schema else (await author.run(material_msg)).text or ""', $code);
+        self::assertStringContainsString('_reply = await full.run(material_msg, **({"options": OutputSchemas.run_options(output_schema)}', $code);
+        $declared = strpos($code, "                return produced[-1]\n            if output_schema:\n"
+            . "                # No file declared: the step's answer, the JSON its output schema asks for, is the output.\n"
+            . "                return OutputSchemas.answer(node_name, _reply)\n");
+        self::assertNotFalse($declared, 'the declared file is checked before the JSON answer');
+        self::assertSame(0, MafParityTest::pyCompile($code)[0]);
     }
 
     public function testAProviderThatCannotForceItIsRefused(): void

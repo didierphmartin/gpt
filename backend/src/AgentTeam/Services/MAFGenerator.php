@@ -163,9 +163,7 @@ class MAFGenerator
 
     /**
      * A compile refuses a node whose output schema this program cannot apply: a provider that cannot force one
-     * (GitHub Copilot mode is refused earlier, in CopilotCompile::apply), and a
-     * last skill step that runs a skill script -- that step's deliverable is the script's file or the authored
-     * document, which no response_format can shape.
+     * (GitHub Copilot mode is refused earlier, in CopilotCompile::apply).
      */
     private static function refuseUnappliedSchemas(array $analyzed): void
     {
@@ -174,13 +172,6 @@ class MAFGenerator
             $name = (string) ($ag['name'] ?? "agent_{$id}");
             $provider = (string) ($ag['provider'] ?? 'claude');
             \Quantis\AIPortfolioAssistant\Services\OutputSchema::refuseUnsupported($schema, $provider, $name);
-            $skills = (array) ($ag['skills'] ?? []);
-            $last = $skills === [] ? null : $skills[array_key_last($skills)];
-            if (is_array($last) && trim((string) ($last['dir'] ?? '')) !== '') {
-                throw new RuntimeException('Node "' . $name . '": its output schema applies to its last skill step, "'
-                    . $last['dir'] . '", which runs a skill script; the Microsoft Agent Framework program cannot shape '
-                    . "a script's deliverable to a schema. Make an inline skill the last step, or remove the node's output schema.");
-            }
         }
     }
 
@@ -279,8 +270,10 @@ class MAFGenerator
                  . "                       output_schema=None, node_name=\"\"):\n",
             "        \"skill skipped\", never to a stub replacing the node's real output.\n"
                 => "        \"skill skipped\", never to a stub replacing the node's real output.\n"
-                 . "        `output_schema` (the node's, on its last step only): the inline step's answer is that JSON,\n"
-                 . "        and an answer that is not fails the node instead of keeping `prior`.\n",
+                 . "        `output_schema` (the node's, on its last step only) rides on this step's turn, as in the editor:\n"
+                 . "        an inline step's answer is that JSON; a script skill runs its full process in ONE turn forced to\n"
+                 . "        the schema, and a file its script declares (read_outputs) stays the output, else the JSON answer.\n"
+                 . "        A step that cannot give that JSON fails the node instead of keeping `prior`.\n",
             <<<'PY'
                           default_options=opts)
             try:
@@ -293,6 +286,53 @@ PY => <<<'PY'
                     material_msg, options=OutputSchemas.run_options(output_schema)))
             try:
                 text = (await agent.run(material_msg)).text or ""
+
+PY,
+            // A script skill with the schema: no tool-less authoring turn (its answer must be the JSON, the
+            // NEED-SCRIPTS reply cannot be), straight to the full process with the skill's tools.
+            <<<'PY'
+        try:
+            doc = (await author.run(material_msg)).text or ""
+
+PY => <<<'PY'
+        try:
+            # The node's output schema: the full process below is this step's one turn, forced to the schema.
+            doc = "NEED-SCRIPTS" if output_schema else (await author.run(material_msg)).text or ""
+
+PY,
+            <<<'PY'
+            try:
+                text = (await full.run(material_msg)).text or ""
+            except Exception as e:
+                if cls._abort:
+                    raise RuntimeError(cls._abort[-1])
+
+PY => <<<'PY'
+            _reply = None
+            try:
+                _reply = await full.run(material_msg, **({"options": OutputSchemas.run_options(output_schema)}
+                                                          if output_schema else {}))
+                text = _reply.text or ""
+            except Exception as e:
+                if cls._abort:
+                    raise RuntimeError(cls._abort[-1])
+                if output_schema:
+                    raise RuntimeError(f'Node "{node_name}": its last skill step {dir_name!r} failed, so it has no '
+                                       f'answer for its output schema ({str(e)[:160]}).') from None
+
+PY,
+            <<<'PY'
+                print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+                return produced[-1]
+            _txt = (text or "").strip()
+
+PY => <<<'PY'
+                print(f"  [skill] deliverable: file produced by the '{dir_name}' script", flush=True)
+                return produced[-1]
+            if output_schema:
+                # No file declared: the step's answer, the JSON its output schema asks for, is the output.
+                return OutputSchemas.answer(node_name, _reply)
+            _txt = (text or "").strip()
 
 PY,
         ], 'the skill step');
