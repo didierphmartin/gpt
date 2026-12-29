@@ -39,6 +39,38 @@ final class OutputSchema
         return $provider instanceof OutputSchemaCapable;
     }
 
+    /** By provider key (the agent form's provider), for compilers that hold no provider instance. */
+    public static function supportedByKey(string $provider): bool
+    {
+        $class = \Quantis\AIPortfolioAssistant\Providers\ProviderRequestFactory::classFor($provider);
+        return $class !== null && is_subclass_of($class, OutputSchemaCapable::class);
+    }
+
+    /**
+     * A node's schema for a compiler: its inline schema, else the saved one it names (output_schema_id, the user's own).
+     */
+    public static function ofNode(array $config, ?\PDO $db = null, ?int $userId = null): ?array
+    {
+        if ($inline = self::normalize($config['output_schema'] ?? null)) {
+            return $inline;
+        }
+        if (!empty($config['output_schema_id']) && $db !== null) {
+            $schema = (new \AgentTeam\Services\WorkflowSchemaRepository($db))->findById((int) $config['output_schema_id']);
+            if ($schema && ($userId === null || $schema->getUserId() === $userId)) {
+                return $schema->toOutputSchema();
+            }
+        }
+        return null;
+    }
+
+    /** A compile refuses a node with an output schema on a provider that cannot force it, as a run fails it. */
+    public static function refuseUnsupported(?array $schema, string $provider, string $nodeName): void
+    {
+        if ($schema !== null && !self::supportedByKey($provider)) {
+            throw new \RuntimeException('Node "' . $nodeName . '": ' . self::unsupportedMessage(ucfirst(strtolower($provider))));
+        }
+    }
+
     /** Why a node with an output schema cannot run on this provider. */
     public static function unsupportedMessage(string $providerName): string
     {

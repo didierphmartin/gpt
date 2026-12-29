@@ -50,6 +50,12 @@ class ProviderRequestFactory
      * @param float $temperature Temperature
      * @return array|null Returns [url, headers, payload, provider] or null if provider not found
      */
+    /** The provider class for a provider key (as the agent form stores it), or null when unknown. */
+    public static function classFor(string $provider): ?string
+    {
+        return self::$providerClasses[strtolower(trim($provider))] ?? null;
+    }
+
     public static function buildRequest(
         string $provider,
         string $model,

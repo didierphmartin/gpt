@@ -56,4 +56,29 @@ final class OutputSchemaTest extends TestCase
         $this->assertSame("Kimi can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, or remove its output schema.",
             OutputSchema::unsupportedMessage('Kimi'));
     }
+
+    public function testCompilersKnowSupportByProviderKey(): void
+    {
+        foreach (['claude', 'anthropic', 'openai', 'gemini', 'google', 'Claude'] as $k) {
+            $this->assertTrue(OutputSchema::supportedByKey($k), $k);
+        }
+        foreach (['kimi', 'grok', 'deepseek', 'glm', 'nope', ''] as $k) {
+            $this->assertFalse(OutputSchema::supportedByKey($k), $k);
+        }
+    }
+
+    public function testACompileRefusesASchemaNodeOnAProviderThatCannotForceIt(): void
+    {
+        OutputSchema::refuseUnsupported(null, 'kimi', 'Writer');            // no schema: nothing to refuse
+        OutputSchema::refuseUnsupported(OutputSchema::normalize(self::SCHEMA), 'openai', 'Writer');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("Node \"Writer\": Kimi can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, or remove its output schema.");
+        OutputSchema::refuseUnsupported(OutputSchema::normalize(self::SCHEMA), 'kimi', 'Writer');
+    }
+
+    public function testACompilerReadsTheInlineSchemaFirst(): void
+    {
+        $this->assertSame(OutputSchema::normalize(self::SCHEMA), OutputSchema::ofNode(['output_schema' => self::SCHEMA, 'output_schema_id' => 9]));
+        $this->assertNull(OutputSchema::ofNode(['output_schema_id' => 9]));   // no db: nothing to look up
+    }
 }

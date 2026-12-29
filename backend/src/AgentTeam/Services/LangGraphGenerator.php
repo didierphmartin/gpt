@@ -1177,9 +1177,15 @@ class LangGraphGenerator
             foreach ($toolNames as $tn) {
                 $allNeededTools[$tn] = true;
             }
+            // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
+            $outputSchema = \Quantis\AIPortfolioAssistant\Services\OutputSchema::ofNode($cfg, $this->db,
+                is_numeric($userId) ? (int) $userId : null);
+            \Quantis\AIPortfolioAssistant\Services\OutputSchema::refuseUnsupported($outputSchema, $agentProvider, self::displayName($node));
             $agentData[$nid] = [
                 'display' => self::displayName($node),
                 'system_prompt' => $systemPrompt,
+                // { name, description, strict, schema } or null: the node's final answer must be this JSON.
+                'output_schema' => $outputSchema,
                 'tool_names' => $toolNames,
                 'provider' => strtolower($agentProvider),
                 'model' => $agentModel,

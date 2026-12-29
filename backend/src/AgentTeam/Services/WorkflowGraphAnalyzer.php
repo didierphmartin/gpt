@@ -785,6 +785,12 @@ class WorkflowGraphAnalyzer
                     // Swallow: matches Python's broad except in LangGraphGenerator.
                 }
             }
+            // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
+            $outputSchema = \Quantis\AIPortfolioAssistant\Services\OutputSchema::ofNode($c, $this->db,
+                is_numeric($userId) ? (int) $userId : null);
+            \Quantis\AIPortfolioAssistant\Services\OutputSchema::refuseUnsupported($outputSchema,
+                (string) ($c['agent_provider'] ?? $c['provider'] ?? $c['llm_provider'] ?? 'claude'),
+                (string) ($c['agent_name'] ?? "agent_$id"));
             $agents[$id] = [
                 'name'             => (string) ($c['agent_name'] ?? "agent_$id"),
                 'systemPrompt'     => (string) ($c['systemPrompt'] ?? $c['instructions'] ?? ''),
@@ -801,6 +807,8 @@ class WorkflowGraphAnalyzer
                 'skill_content'    => (string) ($c['skill_content'] ?? ''),
                 'skills'           => self::compilerSkills($c),
                 'output_schema_id' => $c['output_schema_id'] ?? null,
+                // { name, description, strict, schema } or null: the node's final answer must be this JSON.
+                'output_schema'    => $outputSchema,
                 'documents'        => $c['documents'] ?? [],
             ];
         }
