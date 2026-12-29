@@ -119,13 +119,13 @@
     "skillsWord": "skill(s)"
   },
   "genesis": {
-    "promoteAgain": "This skill was made with an earlier version of skill promotion. Promote workflow #{{id}} again to update it.",
+    "promoteAgain": "This skill was made with an earlier version of skill promotion. Delete it, then promote workflow #{{id}} again to recreate it.",
     "workflowBusy": "Workflow #{{id}} can't start while another workflow is running. To put one workflow inside another, use a Workflow node.",
     "skillExists": "A skill named \"{{name}}\" already exists, so nothing was created. To create this one, delete or rename the existing skill first.",
     "compiledOpenFailed": "Workflow #{{id}} could not be opened, so it was not compiled.",
     "compiledSwarm": "A swarm (conversation) workflow cannot be a compiled skill yet: choose Interpreted.",
-    "compiledOutOfDate": "Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.",
-    "compiledMissing": "Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu), or promote it again.",
+    "compiledOutOfDate": "Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu).",
+    "compiledMissing": "Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu).",
     "compiledRunnerDown": "The local runner is not running. Start it with: {{cmd}}",
     "compiledGate": "This workflow asks a person for approval during its run, which a skill run cannot answer: it was declined. To approve it, run the workflow from the workflow editor.",
     "compiledDone": "🧬 **Workflow #{{id}} completed** ({{framework}})",

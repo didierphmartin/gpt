@@ -70,7 +70,7 @@ test('an old frozen-copy run.py is asked to be promoted again, and nothing runs'
     await settle();
     assert.deepEqual(calls, []);
     assert.deepEqual(g.chatApp.messages.map((m) => m.text), [
-        'This skill was made with an earlier version of skill promotion. Promote workflow #12 again to update it.',
+        'This skill was made with an earlier version of skill promotion. Delete it, then promote workflow #12 again to recreate it.',
     ]);
 });
 

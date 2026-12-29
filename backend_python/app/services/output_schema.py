@@ -54,3 +54,45 @@ def refusal(requested: str, provider) -> str:
         return (f"{label(requested)} runs through GitHub Copilot here, which can't apply an output schema. "
                 "Remove the node's output schema, or use your own Claude, OpenAI or Gemini key instead of Copilot.")
     return unsupported_message(requested)
+
+
+FINISH_PROMPT = ('Give the answer below as JSON that follows the required output schema. '
+                 'Keep its content; add nothing and leave nothing out.')
+
+
+def is_json(text) -> bool:
+    """The node's answer is already JSON (an object or a list), as a forced schema returns it."""
+    t = str(text or '').strip()
+    if not t or t[0] not in '{[':
+        return False
+    try:
+        import json
+        json.loads(t)
+        return True
+    except ValueError:
+        return False
+
+
+def finish(provider, response: dict, schema: dict, base_options: dict | None = None) -> dict:
+    """A reply that ended in prose although the node has a schema: one more turn, without tools, gives that
+    answer in the schema (twin of PHP OutputSchema::finish). Raises when there is still no JSON."""
+    if response.get('pending_client_tool_call') or is_json(response.get('text')):
+        return response
+    base = base_options or {}
+    options = {'system_prompt': FINISH_PROMPT, 'tools': [], 'output_schema': schema, 'memory': False}
+    for k in ('provider', 'user_id', 'max_tokens', 'temperature'):
+        if k in base:
+            options[k] = base[k]
+    done = provider.chat(str(response.get('text') or ''), [], options) or {}
+    text = str(done.get('text') or '')
+    if not is_json(text):
+        raise RuntimeError(f"The model did not give its answer in the node's output schema \"{schema.get('name') or 'output'}\".")
+    response = dict(response)
+    response['text'] = text
+    usage = dict(response.get('usage') or {})
+    for k in ('input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens'):
+        v = (done.get('usage') or {}).get(k)
+        if isinstance(v, (int, float)):
+            usage[k] = int(usage.get(k) or 0) + int(v)
+    response['usage'] = usage
+    return response

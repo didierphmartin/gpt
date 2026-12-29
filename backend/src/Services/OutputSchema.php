@@ -34,12 +34,21 @@ final class OutputSchema
         return null;
     }
 
-    /** Keywords whose value is a JSON object of names (an empty one decodes to [] in PHP and must stay {}). */
+    /** Keywords whose value is a JSON object of names, each mapped to a sub-schema. */
     private const NAME_MAPS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'];
+
+    /** Keywords whose value is one sub-schema (an empty one, {}, means "anything"). */
+    private const SUB_SCHEMAS = ['items', 'additionalProperties', 'additionalItems', 'not', 'if', 'then', 'else',
+        'contains', 'propertyNames', 'unevaluatedProperties', 'unevaluatedItems'];
+
+    /** Keywords whose value is a list of sub-schemas. */
+    private const SCHEMA_LISTS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'];
 
     /**
      * The schema with its empty objects restored: json_decode(..., true) turns {} into [], and a provider then
-     * receives "properties": [] (invalid). Empty name maps become stdClass, so they encode as {} again.
+     * receives e.g. "properties": [] or "items": [] (invalid). Every place that holds a schema or a map of
+     * schemas gets stdClass back for an empty one, so it encodes as {} again. Other keywords are left as they are
+     * ("required": [] and "enum": [] are lists).
      */
     private static function objects(array $schema): array
     {
@@ -48,14 +57,23 @@ final class OutputSchema
                 continue;
             }
             if (in_array($k, self::NAME_MAPS, true)) {
-                $schema[$k] = $v === [] ? new \stdClass() : array_map(fn($sub) => is_array($sub) ? self::objects($sub) : $sub, $v);
-            } elseif (array_is_list($v)) {
-                $schema[$k] = array_map(fn($sub) => is_array($sub) && !array_is_list($sub) ? self::objects($sub) : $sub, $v);
-            } else {
-                $schema[$k] = self::objects($v);
+                $schema[$k] = $v === [] ? new \stdClass() : array_map(fn($sub) => self::sub($sub), $v);
+            } elseif (in_array($k, self::SUB_SCHEMAS, true)) {
+                $schema[$k] = array_is_list($v) && $v !== [] ? array_map(fn($sub) => self::sub($sub), $v) : self::sub($v);
+            } elseif (in_array($k, self::SCHEMA_LISTS, true) && array_is_list($v)) {
+                $schema[$k] = array_map(fn($sub) => self::sub($sub), $v);
             }
         }
         return $schema;
+    }
+
+    /** One sub-schema: {} back for an empty one, its own keywords repaired otherwise; true/false stay. */
+    private static function sub(mixed $v): mixed
+    {
+        if (!is_array($v)) {
+            return $v;
+        }
+        return $v === [] ? new \stdClass() : self::objects($v);
     }
 
     public static function supportedBy(object $provider): bool
@@ -75,13 +93,16 @@ final class OutputSchema
      */
     public static function ofNode(array $config, ?\PDO $db = null, ?int $userId = null): ?array
     {
+        if ((string) ($config['agent_type'] ?? '') === 'dispatcher') {
+            return null;   // a dispatcher's answer is its route: its schema is never applied
+        }
         if ($inline = self::normalize($config['output_schema'] ?? null)) {
             return $inline;
         }
         if (!empty($config['output_schema_id']) && $db !== null) {
             $schema = (new \AgentTeam\Services\WorkflowSchemaRepository($db))->findById((int) $config['output_schema_id']);
             if ($schema && ($userId === null || $schema->getUserId() === $userId)) {
-                return $schema->toOutputSchema();
+                return self::normalize($schema->toOutputSchema());
             }
         }
         return null;
@@ -115,6 +136,53 @@ final class OutputSchema
                 . "Remove the node's output schema, or use your own Claude, OpenAI or Gemini key instead of Copilot.";
         }
         return self::unsupportedMessage($requested);
+    }
+
+    /** What the finishing turn asks: the answer, unchanged in content, in the schema. */
+    public const FINISH_PROMPT = 'Give the answer below as JSON that follows the required output schema. '
+        . 'Keep its content; add nothing and leave nothing out.';
+
+    /** The node's answer is already JSON (an object or a list), as a forced schema returns it. */
+    public static function isJson(string $text): bool
+    {
+        $t = trim($text);
+        if ($t === '' || ($t[0] !== '{' && $t[0] !== '[')) {
+            return false;
+        }
+        json_decode($t);
+        return json_last_error() === JSON_ERROR_NONE;
+    }
+
+    /**
+     * A reply that ended in prose although the node has a schema (a provider forces the schema only on a turn
+     * without other tools; workflow nodes carry tools such as pass_on): one more turn, without tools, gives that
+     * answer in the schema. A reply waiting on a client tool is not final, and a JSON reply is kept. Throws when
+     * the provider still gives no JSON: the node fails, it never passes on prose as its structured output.
+     */
+    public static function finish(object $provider, array $response, array $schema, array $baseOptions = []): array
+    {
+        if (!empty($response['pending_client_tool_call']) || self::isJson((string) ($response['text'] ?? ''))) {
+            return $response;
+        }
+        $options = [
+            'system_prompt' => self::FINISH_PROMPT,
+            'tools' => [],
+            'output_schema' => $schema,
+            'memory' => false,
+        ] + array_intersect_key($baseOptions, array_flip(['provider', 'user_id', 'max_tokens', 'temperature']));
+        $done = $provider->chat((string) ($response['text'] ?? ''), [], $options);
+        $text = (string) ($done['text'] ?? '');
+        if (!self::isJson($text)) {
+            throw new \RuntimeException("The model did not give its answer in the node's output schema \""
+                . ($schema['name'] ?? 'output') . '".');
+        }
+        $response['text'] = $text;
+        foreach (['input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens'] as $k) {
+            if (isset($done['usage'][$k]) && is_numeric($done['usage'][$k])) {
+                $response['usage'][$k] = (int) ($response['usage'][$k] ?? 0) + (int) $done['usage'][$k];
+            }
+        }
+        return $response;
     }
 
     /** A compile in GitHub Copilot mode refuses a node with an output schema: the bridge cannot apply it. */

@@ -1302,7 +1302,8 @@ class GraphWorkflowRunner
         }
 
         // Resolve output schema for constrained decoding (if configured)
-        $outputSchema = $this->resolveOutputSchema($config, $userId);
+        // A dispatcher's answer is its route: its schema is never applied (editor and compiled programs alike).
+        $outputSchema = $agent->getAgentType() === 'dispatcher' ? null : $this->resolveOutputSchema($config, $userId);
 
         // If the node is bound to a folder-backed skill that has
         // executable scripts (and the browser shipped them inline at
@@ -1947,7 +1948,7 @@ class GraphWorkflowRunner
             $schemaId = (int) $config['output_schema_id'];
             $schema = $this->schemaRepository->findById($schemaId);
             if ($schema && $schema->getUserId() === $userId) {
-                return $schema->toOutputSchema();
+                return \Quantis\AIPortfolioAssistant\Services\OutputSchema::normalize($schema->toOutputSchema());
             }
             error_log("[GraphWorkflowRunner] Output schema id {$schemaId} not found or not owned by user {$userId}");
         }

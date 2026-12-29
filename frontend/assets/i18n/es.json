@@ -119,13 +119,13 @@
     "skillsWord": "habilidad(es)"
   },
   "genesis": {
-    "promoteAgain": "Esta habilidad se creó con una versión anterior de la promoción a habilidad. Vuelve a promover el workflow #{{id}} para actualizarla.",
+    "promoteAgain": "Esta habilidad se creó con una versión anterior de la promoción a habilidad. Elimínela y vuelva a promover el workflow #{{id}} para crearla de nuevo.",
     "workflowBusy": "El workflow #{{id}} no puede iniciarse mientras se ejecuta otro workflow. Para incluir un workflow dentro de otro, utilice un nodo Workflow.",
     "skillExists": "Ya existe una habilidad llamada «{{name}}», por lo que no se creó nada. Para crear esta, elimine o cambie el nombre de la habilidad existente primero.",
     "compiledOpenFailed": "No se pudo abrir el workflow #{{id}}, así que no se compiló.",
     "compiledSwarm": "Un workflow swarm (conversación) aún no puede ser una habilidad compilada: elija Interpretado.",
-    "compiledOutOfDate": "El workflow #{{id}} cambió desde que se compiló para {{framework}}. Vuelva a compilarlo (menú Compilar) o promuévalo de nuevo.",
-    "compiledMissing": "El workflow #{{id}} no está compilado para {{framework}}. Compílelo (menú Compilar) o promuévalo de nuevo.",
+    "compiledOutOfDate": "El workflow #{{id}} cambió desde que se compiló para {{framework}}. Vuelva a compilarlo (menú Compilar).",
+    "compiledMissing": "El workflow #{{id}} no está compilado para {{framework}}. Compílelo (menú Compilar).",
     "compiledRunnerDown": "El ejecutor local no está en marcha. Inícielo con: {{cmd}}",
     "compiledGate": "Este workflow pide la aprobación de una persona durante la ejecución, y una ejecución de habilidad no puede responderla: se rechazó. Para aprobarla, ejecute el workflow desde el editor de workflows.",
     "compiledDone": "🧬 **Workflow #{{id}} completado** ({{framework}})",

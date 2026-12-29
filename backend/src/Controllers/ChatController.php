@@ -2796,6 +2796,10 @@ class ChatController
                 $options['output_schema'] = $this->outputSchema;
             }
             $response = $assistant->chat($message, $userId, $conversationHistory, $options);
+            if ($this->outputSchema !== null) {
+                // The final answer in the schema even when the provider only got it as a hint (tools present).
+                $response = \Quantis\AIPortfolioAssistant\Services\OutputSchema::finish($schemaProvider, $response, $this->outputSchema, $options);
+            }
 
             $responseTimeMs = (int) ((microtime(true) - $startTime) * 1000);
 

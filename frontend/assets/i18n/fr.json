@@ -119,13 +119,13 @@
     "skillsWord": "compétence(s)"
   },
   "genesis": {
-    "promoteAgain": "Cette compétence a été créée avec une version antérieure de la promotion en compétence. Promouvez à nouveau le workflow #{{id}} pour la mettre à jour.",
+    "promoteAgain": "Cette compétence a été créée avec une version antérieure de la promotion en compétence. Supprimez-la, puis promouvez à nouveau le workflow #{{id}} pour la recréer.",
     "workflowBusy": "Le workflow #{{id}} ne peut pas démarrer pendant l'exécution d'un autre workflow. Pour placer un workflow dans un autre, utilisez un nœud Workflow.",
     "skillExists": "Une compétence nommée « {{name}} » existe déjà, donc rien n'a été créé. Pour créer celle-ci, supprimez ou renommez d'abord la compétence existante.",
     "compiledOpenFailed": "Le workflow #{{id}} n'a pas pu être ouvert, il n'a donc pas été compilé.",
     "compiledSwarm": "Un workflow swarm (conversation) ne peut pas encore être une compétence compilée : choisissez Interprété.",
-    "compiledOutOfDate": "Le workflow #{{id}} a changé depuis sa compilation pour {{framework}}. Recompilez-le (menu Compiler) ou promouvez-le à nouveau.",
-    "compiledMissing": "Le workflow #{{id}} n'est pas compilé pour {{framework}}. Compilez-le (menu Compiler) ou promouvez-le à nouveau.",
+    "compiledOutOfDate": "Le workflow #{{id}} a changé depuis sa compilation pour {{framework}}. Recompilez-le (menu Compiler).",
+    "compiledMissing": "Le workflow #{{id}} n'est pas compilé pour {{framework}}. Compilez-le (menu Compiler).",
     "compiledRunnerDown": "Le runner local n'est pas lancé. Démarrez-le avec : {{cmd}}",
     "compiledGate": "Ce workflow demande l’approbation d’une personne pendant son exécution, à laquelle une exécution de compétence ne peut pas répondre : elle a été refusée. Pour l’approuver, exécutez le workflow depuis l’éditeur de workflows.",
     "compiledDone": "🧬 **Workflow #{{id}} terminé** ({{framework}})",

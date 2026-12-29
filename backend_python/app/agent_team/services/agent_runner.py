@@ -169,6 +169,9 @@ class AgentRunner:
             # Execute chat - provider handles tool loop internally
             startTime = time.time()
             response = provider.chat(input_, messages, options)
+            if options.get('output_schema'):
+                # The final answer in the schema even when the provider only got it as a hint (tools present).
+                response = output_schema.finish(provider, response, options['output_schema'], options)
             responseTime = (time.time() - startTime) * 1000
 
             # Extract response data

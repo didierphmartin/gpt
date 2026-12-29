@@ -121,4 +121,64 @@ final class OutputSchemaTest extends TestCase
             json_encode($out['schema']));
         $this->assertSame('{"type":"object","properties":{}}', json_encode(OutputSchema::normalize(['type' => 'object', 'properties' => []])['schema']));
     }
+
+    private function providerAnswering(array $replies, array &$calls): object
+    {
+        $p = $this->createMock(\Quantis\AIPortfolioAssistant\Contracts\AIProviderInterface::class);
+        $p->method('chat')->willReturnCallback(function ($m, $h, $o) use (&$replies, &$calls) {
+            $calls[] = [$m, $o];
+            return array_shift($replies);
+        });
+        return $p;
+    }
+
+    public function testAProseAnswerGetsOneFinishingTurnWithoutTools(): void
+    {
+        $calls = [];
+        $schema = OutputSchema::normalize(self::SCHEMA);
+        $p = $this->providerAnswering([['text' => '{"title":"Lunch"}', 'usage' => ['input_tokens' => 5, 'output_tokens' => 3]]], $calls);
+        $out = OutputSchema::finish($p, ['text' => 'The memo is titled Lunch.', 'usage' => ['input_tokens' => 10, 'output_tokens' => 4]],
+            $schema, ['provider' => 'gemini', 'tools' => [['name' => 'x']], 'client_tools' => [['name' => 'pass_on']], 'max_tokens' => 99]);
+        $this->assertSame('{"title":"Lunch"}', $out['text']);
+        $this->assertSame(['input_tokens' => 15, 'output_tokens' => 7], $out['usage']);
+        [$msg, $opts] = $calls[0];
+        $this->assertSame('The memo is titled Lunch.', $msg);
+        $this->assertSame([], $opts['tools']);
+        $this->assertArrayNotHasKey('client_tools', $opts);
+        $this->assertSame($schema, $opts['output_schema']);
+        $this->assertSame(99, $opts['max_tokens']);
+    }
+
+    public function testAJsonAnswerOrAPendingClientToolNeedsNoFinishingTurn(): void
+    {
+        $calls = [];
+        $p = $this->providerAnswering([], $calls);
+        $schema = OutputSchema::normalize(self::SCHEMA);
+        $this->assertSame('{"title":"x"}', OutputSchema::finish($p, ['text' => ' {"title":"x"}'], $schema)['text'] === ' {"title":"x"}' ? '{"title":"x"}' : 'changed');
+        OutputSchema::finish($p, ['text' => '', 'pending_client_tool_call' => true], $schema);
+        $this->assertSame([], $calls);
+    }
+
+    public function testNoJsonAfterTheFinishingTurnFailsTheNode(): void
+    {
+        $calls = [];
+        $p = $this->providerAnswering([['text' => 'Sorry, here it is: Lunch']], $calls);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("The model did not give its answer in the node's output schema \"output\".");
+        OutputSchema::finish($p, ['text' => 'prose'], OutputSchema::normalize(self::SCHEMA));
+    }
+
+    public function testEmptySubSchemasStayObjectsWhereverASchemaGoes(): void
+    {
+        $json = '{"type":"object","properties":{"any":{},"list":{"type":"array","items":{}},"map":{"type":"object","additionalProperties":{}},'
+            . '"either":{"anyOf":[{},{"type":"string"}]}},"required":[],"additionalProperties":false}';
+        $out = OutputSchema::normalize(['name' => 'x', 'schema' => json_decode($json, true)]);
+        $this->assertSame($json, json_encode($out['schema']));
+    }
+
+    public function testADispatcherHasNoSchemaForACompiler(): void
+    {
+        $this->assertNull(OutputSchema::ofNode(['agent_type' => 'dispatcher', 'output_schema' => self::SCHEMA]));
+        $this->assertNotNull(OutputSchema::ofNode(['agent_type' => 'worker', 'output_schema' => self::SCHEMA]));
+    }
 }

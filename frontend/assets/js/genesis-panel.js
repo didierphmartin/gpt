@@ -163,7 +163,7 @@
         // A third argument comes from a run.py carrying a frozen copy of the workflow, which no longer runs.
         // (An old interpreted run.py passes Python's None: null or undefined here.)
         if (legacy != null) {
-            const text = t('genesis.promoteAgain', 'This skill was made with an earlier version of skill promotion. Promote workflow #{{id}} again to update it.')
+            const text = t('genesis.promoteAgain', 'This skill was made with an earlier version of skill promotion. Delete it, then promote workflow #{{id}} again to recreate it.')
                 .replace('{{id}}', workflowId);
             if (window.chatApp && typeof window.chatApp.addMessage === 'function') {
                 window.chatApp.addMessage('assistant', text);
@@ -283,11 +283,11 @@
                 // A null version matches no recorded one: a refused workflow is missing or out of date.
                 const state = await R.status({ workflowId: id, framework, root, version });
                 if (state === 'missing') {
-                    post(text('compiledMissing', 'Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu), or promote it again.'));
+                    post(text('compiledMissing', 'Workflow #{{id}} is not compiled for {{framework}}. Compile it (Compile menu).'));
                     return;
                 }
                 if (state !== 'up_to_date') {
-                    const changed = text('compiledOutOfDate', 'Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.');
+                    const changed = text('compiledOutOfDate', 'Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu).');
                     post(refusal ? `${changed}\n\n${refusal.message}` : changed);
                     return;
                 }

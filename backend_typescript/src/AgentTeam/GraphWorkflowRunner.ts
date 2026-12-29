@@ -1399,7 +1399,8 @@ export class GraphWorkflowRunner {
       toolsFilter = config.tools;
     }
 
-    const outputSchema = await this.resolveOutputSchema(config, userId);
+    // A dispatcher's answer is its route: its schema is never applied (editor and compiled programs alike).
+    const outputSchema = agent.agentType === 'dispatcher' ? null : await this.resolveOutputSchema(config, userId);
 
     // If the node is bound to a folder-backed skill that has executable scripts (and the browser
     // shipped them inline at run start), declare run_skill_script so the LLM can invoke them. The

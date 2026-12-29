@@ -64,8 +64,8 @@ function load({
     return { ctx, calls, texts, started, did };
 }
 
-const NOT_COMPILED = 'Workflow #12 is not compiled for LangGraph. Compile it (Compile menu), or promote it again.';
-const CHANGED = 'Workflow #12 changed since it was compiled for LangGraph. Compile it again (Compile menu), or promote it again.';
+const NOT_COMPILED = 'Workflow #12 is not compiled for LangGraph. Compile it (Compile menu).';
+const CHANGED = 'Workflow #12 changed since it was compiled for LangGraph. Compile it again (Compile menu).';
 
 test('it answers at once, before anything has happened', async () => {
     const g = load();

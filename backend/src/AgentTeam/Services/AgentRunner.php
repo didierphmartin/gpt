@@ -191,6 +191,10 @@ class AgentRunner
             // Execute chat - provider handles tool loop internally
             $startTime = microtime(true);
             $response = $provider->chat($input, $messages, $options);
+            if (!empty($options['output_schema'])) {
+                // The final answer in the schema even when the provider only got it as a hint (tools present).
+                $response = \Quantis\AIPortfolioAssistant\Services\OutputSchema::finish($provider, $response, $options['output_schema'], $options);
+            }
             $responseTime = (microtime(true) - $startTime) * 1000;
 
             // Extract response data

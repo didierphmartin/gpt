@@ -53,3 +53,39 @@ def test_with_copilot_chosen_the_refusal_names_copilot():
     assert output_schema.refusal('kimi', _Named('kimi')) == output_schema.unsupported_message('kimi')
     assert output_schema.unsupported_message('openai').startswith('OpenAI can')
     assert output_schema.unsupported_message('deepseek').startswith('DeepSeek can')
+
+
+class _Answers:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def chat(self, message, history, options):
+        self.calls.append((message, options))
+        return self.replies.pop(0)
+
+
+def test_a_prose_answer_gets_one_finishing_turn_without_tools():
+    schema = output_schema.normalize(SCHEMA)
+    p = _Answers([{'text': '{"title":"Lunch"}', 'usage': {'input_tokens': 5, 'output_tokens': 3}}])
+    out = output_schema.finish(p, {'text': 'The memo is titled Lunch.', 'usage': {'input_tokens': 10, 'output_tokens': 4}},
+                               schema, {'provider': 'gemini', 'tools': [{'name': 'x'}], 'client_tools': [{'name': 'pass_on'}]})
+    assert out['text'] == '{"title":"Lunch"}'
+    assert out['usage'] == {'input_tokens': 15, 'output_tokens': 7}
+    msg, opts = p.calls[0]
+    assert msg == 'The memo is titled Lunch.' and opts['tools'] == [] and 'client_tools' not in opts
+    assert opts['output_schema'] == schema
+
+
+def test_json_or_a_pending_client_tool_needs_no_finishing_turn():
+    p = _Answers([])
+    schema = output_schema.normalize(SCHEMA)
+    assert output_schema.finish(p, {'text': '{"title":"x"}'}, schema)['text'] == '{"title":"x"}'
+    output_schema.finish(p, {'text': '', 'pending_client_tool_call': True}, schema)
+    assert p.calls == []
+
+
+def test_no_json_after_the_finishing_turn_fails_the_node():
+    import pytest
+    with pytest.raises(RuntimeError, match="did not give its answer in the node's output schema \"output\""):
+        output_schema.finish(_Answers([{'text': 'Sorry'}]), {'text': 'prose'}, output_schema.normalize(SCHEMA))

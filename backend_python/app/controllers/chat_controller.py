@@ -2830,6 +2830,9 @@ class ChatController:
                         else output_schema.unsupported_message(str(options['provider'])), 400)
                 options['output_schema'] = self.outputSchema
             response = assistant.chat(message, userId, conversationHistory, options)
+            if self.outputSchema is not None:
+                # The final answer in the schema even when the provider only got it as a hint (tools present).
+                response = output_schema.finish(schemaProvider, response, self.outputSchema, options)
 
             responseTimeMs = int((time.time() - startTime) * 1000)
 

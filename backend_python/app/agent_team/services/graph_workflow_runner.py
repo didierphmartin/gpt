@@ -1324,7 +1324,8 @@ class GraphWorkflowRunner:
             toolsFilter = cfgTools
             error_log("[GraphWorkflowRunner] Using node-level tools filter: " + php_json_encode(toolsFilter))
 
-        outputSchema = self._resolveOutputSchema(config, userId)
+        # A dispatcher's answer is its route: its schema is never applied (editor and compiled programs alike).
+        outputSchema = None if agent.getAgentType() == 'dispatcher' else self._resolveOutputSchema(config, userId)
 
         extraTools: list = []
         skillMetadata = None
@@ -1844,7 +1845,7 @@ class GraphWorkflowRunner:
             schemaId = php_intval(schemaId)
             schema = self.schemaRepository.findById(schemaId)
             if schema and schema.getUserId() == userId:
-                return schema.toOutputSchema()
+                return output_schema.normalize(schema.toOutputSchema())
             error_log(f"[GraphWorkflowRunner] Output schema id {schemaId} not found or not owned by user {userId}")
 
         return None
