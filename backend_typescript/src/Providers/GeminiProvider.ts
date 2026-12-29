@@ -15,6 +15,8 @@ interface GeminiFnCall {
  * function-call loop + the client-tool short-circuit (B3) are mirrored here.
  */
 export class GeminiProvider extends LLMProvider {
+  /** Applies a node's output schema through responseSchema, or a prompt hint beside tools (PHP OutputSchemaCapable). */
+  readonly outputSchemaCapable = true;
   private static readonly CLIENT_SIDE_TOOL_NAMES = ['run_skill_script', 'discover_skill', 'Task', 'route_to'];
   private static readonly MAX_RECURSION_DEPTH = 10;
 
@@ -49,6 +51,7 @@ export class GeminiProvider extends LLMProvider {
   /** Assembled tool definitions (Claude shape): server executor's defs + per-request client_tools. */
   private buildToolDefs(opts: ChatOptions): any[] {
     const tools: any[] = [];
+    if (opts.no_tools) return tools;
     if (this.functionExecutor) tools.push(...this.functionExecutor.getToolDefinitions());
     for (const ct of opts.client_tools ?? []) {
       if (!ct?.name) continue;
@@ -103,6 +106,66 @@ export class GeminiProvider extends LLMProvider {
     return out;
   }
 
+  /**
+   * Constrained decoding via Gemini's controlled generation (GeminiProvider.php::makeRequest). Gemini does not
+   * allow tools + responseSchema in the same call: with tools the system prompt carries the schema instead.
+   * Returns the system prompt to send.
+   */
+  private applyOutputSchema(payload: any, outputSchema: Record<string, any> | null | undefined, hasTools: boolean, system: string): string {
+    if (!outputSchema || typeof outputSchema !== 'object' || Array.isArray(outputSchema) || Object.keys(outputSchema).length === 0) return system;
+    if (!hasTools) {
+      payload.generationConfig.responseMimeType = 'application/json';
+      payload.generationConfig.responseSchema = this.sanitizeSchemaForGemini(outputSchema.schema ?? {});
+      return system;
+    }
+    // Falling back to a strong system-prompt nudge when tools are present.
+    return system + '\n\n## Required output format\n'
+      + 'Your final response MUST be a single JSON object that conforms to this JSON Schema (no prose, no markdown):\n'
+      + GeminiProvider.phpJsonEncode(outputSchema.schema ?? {});
+  }
+
+  /** json_encode() with PHP's default flags: "/" escaped, non-ASCII as \uXXXX (the hint's text, as PHP sends it). */
+  private static phpJsonEncode(value: any): string {
+    return JSON.stringify(value)
+      .replace(/\//g, '\\/')
+      .replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  }
+
+  /**
+   * Port of GeminiProvider.php::sanitizeSchemaForGemini: recursively strip JSON Schema fields that Gemini's
+   * responseSchema does not accept (e.g. additionalProperties, $schema, definitions, $ref); types upper-cased.
+   */
+  private sanitizeSchemaForGemini(schema: any): any {
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+    const DISALLOWED = [
+      'additionalProperties', '$schema', '$id', '$ref', '$defs',
+      'definitions', 'oneOf', 'anyOf', 'allOf', 'not',
+      'patternProperties', 'unevaluatedProperties',
+    ];
+    const isSet = (v: any) => v !== undefined && v !== null;
+    const clean: any = {};
+    for (const [key, value] of Object.entries(schema)) {
+      if (DISALLOWED.includes(key)) continue;
+      if (key === 'type' && Array.isArray(value)) {
+        // JSON Schema's list form (["string", "null"]): Gemini takes one type,
+        // the list one when there are items (["string", "array"]: "one or a list").
+        const types = value.filter((t) => typeof t === 'string' && t !== 'null');
+        clean[key] = (isSet(schema.items) && types.includes('array') ? 'array'
+          : (isSet(schema.properties) && types.includes('object') ? 'object' : (types[0] ?? 'string'))).toUpperCase();
+      } else if (key === 'type' && typeof value === 'string') {
+        clean[key] = value.toUpperCase(); // Gemini expects uppercase types
+      } else if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+        clean[key] = {};
+        for (const [propName, propSchema] of Object.entries(value)) clean[key][propName] = this.sanitizeSchemaForGemini(propSchema);
+      } else if (key === 'items' && value && typeof value === 'object' && !Array.isArray(value)) {
+        clean[key] = this.sanitizeSchemaForGemini(value);
+      } else {
+        clean[key] = value;
+      }
+    }
+    return clean;
+  }
+
   private convertToGeminiTools(claudeTools: any[]): any[] {
     const functions = claudeTools.map((tool) => ({
       name: tool.name,
@@ -121,13 +184,14 @@ export class GeminiProvider extends LLMProvider {
   }
 
   /** One non-streaming `:generateContent` call. Emits "Connecting...". Mirrors makeRequest. */
-  private async makeRequest(contents: any[], system: string, toolDefs: any[], sse: SSEStream): Promise<any> {
+  private async makeRequest(contents: any[], system: string, toolDefs: any[], sse: SSEStream, outputSchema?: Record<string, any> | null): Promise<any> {
     sse.send('progress', 'Gemini: Connecting to Gemini API...');
     const payload: any = {
       contents,
       generationConfig: { maxOutputTokens: this.config.max_tokens, temperature: this.config.temperature },
-      systemInstruction: { parts: [{ text: system }] },
     };
+    system = this.applyOutputSchema(payload, outputSchema, toolDefs.length > 0, system);
+    payload.systemInstruction = { parts: [{ text: system }] };
     if (toolDefs.length) {
       payload.tools = this.convertToGeminiTools(toolDefs);
       payload.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
@@ -195,7 +259,7 @@ export class GeminiProvider extends LLMProvider {
     let totalOutput = 0;
     let functionCalls = 0;
 
-    let response = await this.makeRequest(contents, system, toolDefs, sse);
+    let response = await this.makeRequest(contents, system, toolDefs, sse, opts.output_schema);
     let t = this.tokensOf(response);
     totalInput += t.input;
     totalOutput += t.output;
@@ -255,7 +319,7 @@ export class GeminiProvider extends LLMProvider {
         contents.push({ role: 'tool', parts: functionResults });
 
         sse.send('progress', 'Gemini: Processing Gemini response...');
-        response = await this.makeRequest(contents, system, toolDefs, sse);
+        response = await this.makeRequest(contents, system, toolDefs, sse, opts.output_schema);
         t = this.tokensOf(response);
         totalInput += t.input;
         totalOutput += t.output;
@@ -267,7 +331,7 @@ export class GeminiProvider extends LLMProvider {
     // Extract final text; Gemini occasionally returns empty with tools — retry once without tools.
     let textResponse = this.extractTextResponse(response);
     if (textResponse === '' && !hadCalls) {
-      const retry = await this.makeRequest(contents, system, [], sse);
+      const retry = await this.makeRequest(contents, system, [], sse, opts.output_schema);
       textResponse = this.extractTextResponse(retry);
       if (textResponse === '') textResponse = "I apologize, but I couldn't generate a response. Please try rephrasing your question.";
     }
@@ -280,15 +344,17 @@ export class GeminiProvider extends LLMProvider {
   async chat(opts: ChatOptions): Promise<ChatResult> {
     if (!this.config.api_key) throw new Error('gemini API key not configured');
     // Non-streaming single-shot (no tool loop) — mirrors callers that pass stream:false for plain text.
+    // This call sends no tools, so a node's output schema always rides as responseSchema.
     const json = await (async () => {
+      const payload: any = {
+        contents: this.buildContents(opts),
+        generationConfig: { maxOutputTokens: this.config.max_tokens, temperature: this.config.temperature },
+      };
+      payload.systemInstruction = { parts: [{ text: this.applyOutputSchema(payload, opts.output_schema, false, this.buildSystemPrompt(opts)) }] };
       const res = await fetch(this.url(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: this.buildContents(opts),
-          generationConfig: { maxOutputTokens: this.config.max_tokens, temperature: this.config.temperature },
-          systemInstruction: { parts: [{ text: this.buildSystemPrompt(opts) }] },
-        }),
+        body: JSON.stringify(payload),
       });
       const j: any = await res.json().catch(() => null);
       if (!res.ok || !j) throw new Error(`gemini API error: ${res.status} ${j ? JSON.stringify(j) : ''}`);

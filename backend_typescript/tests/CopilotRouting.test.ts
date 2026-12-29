@@ -205,6 +205,23 @@ test('agent rounds go to the bridge only, with the node\'s model', async () => {
   }
 });
 
+test('an agent round with an output schema through Copilot is refused, naming Copilot', async () => {
+  const bridge = await fakeServer(chatAnswer('done'));
+  await copilotDb();
+  (config as any).copilot_bridge_url = bridge.url;
+  const runner: any = new AgentRunner();
+  runner.createExecution = async () => 1;
+  runner.completeExecution = async () => {};
+  runner.failExecution = async () => {};
+  runner.setupFunctionExecutor = async () => [];
+  const out = await runner.run(agent('Writer', 'claude', 'claude-opus-6'), 'go', [], USER,
+    { output_schema: { name: 'memo', description: '', strict: true, schema: { type: 'object', properties: {} } } });
+  assert.equal(out.success, false);
+  assert.equal(out.error, "Claude runs through GitHub Copilot here, which can't apply an output schema. "
+    + "Remove the node's output schema, or use your own Claude, OpenAI or Gemini key instead of Copilot.");
+  assert.deepEqual(bridge.requests, [], 'the bridge is never asked');
+});
+
 test('an agent round without a model refuses rather than guess', async () => {
   await copilotDb();
   await assert.rejects((new AgentRunner() as any).resolveProvider(agent('Writer', 'never-configured', null), USER), /never-configured/);

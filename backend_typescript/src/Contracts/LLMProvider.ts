@@ -20,6 +20,11 @@ export abstract class LLMProvider {
     return this;
   }
 
+  /** The provider's key (PHP getName()): 'copilot' when GitHub Copilot answers. */
+  getName(): string {
+    return this.config.provider_key;
+  }
+
   abstract streamChat(opts: ChatOptions, sse: SSEStream): Promise<ChatResult>;
   abstract chat(opts: ChatOptions): Promise<ChatResult>;
 

@@ -14,7 +14,7 @@ import { ProviderFactory } from '../Providers/ProviderFactory';
 import { LLMProvider } from '../Contracts/LLMProvider';
 import { FunctionExecutor, ToolDefinition } from '../Contracts/FunctionExecutor';
 import { ChatOptions, ChatResult } from '../Contracts/types';
-import { assertOutputSchemaSupported } from '../Services/OutputSchema';
+import { assertOutputSchemaSupported, finishOutputSchema } from '../Services/OutputSchema';
 
 /**
  * Exposes an explicit, pre-built tool-definition list to the provider while delegating actual tool
@@ -136,9 +136,6 @@ export class AgentRunner {
     try {
       // Get the LLM provider (applies the agent's model/temperature/max_tokens overrides)
       const provider = await this.resolveProvider(agent, userId);
-      // A node with an output schema runs only on a provider that can force it; else the node fails.
-      assertOutputSchemaSupported(provider, agent.provider, context.output_schema);
-
       // Set up unified function executor (built-in + MCP; managers also get delegation tools)
       const toolsFilter: string[] | null = context.tools_filter ?? null;
       const tools = await this.setupFunctionExecutor(provider, agent, userId, toolsFilter);
@@ -149,8 +146,20 @@ export class AgentRunner {
       // PHP additionally forces tool_choice='required' — not plumbed (no carrier in ChatOptions).
       void tools;
 
+      // Pass output_schema through for constrained decoding (structured outputs). Resolved upstream by
+      // GraphWorkflowRunner from node config. A provider that cannot force it fails the node.
+      const outputSchema = context.output_schema;
+      if (outputSchema && typeof outputSchema === 'object' && !Array.isArray(outputSchema) && Object.keys(outputSchema).length) {
+        assertOutputSchemaSupported(provider, agent.provider, outputSchema);
+        opts.output_schema = outputSchema;
+      }
+
       const startTime = Date.now();
-      const response: ChatResult = await provider.chat(opts);
+      let response: ChatResult = await provider.chat(opts);
+      if (opts.output_schema) {
+        // The final answer in the schema even when the provider only got it as a hint (tools present).
+        response = await finishOutputSchema(provider, response, opts.output_schema, opts);
+      }
       const responseTime = Date.now() - startTime;
 
       const text = response.text ?? '';

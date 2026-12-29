@@ -1,5 +1,5 @@
 import { CopilotChoiceUnknownError } from '../Services/CopilotChoiceUnknownError';
-import { normalizeOutputSchema, assertOutputSchemaSupported } from '../Services/OutputSchema';
+import { normalizeOutputSchema, assertOutputSchemaSupported, finishOutputSchema, outputSchemaUnsupportedMessage, OutputSchemaRefusedError } from '../Services/OutputSchema';
 import { Request, Response } from 'express';
 import { sql } from 'kysely';
 import { db } from '../db/pools';
@@ -696,10 +696,19 @@ export class ChatController {
       if (!provider) throw new Error(ChatController.NO_PROVIDER_MESSAGE);
       const resolved = await this.resolveProvider(provider, userId, executor, { max_tokens: input.maxTokens, temperature: input.temperature },
         CopilotAccess.withRequestModel(provider, input.requestModel) ?? (await this.savedCopilotModel(provider, userId)));
+      // A workflow node's output schema: forced on the provider, or the node fails (no provider ignores it).
+      if (!resolved && input.outputSchema) throw new OutputSchemaRefusedError(outputSchemaUnsupportedMessage(provider));
       if (!resolved) throw new Error(`Provider '${provider}' not found`);
-      assertOutputSchemaSupported(resolved.impl, provider, input.outputSchema);
+      if (input.outputSchema) {
+        assertOutputSchemaSupported(resolved.impl, provider, input.outputSchema);
+        opts.output_schema = input.outputSchema;
+      }
       started = Date.now();
-      const result = await resolved.impl.chat(opts);
+      let result = await resolved.impl.chat(opts);
+      if (input.outputSchema) {
+        // The final answer in the schema even when the provider only got it as a hint (tools present).
+        result = await finishOutputSchema(resolved.impl, result, input.outputSchema, opts);
+      }
       const responseTimeMs = Date.now() - started;
 
       void logChatTransaction({
@@ -735,6 +744,11 @@ export class ChatController {
       if (e instanceof CopilotChoiceUnknownError) {
         const { status_code, ...rest } = e.response();
         res.status(status_code).json(rest);
+        return null;
+      }
+      // An output-schema refusal is explained as it is (PHP ProviderException::explained(..., 400)).
+      if (e instanceof OutputSchemaRefusedError) {
+        res.status(e.statusCode).json({ success: false, error: raw });
         return null;
       }
       // Percolate the upstream provider's status (e.g. 429) instead of masking it as 500.

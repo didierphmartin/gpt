@@ -23,6 +23,8 @@ interface TurnResult {
  * OpenAI-compatible rows have their own classes (see ProviderFactory), as in PHP.
  */
 export class OpenAIProvider extends LLMProvider {
+  /** Applies a node's output schema through Structured Outputs (PHP OutputSchemaCapable). */
+  readonly outputSchemaCapable = true;
   private static readonly CLIENT_SIDE_TOOL_NAMES = ['run_skill_script', 'discover_skill', 'Task', 'route_to'];
   private static readonly MAX_RECURSION_DEPTH = 10;
 
@@ -144,6 +146,7 @@ export class OpenAIProvider extends LLMProvider {
   /** Assembled tool definitions (Claude shape): server executor's defs + per-request client_tools. */
   private buildToolDefs(opts: ChatOptions): any[] {
     const tools: any[] = [];
+    if (opts.no_tools) return tools;
     if (this.functionExecutor) tools.push(...this.functionExecutor.getToolDefinitions());
     for (const ct of opts.client_tools ?? []) {
       if (!ct?.name) continue;
@@ -164,7 +167,7 @@ export class OpenAIProvider extends LLMProvider {
     }));
   }
 
-  private buildBody(messages: any[], toolDefs: any[], stream: boolean, toolChoice?: any): Record<string, any> {
+  private buildBody(messages: any[], toolDefs: any[], stream: boolean, toolChoice?: any, outputSchema?: Record<string, any> | null): Record<string, any> {
     const model = this.config.model;
     const body: Record<string, any> = { model, messages };
     if (!this.isReasoningModel(model)) body.temperature = this.config.temperature;
@@ -176,6 +179,19 @@ export class OpenAIProvider extends LLMProvider {
       // Forwarded verbatim (PHP: $options['tool_choice'] ?? 'auto'); ChatController
       // builds the OpenAI-native shape ({type:'function',function:{name}} or 'required').
       body.tool_choice = toolChoice ?? 'auto';
+    }
+    // Constrained decoding via Structured Outputs (every request of the tool loop, as PHP makeRequest).
+    // Requires gpt-4o-2024-08-06+, gpt-4o-mini-2024-07-18+, gpt-4.1+, etc.
+    if (outputSchema && typeof outputSchema === 'object' && !Array.isArray(outputSchema) && Object.keys(outputSchema).length) {
+      body.response_format = {
+        type: 'json_schema',
+        json_schema: {
+          name: outputSchema.name ?? 'output',
+          description: outputSchema.description ?? '',
+          strict: Boolean(outputSchema.strict ?? true),
+          schema: outputSchema.schema ?? {},
+        },
+      };
     }
     if (stream) {
       body.stream = true;
@@ -216,14 +232,14 @@ export class OpenAIProvider extends LLMProvider {
    * tool_call delta appears), accumulates tool_calls (by index) + usage. Mirrors makeRequest +
    * handleStreamingResponse.
    */
-  private async streamOneTurn(messages: any[], toolDefs: any[], sse: SSEStream, toolChoice?: any): Promise<TurnResult> {
+  private async streamOneTurn(messages: any[], toolDefs: any[], sse: SSEStream, toolChoice?: any, outputSchema?: Record<string, any> | null): Promise<TurnResult> {
     const prog = this.progress;
     sse.send('progress', prog.connect);
 
     const res = await fetch(this.endpoint(), {
       method: 'POST',
       headers: this.headers(),
-      body: JSON.stringify(this.buildBody(messages, toolDefs, true, toolChoice)),
+      body: JSON.stringify(this.buildBody(messages, toolDefs, true, toolChoice, outputSchema)),
     });
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => '');
@@ -315,7 +331,7 @@ export class OpenAIProvider extends LLMProvider {
     let processingToolsSent = false;
 
     for (let depth = 0; depth <= OpenAIProvider.MAX_RECURSION_DEPTH; depth++) {
-      const turn = await this.streamOneTurn(messages, toolDefs, sse, opts.tool_choice);
+      const turn = await this.streamOneTurn(messages, toolDefs, sse, opts.tool_choice, opts.output_schema);
       totalInput += turn.inputTokens;
       totalOutput += turn.outputTokens;
       answerText = turn.fullText;
@@ -403,7 +419,7 @@ export class OpenAIProvider extends LLMProvider {
     // the tools, append their results, and re-ask until the model produces a final answer (no tool
     // calls) or we hit the recursion cap.
     for (let depth = 0; depth <= OpenAIProvider.MAX_RECURSION_DEPTH; depth++) {
-      const reqBody = this.buildBody(messages, toolDefs, false, opts.tool_choice);
+      const reqBody = this.buildBody(messages, toolDefs, false, opts.tool_choice, opts.output_schema);
       log.info('[provider] request', {
         provider: this.config.provider_key,
         depth,

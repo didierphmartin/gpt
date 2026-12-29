@@ -23,6 +23,8 @@ interface TurnResult {
  * (makeStreamingRequest + handleToolUseRecursive).
  */
 export class ClaudeProvider extends LLMProvider {
+  /** Applies a node's output schema (PHP OutputSchemaCapable): a forced schema tool, or a prompt hint beside other tools. */
+  readonly outputSchemaCapable = true;
   private static readonly CLIENT_SIDE_TOOL_NAMES = ['run_skill_script', 'discover_skill', 'Task', 'route_to'];
   private static readonly MAX_RECURSION_DEPTH = 10;
 
@@ -92,6 +94,7 @@ export class ClaudeProvider extends LLMProvider {
   /** Assembled tool definitions: per-request client_tools + the server executor's definitions. */
   private buildToolDefs(opts: ChatOptions): any[] {
     const tools: any[] = [];
+    if (opts.no_tools) return tools;
     for (const ct of opts.client_tools ?? []) {
       if (!ct?.name) continue;
       tools.push({ name: ct.name, description: ct.description ?? '', input_schema: ct.input_schema ?? { type: 'object', properties: {}, required: [] } });
@@ -333,24 +336,53 @@ export class ClaudeProvider extends LLMProvider {
   }
 
   /**
+   * Constrained decoding (ClaudeProvider.php::applyOutputSchemaToTools): the schema becomes a synthetic tool.
+   * With no other tools it is forced through tool_choice; otherwise tool_choice stays as it is and the system
+   * prompt tells the model to call the schema tool as its final action.
+   */
+  private applyOutputSchemaToTools(outputSchema: any, tools: any[], toolChoice: any, systemPrompt: string):
+    { tools: any[]; toolChoice: any; systemPrompt: string; schemaToolName: string | null } {
+    if (!outputSchema || typeof outputSchema !== 'object' || Array.isArray(outputSchema) || Object.keys(outputSchema).length === 0) {
+      return { tools, toolChoice, systemPrompt, schemaToolName: null };
+    }
+    const name = outputSchema.name ?? 'output';
+    const description = outputSchema.description ?? 'Return the final answer in this structured format.';
+    const schema = outputSchema.schema ?? { type: 'object', properties: {} };
+    const hasOtherTools = tools.length > 0;
+    const out = [...tools, { name, description, input_schema: schema }];
+    if (!hasOtherTools) {
+      // Force the schema tool — the model has nothing else to call.
+      return { tools: out, toolChoice: `tool:${name}`, systemPrompt, schemaToolName: name };
+    }
+    // Mixed mode: instruct the model to use the schema tool as its final action.
+    systemPrompt += '\n\n## Output format\n'
+      + `When you have your final answer, you MUST call the \`${name}\` tool `
+      + 'with your output formatted according to its schema. '
+      + 'Do not respond with plain text — your final action must be calling this tool.';
+    return { tools: out, toolChoice, systemPrompt, schemaToolName: name };
+  }
+
+  /**
    * Non-streaming chat. Handles the client-tool short-circuit; the server-tool recursive loop is
-   * implemented on the streaming path only for now (the frontend chat always streams).
+   * implemented on the streaming path only for now (the frontend chat always streams). A node's output
+   * schema applies here (PHP applies it in chat(), not in streamChat()).
    */
   async chat(opts: ChatOptions): Promise<ChatResult> {
     if (!this.config.api_key) throw new Error('Claude API key not configured');
 
+    const applied = this.applyOutputSchemaToTools(opts.output_schema, this.buildToolDefs(opts), opts.tool_choice, this.buildSystemPrompt(opts));
+    const { tools, schemaToolName } = applied;
     const body: any = {
       model: this.config.model,
       max_tokens: this.config.max_tokens,
       temperature: this.config.temperature,
-      system: [{ type: 'text', text: this.buildSystemPrompt(opts), cache_control: { type: 'ephemeral' } }],
+      system: [{ type: 'text', text: applied.systemPrompt, cache_control: { type: 'ephemeral' } }],
       messages: this.buildMessages(opts),
       stream: false,
     };
-    const tools = this.buildToolDefs(opts);
     if (tools.length) {
       body.tools = tools;
-      const toolChoice = this.nativeToolChoice(opts.tool_choice);
+      const toolChoice = this.nativeToolChoice(applied.toolChoice);
       if (toolChoice) body.tool_choice = toolChoice;
     }
 
@@ -361,15 +393,21 @@ export class ClaudeProvider extends LLMProvider {
     }
 
     const blocks: any[] = Array.isArray(json.content) ? json.content : [];
-    const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    // The schema tool is terminal: its input IS the final structured output (PHP extractTextResponse).
+    const schemaBlock = schemaToolName !== null ? blocks.find((b) => b.type === 'tool_use' && b.name === schemaToolName) : undefined;
+    const text = schemaBlock
+      ? JSON.stringify(schemaBlock.input ?? {})
+      : blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
     const input = json.usage?.input_tokens ?? 0;
     const output = json.usage?.output_tokens ?? 0;
     const usage = { input_tokens: input, output_tokens: output, total_tokens: input + output, function_calls: 0 };
 
-    const toolBlocks = blocks.filter((b) => b.type === 'tool_use');
+    // PHP hasToolUse: the schema tool never enters the tool loop.
+    const toolBlocks = blocks.filter((b) => b.type === 'tool_use' && (schemaToolName === null || b.name !== schemaToolName));
     if (toolBlocks.length > 0 && toolBlocks.every((b) => this.isClientSide(b.name, opts))) {
       const toolCalls = toolBlocks.map((b) => ({ id: b.id, name: b.name, input: b.input ?? {} }));
-      return { text, usage, model: this.config.model, provider: 'claude', pending_client_tool_call: true, pending_tool_calls: toolCalls };
+      const pendingText = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
+      return { text: pendingText, usage, model: this.config.model, provider: 'claude', pending_client_tool_call: true, pending_tool_calls: toolCalls };
     }
 
     return { text, usage, model: this.config.model, provider: 'claude' };

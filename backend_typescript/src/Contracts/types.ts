@@ -59,6 +59,13 @@ export interface ChatOptions {
   pdf_attachments?: NativeAttachment[];
   /** Per-agent thinking switch (agent settings.thinking): 'on' | 'off'; absent = provider default. */
   thinking?: 'on' | 'off';
+  /**
+   * A workflow node's output schema ({ name, description, strict, schema }), applied by the providers that
+   * can force it (Claude, OpenAI, Gemini — see Services/OutputSchema).
+   */
+  output_schema?: Record<string, any> | null;
+  /** No tools at all on this call: neither the executor's nor client_tools (PHP options 'tools' => []). */
+  no_tools?: boolean;
 }
 
 export interface ChatUsage {
