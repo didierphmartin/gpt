@@ -198,6 +198,22 @@ class ADKGenerator
             $add('common', self::skillRunnerBlock());
         }
 
+        // Emitted only when a node has an output schema (a dispatcher's never counts: its answer is its route),
+        // so a workflow without one compiles exactly as before.
+        $needsSchema = false;
+        foreach ($analyzed['agents'] as $sid => $agent) {
+            if (self::outputSchemaOf($analyzed, (string) $sid) !== null) { $needsSchema = true; break; }
+        }
+        if ($needsSchema) {
+            $add('common', self::banner('OUTPUT SCHEMA',
+                'A node with an output schema answers with JSON that follows it:',
+                'ADK\'s LlmAgent(output_schema=...) asks the provider for that JSON',
+                '(Gemini response schema, LiteLLM response_format for the others).',
+                'A node with tools or skill steps ends with a tool-less structuring',
+                'turn that carries the schema. The node output is the JSON text.'));
+            $add('common', self::outputSchemaBlock());
+        }
+
         // catalog must be defined after build_tools_from_catalog() (from adkToolBuilderBlock).
         $add('common', '# The tool objects agents reference by name as catalog["<tool>"].');
         $add('common', 'catalog = build_tools_from_catalog()');
@@ -1343,14 +1359,23 @@ TXT;
 
             $thinkPy = in_array($thinking, ['on', 'off'], true) ? '"' . $thinking . '"' : 'None';
             $model = '_make_model("' . $ag['provider'] . '", "' . $ag['model'] . '", thinking=' . $thinkPy . ')';
-            $agentVar    = $hasSkills ? "node_{$id}_agent" : "node_{$id}";
-            $agentOutKey = $hasSkills ? "node_{$id}_agent" : "node_{$id}";
+            // OUTPUT SCHEMA: a tool-less node without skills carries it on its own LlmAgent (one call); any other
+            // node ends with a structuring step, because ADK pairs a schema with tools only through its
+            // set_model_response tool, which for a dict schema declares a bare `response: object` (the schema's
+            // fields never reach the model).
+            $schema      = self::outputSchemaOf($analyzed, (string) $id);
+            $schemaPy    = $schema === null ? '' : self::outputSchemaPy($schema, (string) $ag['provider']);
+            $schemaOnAgent = $schema !== null && !$hasSkills && $toolExprs === [];
+            $schemaStep    = $schema !== null && !$schemaOnAgent;
+            $wrapped     = $hasSkills || $schemaStep;   // node_<id> is a SequentialAgent of steps
+            $agentVar    = $wrapped ? "node_{$id}_agent" : "node_{$id}";
+            $agentOutKey = $wrapped ? "node_{$id}_agent" : "node_{$id}";
 
             $entry  = (isset($docById[(string) $id]) ? PythonEmitHelpers::nodeCommentBlock($docById[(string) $id]) . "\n" : '');
             foreach ($clampNotes as $cn) {
                 $entry .= "# constraint clamp: {$cn}\n";
             }
-            $entry .= "{$agentVar} = LlmAgent(\n";
+            $entry .= "{$agentVar} = " . ($schemaOnAgent ? '_SchemaLlmAgent' : 'LlmAgent') . "(\n";
             $entry .= "    name=\"{$agentVar}\",\n";
             $entry .= "    model={$model},\n";
             // Ground the model in TODAY (runtime date, evaluated at import) — without
@@ -1359,6 +1384,9 @@ TXT;
             // parents' outputs are appended from state at call time.
             $entry .= "    instruction=_agent_instruction(" . PythonEmitHelpers::pyStr($instr) . ", {$parentKeysPy}),\n";
             $entry .= "    tools={$toolsPy},\n";
+            if ($schemaOnAgent) {
+                $entry .= "    output_schema={$schemaPy},   # the node's output schema\n";
+            }
             // Emit the agent-form values verbatim — never override a form-stated
             // parameter. If a value is invalid for a model (e.g. Kimi K2 requires
             // temperature 0.6), that's surfaced to the user to fix in the form.
@@ -1382,15 +1410,15 @@ TXT;
             $entry .= "    output_key=\"{$agentOutKey}\",\n";
             $entry .= ")";
 
+            $prev      = "node_{$id}_agent";
+            $subAgents = ["node_{$id}_agent"];
             if ($hasSkills) {
-                $prev      = "node_{$id}_agent";
-                $subAgents = ["node_{$id}_agent"];
                 foreach ($skills as $k => $skill) {
                     $stepNo  = $k + 1;
                     $isLast  = ($stepNo === count($skills));
                     $llmVar  = "node_{$id}_skill_{$stepNo}_llm";       // the skill's LLM turn
                     $capVar  = "node_{$id}_skill_{$stepNo}";           // capture = the step's output
-                    $stepOut = $isLast ? "node_{$id}" : $capVar;       // last capture writes the node key
+                    $stepOut = $isLast && !$schemaStep ? "node_{$id}" : $capVar;   // last capture writes the node key
                     if (isset($skill['dir'])) {
                         $dir        = addslashes($skill['dir']);
                         $dirLiteral = "\"{$dir}\"";
@@ -1427,8 +1455,35 @@ TXT;
                     $subAgents[] = $capVar;
                     $prev        = $capVar;   // next skill reads the capture's output
                 }
+            }
+            if ($schemaStep) {
+                // The node's final answer as the schema's JSON: a tool-less turn on the node's model and budget,
+                // reading the last step's output (the agent's, or the last skill capture's).
+                $schemaVar = "node_{$id}_schema";
+                $entry .= "\n\n# Output schema for node {$id}: a tool-less turn gives the final answer as the schema's JSON.\n";
+                $entry .= "{$schemaVar} = _SchemaLlmAgent(\n";
+                $entry .= "    name=\"{$schemaVar}\",\n";
+                $entry .= "    model={$model},\n";
+                $entry .= "    instruction=_StructuredAnswer.instruction(\"{$prev}\", "
+                    . PythonEmitHelpers::pyStr((string) ($schema['description'] ?? '')) . "),\n";
+                $entry .= "    tools=[],\n";
+                $entry .= "    output_schema={$schemaPy},   # the node's output schema\n";
+                if ($ag['temperature'] !== null || $ag['max_tokens'] !== null) {
+                    $ckwargs = [];
+                    if ($ag['temperature'] !== null) $ckwargs[] = "temperature=" . json_encode($ag['temperature']);
+                    if ($ag['max_tokens'] !== null)  $ckwargs[] = "max_output_tokens=" . json_encode($ag['max_tokens']);
+                    $entry .= "    generate_content_config=types.GenerateContentConfig(" . implode(", ", $ckwargs) . "),\n";
+                }
+                $entry .= "    include_contents='none',\n";
+                $entry .= "    output_key=\"node_{$id}\",\n";
+                $entry .= ")";
+                $subAgents[] = $schemaVar;
+            }
+            if ($wrapped) {
                 $subList = implode(', ', $subAgents);
-                $entry .= "\n\n# Node {$id}: agent then mandatory skill pipeline (LLM turn + capture per skill); this is what the layering references.\n";
+                $what = $hasSkills ? ('mandatory skill pipeline (LLM turn + capture per skill)' . ($schemaStep ? ', then the output schema turn' : ''))
+                    : 'the output schema turn';
+                $entry .= "\n\n# Node {$id}: agent then {$what}; this is what the layering references.\n";
                 $entry .= "node_{$id} = SequentialAgent(\n    name=\"node_{$id}\",\n    sub_agents=[{$subList}],\n)";
             }
 
@@ -1440,6 +1495,134 @@ TXT;
     private static function agentsBlock(array $analyzed): string
     {
         return implode("\n\n", self::agentEntries($analyzed));
+    }
+
+    /**
+     * The node's output schema ({ name, description, strict, schema }, WorkflowGraphAnalyzer), or null. A
+     * dispatcher has none: its answer is its route (the editor's routing turn carries no schema either).
+     */
+    private static function outputSchemaOf(array $analyzed, string $id): ?array
+    {
+        $schema = $analyzed['agents'][$id]['output_schema'] ?? null;
+        if (!is_array($schema) || !is_array($schema['schema'] ?? null)) {
+            return null;
+        }
+        return isset(WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'][$id]) ? null : $schema;
+    }
+
+    /** The Python expression ADK's output_schema gets: the JSON Schema as a dict, shaped for the node's provider. */
+    private static function outputSchemaPy(array $schema, string $provider): string
+    {
+        return '_StructuredAnswer.schema_for(' . PythonEmitHelpers::pyStr($provider) . ', '
+            . PythonEmitHelpers::pyLiteral(self::jsonSchemaMaps($schema['schema'])) . ')';
+    }
+
+    /** A decoded JSON Schema's empty maps (properties: {} decodes to []) stay maps in the emitted dict. */
+    private static function jsonSchemaMaps(mixed $node): mixed
+    {
+        if (!is_array($node)) {
+            return $node;
+        }
+        $out = [];
+        foreach ($node as $k => $v) {
+            $out[$k] = in_array($k, ['properties', '$defs', 'definitions', 'patternProperties'], true) && $v === []
+                ? new \stdClass() : self::jsonSchemaMaps($v);
+        }
+        return $out;
+    }
+
+    /** _StructuredAnswer (the schema per provider, the structuring turn's prompt) and _SchemaLlmAgent. */
+    private static function outputSchemaBlock(): string
+    {
+        return <<<'PY'
+class _StructuredAnswer:
+    """A node's output schema, applied through ADK's LlmAgent(output_schema=...): ADK sends the JSON Schema to the
+    provider (Gemini: response schema; Claude / OpenAI through LiteLLM: response_format json_schema) and parses the
+    answer. A node with tools or skill steps gets a last, tool-less turn (instruction() below) that carries the
+    schema."""
+
+    # The fields google-genai's Schema takes (it inlines $defs / $ref itself); any other JSON Schema keyword
+    # ($schema, $id, oneOf...) makes it refuse the whole schema.
+    GENAI_KEYS = frozenset({f.alias or n for n, f in types.Schema.model_fields.items()} | {"$ref", "$defs"})
+    MAPS = ("properties", "$defs", "defs")   # name -> schema: the names are data, not keywords
+
+    @classmethod
+    def schema_for(cls, provider: str, schema: dict) -> dict:
+        """The schema as the node's model takes it: Gemini (native) gets google-genai's subset, the rest as is."""
+        schema = cls._one_type(schema)
+        match (provider or "").lower():
+            case "gemini" | "google" | "google-genai":
+                return cls._genai(schema)
+            case _:
+                return schema
+
+    @classmethod
+    def _one_type(cls, node):
+        """"type": ["string", "null"] as the equivalent anyOf of one type each. LlmAgent checks output_schema
+        against google-genai's Schema too, which crashes on a list of types (AttributeError, not a validation
+        error), whatever the provider."""
+        if isinstance(node, list):
+            return [cls._one_type(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        node = {key: cls._one_type(value) for key, value in node.items()}
+        kinds = node.get("type")
+        if not isinstance(kinds, list):
+            return node
+        rest = {key: value for key, value in node.items() if key != "type"}
+        branches = [{"type": "null"} if kind == "null" else {**rest, "type": kind} for kind in kinds]
+        return branches[0] if len(branches) == 1 else {"anyOf": branches}
+
+    @classmethod
+    def _genai(cls, node):
+        if isinstance(node, list):
+            return [cls._genai(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key not in cls.GENAI_KEYS:
+                continue
+            if key in cls.MAPS and isinstance(value, dict):
+                out[key] = {name: cls._genai(sub) for name, sub in value.items()}
+            else:
+                out[key] = cls._genai(value)
+        return out
+
+    @staticmethod
+    def instruction(input_key: str, description: str = ""):
+        """The structuring turn's prompt (a callable, used verbatim): the previous step's answer, as the schema's JSON."""
+        def _instr(ctx):
+            return ("Give the ANSWER below as JSON that follows the required output schema"
+                    + (" (" + description + ")" if description else "") + ". Keep its content and its language; "
+                    "do not add facts or commentary.\n\n=== ANSWER ===\n" + str(ctx.state.get(input_key, "")))
+        return _instr
+
+    @staticmethod
+    def as_text(value) -> str:
+        """The node output: the parsed answer as JSON text (what the next node, the Output node and the run read)."""
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+class _SchemaLlmAgent(LlmAgent):
+    """An LlmAgent with an output_schema whose output_key holds JSON TEXT: ADK stores the parsed answer (a dict);
+    the nodes of this workflow exchange text. The final event carries the same text."""
+
+    async def _run_async_impl(self, ctx):
+        try:
+            async for event in super()._run_async_impl(ctx):
+                delta = event.actions.state_delta if event.actions else None
+                if event.author == self.name and delta and self.output_key in delta:
+                    text = _StructuredAnswer.as_text(delta[self.output_key])
+                    delta[self.output_key] = text
+                    if event.content and event.content.parts:
+                        event.content = types.Content(role="model", parts=[types.Part(text=text)])
+                yield event
+        except ValueError as e:
+            if not str(e).startswith("Invalid JSON"):
+                raise
+            raise RuntimeError(f"{self.name}: the answer is not the JSON its output schema asks for ({e})") from e
+PY;
     }
 
     /**
