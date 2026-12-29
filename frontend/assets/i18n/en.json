@@ -121,6 +121,7 @@
   "genesis": {
     "promoteAgain": "This skill was made with an earlier version of skill promotion. Promote workflow #{{id}} again to update it.",
     "workflowBusy": "Workflow #{{id}} can't start while another workflow is running. To put one workflow inside another, use a Workflow node.",
+    "skillExists": "A skill named \"{{name}}\" already exists, so nothing was created. To create this one, delete or rename the existing skill first.",
     "compiledOpenFailed": "Workflow #{{id}} could not be opened, so it was not compiled.",
     "compiledSwarm": "A swarm (conversation) workflow cannot be a compiled skill yet: choose Interpreted.",
     "compiledOutOfDate": "Workflow #{{id}} changed since it was compiled for {{framework}}. Compile it again (Compile menu), or promote it again.",

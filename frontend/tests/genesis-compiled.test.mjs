@@ -164,14 +164,14 @@ test('without parameters, the run steps do not point at "the parameters document
 // ---- compiled = the workflow's program for a chosen framework ----
 
 /** The dialog over a fake DOM: `dialog.click()` approves, `dialog.select` is the framework choice. */
-function openDialog({ packages = [], mode = 'compiled', editor = null } = {}) {
+function openDialog({ packages = [], mode = 'compiled', editor = null, existing = [] } = {}) {
     const g = loadGenesis({ editor });
     g.localFs = {
         getStatus: async () => ({ state: 'granted' }),
         resolvePath: async (path) => (packages.includes(path) ? {} : null),
     };
     g.written = [];
-    g.skillsFs = { mode: async () => 'folder', writeSkillFiles: async (name, files) => { g.written.push({ name, files }); } };
+    g.skillsFs = { mode: async () => 'folder', skillExists: async (name) => existing.includes(name), writeSkillFiles: async (name, files) => { g.written.push({ name, files }); } };
     g.bodies = [];
     g.fetch = async (url, opts = {}) => {
         if (opts.body) g.bodies.push(JSON.parse(opts.body));
@@ -265,6 +265,18 @@ test('a compiler refusal stops the build: no files, and the toast says why', asy
     assert.deepEqual(d.g.written, []);
     assert.match(d.toastText(), /Loop not supported/);
     assert.equal(d.g.bodies.at(-1).outcome, 'failed');
+});
+
+test('a skill of the same name is never replaced: nothing compiled, nothing written, the toast says why', async () => {
+    for (const mode of ['compiled', 'interpreted']) {
+        const { calls, editor } = compilingEditor();
+        const d = openDialog({ mode, editor, existing: ['convert-all'] });
+        await d.click();
+        assert.deepEqual(calls, [], mode);
+        assert.deepEqual(d.g.written, [], mode);
+        assert.match(d.toastText(), /A skill named "convert-all" already exists, so nothing was created\. To create this one, delete or rename the existing skill first\./, mode);
+        assert.equal(d.g.bodies.at(-1).outcome, 'failed', mode);
+    }
 });
 
 test('an interpreted build compiles nothing', async () => {

@@ -121,6 +121,7 @@
   "genesis": {
     "promoteAgain": "Esta habilidad se creó con una versión anterior de la promoción a habilidad. Vuelve a promover el workflow #{{id}} para actualizarla.",
     "workflowBusy": "El workflow #{{id}} no puede iniciarse mientras se ejecuta otro workflow. Para incluir un workflow dentro de otro, utilice un nodo Workflow.",
+    "skillExists": "Ya existe una habilidad llamada «{{name}}», por lo que no se creó nada. Para crear esta, elimine o cambie el nombre de la habilidad existente primero.",
     "compiledOpenFailed": "No se pudo abrir el workflow #{{id}}, así que no se compiló.",
     "compiledSwarm": "Un workflow swarm (conversación) aún no puede ser una habilidad compilada: elija Interpretado.",
     "compiledOutOfDate": "El workflow #{{id}} cambió desde que se compiló para {{framework}}. Vuelva a compilarlo (menú Compilar) o promuévalo de nuevo.",

@@ -29,7 +29,7 @@ function loadGenesis(runAnswer) {
             if (url.endsWith('/genesis/authorize')) return { json: async () => ({ success: true, allowed: true }) };
             return { json: async () => ({ success: true }) };
         },
-        skillsFs: { written: [], mode: async () => 'volume',
+        skillsFs: { written: [], mode: async () => 'volume', skillExists: async () => false,
             async writeSkillFiles(name, files) { this.written.push({ name, files }); } },
     };
     ctx.window = ctx;

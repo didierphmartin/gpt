@@ -507,6 +507,11 @@ if __name__ == "__main__":
     async function writeSkillFolder(p) {
         delete p.compileNotice;   // a retry must not show an earlier attempt's warning
         await requireLocalFs();
+        // Never replace a skill of the same name: refuse before compiling or writing anything.
+        if (await window.skillsFs.skillExists(p.skill_name)) {
+            throw new Error(t('genesis.skillExists', 'A skill named "{{name}}" already exists, so nothing was created. To create this one, delete or rename the existing skill first.')
+                .replace('{{name}}', p.skill_name));
+        }
         const wfId = workflowIdOf(p);
 
         const framework = wfId !== null && p.execution?.mode === 'compiled' ? p.execution.framework : null;
