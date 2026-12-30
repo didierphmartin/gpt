@@ -19,12 +19,25 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import traceEvents from 'node:trace_events';
+import v8 from 'node:v8';
+import workerThreads from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = ['code_node_run.mjs', 'code_node_mcp_worker.mjs'];
 const INPUT_ROOT = '/scratch/input';
-export const OLD_NODE_ERROR = 'code nodes on this server need Node.js 22 or later (set CODE_NODE_NODE to its path)';
+/** The oldest Node that runs the launcher: `--permission` without `--experimental-permission` exists from 22.13. */
+export const MIN_NODE = '22.13';
+export const OLD_NODE_ERROR = `code nodes on this server need Node.js ${MIN_NODE} or later (set CODE_NODE_NODE to its path)`;
+
+/** Is the Node version string ("22.14.0") older than MIN_NODE. */
+export function nodeTooOld(version) {
+    const [maj, min] = String(version).split('.').map(Number);
+    const [needMaj, needMin] = MIN_NODE.split('.').map(Number);
+    return maj < needMaj || (maj === needMaj && min < needMin);
+}
 
 /** The real path of p (macOS /tmp -> /private/tmp); p resolved when it does not exist (yet). */
 function real(p) {
@@ -103,21 +116,38 @@ _code_res_json = json.dumps(_res, ensure_ascii=False)
 `;
 
 /**
- * Node permission mode refuses process.binding, which Pyodide's start-up calls for 'constants' only: answer that
- * one, refuse the rest.
+ * What the permission model leaves open to code that escapes to Node's globalThis, closed before Pyodide loads:
+ * - the inherited environment (backend keys, DB password): every variable is removed (the launcher needs none);
+ * - signals to other processes of the same user (process.kill / _kill could stop the backend);
+ * - native bindings and addons (process.binding answers 'constants' only, which Pyodide's start-up asks for, since
+ *   permission mode refuses the real one; _linkedBinding and dlopen refused);
+ * - new workers (a worker has its own, unpatched process object);
+ * - files Node writes natively despite no fs-write permission: trace_events logs and near-heap-limit snapshots.
+ * process.getBuiltinModule('process') is this same object; syncBuiltinESMExports carries the changes to the ESM
+ * named exports (import('node:process').kill and the like).
  */
-function restrictBinding() {
+export function lockDown() {
+    for (const k of Object.keys(process.env)) delete process.env[k];
+    const refuse = (what) => function refused() { throw new Error(`${what} is not allowed in a code node`); };
     const constants = { fs: fs.constants, os: os.constants };
     process.binding = (name) => {
         if (name === 'constants') return constants;
         throw new Error(`binding ${name} refused`);
     };
+    process._linkedBinding = refuse('process._linkedBinding');
+    process.dlopen = refuse('process.dlopen');
+    process.kill = refuse('process.kill');
+    process._kill = refuse('process._kill');
+    workerThreads.Worker = refuse('Worker');
+    traceEvents.createTracing = refuse('trace_events');
+    v8.setHeapSnapshotNearHeapLimit = refuse('v8.setHeapSnapshotNearHeapLimit');
+    syncBuiltinESMExports();
 }
 
 async function runNode(req, harnessDir, pyodideDir) {
     const harness = fs.readFileSync(path.join(harnessDir, 'code_node_harness.py'), 'utf8');
     const { parents, staged } = stageFiles(req.parents || []);
-    restrictBinding();
+    lockDown();
     const { loadPyodide } = await import(pathToFileURL(path.join(pyodideDir, 'pyodide.mjs')).href);
     // Pyodide's own output goes to stderr: stdout carries the result alone.
     const toStderr = (line) => process.stderr.write(`${line}\n`);
@@ -152,7 +182,7 @@ function print(result, code) {
 }
 
 async function main() {
-    if (Number(process.versions.node.split('.')[0]) < 22) {
+    if (nodeTooOld(process.versions.node)) {
         print(errorResult(OLD_NODE_ERROR), 1);
         return;
     }
