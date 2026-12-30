@@ -15,6 +15,9 @@
  * /scratch/input/<sender>/<name> (the editor's layout, code-node.js stagedFiles); its `path` becomes that location.
  * Node's permission model (no fs write, no child process, fs read only of what nodeFlags lists) holds even for code
  * that gets past the harness's import check and reaches Node's globalThis.
+ *
+ * call_tool goes to code_node_mcp_worker.mjs, a worker thread started before Pyodide loads, which alone holds the
+ * servers' URLs and headers (mcpBridge): Python's call stays synchronous, and no header value enters Pyodide.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,12 +25,15 @@ import path from 'node:path';
 import nodeModule, { syncBuiltinESMExports } from 'node:module';
 import traceEvents from 'node:trace_events';
 import v8 from 'node:v8';
-import workerThreads from 'node:worker_threads';
+import workerThreads, { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = ['code_node_run.mjs', 'code_node_mcp_worker.mjs'];
 const INPUT_ROOT = '/scratch/input';
+const MCP_WORKER = path.join(SCRIPT_DIR, 'code_node_mcp_worker.mjs');
+/** The private name the bridge is registered under, for PREP only: unregistered before the user's code runs. */
+const BRIDGE_MODULE = '_cn_bridge';
 /** The oldest Node that runs the launcher: `--permission` without `--experimental-permission` exists from 22.13. */
 export const MIN_NODE = '22.13';
 export const OLD_NODE_ERROR = `code nodes on this server need Node.js ${MIN_NODE} or later (set CODE_NODE_NODE to its path)`;
@@ -133,7 +139,13 @@ _scrub_js()
 del _scrub_js
 `;
 
-const DRIVER = `
+/**
+ * Before SCRUB: load the harness and build the transport, which keeps the bridge's call function in its closure
+ * (SCRUB leaves closures alone) and drops the bridge module, so the user's code cannot import it. The bridge speaks
+ * JSON text: {"result": ...} -> the tool result; {"tool_error": ...} -> ToolError as is; {"error": ...} -> an
+ * exception the harness reports as "<server>.<tool>: <error>" (McpTransport's raised exceptions).
+ */
+const PREP = `
 import json, sys, types
 _req = json.loads(_code_req_json)
 del _code_req_json
@@ -141,15 +153,67 @@ _h = types.ModuleType("code_node_harness")
 exec(_req["harness"], _h.__dict__)
 sys.modules["code_node_harness"] = _h
 
-def _transport(server, tool, args):
-    raise _h.ToolError("no MCP server on this node")
+def _make_transport():
+    import ${BRIDGE_MODULE}
+    call = ${BRIDGE_MODULE}.call
+    del sys.modules["${BRIDGE_MODULE}"]
 
+    def _transport(server, tool, args):
+        answer = json.loads(call(server, tool, json.dumps(args or {})))
+        if "result" in answer:
+            return answer["result"]
+        if "tool_error" in answer:
+            raise _h.ToolError(answer["tool_error"])
+        raise ConnectionError(answer.get("error") or "invalid response")
+    return _transport
+
+_transport = _make_transport()
+del _make_transport
+`;
+
+const DRIVER = `
 _res = _h.execute(_req["source"], _h.decode_input(_req["parents"], _req["user_prompt"]),
                   _req["exits"], _req["servers"], _transport, int(_req["timeout_s"]), threaded=False,
                   node_name=_req.get("name") or "", args=_req.get("args"),
                   arg_decls=_req.get("arg_decls"), meta=_h.received_meta(_req["parents"]), loop=_req.get("loop"))
 _code_res_json = json.dumps(_res, ensure_ascii=False)
 `;
+
+/**
+ * Start the MCP worker, which alone holds `servers` (URLs and headers), and return the synchronous bridge
+ * call(server, tool, argsJson) -> answer JSON text. The call is posted on a MessageChannel; this thread sleeps in
+ * Atomics.wait until the worker sets the shared flag (or timeout_s passes), then reads the answer with
+ * receiveMessageOnPort. Each call has an id: a late answer to a call that timed out is dropped. The worker gets an
+ * empty environment. Must run before lockDown(), which refuses new workers.
+ */
+export function mcpBridge(servers, timeoutS, { workerPath = MCP_WORKER } = {}) {
+    const flag = new Int32Array(new SharedArrayBuffer(4));
+    const { port1, port2 } = new MessageChannel();
+    const worker = new workerThreads.Worker(workerPath, {
+        workerData: { servers: servers || {}, timeout_s: timeoutS, flag, port: port2 },
+        transferList: [port2], env: {}, stdout: true, stderr: true,
+    });
+    worker.unref();
+    port1.unref();
+    let seq = 0;
+    return function call(server, tool, argsJson) {
+        const id = ++seq;
+        const deadline = Date.now() + timeoutS * 1000;
+        Atomics.store(flag, 0, 0);
+        port1.postMessage({ id, server: String(server), tool: String(tool), args: String(argsJson) });
+        for (;;) {
+            Atomics.wait(flag, 0, 0, Math.max(0, deadline - Date.now()));
+            Atomics.store(flag, 0, 0);
+            for (let m = receiveMessageOnPort(port1); m; m = receiveMessageOnPort(port1)) {
+                if (m.message && m.message.id === id) return m.message.answer;
+            }
+            if (Date.now() >= deadline) {
+                return JSON.stringify({ tool_error: `${server}.${tool}: MCP server '${server}' did not answer within ${timeoutS}s` });
+            }
+        }
+    };
+}
+
 
 /**
  * What the permission model leaves open to code that escapes to Node's globalThis, closed before Pyodide loads:
@@ -190,6 +254,10 @@ export function lockDown() {
 async function runNode(req, harnessDir, pyodideDir) {
     const harness = fs.readFileSync(path.join(harnessDir, 'code_node_harness.py'), 'utf8');
     const { parents, staged } = stageFiles(req.parents || []);
+    // The worker gets the servers' URLs and headers; this thread keeps their names only.
+    const serverNames = Object.keys(req.servers || {});
+    const bridge = mcpBridge(req.servers, Number(req.timeout_s) || 0);
+    delete req.servers;
     lockDown();
     const { loadPyodide } = await import(pathToFileURL(path.join(pyodideDir, 'pyodide.mjs')).href);
     // Pyodide's own output goes to stderr: stdout carries the result alone.
@@ -205,9 +273,11 @@ async function runNode(req, harnessDir, pyodideDir) {
     pyodide.globals.set('_code_req_json', JSON.stringify({
         harness, source: req.source, exits: req.exits, timeout_s: req.timeout_s, parents,
         user_prompt: req.user_prompt || '', name: req.name, args: req.args, arg_decls: req.arg_decls,
-        loop: req.loop, servers: Object.keys(req.servers || {}),
+        loop: req.loop, servers: serverNames,
     }));
-    for (const name of ['pyodide_js', 'js']) pyodide.unregisterJsModule(name);
+    pyodide.registerJsModule(BRIDGE_MODULE, { call: bridge });
+    pyodide.runPython(PREP);
+    for (const name of ['pyodide_js', 'js', BRIDGE_MODULE]) pyodide.unregisterJsModule(name);
     pyodide.runPython(SCRUB);
     pyodide.runPython(DRIVER);
     return JSON.parse(pyodide.globals.get('_code_res_json'));

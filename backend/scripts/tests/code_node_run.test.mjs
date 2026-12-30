@@ -1,13 +1,14 @@
-// code_node_run.mjs: the harness in Pyodide under a permission-restricted Node (no MCP yet).
+// code_node_run.mjs: the harness in Pyodide under a permission-restricted Node; MCP calls through its worker.
 // Run: node --test backend/scripts/tests/code_node_run.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MIN_NODE, OLD_NODE_ERROR, nodeFlags, nodeTooOld } from '../code_node_run.mjs';
+import { MIN_NODE, OLD_NODE_ERROR, mcpBridge, nodeFlags, nodeTooOld } from '../code_node_run.mjs';
 
 // Real paths, as the executors pass them (frontend/vendor/pyodide may be a symlink).
 const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'));
@@ -270,12 +271,208 @@ test('the minimum Node is 22.13 (--permission without --experimental-permission)
     assert.equal(nodeTooOld('23.0.0'), false);
 });
 
-test('call_tool has no MCP server yet: ToolError', () => {
+test('call_tool to a server that does not answer the handshake: ToolError', () => {
     const res = runNode(req('def run(input, call_tool):\n    return {"route": "done", "output": call_tool("stub", "echo", {})}\n',
-        { servers: { stub: { url: 'http://127.0.0.1:9/mcp', headers: {} } } }));
+        { servers: { stub: { url: 'http://127.0.0.1:9', headers: {} } } }));
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.route, 'error');
-    assert.match(res.output_text, /ToolError: no MCP server on this node/);
+    assert.match(res.output_text, /ToolError: stub\.echo: MCP server 'stub' did not accept the handshake/);
+});
+
+// --- MCP through the worker, against a local stub server ---
+
+/** The launcher spawned without blocking this process, so the stub below can answer it. */
+function runNodeAsync(r) {
+    return new Promise((resolve, reject) => {
+        const flags = nodeFlags(SCRIPT_DIR, HARNESS_DIR, PYODIDE_DIR, inputPaths(r));
+        const p = spawn(process.execPath, [...flags, LAUNCHER, HARNESS_DIR, PYODIDE_DIR], { stdio: ['pipe', 'pipe', 'pipe'] });
+        let out = '', err = '';
+        const timer = setTimeout(() => p.kill('SIGKILL'), 60000);
+        p.stdout.on('data', (c) => { out += c; });
+        p.stderr.on('data', (c) => { err += c; });
+        p.on('error', reject);
+        p.on('close', () => {
+            clearTimeout(timer);
+            try { resolve({ res: JSON.parse(out), stderr: err }); } catch (e) { reject(new Error(`no result: ${out} ${err}`)); }
+        });
+        p.stdin.end(JSON.stringify(r));
+    });
+}
+
+/**
+ * An MCP server at <url> (= http://127.0.0.1:<port>/srv): /srv/mcp is a 404, so the client falls back to /srv.
+ * initialize answers JSON with Mcp-Session-Id; tools/call answers SSE (echo) or a JSON-RPC error (fail), and wants
+ * the session id. seen = every request's path, headers and body.
+ */
+async function mcpStub() {
+    const seen = [];
+    const server = http.createServer((rq, rs) => {
+        let body = '';
+        rq.on('data', (c) => { body += c; });
+        rq.on('end', () => {
+            const msg = body ? JSON.parse(body) : {};
+            seen.push({ path: rq.url, headers: rq.headers, body: msg });
+            if (rq.url !== '/srv') { rs.writeHead(404); rs.end('not here'); return; }
+            if (msg.method === 'initialize') {
+                rs.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'sess-1' });
+                rs.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'stub', version: '1' } } }));
+            } else if (msg.method === 'notifications/initialized') {
+                rs.writeHead(202); rs.end();
+            } else if (rq.headers['mcp-session-id'] !== 'sess-1') {
+                rs.writeHead(400); rs.end('no session');
+            } else if (msg.params.name === 'echo') {
+                rs.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                rs.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(msg.params.arguments) }] } })}\n\n`);
+            } else {
+                rs.writeHead(200, { 'Content-Type': 'application/json' });
+                rs.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'boom from server' } }));
+            }
+        });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    return { url: `http://127.0.0.1:${server.address().port}/srv`, seen, close: () => new Promise((r) => server.close(r)) };
+}
+
+const STUB_SERVERS = (url) => ({ stub: { url, headers: { 'X-Key': 'secret' } } });
+
+test('mcp: call_tool returns the stub\'s result; the stub saw the stored header and the session id', async () => {
+    const stub = await mcpStub();
+    try {
+        const { res } = await runNodeAsync(req('def run(input, call_tool):\n    return {"route": "done", "output": call_tool("stub", "echo", {"x": 1})}\n',
+            { exits: ['done'], servers: STUB_SERVERS(stub.url) }));
+        assert.equal(res.ok, true, JSON.stringify(res));
+        assert.equal(res.route, 'done', res.output_text);
+        assert.deepEqual(JSON.parse(res.output_text), { x: 1 });
+        assert.equal(res.tool_calls.length, 1);
+        assert.equal(res.tool_calls[0].ok, true);
+        assert.deepEqual(stub.seen.map((s) => [s.path, s.body.method]), [
+            ['/srv/mcp', 'initialize'], ['/srv', 'initialize'], ['/srv', 'notifications/initialized'], ['/srv', 'tools/call']]);
+        for (const s of stub.seen) assert.equal(s.headers['x-key'], 'secret');
+        const init = stub.seen[1].body;
+        assert.equal(init.params.protocolVersion, '2025-06-18');
+        assert.deepEqual(init.params.clientInfo, { name: 'synergyai-code-node', version: '1.0' });
+        assert.equal(stub.seen[3].headers['mcp-session-id'], 'sess-1');
+        assert.deepEqual(stub.seen[3].body.params, { name: 'echo', arguments: { x: 1 } });
+    } finally {
+        await stub.close();
+    }
+});
+
+test('mcp: a JSON-RPC error is the harness\'s ToolError with the server\'s message', async () => {
+    const stub = await mcpStub();
+    try {
+        const { res } = await runNodeAsync(req('def run(input, call_tool):\n    return {"route": "done", "output": call_tool("stub", "fail", {})}\n',
+            { servers: STUB_SERVERS(stub.url) }));
+        assert.equal(res.ok, true, JSON.stringify(res));
+        assert.equal(res.route, 'error');
+        assert.match(res.output_text, /ToolError: stub\.fail: boom from server/);
+    } finally {
+        await stub.close();
+    }
+});
+
+test('mcp: the header value is nowhere in Python and the bridge module cannot be imported', async () => {
+    const stub = await mcpStub();
+    const source = String.raw`
+import gc, os, sys
+
+def run(input, call_tool):
+    call_tool("stub", "echo", {"y": 2})
+    needle = "".join(["sec", "ret"])
+    header = "".join(["x-", "key"])
+    def leaks(s):
+        # the value itself, or any text naming the header next to it ("secrets.py" in the stdlib is no leak)
+        s = s if isinstance(s, str) else s.decode("latin-1")
+        return s == needle or (needle in s and header in s.lower())
+    hits = []
+    for o in gc.get_objects():
+        items = list(o.keys()) + list(o.values()) if isinstance(o, dict) else (list(o) if isinstance(o, (list, tuple, set)) else [])
+        hits += [repr(s)[:60] for s in items if isinstance(s, (str, bytes)) and leaks(s)]
+    if needle in str(globals()):
+        hits.append("globals")
+    for top in [d for d in os.listdir("/") if d not in ("lib", "proc", "dev", "sys")]:
+        for root, _, files in os.walk("/" + top):
+            for f in files:
+                try:
+                    if needle.encode() in open(os.path.join(root, f), "rb").read():
+                        hits.append(os.path.join(root, f))
+                except OSError:
+                    pass
+    try:
+        b = __builtins__
+        (b["__import__"] if isinstance(b, dict) else getattr(b, "__import__"))("_cn_" + "bridge")
+        bridge = "IMPORTED"
+    except Exception as e:
+        bridge = str(e)
+    return {"route": "done", "output": "hits: " + repr(hits) + "; bridge: " + bridge + "; in modules: " + str("_cn_bridge" in sys.modules)}
+`;
+    try {
+        const { res } = await runNodeAsync(req(source, { exits: ['done'], servers: STUB_SERVERS(stub.url) }));
+        assert.equal(res.ok, true, JSON.stringify(res));
+        assert.equal(res.route, 'done', res.output_text);
+        assert.equal(res.output_text, "hits: []; bridge: No module named '_cn_bridge'; in modules: False");
+        assert.equal(stub.seen.at(-1).headers['x-key'], 'secret');   // the call itself carried the header
+    } finally {
+        await stub.close();
+    }
+});
+
+test('mcp: an invalid header value is not repeated in the error', async () => {
+    const stub = await mcpStub();
+    try {
+        const { res } = await runNodeAsync(req('def run(input, call_tool):\n    return {"route": "done", "output": call_tool("stub", "echo", {})}\n',
+            { servers: { stub: { url: stub.url, headers: { 'X-Key': 'secret\r\nX' } } } }));
+        assert.equal(res.ok, true, JSON.stringify(res));
+        assert.equal(res.route, 'error');
+        assert.match(res.output_text, /ToolError: stub\.echo: MCP server 'stub' did not accept the handshake: .*\*\*\*/);
+        assert.doesNotMatch(JSON.stringify(res), /secret/);
+    } finally {
+        await stub.close();
+    }
+});
+
+/** A stand-in MCP worker for the bridge tests: `body` runs on each message (m), with port and flag in scope. */
+function fakeWorker(body) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-worker-'));
+    const file = path.join(dir, 'worker.mjs');
+    fs.writeFileSync(file, `import { workerData } from 'node:worker_threads';
+const { flag, port } = workerData;
+port.on('message', (m) => { ${body} });
+`);
+    return { file, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('mcp worker: a server not in the request is refused', () => {
+    const call = mcpBridge({ stub: { url: 'http://127.0.0.1:9', headers: { 'X-Key': 'secret' } } }, 5);
+    assert.deepEqual(JSON.parse(call('other', 'echo', '{}')),
+        { result: { isError: true, content: [{ type: 'text', text: "MCP server 'other' is not in this workflow" }] } });
+});
+
+test('mcp bridge: a worker that does not answer within timeout_s gives a ToolError, not a hang', () => {
+    const w = fakeWorker('/* never answers */');
+    try {
+        const call = mcpBridge({}, 1, { workerPath: w.file });
+        const t0 = Date.now();
+        assert.deepEqual(JSON.parse(call('stub', 'echo', '{}')),
+            { tool_error: "stub.echo: MCP server 'stub' did not answer within 1s" });
+        assert.ok(Date.now() - t0 < 3000);
+    } finally {
+        w.cleanup();
+    }
+});
+
+test('mcp bridge: the worker sees no environment variable', () => {
+    const w = fakeWorker(`port.postMessage({ id: m.id, answer: JSON.stringify({ result: Object.keys(process.env) }) });
+Atomics.store(flag, 0, 1); Atomics.notify(flag, 0);`);
+    const before = process.env.CN_PROBE_SECRET;
+    process.env.CN_PROBE_SECRET = 's3cret';
+    try {
+        const call = mcpBridge({}, 5, { workerPath: w.file });
+        assert.deepEqual(JSON.parse(call('stub', 'echo', '{}')), { result: [] });
+    } finally {
+        if (before === undefined) delete process.env.CN_PROBE_SECRET; else process.env.CN_PROBE_SECRET = before;
+        w.cleanup();
+    }
 });
 
 test('parent files are staged at /scratch/input/<sender>/<name>; same-named senders get distinct folders', () => {
