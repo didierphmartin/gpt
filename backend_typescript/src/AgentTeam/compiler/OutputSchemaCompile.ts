@@ -95,7 +95,7 @@ export class OutputSchemaCompile {
    * OutputSchema::ofNode(): a node's schema for a compiler -- its inline schema, else the saved one it names
    * (output_schema_id, the user's own). A dispatcher has none: its answer is its route.
    */
-  static async ofNode(config: any, ex: Kysely<DB> | null = db, userId: number | null = null): Promise<any> {
+  static async ofNode(config: any, ex: Kysely<DB> | null = db, userId: number | null = null, nodeName = 'node'): Promise<any> {
     if (strval(config?.['agent_type'] ?? '') === 'dispatcher') return null;
     const inline = OutputSchemaCompile.normalize(config?.['output_schema'] ?? null);
     if (inline !== null) return inline;
@@ -108,8 +108,15 @@ export class OutputSchemaCompile {
           name: schema.name, description: schema.description, strict: schema.strict, schema: schema.schemaJson,
         });
       }
+      throw new Error(OutputSchemaCompile.missingSavedMessage(nodeName, config['output_schema_id']));
     }
     return null;
+  }
+
+  /** OutputSchema::missingSavedMessage(): why a compile stops on a saved output schema not found among the user's. */
+  static missingSavedMessage(nodeName: string, id: any): string {
+    return 'Node "' + nodeName + '": saved output schema #' + strval(id)
+      + " was not found among your schemas. Pick another one in the node's form, or remove it.";
   }
 
   /** OutputSchema::refuseUnsupported(): a compile refuses a node with a schema on a provider that cannot force it. */

@@ -1004,7 +1004,8 @@ export class LangGraphGenerator {
                 allNeededTools[tn] = true;
             }
             // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
-            const outputSchema = await OutputSchemaCompile.ofNode(cfg, db, OutputSchemaCompile.userIdOf(userId));
+            const outputSchema = await OutputSchemaCompile.ofNode(cfg, db, OutputSchemaCompile.userIdOf(userId),
+              LangGraphGenerator.displayName(node));
             OutputSchemaCompile.refuseUnsupported(outputSchema, agentProvider, LangGraphGenerator.displayName(node));
             const minConf = routingSettings['min_confidence'] ?? routingSettings['jev_min_confidence'] ?? null;
             const mode = trim(strval(routingSettings['routing_mode'] ?? ''));

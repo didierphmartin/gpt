@@ -76,6 +76,19 @@ def test_documentation_steps_are_refused_by_name():
         assert str(e.value) == 'Not automated yet: Review, Sign off'
 
 
+def test_checked_skills_are_refused_by_name():
+    """A checked (optional) skill has no compiled form: every target refuses, naming the node and its skills."""
+    gr = g([(1, 'start', 'Start'), (2, 'agent', 'Writer'), (3, 'agent', 'Plain'), (4, 'output', 'Out')], [(1, 2), (2, 3), (3, 4)])
+    gr['nodes'][1]['config']['skills'] = [{'dir_name': 'html', 'order': 1}, {'dir_name': 'pdf', 'order': None},
+                                          {'dir_name': 'docx', 'order': None}]
+    gr['nodes'][2]['config']['skills'] = [{'dir_name': 'html', 'order': 1}]
+    for target, _ in TARGETS:
+        with pytest.raises(RuntimeError) as e:
+            A.refuseWorkflowNodes(gr, target)
+        assert str(e.value) == ('Optional (checked) skills are not compiled yet: Writer (pdf, docx). '
+                                'Give them a step number to run them in order, or run the workflow in the editor.')
+
+
 def test_file_and_trigger_links_are_refused_by_name():
     """A twin link tagged File or Trigger: no target reads the tags yet, so each refuses, naming the links."""
     gr = g([(1, 'start', 'Start'), (2, 'code', 'Load'), (3, 'code', 'Store'), (4, 'output', 'Out')], [(1, 2), (2, 3), (3, 4)])

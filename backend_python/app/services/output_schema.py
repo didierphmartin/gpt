@@ -134,7 +134,7 @@ def supported_by_key(provider: str) -> bool:
     return cls is not None and issubclass(cls, OutputSchemaCapable)
 
 
-def of_node(config: dict, db=None, user_id: int | None = None) -> dict | None:
+def of_node(config: dict, db=None, user_id: int | None = None, node_name: str = 'node') -> dict | None:
     """A node's schema for a compiler: its inline schema, else the saved one it names (output_schema_id, the
     user's own). None for a dispatcher, whose answer is its route. The schema's objects are compiler_php.PhpObj,
     so the emitted literal is PHP's byte for byte."""
@@ -148,9 +148,18 @@ def of_node(config: dict, db=None, user_id: int | None = None) -> dict | None:
         schema = WorkflowSchemaRepository(db).findById(php_intval(config['output_schema_id']))
         if schema and (user_id is None or schema.getUserId() == user_id):
             found = normalize(schema.toOutputSchema())
+        else:
+            raise RuntimeError(missing_saved_message(node_name, config['output_schema_id']))
     if found is None:
         return None
     return {**found, 'schema': _objects(found['schema'])}
+
+
+def missing_saved_message(node_name: str, id_) -> str:
+    """Why a compile stops on a node naming a saved output schema that is not found among the user's."""
+    from app.support.phpcompat import php_strval
+    return (f'Node "{node_name}": saved output schema #{php_strval(id_)} was not found among your schemas. '
+            "Pick another one in the node's form, or remove it.")
 
 
 def refuse_unsupported(schema: dict | None, provider: str, node_name: str) -> None:

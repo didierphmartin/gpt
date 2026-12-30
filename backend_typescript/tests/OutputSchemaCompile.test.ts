@@ -17,6 +17,8 @@ import { phpCall, phpSkipReason } from './support/phpCompiler';
 import { asPhpArg } from './support/phpCmp';
 import { analyzedOf, wf64Analyzed } from './support/adkAnalyses';
 import { memoryGenerator } from './support/memoryFixture';
+import { installSqliteDb } from './support/sqliteDb';
+import * as pools from '../src/db/pools';
 import { noPython, pyCompile } from './support/mafAnalyses';
 
 const noPhp = phpSkipReason() || false;
@@ -493,4 +495,17 @@ test('LangGraph: swarm packaging refuses a schema, naming the node', async () =>
 test('LangGraph: a schema node on a provider that cannot force it is refused', async () => {
   await assert.rejects(lgFiles(lgChain([lgAgent('Cheap', { agent_provider: 'kimi', output_schema: LG_SCHEMA })]), 'single'),
     { message: "Node \"Cheap\": Kimi can't apply an output schema. Pick Claude, OpenAI or Gemini for this node, or remove its output schema." });
+});
+
+test('a saved schema that is not found refuses the compile; a dispatcher is never refused', async () => {
+  const d = installSqliteDb();
+  d.exec('CREATE TABLE workflow_schemas (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, description TEXT, schema_json TEXT, strict INTEGER, created_at TEXT, updated_at TEXT)');
+  d.prepare('INSERT INTO workflow_schemas (id, user_id, name, description, schema_json, strict) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(9, 7, 'memo', 'A memo', JSON.stringify(SCHEMA), 1);
+  assert.notEqual(await OutputSchemaCompile.ofNode(asPhpArg({ output_schema_id: 9 }), pools.db, 7, 'Writer'), null);
+  for (const [id, uid] of [[42, 7], [9, 8]]) {   // missing, and another user's
+    await assert.rejects(OutputSchemaCompile.ofNode(asPhpArg({ output_schema_id: id }), pools.db, uid, 'Writer'),
+      { message: `Node "Writer": saved output schema #${id} was not found among your schemas. Pick another one in the node's form, or remove it.` });
+  }
+  assert.equal(await OutputSchemaCompile.ofNode(asPhpArg({ agent_type: 'dispatcher', output_schema_id: 42 }), pools.db, 7, 'Router'), null);
 });

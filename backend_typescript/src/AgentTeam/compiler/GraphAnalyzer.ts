@@ -138,6 +138,20 @@ export class GraphAnalyzer {
       }
     }
     if (pauses.length) throw new Error('Not automated yet: ' + pauses.join(', '));
+    // A checked (optional, model-chosen) skill has no compiled form yet: refused, never silently dropped.
+    const checked: string[] = [];
+    for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
+      const cfg = is_array(dig(n, 'config')) ? dig(n, 'config') : {};
+      const dirs = GraphAnalyzer.checkedSkillsFromConfig(cfg).map((s: any) => s.dir);
+      if (dirs.length) {
+        const nm = phpOr(trim(strval(coalesce(dig(cfg, 'name'), dig(cfg, 'agent_name'), ''))), `node ${strval(dig(n, 'id'))}`);
+        checked.push(nm + ' (' + dirs.join(', ') + ')');
+      }
+    }
+    if (checked.length) {
+      throw new Error('Optional (checked) skills are not compiled yet: ' + checked.join(', ')
+        + '. Give them a step number to run them in order, or run the workflow in the editor.');
+    }
     // A twin link tagged File or Trigger cuts what the next step receives; no emitter reads the tags yet.
     const names: Record<string, string> = {};
     for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
@@ -674,7 +688,8 @@ export class GraphAnalyzer {
         }
       }
       // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
-      const outputSchema = await OutputSchemaCompile.ofNode(c, this.ex, OutputSchemaCompile.userIdOf(userId));
+      const outputSchema = await OutputSchemaCompile.ofNode(c, this.ex, OutputSchemaCompile.userIdOf(userId),
+        strval(coalesce(dig(c, 'agent_name'), `agent_${id}`)));
       OutputSchemaCompile.refuseUnsupported(outputSchema,
         strval(coalesce(dig(c, 'agent_provider'), dig(c, 'provider'), dig(c, 'llm_provider'), 'claude')),
         strval(coalesce(dig(c, 'agent_name'), `agent_${id}`)));

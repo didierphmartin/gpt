@@ -736,7 +736,8 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
             fconf = _first(routingSettings.get('min_confidence'), routingSettings.get('jev_min_confidence'))
             thinking = cfgSettings.get('thinking')
             # The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
-            outputSchema = output_schema.of_node(cfg, self.db, php_intval(userId) if is_numeric(userId) else None)
+            outputSchema = output_schema.of_node(cfg, self.db, php_intval(userId) if is_numeric(userId) else None,
+                                                 self._displayName(node))
             output_schema.refuse_unsupported(outputSchema, agentProvider, self._displayName(node))
             agentData[nid] = {
                 'display': self._displayName(node),

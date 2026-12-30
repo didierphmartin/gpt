@@ -1,4 +1,5 @@
 """A node's output schema: one reading for every run, and only providers that can force it run it (PHP OutputSchemaTest)."""
+import pytest
 from app.contracts.output_schema_capable import OutputSchemaCapable
 from app.providers.claude_provider import ClaudeProvider
 from app.providers.custom_provider import CustomProvider
@@ -135,7 +136,13 @@ def test_a_compiler_reads_a_saved_schema_of_the_user():
     try:
         repo.WorkflowSchemaRepository.findById = lambda self, id_: Saved(3) if id_ == 9 else None
         assert output_schema.of_node({'output_schema_id': '9'}, object(), 3)['name'] == 'saved'
-        assert output_schema.of_node({'output_schema_id': 9}, object(), 4) is None   # someone else's
+        msg = ('Node "Writer": saved output schema #{} was not found among your schemas. '
+               "Pick another one in the node's form, or remove it.")
+        for id_, uid in ((9, 4), (42, 3)):   # someone else's, and a missing one: the compile is refused
+            with pytest.raises(RuntimeError) as e:
+                output_schema.of_node({'output_schema_id': id_}, object(), uid, 'Writer')
+            assert str(e.value) == msg.format(id_)
+        assert output_schema.of_node({'agent_type': 'dispatcher', 'output_schema_id': 42}, object(), 3, 'Router') is None
     finally:
         repo.WorkflowSchemaRepository.findById = original
 

@@ -90,8 +90,10 @@ final class OutputSchema
 
     /**
      * A node's schema for a compiler: its inline schema, else the saved one it names (output_schema_id, the user's own).
+     * A saved one that is not found (or not the user's) refuses the compile, naming $nodeName: the program never
+     * runs without it.
      */
-    public static function ofNode(array $config, ?\PDO $db = null, ?int $userId = null): ?array
+    public static function ofNode(array $config, ?\PDO $db = null, ?int $userId = null, string $nodeName = 'node'): ?array
     {
         if ((string) ($config['agent_type'] ?? '') === 'dispatcher') {
             return null;   // a dispatcher's answer is its route: its schema is never applied
@@ -104,8 +106,16 @@ final class OutputSchema
             if ($schema && ($userId === null || $schema->getUserId() === $userId)) {
                 return self::normalize($schema->toOutputSchema());
             }
+            throw new \RuntimeException(self::missingSavedMessage($nodeName, $config['output_schema_id']));
         }
         return null;
+    }
+
+    /** Why a compile stops on a node naming a saved output schema that is not found among the user's. */
+    public static function missingSavedMessage(string $nodeName, mixed $id): string
+    {
+        return 'Node "' . $nodeName . '": saved output schema #' . (is_scalar($id) ? (string) $id : json_encode($id))
+            . " was not found among your schemas. Pick another one in the node's form, or remove it.";
     }
 
     /** A compile refuses a node with an output schema on a provider that cannot force it, as a run fails it. */

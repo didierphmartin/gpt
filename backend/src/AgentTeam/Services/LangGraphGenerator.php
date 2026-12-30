@@ -1186,7 +1186,7 @@ class LangGraphGenerator
             }
             // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
             $outputSchema = \Quantis\AIPortfolioAssistant\Services\OutputSchema::ofNode($cfg, $this->db,
-                is_numeric($userId) ? (int) $userId : null);
+                is_numeric($userId) ? (int) $userId : null, self::displayName($node));
             \Quantis\AIPortfolioAssistant\Services\OutputSchema::refuseUnsupported($outputSchema, $agentProvider, self::displayName($node));
             $agentData[$nid] = [
                 'display' => self::displayName($node),

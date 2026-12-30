@@ -99,6 +99,20 @@ class WorkflowGraphAnalyzer
         if ($pauses !== []) {
             throw new \RuntimeException('Not automated yet: ' . implode(', ', $pauses));
         }
+        // A checked (optional, model-chosen) skill has no compiled form yet: refused, never silently dropped.
+        $checked = [];
+        foreach ($graph['nodes'] ?? [] as $n) {
+            $cfg = is_array($n['config'] ?? null) ? $n['config'] : [];
+            $dirs = array_map(fn($s) => $s['dir'], self::checkedSkillsFromConfig($cfg));
+            if ($dirs !== []) {
+                $name = trim((string) ($cfg['name'] ?? $cfg['agent_name'] ?? '')) ?: "node {$n['id']}";
+                $checked[] = $name . ' (' . implode(', ', $dirs) . ')';
+            }
+        }
+        if ($checked !== []) {
+            throw new \RuntimeException('Optional (checked) skills are not compiled yet: ' . implode(', ', $checked)
+                . '. Give them a step number to run them in order, or run the workflow in the editor.');
+        }
         // A twin link tagged File or Trigger cuts what the next step receives; no emitter reads the tags yet.
         $names = [];
         foreach ($graph['nodes'] ?? [] as $n) {
@@ -787,7 +801,7 @@ class WorkflowGraphAnalyzer
             }
             // The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
             $outputSchema = \Quantis\AIPortfolioAssistant\Services\OutputSchema::ofNode($c, $this->db,
-                is_numeric($userId) ? (int) $userId : null);
+                is_numeric($userId) ? (int) $userId : null, (string) ($c['agent_name'] ?? "agent_$id"));
             \Quantis\AIPortfolioAssistant\Services\OutputSchema::refuseUnsupported($outputSchema,
                 (string) ($c['agent_provider'] ?? $c['provider'] ?? $c['llm_provider'] ?? 'claude'),
                 (string) ($c['agent_name'] ?? "agent_$id"));

@@ -102,6 +102,17 @@ class WorkflowGraphAnalyzer:
                 pauses.append(nm if nm not in ('', '0') else f"node {php_strval(n.get('id'))}")
         if pauses:
             raise RuntimeError('Not automated yet: ' + ', '.join(pauses))
+        # A checked (optional, model-chosen) skill has no compiled form yet: refused, never silently dropped.
+        checked = []
+        for n in graph.get('nodes') or []:
+            cfg = n.get('config') if isinstance(n.get('config'), dict) else {}
+            dirs = [s['dir'] for s in WorkflowGraphAnalyzer.checkedSkillsFromConfig(cfg)]
+            if dirs:
+                nm = php_trim(php_strval(_coalesce(cfg.get('name'), cfg.get('agent_name'), '')))
+                checked.append((nm if nm not in ('', '0') else f"node {php_strval(n.get('id'))}") + ' (' + ', '.join(dirs) + ')')
+        if checked:
+            raise RuntimeError('Optional (checked) skills are not compiled yet: ' + ', '.join(checked)
+                               + '. Give them a step number to run them in order, or run the workflow in the editor.')
         # A twin link tagged File or Trigger cuts what the next step receives; no emitter reads the tags yet.
         names = {}
         for n in graph.get('nodes') or []:
@@ -745,7 +756,8 @@ class WorkflowGraphAnalyzer:
                     pass
 
             # The node's output schema (inline, else the saved one it names); a provider that cannot force it is refused.
-            outputSchema = output_schema.of_node(c, self.db, php_intval(userId) if is_numeric(userId) else None)
+            outputSchema = output_schema.of_node(c, self.db, php_intval(userId) if is_numeric(userId) else None,
+                                                 php_strval(_coalesce(c.get('agent_name'), f'agent_{id_}')))
             output_schema.refuse_unsupported(
                 outputSchema,
                 php_strval(_coalesce(c.get('agent_provider'), c.get('provider'), c.get('llm_provider'), 'claude')),

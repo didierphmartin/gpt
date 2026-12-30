@@ -55,6 +55,24 @@ final class CompiledWorkflowNodeRefusalTest extends TestCase
         }
     }
 
+    /** A checked (optional) skill has no compiled form: every target refuses, naming the node and its skills. */
+    public function testCheckedSkillsAreRefusedByName(): void
+    {
+        $g = WorkflowNodeGraphTest::g([[1, 'start', 'Start'],
+            [2, 'agent', 'Writer', ['skills' => [['dir_name' => 'html', 'order' => 1], ['dir_name' => 'pdf', 'order' => null], ['dir_name' => 'docx', 'order' => null]]]],
+            [3, 'agent', 'Plain', ['skills' => [['dir_name' => 'html', 'order' => 1]]]], [4, 'output', 'Out']],
+            [[1, 2], [2, 3], [3, 4]]);
+        foreach (self::targets() as [$target]) {
+            try {
+                A::refuseWorkflowNodes($g, $target);
+                self::fail("{$target} accepted a checked skill");
+            } catch (\RuntimeException $e) {
+                self::assertSame('Optional (checked) skills are not compiled yet: Writer (pdf, docx). '
+                    . 'Give them a step number to run them in order, or run the workflow in the editor.', $e->getMessage());
+            }
+        }
+    }
+
     /** A twin link tagged File or Trigger: no target reads the tags yet, so each refuses, naming the links. */
     public function testFileAndTriggerLinksAreRefusedByName(): void
     {

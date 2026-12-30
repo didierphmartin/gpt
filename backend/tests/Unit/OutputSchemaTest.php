@@ -181,4 +181,38 @@ final class OutputSchemaTest extends TestCase
         $this->assertNull(OutputSchema::ofNode(['agent_type' => 'dispatcher', 'output_schema' => self::SCHEMA]));
         $this->assertNotNull(OutputSchema::ofNode(['agent_type' => 'worker', 'output_schema' => self::SCHEMA]));
     }
+
+    private function schemaDb(): \PDO
+    {
+        $db = new \PDO('sqlite::memory:');
+        $db->exec('CREATE TABLE workflow_schemas (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, description TEXT,
+            schema_json TEXT, strict INTEGER, created_at TEXT, updated_at TEXT)');
+        $db->prepare('INSERT INTO workflow_schemas (id, user_id, name, description, schema_json, strict) VALUES (?, ?, ?, ?, ?, ?)')
+            ->execute([9, 7, 'memo', 'A memo', json_encode(self::SCHEMA['schema'] ?? self::SCHEMA), 1]);
+        return $db;
+    }
+
+    public function testACompilerReadsTheUsersSavedSchema(): void
+    {
+        $this->assertNotNull(OutputSchema::ofNode(['output_schema_id' => 9], $this->schemaDb(), 7, 'Writer'));
+    }
+
+    public function testASavedSchemaThatIsNotFoundRefusesTheCompile(): void
+    {
+        $msg = 'Node "Writer": saved output schema #42 was not found among your schemas. '
+            . "Pick another one in the node's form, or remove it.";
+        foreach ([[42, 7], [9, 8]] as [$id, $user]) {   // missing, and another user's
+            try {
+                OutputSchema::ofNode(['output_schema_id' => $id], $this->schemaDb(), $user, 'Writer');
+                $this->fail("schema #{$id} for user {$user} was accepted");
+            } catch (\RuntimeException $e) {
+                $this->assertSame(str_replace('#42', "#{$id}", $msg), $e->getMessage());
+            }
+        }
+    }
+
+    public function testADispatcherNamingAMissingSavedSchemaIsNotRefused(): void
+    {
+        $this->assertNull(OutputSchema::ofNode(['agent_type' => 'dispatcher', 'output_schema_id' => 42], $this->schemaDb(), 7, 'Router'));
+    }
 }

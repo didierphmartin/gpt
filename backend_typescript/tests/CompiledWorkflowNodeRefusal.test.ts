@@ -38,6 +38,17 @@ test('testDocumentationStepsAreRefusedByName', () => {
   }
 });
 
+/** A checked (optional) skill has no compiled form: every target refuses, naming the node and its skills. */
+test('testCheckedSkillsAreRefusedByName', () => {
+  const gr: any = g([[1, 'start', 'Start'], [2, 'agent', 'Writer'], [3, 'agent', 'Plain'], [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]]);
+  gr.nodes[1].config.skills = [{ dir_name: 'html', order: 1 }, { dir_name: 'pdf', order: null }, { dir_name: 'docx', order: null }];
+  gr.nodes[2].config.skills = [{ dir_name: 'html', order: 1 }];
+  for (const target of TARGETS) {
+    assert.throws(() => A.refuseWorkflowNodes(gr, target), (e: any) => e instanceof Error && e.message
+      === 'Optional (checked) skills are not compiled yet: Writer (pdf, docx). Give them a step number to run them in order, or run the workflow in the editor.');
+  }
+});
+
 /** A twin link tagged File or Trigger: no target reads the tags yet, so each refuses, naming the links. */
 test('testFileAndTriggerLinksAreRefusedByName', () => {
   const gr: any = g([[1, 'start', 'Start'], [2, 'code', 'Load'], [3, 'code', 'Store'], [4, 'output', 'Out']], [[1, 2], [2, 3], [3, 4]]);
