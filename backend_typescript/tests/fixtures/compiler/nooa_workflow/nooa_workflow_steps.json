@@ -1,0 +1,821 @@
+{
+    "description": "NOOA Workflow nodes: an expanded graph (WorkflowNodeGraph): B used twice, nested, A and B share an agent name, a code node in B",
+    "workflow": {
+        "id": 1,
+        "name": "Host",
+        "user_id": "3"
+    },
+    "user_id": "3",
+    "graph": {
+        "nodes": [
+            {
+                "id": 1,
+                "workflow_id": 1,
+                "node_type": "start",
+                "agent_id": null,
+                "config": {
+                    "type": "start",
+                    "name": "Start",
+                    "prompt": "go"
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": "1"
+            },
+            {
+                "id": 2,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Boss",
+                    "agent_name": "Boss",
+                    "instructions": "Pick.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "agent_type": "dispatcher"
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": "2"
+            },
+            {
+                "id": 3,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Writer",
+                    "agent_name": "Writer",
+                    "instructions": "A writes.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": []
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": "3"
+            },
+            {
+                "id": 500000000,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "entry",
+                    "name": "First draft",
+                    "workflow_name": "Draft",
+                    "host_id": 4,
+                    "path": [
+                        "First draft"
+                    ],
+                    "description": "drafts",
+                    "documents": [
+                        {
+                            "name": "guide.md",
+                            "path": "u3/guide.md"
+                        }
+                    ]
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000006,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Writer",
+                    "agent_name": "Writer",
+                    "instructions": "B writes for [user_prompt].",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 4,
+                    "path": [
+                        "First draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000007,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Triage",
+                    "agent_name": "Triage",
+                    "instructions": "Route.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "agent_type": "dispatcher",
+                    "host_id": 4,
+                    "path": [
+                        "First draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000008,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Left",
+                    "agent_name": "Left",
+                    "instructions": "Do it.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 4,
+                    "path": [
+                        "First draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000009,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Right",
+                    "agent_name": "Right",
+                    "instructions": "Do it.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 4,
+                    "path": [
+                        "First draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000010,
+                "workflow_id": 1,
+                "node_type": "code",
+                "agent_id": null,
+                "config": {
+                    "type": "code",
+                    "name": "Stamp",
+                    "code": "def run(input, call_tool):\n    return input",
+                    "host_id": 4,
+                    "path": [
+                        "First draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000001,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "entry",
+                    "name": "Verify",
+                    "workflow_name": "Check é",
+                    "host_id": 4,
+                    "path": [
+                        "First draft",
+                        "Verify"
+                    ],
+                    "description": "",
+                    "documents": [],
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000002,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Writer",
+                    "agent_name": "Writer",
+                    "instructions": "Check [user_prompt] {x}",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 4,
+                    "path": [
+                        "First draft",
+                        "Verify"
+                    ],
+                    "workflow_name": "Check é",
+                    "prompt_from": 500000001
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000003,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "exit",
+                    "name": "Verify",
+                    "workflow_name": "Check é",
+                    "host_id": 4,
+                    "path": [
+                        "First draft",
+                        "Verify"
+                    ],
+                    "entry_id": 500000001,
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000011,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "exit",
+                    "name": "First draft",
+                    "workflow_name": "Draft",
+                    "host_id": 4,
+                    "path": [
+                        "First draft"
+                    ],
+                    "entry_id": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000024,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "entry",
+                    "name": "Second draft",
+                    "workflow_name": "Draft",
+                    "host_id": 5,
+                    "path": [
+                        "Second draft"
+                    ],
+                    "description": "",
+                    "documents": [
+                        {
+                            "name": "guide.md",
+                            "path": "u3/guide.md"
+                        }
+                    ]
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000030,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Writer",
+                    "agent_name": "Writer",
+                    "instructions": "B writes for [user_prompt].",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 5,
+                    "path": [
+                        "Second draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000031,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Triage",
+                    "agent_name": "Triage",
+                    "instructions": "Route.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "agent_type": "dispatcher",
+                    "host_id": 5,
+                    "path": [
+                        "Second draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000032,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Left",
+                    "agent_name": "Left",
+                    "instructions": "Do it.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 5,
+                    "path": [
+                        "Second draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000033,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Right",
+                    "agent_name": "Right",
+                    "instructions": "Do it.",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 5,
+                    "path": [
+                        "Second draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000034,
+                "workflow_id": 1,
+                "node_type": "code",
+                "agent_id": null,
+                "config": {
+                    "type": "code",
+                    "name": "Stamp",
+                    "code": "def run(input, call_tool):\n    return input",
+                    "host_id": 5,
+                    "path": [
+                        "Second draft"
+                    ],
+                    "workflow_name": "Draft",
+                    "prompt_from": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000025,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "entry",
+                    "name": "Verify",
+                    "workflow_name": "Check é",
+                    "host_id": 5,
+                    "path": [
+                        "Second draft",
+                        "Verify"
+                    ],
+                    "description": "",
+                    "documents": [],
+                    "prompt_from": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000026,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "Writer",
+                    "agent_name": "Writer",
+                    "instructions": "Check [user_prompt] {x}",
+                    "agent_provider": "claude",
+                    "model": "claude-sonnet-4-5",
+                    "tools": [],
+                    "host_id": 5,
+                    "path": [
+                        "Second draft",
+                        "Verify"
+                    ],
+                    "workflow_name": "Check é",
+                    "prompt_from": 500000025
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000027,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "exit",
+                    "name": "Verify",
+                    "workflow_name": "Check é",
+                    "host_id": 5,
+                    "path": [
+                        "Second draft",
+                        "Verify"
+                    ],
+                    "entry_id": 500000025,
+                    "prompt_from": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000035,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "exit",
+                    "name": "Second draft",
+                    "workflow_name": "Draft",
+                    "host_id": 5,
+                    "path": [
+                        "Second draft"
+                    ],
+                    "entry_id": 500000024
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 6,
+                "workflow_id": 1,
+                "node_type": "output",
+                "agent_id": null,
+                "config": {
+                    "type": "output",
+                    "name": "Out"
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": "6"
+            }
+        ],
+        "edges": [
+            {
+                "id": 100,
+                "workflow_id": 1,
+                "from_node_id": 1,
+                "to_node_id": 2,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 101,
+                "workflow_id": 1,
+                "from_node_id": 2,
+                "to_node_id": 3,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 102,
+                "workflow_id": 1,
+                "from_node_id": 2,
+                "to_node_id": 500000000,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 103,
+                "workflow_id": 1,
+                "from_node_id": 500000011,
+                "to_node_id": 500000024,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 104,
+                "workflow_id": 1,
+                "from_node_id": 3,
+                "to_node_id": 6,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 105,
+                "workflow_id": 1,
+                "from_node_id": 500000035,
+                "to_node_id": 6,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000012,
+                "workflow_id": 1,
+                "from_node_id": 500000000,
+                "to_node_id": 500000006,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000013,
+                "workflow_id": 1,
+                "from_node_id": 500000006,
+                "to_node_id": 500000001,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000014,
+                "workflow_id": 1,
+                "from_node_id": 500000003,
+                "to_node_id": 500000007,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000015,
+                "workflow_id": 1,
+                "from_node_id": 500000007,
+                "to_node_id": 500000008,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000016,
+                "workflow_id": 1,
+                "from_node_id": 500000007,
+                "to_node_id": 500000009,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000017,
+                "workflow_id": 1,
+                "from_node_id": 500000008,
+                "to_node_id": 500000011,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000018,
+                "workflow_id": 1,
+                "from_node_id": 500000009,
+                "to_node_id": 500000011,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000019,
+                "workflow_id": 1,
+                "from_node_id": 500000006,
+                "to_node_id": 500000011,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000020,
+                "workflow_id": 1,
+                "from_node_id": 500000006,
+                "to_node_id": 500000010,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000021,
+                "workflow_id": 1,
+                "from_node_id": 500000010,
+                "to_node_id": 500000011,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000022,
+                "workflow_id": 1,
+                "from_node_id": 500000001,
+                "to_node_id": 500000002,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000023,
+                "workflow_id": 1,
+                "from_node_id": 500000002,
+                "to_node_id": 500000003,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000036,
+                "workflow_id": 1,
+                "from_node_id": 500000024,
+                "to_node_id": 500000030,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000037,
+                "workflow_id": 1,
+                "from_node_id": 500000030,
+                "to_node_id": 500000025,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000038,
+                "workflow_id": 1,
+                "from_node_id": 500000027,
+                "to_node_id": 500000031,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000039,
+                "workflow_id": 1,
+                "from_node_id": 500000031,
+                "to_node_id": 500000032,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000040,
+                "workflow_id": 1,
+                "from_node_id": 500000031,
+                "to_node_id": 500000033,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000041,
+                "workflow_id": 1,
+                "from_node_id": 500000032,
+                "to_node_id": 500000035,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000042,
+                "workflow_id": 1,
+                "from_node_id": 500000033,
+                "to_node_id": 500000035,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000043,
+                "workflow_id": 1,
+                "from_node_id": 500000030,
+                "to_node_id": 500000035,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000044,
+                "workflow_id": 1,
+                "from_node_id": 500000030,
+                "to_node_id": 500000034,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000045,
+                "workflow_id": 1,
+                "from_node_id": 500000034,
+                "to_node_id": 500000035,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000046,
+                "workflow_id": 1,
+                "from_node_id": 500000025,
+                "to_node_id": 500000026,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000047,
+                "workflow_id": 1,
+                "from_node_id": 500000026,
+                "to_node_id": 500000027,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            }
+        ]
+    },
+    "start_documents": {
+        "user_folder": "u3",
+        "files": {
+            "u3/guide.md": "THE GUIDE"
+        }
+    }
+}

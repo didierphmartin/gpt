@@ -15,6 +15,7 @@ import { PlaybookEmit } from './compiler/PlaybookEmit';
 import { CopilotCompile } from './compiler/CopilotCompile';
 import { RunServerEmitter } from './compiler/RunServerEmitter';
 import { LangGraphPackage, StartDocumentReader, SkillsRoot } from './compiler/LangGraphPackage';
+import { NOOAWorkflowSteps } from './NOOAWorkflowSteps';
 
 /** What the generator reads a workflow, its graph and its agents through (WorkflowRepository, WorkflowGraphRepository, AgentRepository). */
 export interface NOOARepositories {
@@ -739,16 +740,22 @@ export class NOOAGenerator {
   async generate(workflowId: number, userId: string | null = null): Promise<any> {
     const analyzed = await this.analyzeWorkflow(workflowId, userId);
     const filename = NOOAGenerator.filename(analyzed);
+    const packageFiles = CompiledPackage.singleFiles(NOOAGenerator.withAllDocuments(analyzed), NOOAGenerator.TARGET, filename);
     return CompiledArchitectureDoc.attach({
       filename,
       code: NOOAGenerator.emitNooa(analyzed),
-      package_files: CompiledPackage.singleFiles(analyzed, NOOAGenerator.TARGET, filename),
+      package_files: NOOAWorkflowSteps.has(analyzed) ? NOOAWorkflowSteps.withReadme(packageFiles, analyzed) : packageFiles,
     }, analyzed, 'nooa', 'single');
   }
 
   /** The single file's name: <workflow>_nooa.py. */
   private static filename(analyzed: any): string {
     return strtolower(preg_replace('/[^a-z0-9_]+/i', '_', strval(analyzed['workflow']['name']))) + '_nooa.py';
+  }
+
+  /** analyzed for the files that list what the program reads: the used workflows' Start documents included. */
+  private static withAllDocuments(analyzed: any): any {
+    return { ...analyzed, startDocuments: NOOAWorkflowSteps.documents(analyzed) };
   }
 
   /** Everything emitNooa() needs, read from the database at compile time (the program itself never reads it). */
@@ -767,7 +774,7 @@ export class NOOAGenerator {
         + 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
       );
     }
-    GraphAnalyzer.refuseWorkflowNodes(await this.graphRepo.getGraph(workflowId), loopTarget);
+    GraphAnalyzer.refuseWorkflowNodes(await this.graphRepo.getGraph(workflowId), loopTarget, true);
     const analyzer = new GraphAnalyzer(this.workflowRepo, this.graphRepo, this.agentRepo);
     const analyzed = await analyzer.analyze(workflowId, userId);
     GraphAnalyzer.refuseLoops(analyzed, loopTarget);
@@ -822,21 +829,26 @@ export class NOOAGenerator {
    */
   async generateA2A(workflowId: number, userId: string | null = null): Promise<any> {
     const analyzed = await this.analyzeWorkflow(workflowId, userId, 'A2A');
+    NOOAWorkflowSteps.refuseA2A(analyzed);
     CompiledA2AEmit.refuse(analyzed);
-    const docs = LangGraphPackage.startDocuments(analyzed['startDocuments'] ?? [], this.startDocuments);
-    analyzed['startDocuments'] = docs.docs;
-    return NOOAGenerator.a2aPackage(analyzed, docs.files, this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot());
+    const documentFiles = NOOAWorkflowSteps.packageDocuments(analyzed, this.startDocuments);
+    return NOOAGenerator.a2aPackage(analyzed, documentFiles, this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot());
   }
 
   /** The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files. */
   static async a2aPackage(analyzedIn: any, documentFiles: any = [], skillsRoot: SkillsRoot | null = null): Promise<any> {
+    NOOAWorkflowSteps.refuseA2A(analyzedIn);
     CompiledA2AEmit.refuse(analyzedIn);
     const analyzed: any = copy(analyzedIn);
     analyzed['package'] = true;
-    const runNode = !isEmptyArr(NOOAGenerator.schemaNodes(analyzed)) ? NOOAGenerator.withOutputSchema(NOOAGenerator.A2A_RUN_NODE, 'the A2A run_node')
+    const steps = NOOAWorkflowSteps.steps(analyzed);
+    let runNode = !isEmptyArr(NOOAGenerator.schemaNodes(analyzed)) ? NOOAGenerator.withOutputSchema(NOOAGenerator.A2A_RUN_NODE, 'the A2A run_node')
       : NOOAGenerator.A2A_RUN_NODE;
+    if (NOOAWorkflowSteps.fillsAnyPrompt(analyzed)) {
+      runNode = NOOAWorkflowSteps.a2aRunNode(runNode);
+    }
     const runNodes = array_map(() => runNode, CompiledA2AEmit.layout(analyzed));
-    const files = await CompiledPackage.files(analyzed, skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles,
+    const files = await CompiledPackage.files(NOOAGenerator.withAllDocuments(analyzed), skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles,
       NOOAGenerator.TARGET, 'a2a');
     const pkg: any = CompiledA2AEmit.package(analyzed, NOOAGenerator.packageFiles(analyzed), runNodes, files,
       preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_nooa_a2a', 'NVIDIA NOOA');
@@ -850,7 +862,15 @@ export class NOOAGenerator {
     }
     const layout = CompiledA2AEmit.layout(analyzed);
     const startId = strval(analyzed['startNodeId'] ?? '');
-    const outputs = NOOAGenerator.severalOutputs(analyzed, (p) => p === startId || has(layout, p));
+    const outputs = NOOAGenerator.severalOutputs(analyzed, (p) => p === startId || has(layout, p) || has(steps, p));
+    if (count(steps) !== 0) {
+      pkg['files'] = values(pkg['files']).map((f: any) => {
+        if (f['path'] !== 'orchestrator.py') return f;
+        const { code, ...rest } = f;
+        return { code: NOOAWorkflowSteps.orchestrator(code, NOOAGenerator.a2aGraph(analyzed, layout)), ...rest };
+      });
+      pkg['files'] = NOOAWorkflowSteps.withReadme(pkg['files'], analyzed);
+    }
     if (outputs.length > 0) {
       pkg['files'] = values(pkg['files']).map((f: any) => {
         if (f['path'] !== 'orchestrator.py') return f;
@@ -878,6 +898,38 @@ export class NOOAGenerator {
       throw new Error(error);
     }
     return parts.join(withText);
+  }
+
+  /** The A2A orchestrator's GRAPH when a workflow is used as a step: CompiledA2AEmit's, with the steps' entries and exits. */
+  private static a2aGraph(analyzed: any, layout: any): any {
+    const steps = NOOAWorkflowSteps.steps(analyzed);
+    const startId = strval(analyzed['startNodeId'] ?? '');
+    let outId = '';
+    for (const [id, node] of entries(analyzed['byId'])) {
+      if (GraphAnalyzer.typeOf(node) === 'output') { outId = strval(id); break; }
+    }
+    const eff = (id: string): string[] => {
+      const keep: string[] = [];
+      for (const p0 of values(toArr(dig(analyzed, 'parents', id) ?? []))) {
+        const p = strval(p0);
+        if (p === startId || has(layout, p) || has(steps, p)) keep.push(p);
+      }
+      return keep.length > 0 ? keep : (startId !== '' ? [startId] : []);
+    };
+    const nodes: any = oarr();
+    const layers: string[][] = [];
+    for (const layer of values(analyzed['layers'])) {
+      const ids = values(toArr(layer)).map((n: any) => strval(n)).filter((n: string) => has(layout, n) || has(steps, n));
+      for (const n of ids) {
+        const name = strval(dig(steps, n, 'name') ?? layout[n]['display']);
+        nodes[n] = { kind: strval(dig(steps, n, 'role') ?? layout[n]['kind']), name, parents: eff(n),
+          ...NOOAWorkflowSteps.graphFields(analyzed, n, name) };
+      }
+      if (ids.length > 0) layers.push(ids);
+    }
+    return { start: startId, output: outId, output_parents: outId !== '' ? eff(outId) : [],
+      sinks: outId === '' && layers.length > 0 ? layers[layers.length - 1] : [], layers, nodes: toObject(nodes),
+      exits: NOOAWorkflowSteps.exits(analyzed) };
   }
 
   /** Does the playbook node have exits (done / failed)? Without them a failure fails the run. */
@@ -1045,8 +1097,7 @@ export class NOOAGenerator {
 
     const analyzed = await this.analyzeWorkflow(workflowId, userId);
     analyzed['package'] = true;
-    const docs = LangGraphPackage.startDocuments(analyzed['startDocuments'] ?? [], this.startDocuments);
-    analyzed['startDocuments'] = docs.docs;
+    const documentFiles = NOOAWorkflowSteps.packageDocuments(analyzed, this.startDocuments);
     const [workflowPy, commonPy, nodeFiles] = NOOAGenerator.packageFiles(analyzed);
     const pkg: any = RunServerEmitter.package(
       { code: workflowPy },
@@ -1056,8 +1107,11 @@ export class NOOAGenerator {
       commonPy,
       true   // api.py also runs the Start's cron / watch loop: POST /listen, GET /live
     );
-    pkg['files'] = array_merge(pkg['files'], nodeFiles, await CompiledPackage.files(analyzed,
-      this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), docs.files, NOOAGenerator.TARGET));
+    pkg['files'] = array_merge(pkg['files'], nodeFiles, await CompiledPackage.files(NOOAGenerator.withAllDocuments(analyzed),
+      this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles, NOOAGenerator.TARGET));
+    if (NOOAWorkflowSteps.has(analyzed)) {
+      pkg['files'] = NOOAWorkflowSteps.withReadme(pkg['files'], analyzed);
+    }
     return CompiledArchitectureDoc.attach(pkg, analyzed, 'nooa', 'modular');
   }
 
@@ -1074,7 +1128,8 @@ export class NOOAGenerator {
     for (const ag of values(analyzed['agents'])) {
       if (!empty(ag['skills'] ?? null)) { hasSkills = true; break; }
     }
-    const hasDocs = !empty(analyzed['startDocuments'] ?? null);
+    const hasDocs = NOOAWorkflowSteps.documents(analyzed).length > 0;
+    const hasSteps = NOOAWorkflowSteps.has(analyzed);
     const B = NOOAGenerator.banner;
     const hasMenus = count(GraphAnalyzer.dispatchMenus(analyzed)['menus']) !== 0;
 
@@ -1126,6 +1181,12 @@ export class NOOAGenerator {
       'Console liveness: run banner, per-node start/done lines, a 15s',
       'heartbeat naming in-flight nodes, and the closing RUN SUMMARY.'));
     parts.push(NOOAGenerator.progressBlock());
+    if (hasSteps) {
+      parts.push(B('WORKFLOW STEPS',
+        'Workflows used as steps of this one, compiled in: their entry and',
+        'exit, what their nodes see as the user request, and the failures.'));
+      parts.push(NOOAWorkflowSteps.runtimeBlock(NOOAWorkflowSteps.fillsAnyPrompt(analyzed)));
+    }
     const schemaNodes = NOOAGenerator.schemaNodes(analyzed);
     if (!isEmptyArr(schemaNodes)) {
       parts.push(B('OUTPUT SCHEMAS',
@@ -1191,7 +1252,8 @@ export class NOOAGenerator {
       'Each node\'s start and completion (a code node\'s exit, a',
       'dispatcher\'s route) go to GRAPH_RECORDER when the package\'s',
       'listener set one: runs/ and GET /live, the editor\'s live canvas.'));
-    parts.push(CompiledRuntimeEmit.recordingBlock(analyzed) + '\n\n\n' + CompiledRuntimeEmit.idRecordingHelpers());
+    parts.push(CompiledRuntimeEmit.recordingBlock(analyzed) + '\n\n\n' + CompiledRuntimeEmit.idRecordingHelpers()
+      + (hasSteps ? '\n\n\n' + NOOAWorkflowSteps.recordingBlock(analyzed) : ''));
     parts.push(B('WORKFLOW GLOBALS',
       'Identity + the Start node prompt baked as DEFAULT_PROMPT',
       '(CLI args override it) + output storage settings.'));
@@ -1258,14 +1320,14 @@ export class NOOAGenerator {
       target: 'NVIDIA OO Agents (Python) -- one NOOA Agent class per node, asyncio orchestration',
       dispatch_supported: true,
       workflow: analyzed['workflow'],
-      nodes: PlaybookEmit.docNodes(analyzed),
+      nodes: NOOAWorkflowSteps.docRows(PlaybookEmit.docNodes(analyzed), analyzed),
       edges: values(analyzed['edges'] ?? []).map((e: any) => [e['from'], e['to']]),
       layers: analyzed['layers'] ?? [],
       data_flow: NOOAGenerator.dataFlowDoc(),
       run: {
         deps: !empty(analyzed['package']) ? [CompiledPackage.PIP_REQUIREMENTS]
           : ['# "mcp<2": nooa 0.0.8 targets the mcp 1.x SDK API (mcp 2.0 changed the client yield shape).',
-            CompiledPackage.pipInstall(analyzed, NOOAGenerator.TARGET)],
+            CompiledPackage.pipInstall(NOOAGenerator.withAllDocuments(analyzed), NOOAGenerator.TARGET)],
         usage: 'python ' + (!empty(analyzed['package']) ? 'workflow.py' : NOOAGenerator.filename(analyzed)) + ' "your prompt here"',
       },
       storage: { enabled: !empty(analyzed['outputStorageEnabled'] ?? null), folder: analyzed['outputFolder'] ?? null },
@@ -1635,10 +1697,14 @@ class OutputSchema:
         + ', ' + PythonEmitHelpers.pyStr(model) + `, ${maxT}, ${temp}, ${think})):`);
       // NOOA reads the class docstring as a template ({expr} is evaluated, a lone brace crashes) and Python
       // dedents it: the docstring only names the attribute that holds the prompt.
-      lines.push('    "{type(self)._node_prompt}"');
-      lines.push('');
-      lines.push('    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).');
-      lines.push('    _node_prompt = ' + PythonEmitHelpers.pyStr(prompt));
+      if (NOOAWorkflowSteps.fillsPrompt(analyzed, strval(id))) {
+        lines.push(...NOOAWorkflowSteps.filledPromptLines(prompt));
+      } else {
+        lines.push('    "{type(self)._node_prompt}"');
+        lines.push('');
+        lines.push('    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).');
+        lines.push('    _node_prompt = ' + PythonEmitHelpers.pyStr(prompt));
+      }
       if (hasMcp && count(serverUrls) > 0) {
         lines.push('');
         lines.push('    # MCP server(s) selected for this node (tools via self).');
@@ -1779,7 +1845,9 @@ class OutputSchema:
     for (const [id, node] of entries(analyzed['byId'])) {
       if (GraphAnalyzer.typeOf(node) === 'output') { outId = strval(id); break; }
     }
+    const steps = NOOAWorkflowSteps.steps(analyzed);
     const kind = (id: string): string | null => {
+      if (has(steps, id)) return steps[id].role;
       if (has(code, id)) return 'code';
       if (has(playbooks, id)) return 'playbook';
       if (has(menus, id) && has(agents, id)) return 'dispatcher';
@@ -1807,8 +1875,9 @@ class OutputSchema:
         if (k === null) {
           continue;
         }
-        const name = strval(dig(code, nid, 'display') ?? dig(playbooks, nid, 'display') ?? dig(agents, nid, 'name') ?? nid);
-        nodes[nid] = { kind: k, name: name, parents: eff(nid) };
+        const name = strval(dig(steps, nid, 'name') ?? dig(code, nid, 'display') ?? dig(playbooks, nid, 'display')
+          ?? dig(agents, nid, 'name') ?? nid);
+        nodes[nid] = { kind: k, name: name, parents: eff(nid), ...NOOAWorkflowSteps.graphFields(analyzed, nid, name) };
         if (k === 'dispatcher') {
           nodes[nid]['menu'] = array_map((t: any) => [strval(t['id']), strval(t['name'])], menus[nid]);
         }
@@ -1824,7 +1893,8 @@ class OutputSchema:
     const outputs = NOOAGenerator.severalOutputs(analyzed, (p) => p === startId || kind(p) !== null);
     const graph = { start: startId,
       ...(outputs.length > 0 ? { outputs: outputs } : { output: outId, output_parents: outId !== '' ? eff(outId) : [] }),
-      sinks: outId === '' && layers.length > 0 ? layers[layers.length - 1] : [], layers: layers, nodes: toObject(nodes) };
+      sinks: outId === '' && layers.length > 0 ? layers[layers.length - 1] : [], layers: layers, nodes: toObject(nodes),
+      ...(count(steps) !== 0 ? { exits: NOOAWorkflowSteps.exits(analyzed) } : {}) };
 
     const body: string[] = [];
     if (hasDocs) {
@@ -1850,13 +1920,18 @@ class OutputSchema:
     }
     body.push('    return await _run_graph(prompt)');
 
-    return 'GRAPH = ' + PythonEmitHelpers.jsonToPython(graph) + '\n\n\n' + NOOAGenerator.driverBlock(count(code) !== 0, count(menus) !== 0, outputs.length > 0) + '\n\n\n'
+    return 'GRAPH = ' + PythonEmitHelpers.jsonToPython(graph) + '\n\n\n' + NOOAGenerator.driverBlock(count(code) !== 0, count(menus) !== 0, outputs.length > 0, count(steps) !== 0,
+      NOOAWorkflowSteps.fillsAnyPrompt(analyzed)) + '\n\n\n'
       + 'async def run_workflow(prompt: str, session: str | None = None) -> str:\n' + body.join('\n');
   }
 
   /** _run_graph(): walk GRAPH's layers, running the reached nodes of each together; the Output's merge is the answer. */
-  private static driverBlock(hasCode: boolean, hasDispatch: boolean, severalOutputs: boolean): string {
+  private static driverBlock(hasCode: boolean, hasDispatch: boolean, severalOutputs: boolean, hasSteps: boolean,
+    fillsPrompts: boolean): string {
     let py = DRIVER_PY;
+    if (hasSteps) {
+      py = NOOAWorkflowSteps.driver(py, fillsPrompts);
+    }
     // A workflow without dispatchers or code nodes gets no branch for them (and so no reference to
     // run_dispatcher, DECISIONS, CODE_HARNESS or CODE_NODES, which it does not define).
     const cut = (s: string, from: string, to: string, keep: boolean): string => {
