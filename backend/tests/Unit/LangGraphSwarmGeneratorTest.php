@@ -181,6 +181,16 @@ class LangGraphSwarmGeneratorTest extends TestCase
         return self::generator($graph, $orchestration)->generate(90, '3', $options);
     }
 
+    /** Nothing in a compiled swarm runs a member's numbered skills: refused, never dropped. */
+    public function testASwarmMemberWithNumberedSkillsIsRefusedNamingThem(): void
+    {
+        $g = self::twoAgentSwarm();
+        $g['nodes'][1]['config']['skills'] = [['dir_name' => 'docx', 'order' => 2], ['dir_name' => 'html', 'order' => 1]];
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Node "Alice": its numbered skills (html, docx) are not run by the swarm packaging yet.');
+        $this->generate($g, ['modular' => true]);
+    }
+
     public function testASwarmWorkflowCompilesThroughTheSwarmPath(): void
     {
         $files = $this->generateSwarm(self::twoAgentSwarm());

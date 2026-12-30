@@ -230,6 +230,12 @@ export class LangGraphGenerator {
                     throw new Error('Node "' + ad['display'] + '": an output schema is not supported by the swarm packaging yet. '
                         + 'Remove its output schema, or turn off "Run as a swarm" in the workflow settings.');
                 }
+                // Nothing runs a member's numbered skills on its answer, as the editor's swarm does.
+                const steps = values(ad['skills'] ?? []).filter((s: any) => s['dir'] !== undefined).map((s: any) => s['dir']);
+                if (steps.length) {
+                    throw new Error('Node "' + ad['display'] + '": its numbered skills (' + steps.join(', ')
+                        + ') are not run by the swarm packaging yet. Remove them from the node, or turn off "Run as a swarm" in the workflow settings.');
+                }
             }
             // §7 defers both. A2A swarm in particular is a different design —
             // handoffs crossing the network between agent servers — not a

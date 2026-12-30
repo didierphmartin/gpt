@@ -174,6 +174,11 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
                 if self._schemaOf(ad) is not None:
                     raise RuntimeError('Node "' + ad['display'] + '": an output schema is not supported by the swarm packaging yet. '
                                        'Remove its output schema, or turn off "Run as a swarm" in the workflow settings.')
+                # Nothing runs a member's numbered skills on its answer, as the editor's swarm does.
+                steps = [s['dir'] for s in ad.get('skills') or [] if 'dir' in s]
+                if steps:
+                    raise RuntimeError('Node "' + ad['display'] + '": its numbered skills (' + ', '.join(steps)
+                                       + ') are not run by the swarm packaging yet. Remove them from the node, or turn off "Run as a swarm" in the workflow settings.')
             if options.get('a2a'):
                 raise RuntimeError(
                     'A2A packaging is not supported for swarm workflows yet. Generate this swarm with "Agents in separate files".')

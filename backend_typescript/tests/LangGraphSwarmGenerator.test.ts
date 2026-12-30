@@ -99,6 +99,13 @@ async function rejectsMatching(fn: () => Promise<any>, re: RegExp): Promise<void
   await assert.rejects(fn, (e: any) => e instanceof Error && re.test(e.message));
 }
 
+/** Nothing in a compiled swarm runs a member's numbered skills: refused, never dropped. */
+test('testASwarmMemberWithNumberedSkillsIsRefusedNamingThem', async () => {
+  const g = twoAgentSwarm();
+  g.nodes[1].config.skills = [{ dir_name: 'docx', order: 2 }, { dir_name: 'html', order: 1 }];
+  await rejectsMatching(() => generate(g, { modular: true }), /Node "Alice": its numbered skills \(html, docx\) are not run by the swarm packaging yet\./);
+});
+
 /** Fix round 1 (Task 7): the swarm package installs langgraph-swarm and its README names the swarm root. */
 test('testSwarmPackageNeedsLangGraphSwarmAndNamesItsRoot', async () => {
   const files = await generateSwarm(twoAgentSwarm());

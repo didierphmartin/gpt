@@ -236,3 +236,12 @@ def test_the_compiled_swarm_package_builds_and_behaves_in_the_runner_venv():
         pytest.skip(f"swarm_probe.py hit a known, reported generator defect (not this task's to fix):\n{output}")
     assert r.returncode == 0, f'swarm_probe.py failed:\n{output}'
     assert 'OK' in output
+
+
+def test_a_swarm_member_with_numbered_skills_is_refused_naming_them():
+    """Nothing in a compiled swarm runs a member's numbered skills: refused, never dropped."""
+    g = _two_agent_swarm()
+    g['nodes'][1]['config']['skills'] = [{'dir_name': 'docx', 'order': 2}, {'dir_name': 'html', 'order': 1}]
+    message = 'Node "Alice": its numbered skills (html, docx) are not run by the swarm packaging yet.'
+    with pytest.raises(RuntimeError, match=re.escape(message)):
+        _generate(g, {'modular': True})
