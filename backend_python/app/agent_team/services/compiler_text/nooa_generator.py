@@ -3,7 +3,15 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:183
+# backend/src/AgentTeam/Services/NOOAGenerator.php:181
+withPlaybookFailure__ret = r'''                unrouted = res["text"]
+        if res["status"] == "failed":   # a playbook took "failed", which nothing here is wired to
+            routes[nid] = set()
+            unrouted = f"Playbook {node['name']!r} failed, so the nodes after it did not run.\n\n{res['text']}"
+        return res["text"]
+'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:204
 withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model client goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util as _importlib_util
@@ -14,7 +22,7 @@ withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     del _importlib_util, _copilot_spec, _copilot_bridge
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:212
+# backend/src/AgentTeam/Services/NOOAGenerator.php:233
 withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n = r'''        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base
         if p == "copilot" and not base:
             # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.
@@ -27,7 +35,7 @@ withCopilotClient____________________________________api_key_os_environ_get_env_
                                   api_key="copilot" if p == "copilot" else os.environ.get(env_key), **kwargs)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:246
+# backend/src/AgentTeam/Services/NOOAGenerator.php:267
 withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_ = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -41,13 +49,15 @@ withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n______
             raise RuntimeError(
                 f"Unknown provider {provider!r}. Supported:'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:273
+# backend/src/AgentTeam/Services/NOOAGenerator.php:294
 _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on NOOA: an agent's class on the request (then its skills), a dispatcher's
     choice (its decision model, else the chooser model), a playbook's interpreter."""
     nid = NODE["id"]
     if NODE["kind"] == "playbook":
-        return {"text": await run_playbook_node(PLAYBOOKS[nid], request_text), "route": "", "notes": "", "status": "ok"}
+        text = await run_playbook_node(PLAYBOOKS[nid], request_text)
+        status = "ok" if text.endswith("[playbook run: resolved]") else "failed"
+        return {"text": text, "route": "", "notes": "", "status": status}
     if NODE["kind"] == "dispatcher":
         chosen, text, _not_classified = await W._route_dispatcher(nid, [("Request", request_text)], request_text,
                                                                   NODE["menu"])
@@ -58,7 +68,7 @@ _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
         text = await run_skill(skill, text, request_text, ad)
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:467
+# backend/src/AgentTeam/Services/NOOAGenerator.php:491
 nooaParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): the banner and the liveness heartbeat."""
     Progress.begin(prompt)
@@ -70,7 +80,7 @@ def _cli_end(output: str) -> None:
     Progress.summary(len(output), None)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:529
+# backend/src/AgentTeam/Services/NOOAGenerator.php:553
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -112,10 +122,10 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:576
+# backend/src/AgentTeam/Services/NOOAGenerator.php:600
 dataFlowDoc__ret = r'''NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents) has no graph API -- agents are
 plain Python classes and orchestration is ordinary asyncio code. Every editor
-agent node below is one `class <Node>(Agent, llm=...)`: its class docstring
+agent node below is one `class <Node>(Agent, llm=...)`: _node_prompt
 is the node's system prompt and respond() is the generation method the model
 fulfils. Under NOOA's default CodeAct strategy the model answers by WRITING
 AND EXECUTING PYTHON in a sandboxed REPL with access to the agent's methods
@@ -140,7 +150,7 @@ round from the running transcript of tool calls, and that transcript IS
 the node output. Its gates are answered by the host, the console, or
 PLAYBOOK_GATE_MODE (see PLAYBOOK RUNTIME).'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:667
+# backend/src/AgentTeam/Services/NOOAGenerator.php:691
 llmFactoryBlock__ret = r'''# provider -> (env var for the API key, base_url or None for the default)
 # <PREFIX>_BASE_URL in .env overrides the base_url (see make_llm);
 # litellm reads ANTHROPIC_BASE_URL for Claude itself.
@@ -208,7 +218,7 @@ def make_llm(provider, model, max_tokens, temperature, thinking=None):
         return get_llm_client(str(model), api_key=os.environ.get(env_key), **kwargs)
     raise RuntimeError(f"Unknown provider {provider!r} for model {model!r}")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:748
+# backend/src/AgentTeam/Services/NOOAGenerator.php:772
 mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
     """The MCP endpoint for a registered server: the first of _mcp_candidates(live URL)
     that answers 'initialize' with JSON-RPC; the last candidate when none does."""
@@ -226,7 +236,7 @@ mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
             pass
     return candidates[-1]'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:803
+# backend/src/AgentTeam/Services/NOOAGenerator.php:827
 skillBlock__nooaSpecific = r'''
 
 class SkillStepAgent(Agent):
@@ -306,7 +316,7 @@ async def run_skill(skill, prior, request, ad):
         return prior
     return text'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:893
+# backend/src/AgentTeam/Services/NOOAGenerator.php:917
 progressBlock__ret = r'''class Progress:
     """Console liveness for the whole run (compact ProgressReporter)."""
 
@@ -395,7 +405,7 @@ progressBlock__ret = r'''class Progress:
                   "settings) — the output is printed above.", flush=True)
         print("=" * 74, flush=True)'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1061
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1086
 outputSchemaBlock__ret = r'''    @staticmethod
     async def skill_step(skill, prior, request, ad) -> str:
         """One skill step of a node. Without a schema, or before the last step, it is run_skill. The LAST step of a
@@ -432,7 +442,7 @@ outputSchemaBlock__ret = r'''    @staticmethod
             return produced[-1]
         return answer'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1098
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1123
 outputSchemaBlock__ret_2 = r'''import contextvars
 from typing import Annotated, Any
 
@@ -488,7 +498,7 @@ class OutputSchema:
             return str(await ad["cls"]().respond(prompt) or "")
         return await OutputSchema.answer(ad, ad["cls"]().respond(prompt))'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1350
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1380
 runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         _sd = _skill.get("dir") or "inline"
         Progress.note(f"{name}: running skill {_sd!r}…")
@@ -497,7 +507,7 @@ runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         Progress.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
                       f"in {time.monotonic() - _ts0:.1f}s")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1410
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1440
 dispatcherBlock__ret = (
     'async def run_dispatcher(node_id, parent_texts, request, menu):\n'
     '    """Pick ONE child from `menu` ([(child_id, display_name), ...]).\n'
@@ -559,7 +569,7 @@ dispatcherBlock__ret = (
     '    return chosen[0], task + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")'
 )
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1584
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1614
 driverBlock__py = r'''async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
     """(chosen child id | None, this node's text, not_classified): its decision model (Jev...) when its routing
     names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified;
@@ -634,7 +644,12 @@ async def _run_graph(prompt: str) -> str:
                 Progress.node_start(name, "playbook — interpreting…")
                 text = await run_playbook_node(PLAYBOOKS[nid], _pb_request_text(parent_texts, prompt))
                 Progress.node_done(name, len(text))
-                _rec_done(nid, text)
+                if text.endswith("[playbook run: resolved]"):
+                    _rec_done(nid, text)
+                else:   # it took "failed", which nothing here is wired to: the nodes after it do not run
+                    routes[nid] = set()
+                    _RUN["unrouted"] = f"Playbook {name!r} failed, so the nodes after it did not run.\n\n{text}"
+                    _rec_done(nid, text, exit="failed")
             #--DISPATCH--
             case "dispatcher":
                 tasks[nid] = "\n\n".join(t for src, t in parent_texts if t and src != "Start") or prompt
@@ -705,9 +720,9 @@ async def _run_graph(prompt: str) -> str:
     if GRAPH["output"] and merge:   # a branch reached the Output: it ran
         _rec_start(GRAPH["output"])
         _rec_done(GRAPH["output"], merged)
-    return merged or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route'''
+    return merged or _RUN["unrouted"]   # nothing reached the Output: why (dispatcher not routed, playbook failed)'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1754
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1789
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -745,13 +760,14 @@ if __name__ == "__main__":
     Progress.summary(len(_text), _saved_path)'''
 
 SHA256 = {
+    'withPlaybookFailure__ret': 'b39e54a7f11d1fe62cc8ff5f2925311e1ba5dd60ccc1307cfc1203ebbb809aeb',
     'withCopilotBridgeStart__ret': '5715dd969a3fc61739980c150a5e4ef1add681425d856a3289dd024553271854',
     'withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n': 'e9287ecf69733c7c7f773beabce0ae985c90ada6cec2ea62d4a4451a7c4266a4',
     'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': '0973d3fff1c5ac7af91f22d934945abfebf48acbd868b927558dc47dc095b389',
-    '_class__A2A_RUN_NODE': '100be1b77482e9120140ea12b8a358cdc95a57fdb8da9455bb80cdac6129fbf7',
+    '_class__A2A_RUN_NODE': '1ab306ac03cb586813abcd12abc02a7574c3edb48968380b132129c4553fd27c',
     'nooaParts__ret': 'ab8dc732e8dac10208772742fed0e158058cc2445a08fc3000c70601decdc994',
     'mlflowTracingBlock__ret': '33d635dc381825a47a7a538a976dc13976947b1b01375485e3a7a4d7cdeefa47',
-    'dataFlowDoc__ret': 'dfef1024302b4fd16b57109048b074b9b0b1a96825f715c20ea289567e362068',
+    'dataFlowDoc__ret': '7b82d410cf6203c46c587fe35e7a8e71b22bba980fb548137d7690c07d3a2928',
     'llmFactoryBlock__ret': 'c817cc9617a27b3cc4041e73f723a39d0d6802b603b921270d708d6d0588feff',
     'mcpEndpointFn__ret': 'c8d039b416cc539d569e494338f2086fc35b5315c4fb6c5f153afac2e95d6b94',
     'skillBlock__nooaSpecific': '8e0af67690a8a1050f652217c8112372581e49f1b811fe7734dd3083f873b0ec',
@@ -760,6 +776,6 @@ SHA256 = {
     'outputSchemaBlock__ret_2': '7a5bd231a69d0eca18516149d056c2c54032d3714f894fa698766d681bc0c890',
     'runnerBlock__ret': 'cd2f00e0b6eda5604ad7f258ef9b0b9cb7e4fbc1e48bcde3e78bd605bab8874e',
     'dispatcherBlock__ret': 'c17443150064eacb4aa694b5ada3f6c2f27b20b8e9d0169686d714e87a83f426',
-    'driverBlock__py': 'b0f1f3938d08d2c10b7cdc0e3419b505070b8fdef0478ddb4490b6e5ed692d72',
+    'driverBlock__py': '39f34b0280f3321a868dc9bf4faee5e0e5a930c18a23cd6191b5f0906dd89385',
     'entryBlock__ret': 'f2f03137a5633a296e6604a1068a7b4ceeefa43c877fe9e325dd4ebfda9ed386',
 }

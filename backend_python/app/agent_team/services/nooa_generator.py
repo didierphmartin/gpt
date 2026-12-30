@@ -5,7 +5,7 @@ ADKGenerator / MAFGenerator; reuses WorkflowGraphAnalyzer + PythonEmitHelpers an
 
 NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents, PyPI `nooa`) has no graph orchestration API -- agents are plain
 Python classes and orchestration is ordinary asyncio code. The compiled file therefore emits:
-  - one `class <Node>(Agent, llm=make_llm(...))` per editor agent node (class docstring = the node's system
+  - one `class <Node>(Agent, llm=make_llm(...))` per editor agent node (_node_prompt = the node's system
     prompt, one respond() generation method the LLM fulfils via NOOA's CodeAct strategy),
   - MCP servers attached natively via nooa.mcp.MCPManager (streamable-http),
   - mandatory skill post-steps on the shared _run_skill_script machinery,
@@ -158,6 +158,10 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         pkg = CompiledA2AEmit.package(
             analyzed, cls.packageFiles(analyzed), runNodes, files,
             _name_slug(php_strval(analyzed['workflow']['name']).lower()) + '_nooa_a2a', 'NVIDIA NOOA')
+        if not php_empty(analyzed.get('playbooks')):
+            pkg['files'] = [{'code': cls._withPlaybookFailure(f['code']),
+                             **{k: v for k, v in f.items() if k != 'code'}}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         if CopilotCompile.isCopilot(analyzed):
             # The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
             # agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
@@ -166,6 +170,14 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'nooa', 'a2a')
+
+    @staticmethod
+    def _withPlaybookFailure(code: str) -> str:
+        """The A2A orchestrator with a failed playbook's rule (run_node's "failed"): nothing after it runs."""
+        anchor = '                unrouted = res["text"]\n        return res["text"]\n'
+        if code.count(anchor) != 1:
+            raise RuntimeError('NOOA: the run_node of the A2A orchestrator no longer matches')
+        return code.replace(anchor, T.withPlaybookFailure__ret)
 
     @staticmethod
     def _withCopilotPlaybookArm(support: str) -> str:
@@ -313,8 +325,9 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                                 'and the model retries. The node\'s output is the answer\'s JSON.'))
             parts.append(cls._outputSchemaBlock(hasSkills))
         parts.append(banner('AGENT NODE CLASSES + FROZEN METADATA',
-                            'One NOOA Agent class per editor node: the class docstring IS the',
-                            'node\'s system prompt (verbatim from the form), respond() is the',
+                            'One NOOA Agent class per editor node: _node_prompt is the node\'s',
+                            'system prompt (verbatim from the form; the class docstring, which',
+                            'NOOA reads as a template, only names it), respond() is the',
                             'generation method the LLM fulfils. AGENTS maps node id -> class +',
                             'the form\'s sampling settings and bound skills. To change a node:',
                             'edit the workflow in the editor and re-generate.'))
@@ -380,7 +393,7 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
     @classmethod
     def packageFiles(cls, analyzed: dict) -> list:
         """Agents in separate files: [workflow.py, common.py, agents/ files]. agents/<name>.py holds one node's
-        NOOA Agent class (its prompt is the docstring) and its AGENTS entry, or its code / decision / playbook
+        NOOA Agent class (with its prompt) and its AGENTS entry, or its code / decision / playbook
         entry; common.py the runtime with empty tables; workflow.py fills them, then GRAPH and the driver."""
         analyzed = dict(analyzed)
         analyzed['split'] = True
@@ -537,9 +550,12 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
     def _schemaReturnDoc(spec: dict) -> str:
         """The end of a schema node's generation docstring: what to return. No braces (NOOA expands {names} in it)."""
         desc = php_strval(_first(spec.get('description'), '')).strip(' \t\n\r\x00\x0b')
+        def plain(s: str) -> str:
+            return s.replace('{', '(').replace('}', ')')
+
         return ('Return the answer as a JSON value (not prose) matching the output schema "'
-                + php_strval(_first(spec.get('name'), 'output')) + '"'
-                + (' (' + desc.replace('{', '(').replace('}', ')') + ')' if desc != '' else '')
+                + plain(php_strval(_first(spec.get('name'), 'output'))) + '"'
+                + (' (' + plain(desc) + ')' if desc != '' else '')
                 + ': the return_result tool\'s result parameter is that schema.')
 
     @staticmethod
@@ -617,8 +633,8 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             maxT = _max_tokens(ag)
             temp = _temp(ag)
             think = _think(ag)
-            prompt = php_strval(_first(ag.get('systemPrompt'), '')).strip(' \t\n\r\x00\x0b')
-            if prompt == '':
+            prompt = php_strval(_first(ag.get('systemPrompt'), ''))
+            if prompt.strip(' \t\n\r\x00\x0b') == '':
                 prompt = 'You are a helpful agent.'
 
             # Selected tools (mcp_ prefix stripped) -> the servers this node needs.
@@ -646,7 +662,12 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                 lines.append('')
             lines.append(f'class {cls}(Agent, llm=make_llm(' + py_str(prov) + ', ' + py_str(model)
                          + f', {maxT}, {temp}, {think})):')
-            lines.append('    ' + py_str(prompt))
+            # NOOA reads the class docstring as a template ({expr} is evaluated, a lone brace crashes) and Python
+            # dedents it: the docstring only names the attribute that holds the prompt.
+            lines.append('    "{type(self)._node_prompt}"')
+            lines.append('')
+            lines.append('    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).')
+            lines.append('    _node_prompt = ' + py_str(prompt))
             if hasMcp and serverUrls:
                 lines.append('')
                 lines.append('    # MCP server(s) selected for this node (tools via self).')

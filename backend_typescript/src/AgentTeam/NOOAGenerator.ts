@@ -53,7 +53,9 @@ const A2A_RUN_NODE = `async def run_node(request_text: str, trace) -> dict:
     choice (its decision model, else the chooser model), a playbook's interpreter."""
     nid = NODE["id"]
     if NODE["kind"] == "playbook":
-        return {"text": await run_playbook_node(PLAYBOOKS[nid], request_text), "route": "", "notes": "", "status": "ok"}
+        text = await run_playbook_node(PLAYBOOKS[nid], request_text)
+        status = "ok" if text.endswith("[playbook run: resolved]") else "failed"
+        return {"text": text, "route": "", "notes": "", "status": status}
     if NODE["kind"] == "dispatcher":
         chosen, text, _not_classified = await W._route_dispatcher(nid, [("Request", request_text)], request_text,
                                                                   NODE["menu"])
@@ -77,7 +79,7 @@ def _cli_end(output: str) -> None:
 
 const DATA_FLOW_DOC = `NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents) has no graph API -- agents are
 plain Python classes and orchestration is ordinary asyncio code. Every editor
-agent node below is one \`class <Node>(Agent, llm=...)\`: its class docstring
+agent node below is one \`class <Node>(Agent, llm=...)\`: _node_prompt
 is the node's system prompt and respond() is the generation method the model
 fulfils. Under NOOA's default CodeAct strategy the model answers by WRITING
 AND EXECUTING PYTHON in a sandboxed REPL with access to the agent's methods
@@ -553,7 +555,12 @@ async def _run_graph(prompt: str) -> str:
                 Progress.node_start(name, "playbook — interpreting…")
                 text = await run_playbook_node(PLAYBOOKS[nid], _pb_request_text(parent_texts, prompt))
                 Progress.node_done(name, len(text))
-                _rec_done(nid, text)
+                if text.endswith("[playbook run: resolved]"):
+                    _rec_done(nid, text)
+                else:   # it took "failed", which nothing here is wired to: the nodes after it do not run
+                    routes[nid] = set()
+                    _RUN["unrouted"] = f"Playbook {name!r} failed, so the nodes after it did not run.\\n\\n{text}"
+                    _rec_done(nid, text, exit="failed")
             #--DISPATCH--
             case "dispatcher":
                 tasks[nid] = "\\n\\n".join(t for src, t in parent_texts if t and src != "Start") or prompt
@@ -624,7 +631,7 @@ async def _run_graph(prompt: str) -> str:
     if GRAPH["output"] and merge:   # a branch reached the Output: it ran
         _rec_start(GRAPH["output"])
         _rec_done(GRAPH["output"], merged)
-    return merged or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route`;
+    return merged or _RUN["unrouted"]   # nothing reached the Output: why (dispatcher not routed, playbook failed)`;
 
 const ENTRY_BLOCK = `# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
@@ -670,7 +677,7 @@ if __name__ == "__main__":
  *
  * NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents, PyPI `nooa`) has no graph orchestration API -- agents are plain
  * Python classes and orchestration is ordinary asyncio code. The compiled file therefore emits:
- *   - one `class <Node>(Agent, llm=make_llm(...))` per editor agent node (class docstring = the node's system
+ *   - one `class <Node>(Agent, llm=make_llm(...))` per editor agent node (_node_prompt = the node's system
  *     prompt, one respond() generation method the LLM fulfils via NOOA's CodeAct strategy),
  *   - MCP servers attached natively via nooa.mcp.MCPManager (streamable-http),
  *   - mandatory skill post-steps on the shared _run_skill_script machinery,
@@ -816,6 +823,13 @@ export class NOOAGenerator {
       NOOAGenerator.TARGET, 'a2a');
     const pkg: any = CompiledA2AEmit.package(analyzed, NOOAGenerator.packageFiles(analyzed), runNodes, files,
       preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_nooa_a2a', 'NVIDIA NOOA');
+    if (!empty(analyzed['playbooks'] ?? null)) {
+      pkg['files'] = values(pkg['files']).map((f: any) => {
+        if (f['path'] !== 'orchestrator.py') return f;
+        const { code, ...rest } = f;
+        return { code: NOOAGenerator.withPlaybookFailure(code), ...rest };
+      });
+    }
     if (CopilotCompile.isCopilot(analyzed)) {
       // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
       // agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
@@ -836,6 +850,19 @@ export class NOOAGenerator {
       throw new Error(error);
     }
     return parts.join(withText);
+  }
+
+  /** The A2A orchestrator with a failed playbook's rule (run_node's "failed"): nothing after it runs. */
+  private static withPlaybookFailure(code: string): string {
+    const anchor = '                unrouted = res["text"]\n        return res["text"]\n';
+    return NOOAGenerator.replaceOnce(code, anchor, [
+      '                unrouted = res["text"]',
+      '        if res["status"] == "failed":   # a playbook took "failed", which nothing here is wired to',
+      '            routes[nid] = set()',
+      '            unrouted = f"Playbook {node[\'name\']!r} failed, so the nodes after it did not run.\\n\\n{res[\'text\']}"',
+      '        return res["text"]',
+      '',
+    ].join('\n'), 'NOOA: the run_node of the A2A orchestrator no longer matches');
   }
 
   /**
@@ -1031,8 +1058,9 @@ export class NOOAGenerator {
       parts.push(NOOAGenerator.outputSchemaBlock(hasSkills));
     }
     parts.push(B('AGENT NODE CLASSES + FROZEN METADATA',
-      'One NOOA Agent class per editor node: the class docstring IS the',
-      'node\'s system prompt (verbatim from the form), respond() is the',
+      'One NOOA Agent class per editor node: _node_prompt is the node\'s',
+      'system prompt (verbatim from the form; the class docstring, which',
+      'NOOA reads as a template, only names it), respond() is the',
       'generation method the LLM fulfils. AGENTS maps node id -> class +',
       'the form\'s sampling settings and bound skills. To change a node:',
       'edit the workflow in the editor and re-generate.'));
@@ -1104,7 +1132,7 @@ export class NOOAGenerator {
 
   /**
    * Agents in separate files: [workflow.py, common.py, agents/ files]. agents/<name>.py holds one node's
-   * NOOA Agent class (its prompt is the docstring) and its AGENTS entry, or its code / decision / playbook
+   * NOOA Agent class (with its prompt) and its AGENTS entry, or its code / decision / playbook
    * entry; common.py the runtime with empty tables; workflow.py fills them, then GRAPH and the driver.
    */
   static packageFiles(analyzedIn: any): [string, string, Array<{ path: string; code: string }>] {
@@ -1291,8 +1319,9 @@ export class NOOAGenerator {
   /** The end of a schema node's generation docstring: what to return. No braces (NOOA expands {names} in it). */
   private static schemaReturnDoc(spec: any): string {
     const desc = trim(strval(spec['description'] ?? ''));
+    const plain = (s: string): string => str_replace(['{', '}'], ['(', ')'], s);
     return 'Return the answer as a JSON value (not prose) matching the output schema "'
-      + strval(spec['name'] ?? 'output') + '"' + (desc !== '' ? ' (' + str_replace(['{', '}'], ['(', ')'], desc) + ')' : '')
+      + plain(strval(spec['name'] ?? 'output')) + '"' + (desc !== '' ? ' (' + plain(desc) + ')' : '')
       + ': the return_result tool\'s result parameter is that schema.';
   }
 
@@ -1489,8 +1518,8 @@ class OutputSchema:
       const maxT = intval(ag['max_tokens'] ?? 4096) || 4096;
       const temp = NOOAGenerator.temperatureOf(ag);
       const think = NOOAGenerator.thinkingOf(ag);
-      let prompt = trim(strval(ag['systemPrompt'] ?? ''));
-      if (prompt === '') {
+      let prompt = strval(ag['systemPrompt'] ?? '');
+      if (trim(prompt) === '') {
         prompt = 'You are a helpful agent.';
       }
 
@@ -1525,7 +1554,12 @@ class OutputSchema:
       }
       lines.push(`class ${cls}(Agent, llm=make_llm(` + PythonEmitHelpers.pyStr(prov)
         + ', ' + PythonEmitHelpers.pyStr(model) + `, ${maxT}, ${temp}, ${think})):`);
-      lines.push('    ' + PythonEmitHelpers.pyStr(prompt));
+      // NOOA reads the class docstring as a template ({expr} is evaluated, a lone brace crashes) and Python
+      // dedents it: the docstring only names the attribute that holds the prompt.
+      lines.push('    "{type(self)._node_prompt}"');
+      lines.push('');
+      lines.push('    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).');
+      lines.push('    _node_prompt = ' + PythonEmitHelpers.pyStr(prompt));
       if (hasMcp && count(serverUrls) > 0) {
         lines.push('');
         lines.push('    # MCP server(s) selected for this node (tools via self).');
