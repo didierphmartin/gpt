@@ -199,10 +199,27 @@ class LangGraphLayouts:
         L.append(CompiledRuntimeEmit.flowBlock())   # WorkflowGraph schedules on Flow (A2A refuses loops: a DAG here)
         L.append('')
         L.append(LangGraphRuntime.workflowGraphBlock())
+        if facts['workflowSteps']:
+            L.append(LangGraphRuntime.nodePromptBlock())
+            L.append(LangGraphRuntime.workflowStepsBlock())
+            L += self._workflowStepsLines(facts)
         L.append(LangGraphRuntime.outputBlock())
         L.append(LangGraphRuntime.cronBlock())
-        L.append(self._a2aOrchestratorBlock())
+        block = self._a2aOrchestratorBlock()
+        if facts['workflowSteps']:
+            # [user_prompt] in an agent's instructions is filled on its server: the node's request travels with the task.
+            block = self._replaced(self._withSteps(block, facts),
+                                   'parts=[T.Part(text=request_text)]))',
+                                   'parts=[T.Part(text=request_text), new_data_part({"user_prompt": NODE_USER_PROMPT.get() or ""})]))')
+        L.append(block)
         return '\n'.join(L) + '\n'
+
+    @staticmethod
+    def _replaced(block: str, old: str, new: str) -> str:
+        """`block` with `old` replaced, `old` being a line it must hold."""
+        if old not in block:
+            raise RuntimeError('LangGraph emitter: the block no longer has ' + old)
+        return block.replace(old, new)
 
     @staticmethod
     def _a2aOrchestratorDataFlowDoc() -> str:
@@ -372,7 +389,10 @@ class LangGraphLayouts:
         if isPlaybook:
             L.append(LangGraphRuntime.runContextBlock())
             L.append(LangGraphRuntime.playbookBlock())
-        L.append(LangGraphRuntime.nodeClassesBlock(isPlaybook, False, withSchema))
+        hasSteps = bool(facts['workflowSteps'])
+        if hasSteps:
+            L.append(LangGraphRuntime.nodePromptBlock())
+        L.append(LangGraphRuntime.nodeClassesBlock(isPlaybook, False, withSchema, hasSteps))
         L.append('')
         # ---- node definition ----
         L += [sep, '# NODE DEFINITION -- frozen from the workflow editor', sep]
@@ -382,7 +402,13 @@ class LangGraphLayouts:
         L += self._nodeDefinitionLines(facts, nid, kind, entry['display'], d, isPlaybook).split('\n')
         L += ['', '# The executor below runs this node through run_node(request_text, trace).',
               'run_node = make_node(NODE).run', '', '']
-        L.append(self.a2aAgentServerBlock())
+        L.append(self.a2aAgentServerBlock() if not hasSteps else self._replaced(
+            self.a2aAgentServerBlock(),
+            "            request_text = context.get_user_input()\n",
+            "            request_text = context.get_user_input()\n"
+            "            for part in get_data_parts(context.message.parts):   # the node's \"original user request\"\n"
+            "                if isinstance(part, dict) and \"user_prompt\" in part:\n"
+            "                    NODE_USER_PROMPT.set(str(part[\"user_prompt\"]))   # copied into the run's task below\n"))
         L.append('WORKFLOW_NAME = ' + py_str(wfName))
         L.append('WORKFLOW_VERSION = ' + py_str(self._a2aVersion(facts)))
         L.append('# Default card (port from A2A_PORT or the layout); main() rebuilds it for the real host/port.')
@@ -409,7 +435,7 @@ class LangGraphLayouts:
             docAgents[n] = {'name': cd['display'], 'provider': '', 'model': '', 'temperature': None,
                             'max_tokens': None, 'thinking': None, 'tools': [f'{slg}.*' for slg in cd['mcp_servers']], 'skills': []}
         nodes = WorkflowGraphAnalyzer.docNodes(facts['byId'], facts['order'], facts['edges'], docAgents, docExtra,
-                                               ['start', 'agent', 'agent-template', 'playbook', 'code', 'output'])
+                                               ['start', 'agent', 'agent-template', 'playbook', 'code', 'output', 'passthrough'])
         for n in nodes:
             n['file'] = (layout['agents'].get(n['id']) or {}).get('file', '')
         return nodes
@@ -870,9 +896,21 @@ class LangGraphLayouts:
         layout = self.modularLayout(facts)
         # The package carries what it runs on: read from the original facts, then START_DOCUMENTS points at
         # the copies and each code node at its code/ file.
-        package = LangGraphPackage.files(facts, self.skillsRoot, self.startDocuments)
+        # A used workflow's Start documents are packaged with A's own (one list, so equal file names stay apart).
         facts = dict(facts)
-        facts['startDocuments'] = LangGraphPackage.startDocuments(facts.get('startDocuments') or [], self.startDocuments)['docs']
+        documents = facts.get('startDocuments') or []
+        documents = list(documents.values() if isinstance(documents, dict) else documents)
+        own = len(documents)
+        facts['workflowSteps'] = {k: dict(v) for k, v in facts['workflowSteps'].items()}
+        for step in facts['workflowSteps'].values():
+            documents += step.get('documents') or []
+        package = LangGraphPackage.files(_with_first(facts, 'startDocuments', documents), self.skillsRoot, self.startDocuments)
+        packaged = LangGraphPackage.startDocuments(documents, self.startDocuments)['docs']
+        facts['startDocuments'] = packaged[:own]
+        for step in facts['workflowSteps'].values():
+            if step.get('documents'):
+                step['documents'] = packaged[own:own + len(step['documents'])]
+                own += len(step['documents'])
         facts['codeData'] = {k: dict(v) for k, v in facts['codeData'].items()}
         codeFiles: dict = {}
         for nid, cd in facts['codeData'].items():
@@ -1129,7 +1167,10 @@ class LangGraphLayouts:
         L.append(self._datetimeInjectorBlock())
         if withPlaybooks:
             L.append(LangGraphRuntime.playbookBlock())
-        L.append(LangGraphRuntime.nodeClassesBlock(withPlaybooks, bool(facts['codeData']), self._anySchema(facts['agentData'])))
+        hasSteps = bool(facts.get('workflowSteps'))
+        if hasSteps:
+            L.append(LangGraphRuntime.nodePromptBlock())
+        L.append(LangGraphRuntime.nodeClassesBlock(withPlaybooks, bool(facts['codeData']), self._anySchema(facts['agentData']), hasSteps))
         L += ['', sep, '# GRAPH STATE + CONTEXT BUILDING (used by WorkflowGraph)', sep]
         L += [self._stateBlock(), '', self.contextBuilderBlock()]
         L += [sep, '# ATTACHMENT CONVERTER (Start-node documents)', sep]
@@ -1142,6 +1183,8 @@ class LangGraphLayouts:
         L.append(LangGraphRuntime.liveFeedBlock())
         L.append(LangGraphRuntime.consoleBlock())
         L.append(LangGraphRuntime.workflowGraphBlock())
+        if hasSteps:
+            L.append(LangGraphRuntime.workflowStepsBlock())
         L.append(LangGraphRuntime.outputBlock(packaged))
         return '\n'.join(L).rstrip('\n') + '\n'
 
@@ -1231,6 +1274,7 @@ class LangGraphLayouts:
               '# Running this file puts its own folder on sys.path, so `common` and the',
               '# `agents` package below resolve wherever the workflow folder is copied.',
               'from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, SKILLS, ConsoleView, ErrorExitTaken, RunRecorder, '
+              + ('NestedWorkflowGraph, ' if facts['workflowSteps'] else '')
               + 'WorkflowGraph, agent_pass, is_quiet, print_run_summary, save_output']
         for e in layout['agents'].values():
             L.append('from ' + e['module'] + ' import run_node as ' + e['name'] + '_run')
@@ -1266,10 +1310,11 @@ class LangGraphLayouts:
         L.append(self._flowPlanLine(facts['flowPlan']))
         L.append('NODE_TYPES = ' + json_to_python(self._typeMap(facts), True))
         L.append('')
+        L += self._workflowStepsLines(facts)
         L.append(LangGraphRuntime.cronBlock())
         L.append(LangGraphRuntime.watchBlock())
         L.append(LangGraphRuntime.listenerBlock())
-        L.append(self._modularRunnerBlock())
+        L.append(self._withSteps(self._modularRunnerBlock(), facts))
         return '\n'.join(L).rstrip('\n') + '\n'
 
     @staticmethod

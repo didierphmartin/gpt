@@ -266,6 +266,11 @@ class LangGraphGenerator
     public function generate(int $workflowId, ?string $userId = null, array $options = []): array
     {
         $facts = $this->analyzeForEmit($workflowId, $userId);
+        if (($facts['orchestration'] ?? 'workflow') === 'swarm' && $facts['workflowSteps'] !== []) {
+            $step = reset($facts['workflowSteps']);
+            throw new RuntimeException('Workflow node "' . ($step['live']['path'][0] ?? $step['name']) . '": a Workflow node is not '
+                . 'supported by the swarm packaging. Turn off "Run as a swarm" in the workflow settings.');
+        }
         // Loops compile in the single-file and modular forms only; swarm and A2A packaging refuse them.
         if (($facts['orchestration'] ?? 'workflow') === 'swarm') {
             WorkflowGraphAnalyzer::refuseLoops($facts['gdata'], 'LangGraph swarm');
@@ -358,7 +363,7 @@ class LangGraphGenerator
                 'max_tokens' => null, 'thinking' => null, 'tools' => array_map(fn($slg) => "{$slg}.*", $cd['mcp_servers']), 'skills' => []];
         }
         $docNodes = \AgentTeam\Services\WorkflowGraphAnalyzer::docNodes($byId, $order, $edges, $docAgents, $docExtra,
-            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output']);
+            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output', 'passthrough']);
         $docById = [];
         foreach ($docNodes as $dn) {
             $docById[$dn['id']] = $dn;
@@ -543,7 +548,10 @@ class LangGraphGenerator
 
         // ---------- node classes (one per node kind; run() builds NODES from them) ----------
         $lines[] = '';
-        $lines[] = LangGraphRuntime::nodeClassesBlock($playbookData !== [], $codeData !== [], self::anySchema($agentData));
+        if ($workflowSteps !== []) {
+            $lines[] = LangGraphRuntime::nodePromptBlock();
+        }
+        $lines[] = LangGraphRuntime::nodeClassesBlock($playbookData !== [], $codeData !== [], self::anySchema($agentData), $workflowSteps !== []);
 
         // ---------- document converter ----------
         $lines[] = '';
@@ -575,6 +583,9 @@ class LangGraphGenerator
         $lines[] = LangGraphRuntime::runRecordBlock();
         $lines[] = LangGraphRuntime::consoleBlock();
         $lines[] = LangGraphRuntime::workflowGraphBlock();
+        if ($workflowSteps !== []) {
+            $lines[] = LangGraphRuntime::workflowStepsBlock();
+        }
         $lines[] = LangGraphRuntime::outputBlock(true);   // outputs/ next to the script (spec 2026-10-15 §4.3)
         $lines[] = LangGraphRuntime::cronBlock();
         $lines[] = LangGraphRuntime::watchBlock();
@@ -719,6 +730,7 @@ class LangGraphGenerator
         }
         $lines[] = 'NODE_TYPES = ' . PythonEmitHelpers::jsonToPython($typeMap, true);
         $lines[] = '';
+        array_push($lines, ...self::workflowStepsLines($facts));
 
         // ---------- main function ----------
         $lines[] = $sep;
@@ -732,9 +744,9 @@ class LangGraphGenerator
         $lines[] = '# loop until it produces a final answer.';
         $lines[] = $sep;
         $lines[] = '';
-        $lines[] = self::singleRunBlock(!empty($missing)
+        $lines[] = self::withSteps(self::singleRunBlock(!empty($missing)
             ? '    RUN_OUT.once("[warn] Missing tools (not MCP): ' . self::pythonListRepr($missing) . '", always=True)' . "\n"
-            : '');
+            : ''), $facts);
 
         $code = implode("\n", $lines);
         // Suffix the runtime so the file is identifiable alongside *_adk.py / *_maf.py
@@ -835,7 +847,7 @@ class LangGraphGenerator
         // Only what Start reaches is the workflow: unconnected canvas nodes stay out.
         $graph = GraphWorkflowRunner::configuredTemplatesAsAgents(
             WorkflowGraphAnalyzer::reachableGraph($this->graphRepo->getGraph($workflowId)));
-        WorkflowGraphAnalyzer::refuseWorkflowNodes($graph, 'LangGraph');
+        WorkflowGraphAnalyzer::refuseWorkflowNodes($graph, 'LangGraph', true);
         // The server runner's node rules (spec 2026-10-15 §7): a template it would refuse, and any type
         // nothing runs, are compile errors -- not a silent no-op in the compiled graph.
         foreach ($graph['nodes'] ?? [] as $n) {
@@ -844,7 +856,8 @@ class LangGraphGenerator
                 throw new RuntimeException('Unconfigured agent template node found: ' . self::displayName($n)
                     . ' — pick an agent or fill in its instructions.');
             }
-            if (!in_array($t, ['start', 'agent', 'playbook', 'code', 'output'], true)) {
+            // passthrough: the two ends of a workflow used as a step (WorkflowNodeGraph).
+            if (!in_array($t, ['start', 'agent', 'playbook', 'code', 'output', 'passthrough'], true)) {
                 throw new RuntimeException('Node "' . self::displayName($n) . '" (' . $t . ') cannot be compiled: '
                     . 'LangGraph runs start, agent, playbook, code and output nodes.');
             }
@@ -978,7 +991,9 @@ class LangGraphGenerator
                 }
                 $childId = self::edgeTo($e);
                 $child = $byId[$childId] ?? null;
-                if (!$child || !in_array(self::nodeType($child), ['agent', 'agent-template', 'playbook', 'code'], true)) {
+                // A Workflow node is a branch too: its entry carries its name (DispatchRouting::targets).
+                $isEntry = $child && self::nodeType($child) === 'passthrough' && ($child['config']['role'] ?? '') === 'entry';
+                if (!$child || (!$isEntry && !in_array(self::nodeType($child), ['agent', 'agent-template', 'playbook', 'code'], true))) {
                     continue;
                 }
                 // 'description' is what Jev reads as the option's criterion
@@ -1427,11 +1442,68 @@ class LangGraphGenerator
         // The plan the program's Flow runs on (readiness, loops, skips): only the nodes a Start reaches.
         $flowPlan = WorkflowGraphAnalyzer::flowPlan($gdata, $graph['edges'] ?? []);
         $startOptionLabel = $startTrigger !== null ? (string) ($startTrigger['label'] ?? 'Start option') : null;
+        $workflowSteps = self::workflowSteps($order, $byId);
         return $this->withLlmAccessApplied(compact('workflow', 'workflowId', 'userId', 'wfName', 'safeName', 'gdata', 'byId', 'order', 'edges',
             'startPrompt', 'startDocuments', 'providerDefaults', 'serverRegistry', 'toolCatalog', 'availableById',
             'dispatchTargets', 'routedBy', 'agentData', 'playbookData', 'publishedPlaybooks', 'publishedSkipped', 'codeData', 'codeSlugs', 'serverSlugs', 'usedCatalog', 'usedServers', 'missing', 'edgeList',
             'orchestration', 'mlflowTracing', 'serverSettings', 'defaultCron', 'defaultWatch', 'startMode', 'triggerNodeId', 'workExit', 'startOptionLabel',
-            'flowPlan'));
+            'flowPlan', 'workflowSteps'));
+    }
+
+    /**
+     * WORKFLOW_STEPS: every node WorkflowNodeGraph put in place of a Workflow node (the used workflow's copied
+     * nodes and its two 'passthrough' ends), by node id. Names follow the server runner's failure and "ended at"
+     * messages (GraphWorkflowRunner::failureOf, unreachedExit).
+     */
+    private static function workflowSteps(array $order, array $byId): array
+    {
+        $steps = [];
+        foreach ($order as $nid) {
+            $cfg = is_array($byId[$nid]['config'] ?? null) ? $byId[$nid]['config'] : [];
+            if (!isset($cfg['host_id'])) {
+                continue;
+            }
+            $name = trim((string) ($cfg['name'] ?? '')) ?: trim((string) ($cfg['agent_name'] ?? '')) ?: self::displayName($byId[$nid]);
+            $step = ['workflow' => (string) ($cfg['workflow_name'] ?? ''), 'name' => $name];
+            if (isset($cfg['prompt_from'])) {
+                $step['prompt_from'] = (string) $cfg['prompt_from'];
+            }
+            // What the editor needs to show a run of this node on the Workflow node (WorkflowNode.liveEvents).
+            $live = ['host_id' => (int) $cfg['host_id'], 'path' => array_values((array) ($cfg['path'] ?? [])),
+                'agent_name' => self::displayName($byId[$nid])];
+            if (self::nodeType($byId[$nid]) === 'passthrough') {
+                $step['role'] = $live['role'] = (string) ($cfg['role'] ?? '');
+                match ($step['role']) {
+                    'entry' => $step['documents'] = array_values((array) ($cfg['documents'] ?? [])),
+                    'exit' => $step['entry_id'] = (string) ($cfg['entry_id'] ?? ''),
+                };
+            }
+            $steps[(string) $nid] = $step + ['live' => $live];
+        }
+        return $steps;
+    }
+
+    /** The WORKFLOW_STEPS literal of an entry file ([] when the workflow uses no other workflow). */
+    private static function workflowStepsLines(array $facts): array
+    {
+        if ($facts['workflowSteps'] === []) {
+            return [];
+        }
+        $L = ['# Workflows used as steps, compiled in as they were at compile time (see NestedWorkflowGraph).',
+            'WORKFLOW_STEPS = {'];
+        foreach ($facts['workflowSteps'] as $nid => $step) {
+            $L[] = '    ' . PythonEmitHelpers::pyStr((string) $nid) . ': ' . PythonEmitHelpers::pyLiteral($step) . ',';
+        }
+        $L[] = '}';
+        $L[] = '';
+        return $L;
+    }
+
+    /** $block (a build_graph()) building the NestedWorkflowGraph when the workflow uses other workflows. */
+    private static function withSteps(string $block, array $facts): string
+    {
+        return $facts['workflowSteps'] === [] ? $block
+            : str_replace('return WorkflowGraph(', 'return NestedWorkflowGraph(steps=WORKFLOW_STEPS, ', $block);
     }
 
     /** The workflow's active cron schedule (newest scheduled_workflows row), baked as DEFAULT_CRON for --cron. */
@@ -1847,10 +1919,31 @@ class LangGraphGenerator
         $L[] = CompiledRuntimeEmit::flowBlock();   // WorkflowGraph schedules on Flow (A2A refuses loops: a DAG here)
         $L[] = '';
         $L[] = LangGraphRuntime::workflowGraphBlock();
+        if ($facts['workflowSteps'] !== []) {
+            $L[] = LangGraphRuntime::nodePromptBlock();
+            $L[] = LangGraphRuntime::workflowStepsBlock();
+            array_push($L, ...self::workflowStepsLines($facts));
+        }
         $L[] = LangGraphRuntime::outputBlock();
         $L[] = LangGraphRuntime::cronBlock();
-        $L[] = self::a2aOrchestratorBlock();
+        $block = self::a2aOrchestratorBlock();
+        if ($facts['workflowSteps'] !== []) {
+            // [user_prompt] in an agent's instructions is filled on its server: the node's request travels with the task.
+            $block = self::replaced(self::withSteps($block, $facts),
+                'parts=[T.Part(text=request_text)]))',
+                'parts=[T.Part(text=request_text), new_data_part({"user_prompt": NODE_USER_PROMPT.get() or ""})]))');
+        }
+        $L[] = $block;
         return implode("\n", $L) . "\n";
+    }
+
+    /** $block with $old replaced, $old being a line it must hold. */
+    private static function replaced(string $block, string $old, string $new): string
+    {
+        if (!str_contains($block, $old)) {
+            throw new \LogicException('LangGraph emitter: the block no longer has ' . $old);
+        }
+        return str_replace($old, $new, $block);
     }
 
     /** DATA FLOW text for the orchestrator. */
@@ -2386,7 +2479,11 @@ PY;
             $L[] = LangGraphRuntime::runContextBlock();
             $L[] = LangGraphRuntime::playbookBlock();
         }
-        $L[] = LangGraphRuntime::nodeClassesBlock($isPlaybook, false, $withSchema);
+        $hasSteps = $facts['workflowSteps'] !== [];
+        if ($hasSteps) {
+            $L[] = LangGraphRuntime::nodePromptBlock();
+        }
+        $L[] = LangGraphRuntime::nodeClassesBlock($isPlaybook, false, $withSchema, $hasSteps);
         $L[] = '';
         // ---- node definition ----
         $L[] = $sep; $L[] = '# NODE DEFINITION -- frozen from the workflow editor'; $L[] = $sep;
@@ -2400,7 +2497,12 @@ PY;
         $L[] = 'run_node = make_node(NODE).run';
         $L[] = '';
         $L[] = '';
-        $L[] = self::a2aAgentServerBlock();
+        $L[] = !$hasSteps ? self::a2aAgentServerBlock() : self::replaced(self::a2aAgentServerBlock(),
+            "            request_text = context.get_user_input()\n",
+            "            request_text = context.get_user_input()\n"
+            . "            for part in get_data_parts(context.message.parts):   # the node's \"original user request\"\n"
+            . "                if isinstance(part, dict) and \"user_prompt\" in part:\n"
+            . "                    NODE_USER_PROMPT.set(str(part[\"user_prompt\"]))   # copied into the run's task below\n");
         $L[] = 'WORKFLOW_NAME = ' . PythonEmitHelpers::pyStr($wfName);
         $L[] = 'WORKFLOW_VERSION = ' . PythonEmitHelpers::pyStr(self::a2aVersion($facts));
         $L[] = '# Default card (port from A2A_PORT or the layout); main() rebuilds it for the real host/port.';
@@ -2431,7 +2533,7 @@ PY;
                 'max_tokens' => null, 'thinking' => null, 'tools' => array_map(fn($slg) => "{$slg}.*", $cd['mcp_servers']), 'skills' => []];
         }
         $nodes = \AgentTeam\Services\WorkflowGraphAnalyzer::docNodes($facts['byId'], $facts['order'], $facts['edges'], $docAgents, $docExtra,
-            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output']);
+            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output', 'passthrough']);
         foreach ($nodes as &$n) { $n['file'] = $layout['agents'][$n['id']]['file'] ?? ''; }
         return $nodes;
     }
@@ -3353,8 +3455,21 @@ PY;
         $layout = self::modularLayout($facts);
         // The package carries what it runs on (spec 2026-10-15 §5): read from the original facts, then
         // START_DOCUMENTS points at the copies and each code node at its code/ file.
-        $package = LangGraphPackage::files($facts, $this->skillsRoot, $this->startDocuments);
-        $facts['startDocuments'] = LangGraphPackage::startDocuments($facts['startDocuments'] ?? [], $this->startDocuments)['docs'];
+        // A used workflow's Start documents are packaged with A's own (one list, so equal file names stay apart).
+        $documents = array_values($facts['startDocuments'] ?? []);
+        $own = count($documents);
+        foreach ($facts['workflowSteps'] as $step) {
+            array_push($documents, ...($step['documents'] ?? []));
+        }
+        $package = LangGraphPackage::files(['startDocuments' => $documents] + $facts, $this->skillsRoot, $this->startDocuments);
+        $packaged = LangGraphPackage::startDocuments($documents, $this->startDocuments)['docs'];
+        foreach ($facts['workflowSteps'] as $nid => $step) {
+            if (($step['documents'] ?? []) !== []) {
+                $facts['workflowSteps'][$nid]['documents'] = array_slice($packaged, $own, count($step['documents']));
+                $own += count($step['documents']);
+            }
+        }
+        $facts['startDocuments'] = array_slice($packaged, 0, count($facts['startDocuments'] ?? []));
         $codeFiles = [];
         foreach ($facts['codeData'] as $nid => $cd) {
             $codeFiles[(string) $nid] = LangGraphPackage::codeFile((string) $nid, $cd, (string) $nid === $facts['triggerNodeId']);
@@ -3744,7 +3859,11 @@ TXT;
         if ($withPlaybooks) {
             $L[] = LangGraphRuntime::playbookBlock();
         }
-        $L[] = LangGraphRuntime::nodeClassesBlock($withPlaybooks, $facts['codeData'] !== [], self::anySchema($facts['agentData']));
+        $hasSteps = ($facts['workflowSteps'] ?? []) !== [];
+        if ($hasSteps) {
+            $L[] = LangGraphRuntime::nodePromptBlock();
+        }
+        $L[] = LangGraphRuntime::nodeClassesBlock($withPlaybooks, $facts['codeData'] !== [], self::anySchema($facts['agentData']), $hasSteps);
         $L[] = '';
         $L[] = $sep;
         $L[] = '# GRAPH STATE + CONTEXT BUILDING (used by WorkflowGraph)';
@@ -3764,6 +3883,9 @@ TXT;
         $L[] = LangGraphRuntime::liveFeedBlock();
         $L[] = LangGraphRuntime::consoleBlock();
         $L[] = LangGraphRuntime::workflowGraphBlock();
+        if ($hasSteps) {
+            $L[] = LangGraphRuntime::workflowStepsBlock();
+        }
         $L[] = LangGraphRuntime::outputBlock($packaged);
         return rtrim(implode("\n", $L), "\n") . "\n";
     }
@@ -3998,6 +4120,7 @@ TXT;
         $L[] = '# Running this file puts its own folder on sys.path, so `common` and the';
         $L[] = '# `agents` package below resolve wherever the workflow folder is copied.';
         $L[] = 'from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, SKILLS, ConsoleView, ErrorExitTaken, RunRecorder, '
+            . ($facts['workflowSteps'] === [] ? '' : 'NestedWorkflowGraph, ')
             . 'WorkflowGraph, agent_pass, is_quiet, print_run_summary, save_output';
         foreach ($layout['agents'] as $nid => $e) {
             $L[] = 'from ' . $e['module'] . ' import run_node as ' . $e['name'] . '_run';
@@ -4057,10 +4180,11 @@ TXT;
         }
         $L[] = 'NODE_TYPES = ' . PythonEmitHelpers::jsonToPython($typeMap, true);
         $L[] = '';
+        array_push($L, ...self::workflowStepsLines($facts));
         $L[] = LangGraphRuntime::cronBlock();
         $L[] = LangGraphRuntime::watchBlock();
         $L[] = LangGraphRuntime::listenerBlock();
-        $L[] = self::modularRunnerBlock();
+        $L[] = self::withSteps(self::modularRunnerBlock(), $facts);
         return rtrim(implode("\n", $L), "\n") . "\n";
     }
 

@@ -728,6 +728,9 @@ def take_gate_answer(tool_call_id: str):
         if (t === 'output') {
             return 'merges its parents\' outputs verbatim (no LLM) -- the workflow result';
         }
+        if (t === 'passthrough') {
+            return 'entry or exit of a workflow used as a step (no LLM): passes its input on';
+        }
         const bits: string[] = [];
         if ((n['provider'] ?? '') !== '' || (n['model'] ?? '') !== '') {
             bits.push(strval(elvis(n['provider'], '?')) + '/' + (n['model'] !== '' ? strval(n['model']) : '(platform default)'));

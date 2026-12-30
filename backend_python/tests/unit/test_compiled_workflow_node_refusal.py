@@ -57,7 +57,11 @@ class AgentRepo:
         return None
 
 
-@pytest.mark.parametrize('target,cls', TARGETS, ids=[t for t, _ in TARGETS])
+# LangGraph compiles Workflow nodes: it no longer refuses them.
+REFUSING = [(t, c) for t, c in TARGETS if t != 'LangGraph']
+
+
+@pytest.mark.parametrize('target,cls', REFUSING, ids=[t for t, _ in REFUSING])
 def test_each_generator_refuses(target, cls):
     """Each generator reads getGraph (expanded as the repository does) and refuses before it analyzes anything else."""
     gen = cls(None, WfRepo(), GraphRepo(), AgentRepo(), '/nonexistent/skills')

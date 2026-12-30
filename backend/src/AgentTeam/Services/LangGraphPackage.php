@@ -689,8 +689,9 @@ final class LangGraphPackage
         $wf = $facts['workflow'] ?? null;
         return [
             'description' => is_object($wf) && method_exists($wf, 'getDescription') ? (string) $wf->getDescription() : '',
-            'steps' => WorkflowGraphAnalyzer::docNodes((array) ($facts['byId'] ?? []), (array) ($facts['order'] ?? []),
-                (array) ($facts['edges'] ?? []), $nodes, $extra),
+            // The two ends of a used workflow are not steps of their own.
+            'steps' => array_values(array_filter(WorkflowGraphAnalyzer::docNodes((array) ($facts['byId'] ?? []), (array) ($facts['order'] ?? []),
+                (array) ($facts['edges'] ?? []), $nodes, $extra), fn(array $s) => $s['type'] !== 'passthrough')),
             'servers' => (array) ($facts['serverSettings'] ?? []),
         ];
     }
@@ -717,6 +718,18 @@ final class LangGraphPackage
             array_push($intro, ...PackageDocs::editorSkillsNote($skills));
         }
         $L = PackageDocs::head($name, $intro, $folder, self::envVariables($facts), self::about($facts));
+        $used = array_values(array_unique(array_column($facts['workflowSteps'] ?? [], 'workflow')));
+        if ($used !== []) {
+            $L[] = '## Workflows compiled in';
+            $L[] = '';
+            foreach ($used as $b) {
+                $L[] = "- `{$b}`";
+            }
+            $L[] = '';
+            $L[] = 'These workflows are used as steps and are compiled into this program as they were when it was compiled.';
+            $L[] = 'A later change to one of them is not picked up: compile this workflow again.';
+            $L[] = '';
+        }
         $L[] = '## Run';
         $L[] = '';
         $L[] = 'Run these from the folder, with the environment active.';

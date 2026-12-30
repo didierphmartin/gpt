@@ -546,6 +546,12 @@ class LangGraphPackage:
         if layout != 'modular':
             intro += PackageDocs.editorSkillsNote(skills)
         L = PackageDocs.head(name, intro, folder, cls.envVariables(facts))
+        used = list(dict.fromkeys(step['workflow'] for step in (facts.get('workflowSteps') or {}).values()))
+        if used:
+            L += ['## Workflows compiled in', '']
+            L += [f'- `{b}`' for b in used]
+            L += ['', 'These workflows are used as steps and are compiled into this program as they were when it was compiled.',
+                  'A later change to one of them is not picked up: compile this workflow again.', '']
         L.append('## Run')
         L.append('')
         L.append('Run these from the folder, with the environment active.')

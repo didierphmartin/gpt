@@ -116,6 +116,9 @@ class LangGraphArchitectureDoc:
             d = (facts.get(k) or {}).get(nid)
             if d is not None and d.get('display') is not None:
                 return d['display']
+        step = (facts.get('workflowSteps') or {}).get(nid) or {}
+        if 'role' in step:
+            return f"{step['name']} ({step['role']})"
         return ucfirst(cls._kindOf(facts, nid))
 
     @classmethod
@@ -191,7 +194,10 @@ class LangGraphArchitectureDoc:
         rows += cls._setupRows()
         for d in LangGraphPackage.skillDirs(facts):
             rows.append([f'skills/{d}/', 'Skill "' + cls._cell(d) + '", copied with all its files: what `SkillRuntime` runs.'])
-        for doc in facts.get('startDocuments') or []:
+        documents = list(facts.get('startDocuments') or [])
+        for step in (facts.get('workflowSteps') or {}).values():
+            documents += step.get('documents') or []
+        for doc in documents:
             path = str(doc.get('path') or '') if isinstance(doc, dict) else ''
             if path.startswith('start_documents/'):
                 rows.append(['start_documents/', "The Start node's documents, converted to Markdown by `DocumentConverter` at each run."])

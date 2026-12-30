@@ -124,7 +124,10 @@ export class LangGraphArchitectureDoc {
   /** The node's name as the editor shows it; Start/Output by their type. */
   private static nameOf(facts: any, nid: string): string {
     const display = coalesce(dig(facts, 'agentData', nid, 'display'), dig(facts, 'playbookData', nid, 'display'), dig(facts, 'codeData', nid, 'display'));
-    return display !== null ? strval(display) : ucfirst(LangGraphArchitectureDoc.kindOf(facts, nid));
+    if (display !== null) return strval(display);
+    const role = dig(facts, 'workflowSteps', nid, 'role');
+    if (role !== null && role !== undefined) return `${dig(facts, 'workflowSteps', nid, 'name')} (${role})`;
+    return ucfirst(LangGraphArchitectureDoc.kindOf(facts, nid));
   }
 
   /** Files table: every file of the output and its role, then the principle that splits them. */
@@ -208,7 +211,9 @@ export class LangGraphArchitectureDoc {
     for (const d of LangGraphPackage.skillDirs(facts)) {
       rows.push([`skills/${d}/`, 'Skill "' + LangGraphArchitectureDoc.cell(d) + '", copied with all its files: what `SkillRuntime` runs.']);
     }
-    for (const doc of values(coalesce(dig(facts, 'startDocuments'), []))) {
+    const documents: any[] = [...values(coalesce(dig(facts, 'startDocuments'), []))];
+    for (const step of values<any>(dig(facts, 'workflowSteps'))) documents.push(...values(step['documents']));
+    for (const doc of documents) {
       if (strval(is_array(doc) ? coalesce(dig(doc, 'path'), '') : '').startsWith('start_documents/')) {
         rows.push(['start_documents/', 'The Start node\'s documents, converted to Markdown by `DocumentConverter` at each run.']);
         break;

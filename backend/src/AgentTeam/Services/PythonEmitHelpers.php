@@ -753,6 +753,9 @@ PY;
         if ($t === 'output') {
             return 'merges its parents\' outputs verbatim (no LLM) -- the workflow result';
         }
+        if ($t === 'passthrough') {
+            return 'entry or exit of a workflow used as a step (no LLM): passes its input on';
+        }
         $bits = [];
         if (($n['provider'] ?? '') !== '' || ($n['model'] ?? '') !== '') {
             $bits[] = ($n['provider'] ?: '?') . '/' . ($n['model'] !== '' ? $n['model'] : '(platform default)');

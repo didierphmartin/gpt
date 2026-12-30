@@ -210,6 +210,11 @@ export class LangGraphGenerator {
     async generate(workflowId: number, userId: string | null = null, options: { a2a?: any; modular?: any } = {}): Promise<LangGraphResult> {
         let codeData: any, codeSlugs: any, lines: any, sep: any, docAgents: any, docExtra: any, mcpCount: any, docNodes: any, docById: any, docBody: any, ofolder: any, kind: any, typeMap: any, t: any, code: any, filename: any;
         const facts: any = await this.analyzeForEmit(workflowId, userId);
+        if ((facts['orchestration'] ?? 'workflow') === 'swarm' && !isEmptyArr(facts['workflowSteps'])) {
+            const step: any = values(facts['workflowSteps'])[0];
+            throw new Error('Workflow node "' + (step['live']['path'][0] ?? step['name']) + '": a Workflow node is not '
+                + 'supported by the swarm packaging. Turn off "Run as a swarm" in the workflow settings.');
+        }
         // Loops compile in the single-file and modular forms only; swarm and A2A packaging refuse them.
         if ((facts['orchestration'] ?? 'workflow') === 'swarm') {
             GraphAnalyzer.refuseLoops(facts['gdata'], 'LangGraph swarm');
@@ -297,7 +302,7 @@ export class LangGraphGenerator {
             docAgents[nid] = { name: cd['display'], provider: '', model: '', temperature: null, max_tokens: null, thinking: null, tools: array_map((slg: any) => `${slg}.*`, cd['mcp_servers']), skills: [] };
         }
         docNodes = GraphAnalyzer.docNodes(byId, order, edges, docAgents, docExtra,
-            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output']);
+            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output', 'passthrough']);
         docById = oarr();
         for (let dn of values(docNodes)) {
             docById[dn['id']] = dn;
@@ -465,7 +470,9 @@ export class LangGraphGenerator {
 
         // ---------- node classes (one per node kind; run() builds NODES from them) ----------
         lines.push('');
-        lines.push(LangGraphRuntime.nodeClassesBlock(!isEmptyArr(playbookData), !isEmptyArr(codeData), LangGraphGenerator.anySchema(agentData)));
+        const hasSteps = !isEmptyArr(facts['workflowSteps']);
+        if (hasSteps) lines.push(LangGraphRuntime.nodePromptBlock());
+        lines.push(LangGraphRuntime.nodeClassesBlock(!isEmptyArr(playbookData), !isEmptyArr(codeData), LangGraphGenerator.anySchema(agentData), hasSteps));
 
         // ---------- document converter ----------
         lines.push('');
@@ -497,6 +504,7 @@ export class LangGraphGenerator {
         lines.push(LangGraphRuntime.runRecordBlock());
         lines.push(LangGraphRuntime.consoleBlock());
         lines.push(LangGraphRuntime.workflowGraphBlock());
+        if (hasSteps) lines.push(LangGraphRuntime.workflowStepsBlock());
         lines.push(LangGraphRuntime.outputBlock(true));   // outputs/ next to the script (spec 2026-10-15 §4.3)
         lines.push(LangGraphRuntime.cronBlock());
         lines.push(LangGraphRuntime.watchBlock());
@@ -641,6 +649,7 @@ export class LangGraphGenerator {
         }
         lines.push('NODE_TYPES = ' + PythonEmitHelpers.jsonToPython(typeMap, true));
         lines.push('');
+        lines.push(...LangGraphGenerator.workflowStepsLines(facts));
 
         // ---------- main function ----------
         lines.push(sep);
@@ -654,9 +663,9 @@ export class LangGraphGenerator {
         lines.push('# loop until it produces a final answer.');
         lines.push(sep);
         lines.push('');
-        lines.push(LangGraphGenerator.singleRunBlock(!empty(missing)
+        lines.push(LangGraphGenerator.withSteps(LangGraphGenerator.singleRunBlock(!empty(missing)
             ? '    RUN_OUT.once("[warn] Missing tools (not MCP): ' + LangGraphGenerator.pythonListRepr(missing) + '", always=True)' + '\n'
-            : ''));
+            : ''), facts));
 
         code = implode('\n', lines);
         // Suffix the runtime so the file is identifiable alongside *_adk.py / *_maf.py
@@ -708,7 +717,7 @@ export class LangGraphGenerator {
         // Only what Start reaches is the workflow: unconnected canvas nodes stay out.
         const graph: any = GraphWorkflowRunner.configuredTemplatesAsAgents(
             GraphAnalyzer.reachableGraph(await this.graphRepo.getGraph(workflowId)) as any);
-        GraphAnalyzer.refuseWorkflowNodes(graph, 'LangGraph');
+        GraphAnalyzer.refuseWorkflowNodes(graph, 'LangGraph', true);
         // The server runner's node rules (spec 2026-10-15 §7): a template it would refuse, and any type
         // nothing runs, are compile errors -- not a silent no-op in the compiled graph.
         for (const n of values(graph['nodes'] ?? [])) {
@@ -717,7 +726,8 @@ export class LangGraphGenerator {
                 throw new Error('Unconfigured agent template node found: ' + LangGraphGenerator.displayName(n)
                     + ' — pick an agent or fill in its instructions.');
             }
-            if (!in_array(t, ['start', 'agent', 'playbook', 'code', 'output'], true)) {
+            // passthrough: the two ends of a workflow used as a step (WorkflowNodeGraph).
+            if (!in_array(t, ['start', 'agent', 'playbook', 'code', 'output', 'passthrough'], true)) {
                 throw new Error('Node "' + LangGraphGenerator.displayName(n) + '" (' + t + ') cannot be compiled: '
                     + 'LangGraph runs start, agent, playbook, code and output nodes.');
             }
@@ -851,7 +861,9 @@ export class LangGraphGenerator {
                 }
                 const childId = LangGraphGenerator.edgeTo(e);
                 const child = byId[childId] ?? null;
-                if (!child || !in_array(LangGraphGenerator.nodeType(child), ['agent', 'agent-template', 'playbook', 'code'], true)) {
+                // A Workflow node is a branch too: its entry carries its name (DispatchRouting::targets).
+                const isEntry = !!child && LangGraphGenerator.nodeType(child) === 'passthrough' && child['config']?.['role'] === 'entry';
+                if (!child || (!isEntry && !in_array(LangGraphGenerator.nodeType(child), ['agent', 'agent-template', 'playbook', 'code'], true))) {
                     continue;
                 }
                 // 'description' is what Jev reads as the option's criterion
@@ -1245,8 +1257,60 @@ export class LangGraphGenerator {
             startPrompt, startDocuments, providerDefaults, serverRegistry, toolCatalog, availableById,
             dispatchTargets, routedBy, agentData, playbookData, publishedPlaybooks, publishedSkipped, codeData, codeSlugs, serverSlugs, usedCatalog, usedServers, missing, edgeList,
             orchestration, defaultCron, defaultWatch, startMode, triggerNodeId, workExit, startOptionLabel,
-            flowPlan,
+            flowPlan, workflowSteps: LangGraphGenerator.workflowSteps(order, byId),
         });
+    }
+
+    /**
+     * WORKFLOW_STEPS: every node WorkflowNodeGraph put in place of a Workflow node (the used workflow's copied
+     * nodes and its two 'passthrough' ends), by node id. Names follow the server runner's failure and "ended at"
+     * messages (GraphWorkflowRunner::failureOf, unreachedExit).
+     */
+    private static workflowSteps(order: any, byId: any): any {
+        const steps: any = oarr();
+        for (const nid of values(order)) {
+            const cfg = byId[nid]['config'] ?? {};
+            if (cfg['host_id'] === undefined || cfg['host_id'] === null) continue;
+            const name = trim(strval(cfg['name'] ?? '')) || trim(strval(cfg['agent_name'] ?? '')) || LangGraphGenerator.displayName(byId[nid]);
+            const step: any = { workflow: strval(cfg['workflow_name'] ?? ''), name };
+            if (cfg['prompt_from'] !== undefined && cfg['prompt_from'] !== null) step['prompt_from'] = strval(cfg['prompt_from']);
+            // What the editor needs to show a run of this node on the Workflow node (WorkflowNode.liveEvents).
+            const live: any = { host_id: Number(cfg['host_id']), path: values(cfg['path'] ?? []), agent_name: LangGraphGenerator.displayName(byId[nid]) };
+            if (LangGraphGenerator.nodeType(byId[nid]) === 'passthrough') {
+                step['role'] = live['role'] = strval(cfg['role'] ?? '');
+                switch (step['role']) {
+                    case 'entry': step['documents'] = values(cfg['documents'] ?? []); break;
+                    case 'exit': step['entry_id'] = strval(cfg['entry_id'] ?? ''); break;
+                }
+            }
+            step['live'] = live;
+            steps[strval(nid)] = step;
+        }
+        return steps;
+    }
+
+    /** The WORKFLOW_STEPS literal of an entry file ([] when the workflow uses no other workflow). */
+    private static workflowStepsLines(facts: any): string[] {
+        if (isEmptyArr(facts['workflowSteps'])) return [];
+        const L = ['# Workflows used as steps, compiled in as they were at compile time (see NestedWorkflowGraph).',
+            'WORKFLOW_STEPS = {'];
+        for (const [nid, step] of entries(facts['workflowSteps'])) {
+            L.push('    ' + PythonEmitHelpers.pyStr(nid) + ': ' + PythonEmitHelpers.pyLiteral(step) + ',');
+        }
+        L.push('}', '');
+        return L;
+    }
+
+    /** \`block\` (a build_graph()) building the NestedWorkflowGraph when the workflow uses other workflows. */
+    private static withSteps(block: string, facts: any): string {
+        if (isEmptyArr(facts['workflowSteps'])) return block;
+        return block.split('return WorkflowGraph(').join('return NestedWorkflowGraph(steps=WORKFLOW_STEPS, ');
+    }
+
+    /** \`block\` with \`old\` replaced, \`old\` being a line it must hold. */
+    private static replaced(block: string, old: string, next: string): string {
+        if (!block.includes(old)) throw new Error('LangGraph emitter: the block no longer has ' + old);
+        return block.split(old).join(next);
     }
 
     /** A saved agent as PHP's Agent::toArray() reads (the TypeScript Agent record, or an array already). */
@@ -1679,9 +1743,21 @@ export class LangGraphGenerator {
         L.push(CompiledRuntimeEmit.flowBlock());   // WorkflowGraph schedules on Flow (A2A refuses loops: a DAG here)
         L.push('');
         L.push(LangGraphRuntime.workflowGraphBlock());
+        if (!isEmptyArr(facts['workflowSteps'])) {
+            L.push(LangGraphRuntime.nodePromptBlock());
+            L.push(LangGraphRuntime.workflowStepsBlock());
+            L.push(...LangGraphGenerator.workflowStepsLines(facts));
+        }
         L.push(LangGraphRuntime.outputBlock());
         L.push(LangGraphRuntime.cronBlock());
-        L.push(LangGraphGenerator.a2aOrchestratorBlock());
+        let block = LangGraphGenerator.a2aOrchestratorBlock();
+        if (!isEmptyArr(facts['workflowSteps'])) {
+            // [user_prompt] in an agent's instructions is filled on its server: the node's request travels with the task.
+            block = LangGraphGenerator.replaced(LangGraphGenerator.withSteps(block, facts),
+                'parts=[T.Part(text=request_text)]))',
+                'parts=[T.Part(text=request_text), new_data_part({"user_prompt": NODE_USER_PROMPT.get() or ""})]))');
+        }
+        L.push(block);
         return implode('\n', L) + '\n';
     }
 
@@ -2208,7 +2284,9 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
             L.push(LangGraphRuntime.runContextBlock());
             L.push(LangGraphRuntime.playbookBlock());
         }
-        L.push(LangGraphRuntime.nodeClassesBlock(isPlaybook, false, withSchema));
+        const hasSteps = !isEmptyArr(facts['workflowSteps']);
+        if (hasSteps) L.push(LangGraphRuntime.nodePromptBlock());
+        L.push(LangGraphRuntime.nodeClassesBlock(isPlaybook, false, withSchema, hasSteps));
         L.push('');
         // ---- node definition ----
         L.push(sep); L.push('# NODE DEFINITION -- frozen from the workflow editor'); L.push(sep);
@@ -2222,7 +2300,9 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         L.push('run_node = make_node(NODE).run');
         L.push('');
         L.push('');
-        L.push(LangGraphGenerator.a2aAgentServerBlock());
+        L.push(!hasSteps ? LangGraphGenerator.a2aAgentServerBlock() : LangGraphGenerator.replaced(
+            LangGraphGenerator.a2aAgentServerBlock(), '            request_text = context.get_user_input()\n',
+            '            request_text = context.get_user_input()\n            for part in get_data_parts(context.message.parts):   # the node\'s "original user request"\n                if isinstance(part, dict) and "user_prompt" in part:\n                    NODE_USER_PROMPT.set(str(part["user_prompt"]))   # copied into the run\'s task below\n'));
         L.push('WORKFLOW_NAME = ' + PythonEmitHelpers.pyStr(wfName));
         L.push('WORKFLOW_VERSION = ' + PythonEmitHelpers.pyStr(LangGraphGenerator.a2aVersion(facts)));
         L.push('# Default card (port from A2A_PORT or the layout); main() rebuilds it for the real host/port.');
@@ -2250,7 +2330,7 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
             docAgents[n] = { name: cd['display'], provider: '', model: '', temperature: null, max_tokens: null, thinking: null, tools: array_map((slg: any) => `${slg}.*`, cd['mcp_servers']), skills: [] };
         }
         nodes = GraphAnalyzer.docNodes(facts['byId'], facts['order'], facts['edges'], docAgents, docExtra,
-            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output']);
+            ['start', 'agent', 'agent-template', 'playbook', 'code', 'output', 'passthrough']);
         for (let n of values(nodes)) { n['file'] = layout['agents'][n['id']]?.['file'] ?? ''; }
         return nodes;
     }
@@ -3146,8 +3226,19 @@ def main() -> None:
         layout = LangGraphGenerator.modularLayout(facts);
         // The package carries what it runs on (spec 2026-10-15 §5): read from the original facts, then
         // START_DOCUMENTS points at the copies and each code node at its code/ file.
-        package_ = LangGraphPackage.files(facts, this.skillsRoot, this.startDocuments);
-        facts['startDocuments'] = LangGraphPackage.startDocuments(facts['startDocuments'] ?? [], this.startDocuments)['docs'];
+        // A used workflow's Start documents are packaged with A's own (one list, so equal file names stay apart).
+        const documents: any[] = [...values(facts['startDocuments'] ?? [])];
+        let own = documents.length;
+        const workflowSteps: any = oarr(entries(facts['workflowSteps']).map(([k, v]: [string, any]) => [k, { ...v }] as [string, any]));
+        for (const step of values<any>(workflowSteps)) documents.push(...(step['documents'] ?? []));
+        package_ = LangGraphPackage.files({ ...facts, workflowSteps, startDocuments: documents }, this.skillsRoot, this.startDocuments);
+        const packaged: any[] = values(LangGraphPackage.startDocuments(documents, this.startDocuments)['docs']);
+        facts['startDocuments'] = packaged.slice(0, own);
+        for (const step of values<any>(workflowSteps)) {
+            const n = (step['documents'] ?? []).length;
+            if (n) { step['documents'] = packaged.slice(own, own + n); own += n; }
+        }
+        facts['workflowSteps'] = workflowSteps;
         codeFiles = oarr();
         for (let [nid, cd] of entries(facts['codeData'])) {
             codeFiles[strval(nid)] = LangGraphPackage.codeFile(strval(nid), cd, strval(nid) === facts['triggerNodeId']);
@@ -3519,7 +3610,9 @@ once instead of copied per node.`;
         if (withPlaybooks) {
             L.push(LangGraphRuntime.playbookBlock());
         }
-        L.push(LangGraphRuntime.nodeClassesBlock(withPlaybooks, !isEmptyArr(facts['codeData']), LangGraphGenerator.anySchema(facts['agentData'])));
+        const hasSteps = !isEmptyArr(facts['workflowSteps']);
+        if (hasSteps) L.push(LangGraphRuntime.nodePromptBlock());
+        L.push(LangGraphRuntime.nodeClassesBlock(withPlaybooks, !isEmptyArr(facts['codeData']), LangGraphGenerator.anySchema(facts['agentData']), hasSteps));
         L.push('');
         L.push(sep);
         L.push('# GRAPH STATE + CONTEXT BUILDING (used by WorkflowGraph)');
@@ -3539,6 +3632,7 @@ once instead of copied per node.`;
         L.push(LangGraphRuntime.liveFeedBlock());
         L.push(LangGraphRuntime.consoleBlock());
         L.push(LangGraphRuntime.workflowGraphBlock());
+        if (hasSteps) L.push(LangGraphRuntime.workflowStepsBlock());
         L.push(LangGraphRuntime.outputBlock(packaged));
         return rtrim(implode('\n', L), '\n') + '\n';
     }
@@ -3765,6 +3859,7 @@ once instead of copied per node.`;
         L.push('# Running this file puts its own folder on sys.path, so `common` and the');
         L.push('# `agents` package below resolve wherever the workflow folder is copied.');
         L.push('from common import EVENTS, MCP, MCP_SERVER_SLUGS, NULL_RECORDER, RUN_OUT, SKILLS, ConsoleView, ErrorExitTaken, RunRecorder, '
+            + (!isEmptyArr(facts['workflowSteps']) ? 'NestedWorkflowGraph, ' : '')
             + 'WorkflowGraph, agent_pass, is_quiet, print_run_summary, save_output');
         for (let [nid, e] of entries(layout['agents'])) {
             L.push('from ' + e['module'] + ' import run_node as ' + e['name'] + '_run');
@@ -3824,10 +3919,11 @@ once instead of copied per node.`;
         }
         L.push('NODE_TYPES = ' + PythonEmitHelpers.jsonToPython(typeMap, true));
         L.push('');
+        L.push(...LangGraphGenerator.workflowStepsLines(facts));
         L.push(LangGraphRuntime.cronBlock());
         L.push(LangGraphRuntime.watchBlock());
         L.push(LangGraphRuntime.listenerBlock());
-        L.push(LangGraphGenerator.modularRunnerBlock());
+        L.push(LangGraphGenerator.withSteps(LangGraphGenerator.modularRunnerBlock(), facts));
         return rtrim(implode('\n', L), '\n') + '\n';
     }
 

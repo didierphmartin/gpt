@@ -289,6 +289,8 @@ class PythonEmitHelpers:
             return 'receives the user prompt'
         if t == 'output':
             return "merges its parents' outputs verbatim (no LLM) -- the workflow result"
+        if t == 'passthrough':
+            return 'entry or exit of a workflow used as a step (no LLM): passes its input on'
         bits = []
         provider = _coalesce(n.get('provider'), '')
         model = _coalesce(n.get('model'), '')

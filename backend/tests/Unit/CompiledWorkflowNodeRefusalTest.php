@@ -120,7 +120,14 @@ final class CompiledWorkflowNodeRefusalTest extends TestCase
         return $db;
     }
 
-    /** @dataProvider targets */
+    /** The targets that do not compile Workflow nodes yet (LangGraph does: LangGraphWorkflowNodeTest).
+     *  @return array<string,array{string}> */
+    public static function refusingTargets(): array
+    {
+        return array_diff_key(self::targets(), ['langgraph' => true]);
+    }
+
+    /** @dataProvider refusingTargets */
     public function testEachGeneratorRefuses(string $target): void
     {
         $this->expectException(\RuntimeException::class);

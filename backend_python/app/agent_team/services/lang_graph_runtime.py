@@ -27,7 +27,8 @@ class LangGraphRuntime:
     ADAPTER_CLASSES = {'typesafe': 'JevRouter', 'openai': 'OpenAIDecisionRouter'}
 
     @classmethod
-    def nodeClassesBlock(cls, withPlaybook: bool, withCode: bool = False, withSchema: bool = False) -> str:
+    def nodeClassesBlock(cls, withPlaybook: bool, withCode: bool = False, withSchema: bool = False,
+                         withSteps: bool = False) -> str:
         """Node, its subclasses, NodeKind and make_node(); PlaybookNode / CodeNode and their
         make_node() arms only when the file carries their runtime.
 
@@ -52,12 +53,25 @@ class LangGraphRuntime:
                  '            last = OutputSchema.response_format(c.get("output_schema"), c.get("provider", "")) if i == len(steps) - 1 else None\n'
                  '            text = await SKILLS.run_step(skill, text, self.llm, last)\n', 1),
             ])
+        if withSteps:
+            # A workflow used as a step: [user_prompt] in a node's instructions is the node's own request.
+            base = base.replace('content=inject_datetime(system))', 'content=with_user_prompt(inject_datetime(system)))')
         return (base + (T.nodeClassesBlock__playbook if withPlaybook else '')
                 + (T.nodeClassesBlock__code if withCode else '')
                 + T.nodeClassesBlock__kindHead + '\n' + ('    CODE = "code"\n' if withCode else '')
                 + T.nodeClassesBlock__makeHead
                 + (T.nodeClassesBlock__playbookArm if withPlaybook else '')
                 + (T.nodeClassesBlock__codeArm if withCode else '') + T.nodeClassesBlock__factoryTail)
+
+    @staticmethod
+    def nodePromptBlock() -> str:
+        """NODE_USER_PROMPT: emitted before the Node classes of a program that uses other workflows."""
+        return T.nodePromptBlock__ret
+
+    @staticmethod
+    def workflowStepsBlock() -> str:
+        """NestedWorkflowGraph, emitted after workflowGraphBlock() of a program that uses other workflows."""
+        return T.workflowStepsBlock__ret
 
     @classmethod
     def dispatcherBlock(cls, protocols: list) -> str:

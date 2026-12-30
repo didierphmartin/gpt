@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:39
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:40
 nodeClassesBlock__base = r'''# ==============================================================
 # NODE LOGIC
 # Node.run() executes a node once for one request text and returns
@@ -219,7 +219,7 @@ class DispatcherNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:255
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:256
 nodeClassesBlock__playbook = r'''# A playbook key: PlaybookStore::isValidKey()'s rule (lowercase words joined by single hyphens, at most 64).
 PLAYBOOK_KEY_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PHP_TRIM = " \t\n\r\0\x0b"   # the characters PHP's trim() strips, so the parent text decodes as on the server
@@ -330,7 +330,7 @@ class PlaybookNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:366
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:367
 nodeClassesBlock__code = r'''class CodeNode(Node):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -404,7 +404,7 @@ nodeClassesBlock__code = r'''class CodeNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:440
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:441
 nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     """The kinds of node make_node() builds; a node entry's "kind" holds one of these values.
 
@@ -415,7 +415,7 @@ nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     DISPATCHER = "dispatcher"
     PLAYBOOK = "playbook"'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:451
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:452
 nodeClassesBlock__makeHead = r'''
 
 def make_node(cfg: dict) -> Node:
@@ -428,22 +428,22 @@ def make_node(cfg: dict) -> Node:
             return DispatcherNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:464
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:465
 nodeClassesBlock__playbookArm = r'''        case NodeKind.PLAYBOOK:
             return PlaybookNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:469
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:470
 nodeClassesBlock__codeArm = r'''        case NodeKind.CODE:
             return CodeNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:474
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:475
 nodeClassesBlock__factoryTail = r'''        case _:
             raise ValueError(f"unknown node kind: {cfg['kind']!r}")
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:510
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:515
 outputSchemaClass__ret = r'''# ==============================================================
 # OUTPUT SCHEMA
 # A node with an output schema ends with a JSON answer that follows it. The agent factory forces it
@@ -484,7 +484,7 @@ class OutputSchema:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:606
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:611
 decisionHead__ret = r'''@dataclass(frozen=True)
 class DecisionResult:
     """What a decision adapter's route() found for one request: an outcome and the evidence behind it.
@@ -504,7 +504,7 @@ class DecisionResult:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:635
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:640
 adapterBlock__typesafe = r'''# TypeSafe Jev (twin of JevRouter.php). A System One model: it answers a closed
 # question with one of the options supplied -- never a value outside them.
 
@@ -630,7 +630,7 @@ class JevRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:761
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:766
 adapterBlock__openai = r'''# OpenAI Decisions API, GPT-6 Luna (twin of OpenAIDecisionRouter.php). Answers a
 # closed question with one of the values supplied -- never a value outside them.
 
@@ -750,7 +750,7 @@ class OpenAIDecisionRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:896
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:901
 dispatcherClasses__ret = r'''@dataclass(frozen=True)
 class RouteDecision:
     """A dispatcher's answer: the text its child receives, the chosen child's id and the notes.
@@ -921,7 +921,7 @@ class Dispatcher:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1109
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1114
 runRecordBlock__ret = r'''# ==============================================================
 # RUN RECORDS
 # Every run's events, in the format the SynergyAI server writes
@@ -1074,7 +1074,7 @@ NODE_OUT = RUN_OUT      # node_print() (the node runtime's [tool] / [run_skill_s
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1272
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1277
 liveFeedBlock__ret = r'''# ==============================================================
 # LIVE FEED (api.py's GET /live)
 # What a live view has not been sent yet of this program's runs, with the
@@ -1175,7 +1175,7 @@ def _live_finished(events: list[dict]) -> bool:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1383
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1388
 consoleBlock__ret = r'''# ==============================================================
 # CONSOLE VIEW
 # One run's progress as lines (the live overlay's texts), printed when
@@ -1259,7 +1259,7 @@ class ConsoleView:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1475
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1480
 runContextBlock__ret = r'''import contextvars
 
 # Per run, not per process: WorkflowGraph.run() sets them for the run's own task (and the
@@ -1271,7 +1271,7 @@ runContextBlock__ret = r'''import contextvars
 RUN_GATE_MODE: contextvars.ContextVar = contextvars.ContextVar("RUN_GATE_MODE", default="")
 PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB_TEXT", default=None)'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1500
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1505
 workflowGraphBlock__ret = r'''# ==============================================================
 # WORKFLOW GRAPH
 # WorkflowGraph builds the LangGraph and executes it on Flow.
@@ -1349,32 +1349,35 @@ class WorkflowGraph:
         passed = set(self.flow.reached_parents(nid)) if nid in self.plan["nodes"] else set()
         return [p for p in self.parents(nid) if p in passed and p in outs]
 
+    def _with_documents(self, documents: list[dict], text: str) -> str:
+        """`text` with the attached documents, converted to Markdown, placed before it."""
+        doc_parts = []
+        for doc in documents:
+            name = doc.get("name", "Document")
+            path = doc.get("path", "")
+            if not path:
+                doc_parts.append(f"### {name}\n\n_(no path on attachment record)_")
+                continue
+            if not os.path.isabs(path):
+                path = os.path.join(PACKAGE_DIR, path)   # a packaged copy (start_documents/...) sits in the program's folder
+            try:
+                md = DOCUMENTS.convert(path)
+                doc_parts.append(f"### {name}\n\n{md}")
+            except Exception as e:
+                doc_parts.append(f"### {name}\n\n_(conversion failed: {e})_")
+        if not doc_parts:
+            return text
+        return (
+            "## Attached Documents\n\n"
+            + "\n\n---\n\n".join(doc_parts)
+            + "\n\n---\n\n"
+            + text
+        )
+
     def _start_node(self, nid: str):
         """The Start node: the prompt, with attached documents converted to Markdown placed before it."""
         async def _run(state):
-            text = state.get("user_prompt", "")
-            if self.start_documents:
-                doc_parts = []
-                for doc in self.start_documents:
-                    name = doc.get("name", "Document")
-                    path = doc.get("path", "")
-                    if not path:
-                        doc_parts.append(f"### {name}\n\n_(no path on attachment record)_")
-                        continue
-                    if not os.path.isabs(path):
-                        path = os.path.join(PACKAGE_DIR, path)   # a packaged copy (start_documents/...) sits in the program's folder
-                    try:
-                        md = DOCUMENTS.convert(path)
-                        doc_parts.append(f"### {name}\n\n{md}")
-                    except Exception as e:
-                        doc_parts.append(f"### {name}\n\n_(conversion failed: {e})_")
-                if doc_parts:
-                    text = (
-                        "## Attached Documents\n\n"
-                        + "\n\n---\n\n".join(doc_parts)
-                        + "\n\n---\n\n"
-                        + text
-                    )
+            text = self._with_documents(self.start_documents, state.get("user_prompt", ""))
             RUN_OUT(f"[node] [{nid}] start -- {len(text)} chars")
             self.ran.append(nid)
             self.recorder.node_start(nid, "Start", "start", input=state.get("user_prompt", ""))
@@ -1507,20 +1510,25 @@ class WorkflowGraph:
         targets = self.agents.get(pid, {}).get("exit_targets")
         return nid in targets.get(routes[pid], []) if targets is not None else routes[pid] == nid
 
+    def _output_rule(self, nid: str, state: dict) -> tuple[list[str], str]:
+        """The Output rule: (the parents that count, what they make). A lone parent's text verbatim, else every
+        parent's text under its name. A parent counts once, only through the exit it took (two exits to one Output
+        are one parent), and only when it produced text on this run (a branch that was not taken is not a parent)."""
+        routes = state.get("routes", {})
+        outs = state.get("node_outputs", {})
+        pids = [p for p in dict.fromkeys(self._live_parents(nid, outs))
+                if self._took_link(p, nid, routes) and outs.get(p, {}).get("text")]
+        if len(pids) == 1:
+            return pids, outs[pids[0]]["text"]
+        return pids, "\n\n---\n\n".join(f"## {outs[p]['source']}\n\n{outs[p]['text']}" for p in pids)
+
     def _output_node(self, nid: str):
         """The Output node: the lone parent's text verbatim, else every parent's text under its name.
         A parent counts once, only through the exit it took (two exits to one Output are one parent),
         and only when it produced text on this run (a branch that was not taken is not a parent)."""
         async def _run(state):
-            routes = state.get("routes", {})
             outs = state.get("node_outputs", {})
-            pids = [p for p in dict.fromkeys(self._live_parents(nid, outs))
-                    if self._took_link(p, nid, routes) and outs.get(p, {}).get("text")]
-            if len(pids) == 1:
-                final = outs[pids[0]]["text"]
-            else:
-                blocks = [f"## {outs[p]['source']}\n\n{outs[p]['text']}" for p in pids]
-                final = "\n\n---\n\n".join(blocks)
+            pids, final = self._output_rule(nid, state)
             RUN_OUT(f"[node] [{nid}] output -- {len(final)} chars")
             self.ran.append(nid)
             self.recorder.node_start(nid, "Output", "output", input="\n\n".join(outs[p]["text"] for p in pids))
@@ -1642,7 +1650,132 @@ class WorkflowGraph:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1872
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1889
+nodePromptBlock__ret = r'''import contextvars
+
+# The "original user request" of the node being run: the run's prompt, or -- for a node of a workflow used
+# as a step -- what that workflow received. It fills [user_prompt] in the node's instructions.
+NODE_USER_PROMPT: contextvars.ContextVar = contextvars.ContextVar("NODE_USER_PROMPT", default=None)
+
+
+def with_user_prompt(system: str) -> str:
+    prompt = NODE_USER_PROMPT.get()
+    return system if prompt is None else system.replace("[user_prompt]", prompt)
+'''
+
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1911
+workflowStepsBlock__ret = r'''# ==============================================================
+# WORKFLOWS USED AS STEPS
+# A Workflow node of the editor is compiled in as: its entry -> a copy of that workflow's nodes -> its exit.
+# The entry and the exit ("passthrough" nodes) run no model. WORKFLOW_STEPS maps the id of each of them and of
+# each copied node to:
+#   workflow     the used workflow's name          name       the node's name
+#   role         "entry" or "exit" (the two ends)  entry_id   an exit's entry
+#   prompt_from  the entry whose input is this node's "original user request" (absent: the run's prompt)
+#   documents    an entry's Start documents        live       what its run events carry for the editor's canvas
+# ==============================================================
+class NestedWorkflowGraph(WorkflowGraph):
+    """WorkflowGraph with the rules of a workflow used as a step."""
+
+    def __init__(self, *, steps: dict, **kwargs):
+        super().__init__(**kwargs)
+        self.steps = steps
+        self._tag_events()
+
+    def _tag_events(self) -> None:
+        """Run events of a step's nodes say which Workflow node they belong to (the recorder is wrapped once)."""
+        recorder = self.recorder
+        if recorder is NULL_RECORDER or getattr(recorder, "_tagged", False):
+            return
+        emit, tags = recorder.emit, {nid: step["live"] for nid, step in self.steps.items()}
+
+        def tagged(type: str, **fields):
+            return emit(type, **{**fields, **tags.get(fields.get("node_id"), {})})
+
+        recorder.emit, recorder._tagged = tagged, True
+
+    def _prompt_for(self, nid: str, state: dict) -> str:
+        """What `nid` sees as the original user request: what its workflow's entry received, else the run's prompt."""
+        source = self.steps.get(nid, {}).get("prompt_from")
+        entry = state.get("node_outputs", {}).get(source)
+        return state.get("user_prompt", "") if entry is None else entry["prompt"]
+
+    def _scheduled(self, nid: str, body):
+        if self.node_types.get(nid) == "passthrough":
+            body = self._passthrough_node(nid)
+        return super()._scheduled(nid, body)
+
+    def _module_node(self, nid: str):
+        run_module = super()._module_node(nid)
+
+        async def _run(state):
+            prompt = self._prompt_for(nid, state)
+            token = NODE_USER_PROMPT.set(prompt)
+            try:
+                return await run_module({**state, "user_prompt": prompt})
+            finally:
+                NODE_USER_PROMPT.reset(token)
+
+        return _run
+
+    def _passthrough_node(self, nid: str):
+        """An end of a workflow used as a step. The entry passes on what the Workflow node received, after the used
+        workflow's Start documents; the exit passes on what the used workflow's Output would (the Output rule).
+        A lone sender's data and files go through with the text."""
+        step = self.steps[nid]
+
+        async def _run(state):
+            outs = state.get("node_outputs", {})
+            entry = {"source": step["name"]}
+            match step["role"]:
+                case "entry":
+                    senders = [p for p in self._code_parents(nid, outs) if outs[p].get("text")]
+                    received = "\n\n".join(outs[p]["text"] for p in senders) or self._prompt_for(nid, state)
+                    final = self._with_documents(step.get("documents") or [], received)
+                    entry["prompt"] = received
+                case "exit":
+                    senders, final = self._output_rule(nid, state)
+                    received = "\n\n".join(outs[p]["text"] for p in senders)
+            envelope, contents = {"text": final}, {}
+            if len(senders) == 1:
+                sent = self.flow.envelope_of(senders[0]) or {}
+                envelope |= {k: sent[k] for k in ("data", "files") if k in sent}
+                contents = self.contents.get(senders[0]) or {}
+            entry |= envelope
+            RUN_OUT(f"[node] [{nid}] {step['name']!r} {step['role']} -- {len(final)} chars")
+            self.ran.append(nid)
+            self.recorder.node_start(nid, step["name"], "passthrough", input=received)
+            self.recorder.node_complete(nid, step["name"], "passthrough", output=final)
+            return {"node_outputs": {nid: entry}}, None, envelope, contents
+
+        return _run
+
+    def _failed(self, nid: str, error: BaseException, text: str):
+        """A failure inside a used workflow names the workflow and the node, as the server's run does."""
+        step = self.steps.get(nid)
+        if step is not None:
+            display = (self.agents.get(nid) or {}).get("display", step["name"])
+            message = str(error).removeprefix(f"{display} failed: ")
+            line = next((part.strip() for part in message.splitlines() if part.strip()), "")
+            line = line.removeprefix("Error:").strip()
+            text = f'Workflow "{step["workflow"]}" failed at "{step["name"]}"' + (f": {line}" if line else "")
+            error = RuntimeError(text)
+        return super()._failed(nid, error, text)
+
+    async def run(self, prompt: str) -> str:
+        """WorkflowGraph.run(), then: a used workflow that started but never reached its exit fails the run."""
+        output = await super().run(prompt)
+        for nid, step in self.steps.items():
+            entry = step.get("entry_id")
+            if step.get("role") != "exit" or nid in self.outputs or entry not in self.outputs:
+                continue
+            last = next((self.steps[n]["name"] for n in reversed(self.ran)
+                         if n in self.outputs and self.steps.get(n, {}).get("prompt_from") == entry), step["name"])
+            raise RuntimeError(f'Workflow "{step["workflow"]}" ended at "{last}" without reaching its Output')
+        return output
+'''
+
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2041
 cronBlock__ret = r'''# ==============================================================
 # CRON LOOP (--cron)
 # CronExpression has the server scheduler's rules (CronExpression.php): 5
@@ -2051,7 +2184,7 @@ def run_cron(expr: str, run_once: Callable[[], str], *, drains: bool, max_runs: 
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2297
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2466
 watchBlock__ret = r'''# ==============================================================
 # WATCH LOOP (--watch)
 # Instead of a timer, an MCP tool decides when to run: the loop calls the
@@ -2254,7 +2387,7 @@ def run_watch(trigger: WatchTrigger, run_once: Callable[[], str], *, drains: boo
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2512
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2681
 listenerBlock__ret = r'''# ==============================================================
 # MODE AND LISTENER
 # choose_mode(): one run, --cron or --watch, from the flags and the
@@ -2366,7 +2499,7 @@ class Listener:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2633
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2802
 outputBlock__block = r'''# ==============================================================
 # OUTPUT STORAGE + RUN SUMMARY
 # ==============================================================
@@ -2419,12 +2552,12 @@ def print_run_summary(output: str, saved: str | None, started: float | None, dur
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2733
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2902
 copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     import copilot_bridge  # GitHub Copilot bridge, copied into this folder
     os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2766
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2935
 withCopilotArm__ret = r'''
 
 
@@ -2443,7 +2576,7 @@ def _copilot(model, temperature, max_tokens):
         max_tokens=max_tokens,
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2789
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2958
 keysLlmFactoryBlock__ret = r'''def _make_llm(provider: str, model: str, temperature: float = 0.7, max_tokens: int = 4096, thinking=None):
     """Build a LangChain chat model for the given provider/model.
 
@@ -2594,7 +2727,7 @@ def _glm(model, temperature, max_tokens):
         model_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2952
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3121
 documentConverterBlock__ret = r'''class DocumentConverter:
     """Read a file and return its contents as Markdown.
 
@@ -2736,7 +2869,7 @@ documentConverterBlock__ret = r'''class DocumentConverter:
 DOCUMENTS = DocumentConverter()
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3111
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3280
 mcpClientBlock__ret = r'''class McpClient:
     """The MCP client: calls a tool on an MCP server and returns its text.
 
@@ -3017,7 +3150,7 @@ mcpClientBlock__ret = r'''class McpClient:
 
 MCP = McpClient()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3405
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3574
 toolCatalogBlock__ret = r'''class ToolCatalog:
     """The workflow's tools, built once and shared: each node takes its own by name.
 
@@ -3135,7 +3268,7 @@ TOOLS = ToolCatalog(TOOL_CATALOG)
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3541
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3710
 skillRuntimeBlock__block = (
     '# ---------------------------------------------------------------------------\n'
     '# Local run_skill_script — execute a folder-backed skill\'s Python script as a\n'
@@ -3792,7 +3925,7 @@ skillRuntimeBlock__block = (
     ')\n'
 )
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4259
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4428
 runEventsBlock__ret = r'''# ==============================================================
 # EVENT SINK + GATE RENDEZVOUS
 # Inert until a host installs a sink (see api.py). With no sink the
@@ -3878,7 +4011,7 @@ emit_event = EVENTS.emit
 resolve_gate = EVENTS.resolve_gate
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4364
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4533
 playbookBlock__ret = r'''# ---------------------------------------------------------------------------
 # PLAYBOOK RUNTIME
 #
@@ -4272,7 +4405,9 @@ SHA256 = {
     'liveFeedBlock__ret': '81bf61f892170e9be559157db1d3ed86cf2a0c3ae30798d9231af35d28fa3d8d',
     'consoleBlock__ret': '0e12aa6fd8948369ae87d7cbfc2a3e2a280d71965ad5d28c7d6edb5f64ab317a',
     'runContextBlock__ret': '58506519d6f91cf8c1c643f14f06d7e05c81dfc52bd2376199c0f386978e286b',
-    'workflowGraphBlock__ret': 'f07265c52245a37a68e886db2f7ab6fea0963dd08d9470a2cbfe3d6b8ada8956',
+    'workflowGraphBlock__ret': 'feb59331d7f1ae6c8ff6698d2b9d10d7c58b99dd8e1ee41b226a4e5f98595e8b',
+    'nodePromptBlock__ret': '865bcb8eecf44f336951ddfa16f72cb523abb05448d7e0c4578ef706d514e27d',
+    'workflowStepsBlock__ret': 'edcb24efa26ec6f182d8004a77a20e8d8f60bcf5cc102d54e6e1aa5b08fa9817',
     'cronBlock__ret': '3b4c34bbf9865b13632b93b63369e4a52c1ab18e72eed54b0f0f128edae59404',
     'watchBlock__ret': 'fe47665d2279f1a6986609e4a1ccdaeeab2c4f7d0dcc8257be22db6f081317e5',
     'listenerBlock__ret': 'e04b8b86d60663fbdab396fcfdff78c3ec8910d7dbf4121c6fbf0c35cc57a1c8',

@@ -135,6 +135,10 @@ final class LangGraphArchitectureDoc
     private static function nameOf(array $facts, string $nid): string
     {
         $display = $facts['agentData'][$nid]['display'] ?? $facts['playbookData'][$nid]['display'] ?? $facts['codeData'][$nid]['display'] ?? null;
+        $step = $facts['workflowSteps'][$nid] ?? [];
+        if (isset($step['role'])) {
+            $display = "{$step['name']} ({$step['role']})";
+        }
         return $display ?? ucfirst(self::kindOf($facts, $nid));
     }
 
@@ -221,7 +225,11 @@ final class LangGraphArchitectureDoc
         foreach (LangGraphPackage::skillDirs($facts) as $d) {
             $rows[] = ["skills/{$d}/", 'Skill "' . self::cell($d) . '", copied with all its files: what `SkillRuntime` runs.'];
         }
-        foreach ($facts['startDocuments'] ?? [] as $doc) {
+        $documents = $facts['startDocuments'] ?? [];
+        foreach ($facts['workflowSteps'] ?? [] as $step) {
+            array_push($documents, ...($step['documents'] ?? []));
+        }
+        foreach ($documents as $doc) {
             if (str_starts_with((string) (is_array($doc) ? ($doc['path'] ?? '') : ''), 'start_documents/')) {
                 $rows[] = ['start_documents/', 'The Start node\'s documents, converted to Markdown by `DocumentConverter` at each run.'];
                 break;

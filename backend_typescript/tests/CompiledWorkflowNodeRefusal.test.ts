@@ -78,7 +78,8 @@ async function generate(target: string): Promise<any> {
   }
 }
 
-for (const target of TARGETS) {
+// LangGraph compiles Workflow nodes: it no longer refuses them.
+for (const target of TARGETS.filter((t) => t !== 'LangGraph')) {
   test(`testEachGeneratorRefuses (${target})`, async () => {
     await assert.rejects(generate(target), (e: any) => e instanceof Error && e.message === MESSAGE(target));
   });

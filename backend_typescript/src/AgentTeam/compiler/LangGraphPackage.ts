@@ -609,6 +609,13 @@ export class LangGraphPackage {
             '(`agents/`). It runs on its own: no database, no SynergyAI server. Everything it needs is in this folder.'];
     if (layout !== 'modular') intro.push(...PackageDocs.editorSkillsNote(skills));
     const L = PackageDocs.head(name, intro, folder, LangGraphPackage.envVariables(facts));
+    const used = [...new Set(values<any>(facts['workflowSteps']).map((step: any) => step['workflow']))];
+    if (used.length) {
+        L.push('## Workflows compiled in', '');
+        L.push(...used.map((b) => `- \`${b}\``));
+        L.push('', 'These workflows are used as steps and are compiled into this program as they were when it was compiled.',
+            'A later change to one of them is not picked up: compile this workflow again.', '');
+    }
     L.push('## Run');
     L.push('');
     L.push('Run these from the folder, with the environment active.');

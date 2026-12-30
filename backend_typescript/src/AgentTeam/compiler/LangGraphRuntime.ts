@@ -32,7 +32,8 @@ export class LangGraphRuntime
      * AgentNode.run forces the schema on its answer, or on its last skill step's. Pass the
      * same flag to skillRuntimeBlock().
      */
-    static nodeClassesBlock(withPlaybook: boolean, withCode: boolean = false, withSchema: boolean = false): string {
+    static nodeClassesBlock(withPlaybook: boolean, withCode: boolean = false, withSchema: boolean = false,
+        withSteps: boolean = false): string {
         let base = `# ==============================================================
 # NODE LOGIC
 # Node.run() executes a node once for one request text and returns
@@ -474,6 +475,10 @@ def make_node(cfg: dict) -> Node:
                  + '            last = OutputSchema.response_format(c.get("output_schema"), c.get("provider", "")) if i == len(steps) - 1 else None' + '\n'
                  + '            text = await SKILLS.run_step(skill, text, self.llm, last)' + '\n', 1],
             ]);
+        }
+        if (withSteps) {
+            // A workflow used as a step: [user_prompt] in a node's instructions is the node's own request.
+            base = base.split('content=inject_datetime(system))').join('content=with_user_prompt(inject_datetime(system)))');
         }
         return base + (withPlaybook ? playbook : '') + (withCode ? code : '')
             + kindHead + '\n' + (withCode ? '    CODE = "code"\n' : '') + makeHead
@@ -1523,32 +1528,35 @@ class WorkflowGraph:
         passed = set(self.flow.reached_parents(nid)) if nid in self.plan["nodes"] else set()
         return [p for p in self.parents(nid) if p in passed and p in outs]
 
+    def _with_documents(self, documents: list[dict], text: str) -> str:
+        """\`text\` with the attached documents, converted to Markdown, placed before it."""
+        doc_parts = []
+        for doc in documents:
+            name = doc.get("name", "Document")
+            path = doc.get("path", "")
+            if not path:
+                doc_parts.append(f"### {name}\\n\\n_(no path on attachment record)_")
+                continue
+            if not os.path.isabs(path):
+                path = os.path.join(PACKAGE_DIR, path)   # a packaged copy (start_documents/...) sits in the program's folder
+            try:
+                md = DOCUMENTS.convert(path)
+                doc_parts.append(f"### {name}\\n\\n{md}")
+            except Exception as e:
+                doc_parts.append(f"### {name}\\n\\n_(conversion failed: {e})_")
+        if not doc_parts:
+            return text
+        return (
+            "## Attached Documents\\n\\n"
+            + "\\n\\n---\\n\\n".join(doc_parts)
+            + "\\n\\n---\\n\\n"
+            + text
+        )
+
     def _start_node(self, nid: str):
         """The Start node: the prompt, with attached documents converted to Markdown placed before it."""
         async def _run(state):
-            text = state.get("user_prompt", "")
-            if self.start_documents:
-                doc_parts = []
-                for doc in self.start_documents:
-                    name = doc.get("name", "Document")
-                    path = doc.get("path", "")
-                    if not path:
-                        doc_parts.append(f"### {name}\\n\\n_(no path on attachment record)_")
-                        continue
-                    if not os.path.isabs(path):
-                        path = os.path.join(PACKAGE_DIR, path)   # a packaged copy (start_documents/...) sits in the program's folder
-                    try:
-                        md = DOCUMENTS.convert(path)
-                        doc_parts.append(f"### {name}\\n\\n{md}")
-                    except Exception as e:
-                        doc_parts.append(f"### {name}\\n\\n_(conversion failed: {e})_")
-                if doc_parts:
-                    text = (
-                        "## Attached Documents\\n\\n"
-                        + "\\n\\n---\\n\\n".join(doc_parts)
-                        + "\\n\\n---\\n\\n"
-                        + text
-                    )
+            text = self._with_documents(self.start_documents, state.get("user_prompt", ""))
             RUN_OUT(f"[node] [{nid}] start -- {len(text)} chars")
             self.ran.append(nid)
             self.recorder.node_start(nid, "Start", "start", input=state.get("user_prompt", ""))
@@ -1681,20 +1689,25 @@ class WorkflowGraph:
         targets = self.agents.get(pid, {}).get("exit_targets")
         return nid in targets.get(routes[pid], []) if targets is not None else routes[pid] == nid
 
+    def _output_rule(self, nid: str, state: dict) -> tuple[list[str], str]:
+        """The Output rule: (the parents that count, what they make). A lone parent's text verbatim, else every
+        parent's text under its name. A parent counts once, only through the exit it took (two exits to one Output
+        are one parent), and only when it produced text on this run (a branch that was not taken is not a parent)."""
+        routes = state.get("routes", {})
+        outs = state.get("node_outputs", {})
+        pids = [p for p in dict.fromkeys(self._live_parents(nid, outs))
+                if self._took_link(p, nid, routes) and outs.get(p, {}).get("text")]
+        if len(pids) == 1:
+            return pids, outs[pids[0]]["text"]
+        return pids, "\\n\\n---\\n\\n".join(f"## {outs[p]['source']}\\n\\n{outs[p]['text']}" for p in pids)
+
     def _output_node(self, nid: str):
         """The Output node: the lone parent's text verbatim, else every parent's text under its name.
         A parent counts once, only through the exit it took (two exits to one Output are one parent),
         and only when it produced text on this run (a branch that was not taken is not a parent)."""
         async def _run(state):
-            routes = state.get("routes", {})
             outs = state.get("node_outputs", {})
-            pids = [p for p in dict.fromkeys(self._live_parents(nid, outs))
-                    if self._took_link(p, nid, routes) and outs.get(p, {}).get("text")]
-            if len(pids) == 1:
-                final = outs[pids[0]]["text"]
-            else:
-                blocks = [f"## {outs[p]['source']}\\n\\n{outs[p]['text']}" for p in pids]
-                final = "\\n\\n---\\n\\n".join(blocks)
+            pids, final = self._output_rule(nid, state)
             RUN_OUT(f"[node] [{nid}] output -- {len(final)} chars")
             self.ran.append(nid)
             self.recorder.node_start(nid, "Output", "output", input="\\n\\n".join(outs[p]["text"] for p in pids))
@@ -1815,6 +1828,139 @@ class WorkflowGraph:
             raise ErrorExitTaken(failed)
 
 `);
+    }
+
+    /** NODE_USER_PROMPT: emitted before the Node classes of a program that uses other workflows. */
+    static nodePromptBlock(): string {
+        return `import contextvars
+
+# The "original user request" of the node being run: the run's prompt, or -- for a node of a workflow used
+# as a step -- what that workflow received. It fills [user_prompt] in the node's instructions.
+NODE_USER_PROMPT: contextvars.ContextVar = contextvars.ContextVar("NODE_USER_PROMPT", default=None)
+
+
+def with_user_prompt(system: str) -> str:
+    prompt = NODE_USER_PROMPT.get()
+    return system if prompt is None else system.replace("[user_prompt]", prompt)
+`;
+    }
+
+    /**
+     * NestedWorkflowGraph: the WorkflowGraph of a workflow that uses other workflows (WorkflowNodeGraph's expansion),
+     * emitted after workflowGraphBlock() only for such a workflow. Twin of GraphWorkflowRunner's passthrough,
+     * promptFor, failureOf and unreachedExit.
+     */
+    static workflowStepsBlock(): string {
+        return `# ==============================================================
+# WORKFLOWS USED AS STEPS
+# A Workflow node of the editor is compiled in as: its entry -> a copy of that workflow's nodes -> its exit.
+# The entry and the exit ("passthrough" nodes) run no model. WORKFLOW_STEPS maps the id of each of them and of
+# each copied node to:
+#   workflow     the used workflow's name          name       the node's name
+#   role         "entry" or "exit" (the two ends)  entry_id   an exit's entry
+#   prompt_from  the entry whose input is this node's "original user request" (absent: the run's prompt)
+#   documents    an entry's Start documents        live       what its run events carry for the editor's canvas
+# ==============================================================
+class NestedWorkflowGraph(WorkflowGraph):
+    """WorkflowGraph with the rules of a workflow used as a step."""
+
+    def __init__(self, *, steps: dict, **kwargs):
+        super().__init__(**kwargs)
+        self.steps = steps
+        self._tag_events()
+
+    def _tag_events(self) -> None:
+        """Run events of a step's nodes say which Workflow node they belong to (the recorder is wrapped once)."""
+        recorder = self.recorder
+        if recorder is NULL_RECORDER or getattr(recorder, "_tagged", False):
+            return
+        emit, tags = recorder.emit, {nid: step["live"] for nid, step in self.steps.items()}
+
+        def tagged(type: str, **fields):
+            return emit(type, **{**fields, **tags.get(fields.get("node_id"), {})})
+
+        recorder.emit, recorder._tagged = tagged, True
+
+    def _prompt_for(self, nid: str, state: dict) -> str:
+        """What \`nid\` sees as the original user request: what its workflow's entry received, else the run's prompt."""
+        source = self.steps.get(nid, {}).get("prompt_from")
+        entry = state.get("node_outputs", {}).get(source)
+        return state.get("user_prompt", "") if entry is None else entry["prompt"]
+
+    def _scheduled(self, nid: str, body):
+        if self.node_types.get(nid) == "passthrough":
+            body = self._passthrough_node(nid)
+        return super()._scheduled(nid, body)
+
+    def _module_node(self, nid: str):
+        run_module = super()._module_node(nid)
+
+        async def _run(state):
+            prompt = self._prompt_for(nid, state)
+            token = NODE_USER_PROMPT.set(prompt)
+            try:
+                return await run_module({**state, "user_prompt": prompt})
+            finally:
+                NODE_USER_PROMPT.reset(token)
+
+        return _run
+
+    def _passthrough_node(self, nid: str):
+        """An end of a workflow used as a step. The entry passes on what the Workflow node received, after the used
+        workflow's Start documents; the exit passes on what the used workflow's Output would (the Output rule).
+        A lone sender's data and files go through with the text."""
+        step = self.steps[nid]
+
+        async def _run(state):
+            outs = state.get("node_outputs", {})
+            entry = {"source": step["name"]}
+            match step["role"]:
+                case "entry":
+                    senders = [p for p in self._code_parents(nid, outs) if outs[p].get("text")]
+                    received = "\\n\\n".join(outs[p]["text"] for p in senders) or self._prompt_for(nid, state)
+                    final = self._with_documents(step.get("documents") or [], received)
+                    entry["prompt"] = received
+                case "exit":
+                    senders, final = self._output_rule(nid, state)
+                    received = "\\n\\n".join(outs[p]["text"] for p in senders)
+            envelope, contents = {"text": final}, {}
+            if len(senders) == 1:
+                sent = self.flow.envelope_of(senders[0]) or {}
+                envelope |= {k: sent[k] for k in ("data", "files") if k in sent}
+                contents = self.contents.get(senders[0]) or {}
+            entry |= envelope
+            RUN_OUT(f"[node] [{nid}] {step['name']!r} {step['role']} -- {len(final)} chars")
+            self.ran.append(nid)
+            self.recorder.node_start(nid, step["name"], "passthrough", input=received)
+            self.recorder.node_complete(nid, step["name"], "passthrough", output=final)
+            return {"node_outputs": {nid: entry}}, None, envelope, contents
+
+        return _run
+
+    def _failed(self, nid: str, error: BaseException, text: str):
+        """A failure inside a used workflow names the workflow and the node, as the server's run does."""
+        step = self.steps.get(nid)
+        if step is not None:
+            display = (self.agents.get(nid) or {}).get("display", step["name"])
+            message = str(error).removeprefix(f"{display} failed: ")
+            line = next((part.strip() for part in message.splitlines() if part.strip()), "")
+            line = line.removeprefix("Error:").strip()
+            text = f'Workflow "{step["workflow"]}" failed at "{step["name"]}"' + (f": {line}" if line else "")
+            error = RuntimeError(text)
+        return super()._failed(nid, error, text)
+
+    async def run(self, prompt: str) -> str:
+        """WorkflowGraph.run(), then: a used workflow that started but never reached its exit fails the run."""
+        output = await super().run(prompt)
+        for nid, step in self.steps.items():
+            entry = step.get("entry_id")
+            if step.get("role") != "exit" or nid in self.outputs or entry not in self.outputs:
+                continue
+            last = next((self.steps[n]["name"] for n in reversed(self.ran)
+                         if n in self.outputs and self.steps.get(n, {}).get("prompt_from") == entry), step["name"])
+            raise RuntimeError(f'Workflow "{step["workflow"]}" ended at "{last}" without reaching its Output')
+        return output
+`;
     }
 
     /**

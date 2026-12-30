@@ -158,6 +158,11 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
         options = options or {}
         facts = self._analyzeForEmit(workflowId, userId)
         orchestration = facts.get('orchestration') or 'workflow'
+        if orchestration == 'swarm' and facts['workflowSteps']:
+            step = next(iter(facts['workflowSteps'].values()))
+            path = step['live']['path']
+            raise RuntimeError('Workflow node "' + (path[0] if path else step['name']) + '": a Workflow node is not '
+                               'supported by the swarm packaging. Turn off "Run as a swarm" in the workflow settings.')
         # Loops compile in the single-file and modular forms only; swarm and A2A packaging refuse them.
         if orchestration == 'swarm':
             WorkflowGraphAnalyzer.refuseLoops(facts['gdata'], 'LangGraph swarm')
@@ -228,7 +233,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
                               'max_tokens': None, 'thinking': None, 'tools': [f'{slg}.*' for slg in cd['mcp_servers']],
                               'skills': []}
         docNodes = WorkflowGraphAnalyzer.docNodes(f['byId'], f['order'], f['edges'], docAgents, docExtra,
-                                                  ['start', 'agent', 'agent-template', 'playbook', 'code', 'output'])
+                                                  ['start', 'agent', 'agent-template', 'playbook', 'code', 'output', 'passthrough'])
         docById = {dn['id']: dn for dn in docNodes}
         script = f'{safeName}_langgraph.py'
         docBody = PythonEmitHelpers.workflowDocBlock({
@@ -370,7 +375,10 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
 
         # ---------- node classes ----------
         lines.append('')
-        lines.append(LangGraphRuntime.nodeClassesBlock(bool(playbookData), bool(codeData), self._anySchema(agentData)))
+        hasSteps = bool(f['workflowSteps'])
+        if hasSteps:
+            lines.append(LangGraphRuntime.nodePromptBlock())
+        lines.append(LangGraphRuntime.nodeClassesBlock(bool(playbookData), bool(codeData), self._anySchema(agentData), hasSteps))
 
         # ---------- document converter ----------
         lines += ['', sep, '# DOCUMENT CONVERTER', '#', '# Reads a file at `path` and returns Markdown the LLM can read.',
@@ -395,6 +403,8 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
         lines.append(LangGraphRuntime.runRecordBlock())
         lines.append(LangGraphRuntime.consoleBlock())
         lines.append(LangGraphRuntime.workflowGraphBlock())
+        if hasSteps:
+            lines.append(LangGraphRuntime.workflowStepsBlock())
         lines.append(LangGraphRuntime.outputBlock(True))   # outputs/ next to the script (spec 2026-10-15 §4.3)
         lines.append(LangGraphRuntime.cronBlock())
         lines.append(LangGraphRuntime.watchBlock())
@@ -487,6 +497,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
         lines.append(self._flowPlanLine(f['flowPlan']))
         lines.append('NODE_TYPES = ' + json_to_python(self._typeMap(f), True))
         lines.append('')
+        lines += self._workflowStepsLines(f)
 
         # ---------- main function ----------
         lines += [sep, '# MAIN EXECUTION', '#', "# run() builds the WorkflowGraph over this file's nodes and executes it;",
@@ -494,9 +505,9 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
                   "# Agent nodes use LangChain's ReAct pattern: the LLM receives",
                   '# the system prompt + upstream context, and can call tools in a',
                   '# loop until it produces a final answer.', sep, '']
-        lines.append(self._singleRunBlock(
+        lines.append(self._withSteps(self._singleRunBlock(
             '    RUN_OUT.once("[warn] Missing tools (not MCP): ' + self._pythonListRepr(missing) + '", always=True)' + '\n'
-            if missing else ''))
+            if missing else ''), f))
 
         code = '\n'.join(lines)
         # Suffix the runtime so the file is identifiable alongside *_adk.py / *_maf.py.
@@ -539,14 +550,15 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
         # Only what Start reaches is the workflow: unconnected canvas nodes stay out.
         graph = GraphWorkflowRunner.configuredTemplatesAsAgents(
             WorkflowGraphAnalyzer.reachableGraph(self.graphRepo.getGraph(workflowId)))
-        WorkflowGraphAnalyzer.refuseWorkflowNodes(graph, 'LangGraph')
+        WorkflowGraphAnalyzer.refuseWorkflowNodes(graph, 'LangGraph', True)
         # The server runner's node rules: a template it would refuse, and any type nothing runs, are compile errors.
         for n in graph.get('nodes') or []:
             t = self._nodeType(n)
             if t == 'agent-template':
                 raise RuntimeError('Unconfigured agent template node found: ' + self._displayName(n)
                                    + ' — pick an agent or fill in its instructions.')
-            if t not in ('start', 'agent', 'playbook', 'code', 'output'):
+            # passthrough: the two ends of a workflow used as a step (WorkflowNodeGraph).
+            if t not in ('start', 'agent', 'playbook', 'code', 'output', 'passthrough'):
                 raise RuntimeError('Node "' + self._displayName(n) + '" (' + t + ') cannot be compiled: '
                                    + 'LangGraph runs start, agent, playbook, code and output nodes.')
         gdata = WorkflowGraphAnalyzer.analyzeGraph(graph)
@@ -639,7 +651,9 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
                     continue
                 childId = self._edgeTo(e)
                 child = byId.get(childId)
-                if not child or self._nodeType(child) not in ('agent', 'agent-template', 'playbook', 'code'):
+                # A Workflow node is a branch too: its entry carries its name (DispatchRouting::targets).
+                isEntry = bool(child) and self._nodeType(child) == 'passthrough' and (child.get('config') or {}).get('role') == 'entry'
+                if not child or (not isEntry and self._nodeType(child) not in ('agent', 'agent-template', 'playbook', 'code')):
                     continue
                 # 'description' stays EMPTY on purpose: the interpreter judges every option by its name alone.
                 targets.append({'id': childId, 'name': self._displayName(child), 'description': ''})
@@ -904,8 +918,58 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
             'codeSlugs': codeSlugs, 'serverSlugs': serverSlugs, 'usedCatalog': usedCatalog, 'usedServers': usedServers,
             'missing': missing, 'edgeList': edgeList, 'orchestration': orchestration, 'defaultCron': defaultCron,
             'defaultWatch': defaultWatch, 'startMode': startMode, 'triggerNodeId': triggerNodeId, 'workExit': workExit,
-            'startOptionLabel': startOptionLabel, 'flowPlan': flowPlan,
+            'startOptionLabel': startOptionLabel, 'flowPlan': flowPlan, 'workflowSteps': self._workflowSteps(order, byId),
         })
+
+    @classmethod
+    def _workflowSteps(cls, order: list, byId: dict) -> dict:
+        """WORKFLOW_STEPS: every node WorkflowNodeGraph put in place of a Workflow node (the used workflow's copied
+        nodes and its two 'passthrough' ends), by node id. Names follow the server runner's failure and "ended at"
+        messages (GraphWorkflowRunner::failureOf, unreachedExit)."""
+        steps: dict = {}
+        for nid in order:
+            cfg = byId[nid].get('config') if isinstance(byId[nid].get('config'), dict) else {}
+            if cfg.get('host_id') is None:
+                continue
+            name = (php_trim(php_strval(_first(cfg.get('name'), ''))) or php_trim(php_strval(_first(cfg.get('agent_name'), '')))
+                    or cls._displayName(byId[nid]))
+            step = {'workflow': php_strval(_first(cfg.get('workflow_name'), '')), 'name': name}
+            if cfg.get('prompt_from') is not None:
+                step['prompt_from'] = php_strval(cfg['prompt_from'])
+            # What the editor needs to show a run of this node on the Workflow node (WorkflowNode.liveEvents).
+            path = cfg.get('path') or []
+            live = {'host_id': php_intval(cfg['host_id']), 'path': list(path.values() if isinstance(path, dict) else path),
+                    'agent_name': cls._displayName(byId[nid])}
+            if cls._nodeType(byId[nid]) == 'passthrough':
+                step['role'] = live['role'] = php_strval(_first(cfg.get('role'), ''))
+                match step['role']:
+                    case 'entry':
+                        documents = cfg.get('documents') or []
+                        step['documents'] = list(documents.values() if isinstance(documents, dict) else documents)
+                    case 'exit':
+                        step['entry_id'] = php_strval(_first(cfg.get('entry_id'), ''))
+            step['live'] = live
+            steps[php_strval(nid)] = step
+        return steps
+
+    @staticmethod
+    def _workflowStepsLines(facts: dict) -> list:
+        """The WORKFLOW_STEPS literal of an entry file ([] when the workflow uses no other workflow)."""
+        if not facts['workflowSteps']:
+            return []
+        L = ['# Workflows used as steps, compiled in as they were at compile time (see NestedWorkflowGraph).',
+             'WORKFLOW_STEPS = {']
+        for nid, step in facts['workflowSteps'].items():
+            L.append('    ' + py_str(php_strval(nid)) + ': ' + py_literal(step) + ',')
+        L += ['}', '']
+        return L
+
+    @staticmethod
+    def _withSteps(block: str, facts: dict) -> str:
+        """`block` (a build_graph()) building the NestedWorkflowGraph when the workflow uses other workflows."""
+        if not facts['workflowSteps']:
+            return block
+        return block.replace('return WorkflowGraph(', 'return NestedWorkflowGraph(steps=WORKFLOW_STEPS, ')
 
     @staticmethod
     def _toolNames(rawTools) -> list:
