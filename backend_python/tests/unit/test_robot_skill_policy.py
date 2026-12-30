@@ -78,6 +78,13 @@ def test_unknown_skill_is_listed_without_owner(e):
     assert {'path': 'ghost', 'owner_id': 0, 'owner_name': '', 'missing': True} in e.policy().privateSkills(WF)
 
 
+def test_a_private_skill_only_checked_on_a_node_is_refused_too(e):
+    e.db.execute(f'DELETE FROM workflow_nodes WHERE workflow_id = {WF}')
+    e.db.execute('INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (?, ?, ?)',
+                 [WF, 'agent', json.dumps({'type': 'agent', 'skills': [{'dir_name': 'tools/secret', 'order': None}]})])
+    assert e.policy().privateSkills(WF) == SECRET
+
+
 def test_none_in_individual_or_folder_mode(e):
     assert e.policy('individual').privateSkills(WF) == []
     assert RobotSkillPolicy(e.db, {'edition': 'corporate'}, None).privateSkills(WF) == []
@@ -211,6 +218,15 @@ def test_a_bound_skill_without_a_browser_is_refused():
     assert str(ex.value) == 'Skill "pdf-tools" can only run from the editor or in a compiled program: this run has no browser to run it.'
     with pytest.raises(RuntimeError):   # a legacy inline skill_content does not rescue it
         GraphWorkflowRunner.assertBoundSkillRunnable({'bound_skill': {'dir_name': 'pdf-tools'}, 'skill_content': 'old'}, {})
+
+
+def test_a_checked_only_or_numbered_skills_list_is_refused_the_same_way():
+    msg = 'Skill "pdf-tools" can only run from the editor or in a compiled program: this run has no browser to run it.'
+    for cfg in ({'skills': [{'dir_name': 'pdf-tools', 'source': 'local', 'order': None}]},
+                {'skills': [{'dir_name': 'pdf-tools', 'order': 1}]}):
+        with pytest.raises(RuntimeError) as ex:
+            GraphWorkflowRunner.assertBoundSkillRunnable(cfg, {})
+        assert str(ex.value) == msg
 
 
 def test_the_guard_passes_when_the_browser_sent_the_skill_or_nothing_is_bound():

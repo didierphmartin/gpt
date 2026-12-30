@@ -18,6 +18,7 @@ import { StartDocumentStore } from '../src/AgentTeam/compiler/StartDocumentStore
 import { LangGraphRuntime } from '../src/AgentTeam/compiler/LangGraphRuntime';
 import { WorkflowController } from '../src/Controllers/WorkflowController';
 import { GraphAnalyzer } from '../src/AgentTeam/compiler/GraphAnalyzer';
+import { GraphWorkflowRunner } from '../src/AgentTeam/GraphWorkflowRunner';
 import { SwarmRewriter } from '../src/AgentTeam/compiler/SwarmRewriter';
 import { LangGraphPackage } from '../src/AgentTeam/compiler/LangGraphPackage';
 import { WorkflowView } from '../src/AgentTeam/compiler/WorkflowView';
@@ -80,9 +81,50 @@ test('analyzeGraph: numeric ids keep insertion order in byId; order is topologic
 
 test('skillsFromConfig: bound skill dir, legacy inline content, none', () => {
   const cfg = { type: 'agent', agent_name: 'A', bound_skill: { id: null, source: 'local', dir_name: 'GEO/geo-report', name: 'R' } };
-  assert.deepEqual(GraphAnalyzer.skillsFromConfig(cfg), [{ dir: 'GEO/geo-report' }]);
+  assert.deepEqual(GraphAnalyzer.skillsFromConfig(cfg), [{ dir: 'GEO/geo-report', order: 1 }]);
   assert.deepEqual(GraphAnalyzer.skillsFromConfig({ type: 'agent', skill_content: 'legacy instructions' }), [{ inline: 'legacy instructions' }]);
   assert.deepEqual(GraphAnalyzer.skillsFromConfig({ type: 'agent' }), []);
+});
+
+// PHP WorkflowGraphAnalyzerSkillsTest: numbered steps in run order for the compilers, checked ones apart.
+test('skills: numbered steps run in order and checked ones are apart', () => {
+  const c = { skills: [{ dir_name: 'b', order: 2 }, { dir_name: 'p', order: null }, { dir_name: 'a', order: 1 }] };
+  assert.deepEqual(GraphAnalyzer.skillsFromConfig(c), [{ dir: 'a', order: 1 }, { dir: 'b', order: 2 }]);
+  assert.deepEqual(GraphAnalyzer.checkedSkillsFromConfig(c), [{ dir: 'p' }]);
+});
+
+test('skills: bound_skill reads as step one', () => {
+  const c = { bound_skill: { dir_name: 'docx' } };
+  assert.deepEqual(GraphAnalyzer.skillsFromConfig(c), [{ dir: 'docx', order: 1 }]);
+  assert.deepEqual(GraphAnalyzer.checkedSkillsFromConfig(c), []);
+});
+
+test('skills: the skills list wins over bound_skill even when only checked', () => {
+  const c = { bound_skill: { dir_name: 'old' }, skills: [{ dir_name: 'p', order: null }], skill_content: 'x' };
+  assert.deepEqual(GraphAnalyzer.skillsFromConfig(c), []);
+  assert.deepEqual(GraphAnalyzer.checkedSkillsFromConfig(c), [{ dir: 'p' }]);
+});
+
+test('skills: inline legacy only when there are no structured skills', () => {
+  assert.deepEqual(GraphAnalyzer.skillsFromConfig({ skill_content: 'x' }), [{ inline: 'x' }]);
+  assert.deepEqual(GraphAnalyzer.checkedSkillsFromConfig({ skill_content: 'x' }), []);
+});
+
+test('skills: normalising drops bad entries and duplicates', () => {
+  const c = { skills: [{ dir_name: 'a', order: '3' }, { dir_name: 'a', order: 1 }, { name: 'x' }, 'junk', { dir_name: 'z', order: 0 }] };
+  assert.deepEqual(GraphAnalyzer.skillsFromConfig(c), [{ dir: 'a', order: 3 }]);
+  assert.deepEqual(GraphAnalyzer.checkedSkillsFromConfig(c), [{ dir: 'z' }]);
+});
+
+test('skills: analyzed agents keep the compilers shape without order', () => {
+  assert.deepEqual(GraphAnalyzer.compilerSkills({ bound_skill: { dir_name: 'docx' } }), [{ dir: 'docx' }]);
+});
+
+test('assertBoundSkillRunnable: a checked-only or numbered skills list is refused the same way', () => {
+  const msg = 'Skill "pdf-tools" can only run from the editor or in a compiled program: this run has no browser to run it.';
+  assert.throws(() => GraphWorkflowRunner.assertBoundSkillRunnable({ skills: [{ dir_name: 'pdf-tools', source: 'local', order: null }] }, {}), { message: msg });
+  assert.throws(() => GraphWorkflowRunner.assertBoundSkillRunnable({ skills: [{ dir_name: 'pdf-tools', order: 1 }] }, {}), { message: msg });
+  GraphWorkflowRunner.assertBoundSkillRunnable({ skills: [{ dir_name: 'pdf-tools', order: 1 }] }, { 'pdf-tools': { skill_content: 'x' } });
 });
 
 test('reachableGraph drops nodes Start does not reach (and their edges), keeps other keys', () => {

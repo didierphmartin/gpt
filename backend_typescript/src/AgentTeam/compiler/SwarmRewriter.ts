@@ -1,4 +1,5 @@
 import { entries, has, implode, is_array, keysOf, mb_substr, oarr, rtrim, strcmp, strval, trim, values } from './php';
+import { GraphAnalyzer } from './GraphAnalyzer';
 
 /**
  * Turns a swarm canvas into the graph that actually runs: exactly the agents fanned out directly from Start,
@@ -110,13 +111,12 @@ export class SwarmRewriter {
       const colleagues = handoffs.map((h) => ({ name: nameOf(h), role: roleOf(h) }));
       const own = strval(coalesce(dig(nodes[id], 'config', 'instructions'), ''));
       const guide = colleagues.length === 0 ? '' : SwarmRewriter.handoffGuide(colleagues);
-      const skills = dig(nodes[id], 'config', 'bound_skill');
       agents[id] = {
         id,
         name: nameOf(id),
         instructions: guide === '' ? own : rtrim(own) + '\n\n' + guide,
         tools: SwarmRewriter.toolList(dig(nodes[id], 'config', 'tools')),
-        skills: SwarmRewriter.hasSkill(skills) ? [skills] : [],
+        skills: GraphAnalyzer.skillEntries(is_array(dig(nodes[id], 'config')) ? dig(nodes[id], 'config') : {}),
         handoffs,
       };
     }
@@ -138,11 +138,6 @@ export class SwarmRewriter {
     if (Array.isArray(v)) return v;
     const es = entries(v);
     return es.every(([k], i) => k === String(i)) ? es.map(([, x]) => x) : [];
-  }
-
-  /** Presence, not truthiness. */
-  private static hasSkill(v: any): boolean {
-    return v !== null && v !== undefined && v !== '' && v !== false;
   }
 
   /** The block appended to every agent that can hand off: its colleagues, each with its own role summary. */

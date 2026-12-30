@@ -10,6 +10,8 @@ from __future__ import annotations
 import functools
 import re
 
+from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
+
 _PHP_TRIM = ' \t\n\r\x00\x0b'
 _DIGITS = re.compile(r'^\d+$', re.ASCII)
 
@@ -115,13 +117,12 @@ class SwarmRewriter:
             own = cfg(nodes[i]).get('instructions')
             own = '' if own is None else str(own)
             guide = '' if not colleagues else cls.handoffGuide(colleagues)
-            skills = cfg(nodes[i]).get('bound_skill')
             agents[i] = {
                 'id': i,
                 'name': cls._displayName(nodes, i),
                 'instructions': own if guide == '' else own.rstrip(_PHP_TRIM) + '\n\n' + guide,
                 'tools': cls._toolList(cfg(nodes[i]).get('tools')),
-                'skills': [skills] if cls._hasSkill(skills) else [],
+                'skills': WorkflowGraphAnalyzer.skillEntries(cfg(nodes[i])),
                 'handoffs': handoffs,
             }
         return {'ok': True, 'agents': agents, 'entry': menu[0]}
@@ -140,11 +141,6 @@ class SwarmRewriter:
     def _toolList(v) -> list:
         """A genuine list, or nothing."""
         return v if isinstance(v, list) else []
-
-    @staticmethod
-    def _hasSkill(v) -> bool:
-        """Presence, not truthiness."""
-        return v is not None and v != '' and v is not False
 
     @staticmethod
     def handoffGuide(colleagues: list) -> str:

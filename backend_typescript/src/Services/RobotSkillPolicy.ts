@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { db } from '../db/pools';
 import { config } from '../config/env';
 import { GraphAnalyzer } from '../AgentTeam/compiler/GraphAnalyzer';
+import { trim } from '../AgentTeam/compiler/php';
 import { Edition, EditionConfig } from './Edition';
 import { RobotAccount } from './RobotAccount';
 import { PRIVATE_SKILLS_MESSAGE, PrivateSkill } from './SkillErrors';
@@ -82,7 +83,7 @@ export class RobotSkillPolicy {
       }
     }
     if (cfg === null || typeof cfg !== 'object') return [];
-    return GraphAnalyzer.skillsFromConfig(cfg).filter((s: any) => s?.dir !== undefined && s?.dir !== null).map((s: any) => String(s.dir));
+    return GraphAnalyzer.skillEntries(cfg).map((s: any) => trim(s.dir_name));
   }
 
   private async ownerName(userId: number): Promise<string> {

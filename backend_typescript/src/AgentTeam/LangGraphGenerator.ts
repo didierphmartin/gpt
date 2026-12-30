@@ -951,7 +951,7 @@ export class LangGraphGenerator {
             // tool): the main agent runs, then each skill runs on its result and the last
             // skill's produced deliverable becomes the node output. Surface the ordered
             // skill bindings; skill_content is NO LONGER appended to the prompt. Mirrors ADK.
-            const skills = GraphAnalyzer.skillsFromConfig(cfg);
+            const skills = GraphAnalyzer.compilerSkills(cfg);
 
             // HTML-output nudge: force the final message to be the raw HTML document
             // itself when the prompt asks for HTML and no skill renders it.

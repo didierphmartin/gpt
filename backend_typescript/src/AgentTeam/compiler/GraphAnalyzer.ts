@@ -5,7 +5,7 @@ import { agentToArray } from '../AgentRepository';
 import {
   array_key_exists, array_map, copy, entries, has, in_array, intval, isEmptyArr, is_array, is_string, jsonDecodeAssoc,
   keysOf, oarr, preg_match, preg_replace, stdObj, strtolower, strval, substr, trim, truthy, values, deepCopy, empty,
-  is_numeric, toObject,
+  is_numeric, toObject, PhpFloat,
 } from './php';
 import { CodeNodeEmit } from '../CodeNodeEmit';
 import { OutputSchemaCompile } from './OutputSchemaCompile';
@@ -533,7 +533,7 @@ export class GraphAnalyzer {
         tools: values(coalesce(dig(ag, 'tools'), [])).map((x: any) => strval(is_array(x) ? coalesce(dig(x, 'name'), '') : x)),
         skills: array_map(
           (s: any) => coalesce(dig(s, 'dir'), has(s, 'inline') ? 'inline skill' : 'skill'),
-          agSkills !== null ? agSkills : GraphAnalyzer.skillsFromConfig(c),
+          agSkills !== null ? agSkills : GraphAnalyzer.compilerSkills(c),
         ),
         dispatch: [],
         playbook: null,
@@ -573,16 +573,61 @@ export class GraphAnalyzer {
     return out;
   }
 
-  /** Ordered skill bindings for an agent node's config: [{dir}] (bound_skill), [{inline}] (skill_content) or []. */
-  static skillsFromConfig(config: any): any[] {
+  /**
+   * A node's skills as entries, numbered ones (ascending) then checked ones: the `skills` list when the config
+   * has one, else the old single `bound_skill` as step 1. Same rules as SkillPick.normalize (skill-pick.js) and
+   * PHP skillEntries: an entry without a string dir_name is dropped, the first of a repeated dir_name wins,
+   * `order` is a positive integer or null (checked).
+   */
+  static skillEntries(config: any): any[] {
     const out: any[] = [];
-    const bs = dig(config, 'bound_skill');
-    if (is_array(bs) && trim(strval(coalesce(dig(bs, 'dir_name'), ''))) !== '') {
-      out.push({ dir: trim(strval(bs['dir_name'])) });
-    } else if (trim(strval(coalesce(dig(config, 'skill_content'), ''))) !== '') {
+    const skills = dig(config, 'skills');
+    if (is_array(skills)) {
+      const seen = new Set<string>();
+      for (const s of values(skills)) {
+        const d = is_array(s) ? s['dir_name'] : undefined;
+        if (typeof d !== 'string' || d === '' || seen.has(d)) continue;
+        seen.add(d);
+        out.push({ ...s, order: GraphAnalyzer.skillOrder(s['order']) });
+      }
+    } else {
+      const bs = dig(config, 'bound_skill');
+      if (is_array(bs) && typeof bs['dir_name'] === 'string' && bs['dir_name'] !== '') out.push({ ...bs, order: 1 });
+    }
+    const numbered = out.filter((e) => e.order !== null).sort((x, y) => x.order - y.order);
+    return [...numbered, ...out.filter((e) => e.order === null)];
+  }
+
+  /** JS Math.floor(Number(v)) kept when positive and finite, else null (PHP skillOrder). */
+  private static skillOrder(v: any): number | null {
+    if (typeof v === 'boolean') v = v ? 1 : 0;
+    if (v instanceof PhpFloat) v = v.v;
+    if (typeof v !== 'number' && !(typeof v === 'string' && is_numeric(v))) return null;
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) && n > 0 && n < Number.MAX_SAFE_INTEGER ? n : null;
+  }
+
+  /**
+   * The numbered skill steps of an agent node, in run order: [{dir, order}, ...], or the legacy inline
+   * skill_content string as [{inline}] when the node has no structured skills at all. [] when it has neither.
+   */
+  static skillsFromConfig(config: any): any[] {
+    const all = GraphAnalyzer.skillEntries(config);
+    const out: any[] = all.filter((e) => e.order !== null).map((e) => ({ dir: trim(e.dir_name), order: e.order }));
+    if (out.length === 0 && all.length === 0 && trim(strval(coalesce(dig(config, 'skill_content'), ''))) !== '') {
       out.push({ inline: strval(config['skill_content']) });
     }
     return out;
+  }
+
+  /** The checked (optional, model-chosen) skills of an agent node: [{dir}, ...]. */
+  static checkedSkillsFromConfig(config: any): any[] {
+    return GraphAnalyzer.skillEntries(config).filter((e) => e.order === null).map((e) => ({ dir: trim(e.dir_name) }));
+  }
+
+  /** skillsFromConfig() without `order`: the shape the compile generators emit. */
+  static compilerSkills(config: any): any[] {
+    return GraphAnalyzer.skillsFromConfig(config).map(({ order, ...rest }: any) => rest);
   }
 
   // ------------------------------------------------------------------ DB-backed analysis
@@ -644,7 +689,7 @@ export class GraphAnalyzer {
         thinking: in_array(thinking, ['on', 'off'], true) ? thinking : null,
         tools: values(tools).map(strval),
         skill_content: strval(coalesce(dig(c, 'skill_content'), '')),
-        skills: GraphAnalyzer.skillsFromConfig(c),
+        skills: GraphAnalyzer.compilerSkills(c),
         output_schema_id: dig(c, 'output_schema_id'),
         // { name, description, strict, schema } or null: the node's final answer must be this JSON.
         output_schema: outputSchema,

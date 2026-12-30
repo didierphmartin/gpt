@@ -9,7 +9,7 @@ import json
 
 from app.services import edition as Edition
 from app.services.robot_account import RobotAccount
-from app.support.phpcompat import php_intval, php_strval
+from app.support.phpcompat import php_intval, php_strval, php_trim
 
 
 def _leaf(path: str) -> str:
@@ -78,8 +78,7 @@ class RobotSkillPolicy:
             cfg = json.loads(config)
         except ValueError:
             cfg = None
-        return [s['dir'] for s in (WorkflowGraphAnalyzer.skillsFromConfig(cfg) if isinstance(cfg, dict) else [])
-                if isinstance(s, dict) and s.get('dir') is not None]
+        return [php_trim(s['dir_name']) for s in (WorkflowGraphAnalyzer.skillEntries(cfg) if isinstance(cfg, dict) else [])]
 
     def _ownerName(self, userId: int) -> str:
         r = self.db.fetch_one('SELECT first_name, last_name FROM users WHERE id = ?', [userId])

@@ -17,6 +17,7 @@ LangGraphGenerator -- no reinterpretation of node/edge fields.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from app.support.phpcompat import php_coalesce as _coalesce, php_empty, php_intval, php_strval, php_trim, is_numeric
@@ -568,7 +569,7 @@ class WorkflowGraphAnalyzer:
 
             skills_raw = ag.get('skills') if isinstance(ag, dict) else None
             if skills_raw is None:
-                skills_raw = WorkflowGraphAnalyzer.skillsFromConfig(c)
+                skills_raw = WorkflowGraphAnalyzer.compilerSkills(c)
             skills = [_skill_label(s) for s in (list(skills_raw.values()) if isinstance(skills_raw, dict) else skills_raw)]
 
             d = {
@@ -630,22 +631,62 @@ class WorkflowGraphAnalyzer:
         return out
 
     @staticmethod
-    def skillsFromConfig(config: dict) -> list[dict]:
-        """PHP 266-276.
-
-        Ordered skill bindings for an agent node's config. Prefers the
-        structured bound_skill (dir-backed, read live from disk at
-        runtime); falls back to the legacy inline skill_content string.
-        Returns [] when the node has no skill. Phase 1 supports one skill;
-        the return is a list so N skills need no change.
-        """
+    def skillEntries(config: dict) -> list[dict]:
+        """A node's skills as entries, numbered ones (ascending) then checked ones: the
+        `skills` list when the config has one, else the old single `bound_skill` as
+        step 1. Same rules as SkillPick.normalize (skill-pick.js) and PHP skillEntries:
+        an entry without a string dir_name is dropped, the first of a repeated dir_name
+        wins, `order` is a positive integer or None (checked)."""
         out: list[dict] = []
-        bs = config.get('bound_skill')
-        if isinstance(bs, dict) and php_trim(php_strval(bs.get('dir_name'))) != '':
-            out.append({'dir': php_trim(php_strval(bs.get('dir_name')))})
-        elif php_trim(php_strval(config.get('skill_content'))) != '':
+        skills = config.get('skills')
+        if isinstance(skills, (list, dict)):
+            seen: set = set()
+            for s in (skills.values() if isinstance(skills, dict) else skills):
+                d = s.get('dir_name') if isinstance(s, dict) else None
+                if not isinstance(d, str) or d == '' or d in seen:
+                    continue
+                seen.add(d)
+                out.append({**s, 'order': WorkflowGraphAnalyzer._skillOrder(s.get('order'))})
+        else:
+            bs = config.get('bound_skill')
+            if isinstance(bs, dict) and isinstance(bs.get('dir_name'), str) and bs['dir_name'] != '':
+                out.append({**bs, 'order': 1})
+        numbered = sorted([e for e in out if e['order'] is not None], key=lambda e: e['order'])
+        return numbered + [e for e in out if e['order'] is None]
+
+    @staticmethod
+    def _skillOrder(v) -> int | None:
+        """JS Math.floor(Number(v)) kept when positive and finite, else None (PHP skillOrder)."""
+        if isinstance(v, bool):
+            v = int(v)
+        if not isinstance(v, (int, float)) and not (isinstance(v, str) and is_numeric(v)):
+            return None
+        try:
+            n = math.floor(float(v))
+        except (OverflowError, ValueError):
+            return None
+        return n if 0 < n < 9223372036854775807 else None
+
+    @staticmethod
+    def skillsFromConfig(config: dict) -> list[dict]:
+        """The numbered skill steps of an agent node, in run order: [{'dir', 'order'}, ...],
+        or the legacy inline skill_content string as [{'inline'}] when the node has no
+        structured skills at all. Returns [] when it has neither (PHP skillsFromConfig)."""
+        entries = WorkflowGraphAnalyzer.skillEntries(config)
+        out: list[dict] = [{'dir': php_trim(e['dir_name']), 'order': e['order']} for e in entries if e['order'] is not None]
+        if not out and not entries and php_trim(php_strval(config.get('skill_content'))) != '':
             out.append({'inline': php_strval(config.get('skill_content'))})
         return out
+
+    @staticmethod
+    def checkedSkillsFromConfig(config: dict) -> list[dict]:
+        """The checked (optional, model-chosen) skills of an agent node: [{'dir'}, ...]."""
+        return [{'dir': php_trim(e['dir_name'])} for e in WorkflowGraphAnalyzer.skillEntries(config) if e['order'] is None]
+
+    @staticmethod
+    def compilerSkills(config: dict) -> list[dict]:
+        """skillsFromConfig() without `order`: the shape the compile generators emit."""
+        return [{k: v for k, v in s.items() if k != 'order'} for s in WorkflowGraphAnalyzer.skillsFromConfig(config)]
 
     # --------------------------------------------------------------------------
     # Public instance: DB-backed full analysis
@@ -724,7 +765,7 @@ class WorkflowGraphAnalyzer:
                 'thinking': thinking_raw if thinking_raw in ('on', 'off') else None,
                 'tools': [php_strval(t) for t in tools],
                 'skill_content': php_strval(c.get('skill_content')),
-                'skills': self.skillsFromConfig(c),
+                'skills': self.compilerSkills(c),
                 'output_schema_id': c.get('output_schema_id'),
                 # { name, description, strict, schema } or None: the node's final answer must be this JSON.
                 'output_schema': outputSchema,

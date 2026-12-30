@@ -1150,7 +1150,7 @@ class GraphWorkflowRunner:
             inline = (php_trim(php_strval(_coalesce(c.get('agent_name'), ''))) != ''
                       or php_trim(php_strval(_coalesce(c.get('instructions'), ''))) != ''
                       or php_trim(php_strval(_coalesce(c.get('skill_content'), ''))) != ''
-                      or not php_empty(c.get('bound_skill')))
+                      or WorkflowGraphAnalyzer.skillEntries(c) != [])
             if not php_bool(agentId) and not inline:
                 continue
             if out is None:
@@ -1192,9 +1192,9 @@ class GraphWorkflowRunner:
         # Node-level skill content resolution.
         self.assertBoundSkillRunnable(config, self.clientSkills)
         skillContent = ''
-        boundSkill = config.get('bound_skill')
-        if not php_empty(boundSkill) and isinstance(boundSkill, dict):
-            dirName = php_strval(_coalesce(boundSkill.get('dir_name'), ''))
+        primarySkill = self._primarySkill(config)
+        if primarySkill is not None:
+            dirName = php_strval(primarySkill['dir_name'])
             entry = self.clientSkills.get(dirName) if dirName != '' else None
             if dirName != '' and isinstance(entry, dict):
                 skillContent = php_strval(_coalesce(entry.get('skill_content'), ''))
@@ -1533,8 +1533,7 @@ class GraphWorkflowRunner:
         config = config if isinstance(config, dict) else {}
         sr = self.skillResultByNode.get(nodeId, {})
         out = sr.get('output') if isinstance(sr.get('output'), dict) else {}
-        boundSkill = config.get('bound_skill')
-        skillDir = boundSkill.get('dir_name') if isinstance(boundSkill, dict) else None
+        skillDir = (self._primarySkill(config) or {}).get('dir_name')
 
         self.traceStore.insert({
             'run_id': self.runId,
@@ -1577,11 +1576,17 @@ class GraphWorkflowRunner:
         """A node bound to a skill needs the browser that runs it: with no `client_skills` entry for its dir_name
         (scheduled, event-triggered, robot and API runs) the run stops here instead of silently running the node
         without its skill. Called before any LLM call."""
-        bs = config.get('bound_skill')
-        d = php_strval(_coalesce(bs.get('dir_name'), '')) if isinstance(bs, dict) else ''
-        if d == '' or isinstance((clientSkills or {}).get(d), dict):
-            return
-        raise RuntimeError(f'Skill "{d}" can only run from the editor or in a compiled program: this run has no browser to run it.')
+        # Numbered and checked skills alike: the first one the browser did not ship stops the run.
+        for e in WorkflowGraphAnalyzer.skillEntries(config):
+            d = e['dir_name']
+            if not isinstance((clientSkills or {}).get(d), dict):
+                raise RuntimeError(f'Skill "{d}" can only run from the editor or in a compiled program: this run has no browser to run it.')
+
+    @staticmethod
+    def _primarySkill(config: dict) -> dict | None:
+        """The node's first skill entry (numbered steps first), or None when it has none."""
+        entries = WorkflowGraphAnalyzer.skillEntries(config)
+        return entries[0] if entries else None
 
     def _answeredBy(self, output: dict) -> dict:
         """A node output with the provider that answered: GitHub Copilot when it is chosen, whatever the node stores."""
@@ -1616,8 +1621,8 @@ class GraphWorkflowRunner:
     def _getBoundSkillScripts(self, config: dict) -> list:
         """Pull the executable script list for a node's bound folder-backed
         skill out of the inline `client_skills` bundle (PHP 1149-1167)."""
-        bs = config.get('bound_skill')
-        if not isinstance(bs, dict) or _coalesce(bs.get('source'), '') != 'local':
+        bs = self._primarySkill(config)
+        if bs is None or _coalesce(bs.get('source'), '') != 'local':
             return []
         dir_ = _coalesce(bs.get('dir_name'), '')
         if not isinstance(dir_, str) or dir_ == '':
@@ -2367,8 +2372,7 @@ class GraphWorkflowRunner:
 
             forceSkillFirstRound = False
             skillScripts = self._getBoundSkillScripts(config)
-            boundSkill = config.get('bound_skill')
-            skillDirName = boundSkill.get('dir_name') if isinstance(boundSkill, dict) else None
+            skillDirName = (self._primarySkill(config) or {}).get('dir_name')
             if not php_empty(skillScripts) and isinstance(skillDirName, str) and skillDirName != '':
                 tools = tools + [self._buildRunSkillScriptTool({'dir_name': skillDirName, 'scripts': skillScripts})]
                 forceSkillFirstRound = True
@@ -2556,8 +2560,7 @@ class GraphWorkflowRunner:
             args = decoded if decoded else []
         config = node.get('config')
         config = config if isinstance(config, dict) else {}
-        boundSkill = config.get('bound_skill')
-        dirName = boundSkill.get('dir_name') if isinstance(boundSkill, dict) else None
+        dirName = (self._primarySkill(config) or {}).get('dir_name')
 
         self._nodeLog(node, 'info', 'skill', NodeLogFormat.runningSkill(_coalesce(dirName, 'skill')), {'dir_name': dirName})
         self._emitNodeEvent('client_tool_call', node, {

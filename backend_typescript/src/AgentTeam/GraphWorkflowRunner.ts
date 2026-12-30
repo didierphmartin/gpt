@@ -24,6 +24,7 @@ import { WorkflowOutputStorage } from './WorkflowOutputStorage';
 import { ExecutionTraceStore } from './ExecutionTraceStore';
 import { SessionSearchService } from './SessionSearchService';
 import { WorkflowGraphAnalyzer } from './WorkflowGraphAnalyzer';
+import { GraphAnalyzer } from './compiler/GraphAnalyzer';
 import { DispatchRouting, DispatchTarget } from './DispatchRouting';
 import { DecisionOutcome, DecisionRouter, DEFAULT_CONFIDENCE_FLOOR } from './DecisionRouter';
 import { DecisionKeyResolver, ResolvedDecisionKey } from '../Services/DecisionKeyResolver';
@@ -884,7 +885,7 @@ export class GraphWorkflowRunner {
         String(c.agent_name ?? '').trim() !== '' ||
         String(c.instructions ?? '').trim() !== '' ||
         String(c.skill_content ?? '').trim() !== '' ||
-        !phpEmpty(c.bound_skill);
+        GraphAnalyzer.skillEntries(c).length > 0;
       if (!agentId && !inline) return n;
       changed = true;
       return { ...n, node_type: 'agent', agent_id: agentId || null };
@@ -1274,10 +1275,19 @@ export class GraphWorkflowRunner {
    * without its skill. Called before any LLM call.
    */
   static assertBoundSkillRunnable(config: Record<string, any>, clientSkills: Record<string, any>): void {
-    const bs = config?.bound_skill ?? null;
-    const dir = bs !== null && typeof bs === 'object' ? String(bs.dir_name ?? '') : '';
-    if (dir === '' || (clientSkills[dir] !== undefined && clientSkills[dir] !== null && typeof clientSkills[dir] === 'object')) return;
-    throw new Error(`Skill "${dir}" can only run from the editor or in a compiled program: this run has no browser to run it.`);
+    // Numbered and checked skills alike: the first one the browser did not ship stops the run.
+    for (const e of GraphAnalyzer.skillEntries(config ?? {})) {
+      const dir: string = e.dir_name;
+      const entry = clientSkills?.[dir];
+      if (!(entry !== undefined && entry !== null && typeof entry === 'object')) {
+        throw new Error(`Skill "${dir}" can only run from the editor or in a compiled program: this run has no browser to run it.`);
+      }
+    }
+  }
+
+  /** The node's first skill entry (numbered steps first), or null when it has none. */
+  private static primarySkill(config: Record<string, any>): any | null {
+    return GraphAnalyzer.skillEntries(config ?? {})[0] ?? null;
   }
 
   private async executeAgentNode(
@@ -1299,12 +1309,13 @@ export class GraphWorkflowRunner {
       user_prompt: userPrompt,
     };
 
-    // Node-level skill content. Folder-backed (bound_skill) resolution depends on the inline
+    // Node-level skill content. Folder-backed (skills, or the old bound_skill) resolution depends on the inline
     // clientSkills bundle the browser sends. Inline skill_content is honored.
     GraphWorkflowRunner.assertBoundSkillRunnable(config, this.clientSkills);
     let skillContent = '';
-    if (!phpEmpty(config.bound_skill) && typeof config.bound_skill === 'object') {
-      const dirName = String(config.bound_skill.dir_name ?? '');
+    const primarySkill = GraphWorkflowRunner.primarySkill(config);
+    if (primarySkill !== null) {
+      const dirName = String(primarySkill.dir_name);
       if (dirName !== '' && this.clientSkills[dirName] && typeof this.clientSkills[dirName] === 'object') {
         skillContent = String(this.clientSkills[dirName].skill_content ?? '');
       }
@@ -1407,7 +1418,7 @@ export class GraphWorkflowRunner {
     // actual execution lives in the user's browser via Pyodide; the runner bridges results back over
     // SSE + /workflows/tool-result. Mirrors GraphWorkflowRunner.php ~lines 856-900.
     const skillScripts = this.getBoundSkillScripts(config);
-    const skillDirName = config.bound_skill?.dir_name ?? null;
+    const skillDirName = GraphWorkflowRunner.primarySkill(config)?.dir_name ?? null;
     let skillMetadata: any = null;
     const extraTools: any[] = [];
     if (skillScripts.length && typeof skillDirName === 'string' && skillDirName !== '') {
@@ -2338,7 +2349,7 @@ export class GraphWorkflowRunner {
       state.toolsFilter = toolsFilterFor(state);
 
       const skillScripts = this.getBoundSkillScripts(config);
-      const skillDirName = config.bound_skill?.dir_name ?? null;
+      const skillDirName = GraphWorkflowRunner.primarySkill(config)?.dir_name ?? null;
       if (skillScripts.length && typeof skillDirName === 'string' && skillDirName !== '') {
         state.skillMetadata = { dir_name: skillDirName, scripts: skillScripts };
         state.extraTools = [this.buildRunSkillScriptTool(state.skillMetadata)];
@@ -2672,8 +2683,8 @@ export class GraphWorkflowRunner {
    * live on the user's local FS. Mirrors GraphWorkflowRunner.php::getBoundSkillScripts.
    */
   private getBoundSkillScripts(config: Record<string, any>): string[] {
-    const bs = config.bound_skill;
-    if (!bs || typeof bs !== 'object' || (bs.source ?? '') !== 'local') return [];
+    const bs = GraphWorkflowRunner.primarySkill(config);
+    if (bs === null || (bs.source ?? '') !== 'local') return [];
     const dir = bs.dir_name;
     if (typeof dir !== 'string' || dir === '') return [];
     const entry = this.clientSkills[dir];
@@ -2758,7 +2769,7 @@ export class GraphWorkflowRunner {
   ): void {
     const config = node.config ?? {};
     this.emitNodeEvent('node_trace', node, {
-      skill_dir: config.bound_skill?.dir_name ?? null,
+      skill_dir: GraphWorkflowRunner.primarySkill(config)?.dir_name ?? null,
       skill_exit_code: skill?.exit_code ?? null,
       skill_stdout: skill?.stdout ?? null,
       skill_log_messages: skill?.log_messages ?? null,
@@ -2802,7 +2813,7 @@ export class GraphWorkflowRunner {
         // Through GitHub Copilot the call went to the bridge, whatever provider the node names.
         provider: this.copilot ? CopilotAccess.PROVIDER : provider,
         model,
-        skill_dir: config.bound_skill?.dir_name ?? null,
+        skill_dir: GraphWorkflowRunner.primarySkill(config)?.dir_name ?? null,
         script: sr.script ?? null,
         argv: sr.argv ?? [],
         skill_exit_code: out.exit_code ?? null,

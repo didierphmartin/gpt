@@ -84,7 +84,7 @@ def test_agent_surfaces_bound_skill_dir():
     }
     WorkflowGraphAnalyzer.analyzeGraph(graph)
     skills = WorkflowGraphAnalyzer.skillsFromConfig(graph['nodes'][1]['config'])
-    assert skills == [{'dir': 'GEO/geo-report'}]
+    assert skills == [{'dir': 'GEO/geo-report', 'order': 1}]
 
 
 def test_legacy_inline_skill_content_becomes_inline_entry():
@@ -120,3 +120,38 @@ def test_reachable_graph_drops_nodes_start_does_not_reach():
 def test_reachable_graph_without_a_start_is_unchanged():
     graph = {'nodes': [{'id': 1, 'node_type': 'agent'}], 'edges': []}
     assert WorkflowGraphAnalyzer.reachableGraph(graph) == graph
+
+
+# ---------------------------------------------------------------- PHP WorkflowGraphAnalyzerSkillsTest
+
+def test_numbered_steps_run_in_order_and_checked_ones_are_apart():
+    c = {'skills': [{'dir_name': 'b', 'order': 2}, {'dir_name': 'p', 'order': None}, {'dir_name': 'a', 'order': 1}]}
+    assert WorkflowGraphAnalyzer.skillsFromConfig(c) == [{'dir': 'a', 'order': 1}, {'dir': 'b', 'order': 2}]
+    assert WorkflowGraphAnalyzer.checkedSkillsFromConfig(c) == [{'dir': 'p'}]
+
+
+def test_bound_skill_reads_as_step_one():
+    c = {'bound_skill': {'dir_name': 'docx'}}
+    assert WorkflowGraphAnalyzer.skillsFromConfig(c) == [{'dir': 'docx', 'order': 1}]
+    assert WorkflowGraphAnalyzer.checkedSkillsFromConfig(c) == []
+
+
+def test_skills_win_over_bound_skill_even_when_only_checked():
+    c = {'bound_skill': {'dir_name': 'old'}, 'skills': [{'dir_name': 'p', 'order': None}], 'skill_content': 'x'}
+    assert WorkflowGraphAnalyzer.skillsFromConfig(c) == []
+    assert WorkflowGraphAnalyzer.checkedSkillsFromConfig(c) == [{'dir': 'p'}]
+
+
+def test_inline_legacy_only_when_no_structured_skills():
+    assert WorkflowGraphAnalyzer.skillsFromConfig({'skill_content': 'x'}) == [{'inline': 'x'}]
+    assert WorkflowGraphAnalyzer.checkedSkillsFromConfig({'skill_content': 'x'}) == []
+
+
+def test_normalising_drops_bad_entries_and_duplicates():
+    c = {'skills': [{'dir_name': 'a', 'order': '3'}, {'dir_name': 'a', 'order': 1}, {'name': 'x'}, 'junk', {'dir_name': 'z', 'order': 0}]}
+    assert WorkflowGraphAnalyzer.skillsFromConfig(c) == [{'dir': 'a', 'order': 3}]
+    assert WorkflowGraphAnalyzer.checkedSkillsFromConfig(c) == [{'dir': 'z'}]
+
+
+def test_analyzed_agents_keep_the_compilers_shape_without_order():
+    assert WorkflowGraphAnalyzer.compilerSkills({'bound_skill': {'dir_name': 'docx'}}) == [{'dir': 'docx'}]

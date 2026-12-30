@@ -697,7 +697,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
                 agentModel = providerDefaults.get(agentProvider.lower(), '')
 
             # Skills are mandatory POST-agent steps, never prompt text.
-            skills = WorkflowGraphAnalyzer.skillsFromConfig(cfg)
+            skills = WorkflowGraphAnalyzer.compilerSkills(cfg)
 
             # HTML-output nudge for a strong "produce HTML" intent with no skill to render it.
             pl = systemPrompt.lower()
