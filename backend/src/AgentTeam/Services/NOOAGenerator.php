@@ -157,16 +157,17 @@ class NOOAGenerator
             self::TARGET, 'a2a');
         $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
             preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_nooa_a2a', 'NVIDIA NOOA');
-        if (!empty($analyzed['playbooks'])) {
-            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
-                ? ['code' => self::withPlaybookFailure($f['code'])] + $f : $f, $pkg['files']);
-        }
         $layout = CompiledA2AEmit::layout($analyzed);
         $startId = (string) ($analyzed['startNodeId'] ?? '');
         $outputs = self::severalOutputs($analyzed, fn(string $p): bool => $p === $startId || isset($layout[$p]));
-        if ($outputs !== []) {
+        $several = $outputs !== [];
+        if (!empty($analyzed['playbooks'])) {
             $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
-                ? ['code' => self::withSeveralOutputs($f['code'], $outputs)] + $f : $f, $pkg['files']);
+                ? ['code' => self::withPlaybookFailure($f['code'], $several)] + $f : $f, $pkg['files']);
+        }
+        if ($several) {
+            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
+                ? ['code' => self::withSeveralOutputs($f['code'], $outputs, !empty($analyzed['playbooks']))] + $f : $f, $pkg['files']);
         }
         if (CopilotCompile::isCopilot($analyzed)) {
             // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
@@ -179,8 +180,29 @@ class NOOAGenerator
     }
 
     /** The A2A orchestrator with a failed playbook's rule (run_node's "failed"): nothing after it runs. */
-    private static function withPlaybookFailure(string $code): string
+    private static function withPlaybookFailure(string $code, bool $severalOutputs): string
     {
+        $merge = "    if GRAPH[\"output\"]:\n";
+        $start = "    unrouted = \"\"\n";
+        if (substr_count($code, $merge) !== 1 || substr_count($code, $start) !== 1) {
+            throw new \LogicException('NOOA: the run of the A2A orchestrator no longer matches');
+        }
+        $lost = <<<'PY'
+    for layer in GRAPH["layers"]:   # what a failed playbook cut off: every node its links lead to
+        for nid in layer:
+            for p in nodes[nid]["parents"]:
+                if p in lost:
+                    lost.setdefault(nid, lost[p])
+
+PY;
+        $cut = $severalOutputs ? '' : <<<'PY'
+    cut = next((lost[p] for p in (GRAPH["output_parents"] if GRAPH["output"] else GRAPH["sinks"]) if p in lost), "")
+    if cut:   # an Output cut off by a failure answers with it
+        return cut
+
+PY;
+        $code = str_replace($start, $start . "    lost = {}       # node id -> the failure message of the playbook that cut it off\n", $code);
+        $code = str_replace($merge, $lost . $cut . $merge, $code);
         $anchor = "                unrouted = res[\"text\"]\n        return res[\"text\"]\n";
         if (substr_count($code, $anchor) !== 1) {
             throw new \LogicException('NOOA: the run_node of the A2A orchestrator no longer matches');
@@ -189,6 +211,7 @@ class NOOAGenerator
                 unrouted = res["text"]
         if res["status"] == "failed":   # a playbook took "failed", which nothing here is wired to
             routes[nid] = set()
+            lost[nid] = f"Playbook {node['name']!r} failed, so the nodes after it did not run.\n\n{res['text']}"
             print(f"[orchestrator] Playbook {node['name']!r} failed, so the nodes after it did not run.", flush=True)
         return res["text"]
 
@@ -215,7 +238,7 @@ PY, $code);
     }
 
     /** The A2A orchestrator of a workflow with several Output nodes: the driver's rule for the run's answer. */
-    private static function withSeveralOutputs(string $code, array $outputs): string
+    private static function withSeveralOutputs(string $code, array $outputs, bool $hasPlaybooks): string
     {
         $from = strpos($code, "    if GRAPH[\"output\"]:\n");
         $last = "    return merged or unrouted\n";
@@ -228,6 +251,7 @@ PY, $code);
         $pick = <<<'PY'
     answers = []
     for oid, parents in outputs:
+        #--CUT--
         merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
         if merge:   # a branch reached this Output: it ran
             parts = [out[p]["text"] for p in merge if out[p]["text"]]
@@ -235,6 +259,14 @@ PY, $code);
     return next((a for a in answers if a), "") or unrouted
 
 PY;
+        $cut = <<<'PY'
+        cut = next((lost[p] for p in parents if p in lost), "")
+        if cut:   # an Output cut off by a failure answers with it
+            answers.append(cut)
+            continue
+
+PY;
+        $pick = str_replace("        #--CUT--\n", $hasPlaybooks ? $cut : '', $pick);
         return substr($code, 0, $from)
             . "    # Several Output nodes, by id: the run's answer is the first one that ran and gave a non-empty answer;\n"
             . "    # with none, why a dispatcher did not route; else empty.\n"
@@ -1724,6 +1756,7 @@ async def _run_graph(prompt: str) -> str:
     out = {GRAPH["start"]: ("Start", prompt)}   # node id -> (name, text): the nodes that ran
     routes = {}   # routing node id -> the child ids its choice lets run
     tasks = {}    # dispatcher id -> its own input: what a code branch below it receives
+    lost = {}     # node id -> the failure message of the playbook that cut it off
 
     def reached(nid: str) -> bool:
         return any(p in out and (p not in routes or nid in routes[p]) for p in nodes[nid]["parents"])
@@ -1746,6 +1779,7 @@ async def _run_graph(prompt: str) -> str:
                     _rec_done(nid, text)
                 else:   # it took "failed", which nothing here is wired to: the nodes after it do not run
                     routes[nid] = set()
+                    lost[nid] = f"Playbook {name!r} failed, so the nodes after it did not run.\n\n{text}"
                     Progress.note(f"Playbook {name!r} failed, so the nodes after it did not run.")
                     _rec_done(nid, text, exit="failed")
             #--DISPATCH--
@@ -1809,7 +1843,15 @@ async def _run_graph(prompt: str) -> str:
         for _nid, (_name, _type) in list(_RUN["open"].items()):   # a node that failed mid-run ends as failed
             _rec_node_complete(_nid, _name, _type, success=False, error=f"{type(e).__name__}: {e}")
         raise
+    for layer in GRAPH["layers"]:   # what a failed playbook cut off: every node its links lead to
+        for nid in layer:
+            for p in nodes[nid]["parents"]:
+                if p in lost:
+                    lost.setdefault(nid, lost[p])
     #--ONE-OUTPUT--
+    cut = next((lost[p] for p in (GRAPH["output_parents"] if GRAPH["output"] else GRAPH["sinks"]) if p in lost), "")
+    if cut:   # an Output cut off by a failure answers with it
+        return cut
     if GRAPH["output"]:
         merge = [p for p in GRAPH["output_parents"] if p in out and (p not in routes or GRAPH["output"] in routes[p])]
     else:
@@ -1823,9 +1865,14 @@ async def _run_graph(prompt: str) -> str:
     #--END-ONE-OUTPUT--
     #--SEVERAL-OUTPUTS--
     # Several Output nodes (GRAPH["outputs"], by id): the run's answer is the first one that ran and gave a
-    # non-empty answer; with none, why a dispatcher did not route; else empty.
+    # non-empty answer (an Output cut off by a failure answers with it); with none, why a dispatcher did not
+    # route; else empty.
     answers = []
     for oid, parents in GRAPH["outputs"]:
+        cut = next((lost[p] for p in parents if p in lost), "")
+        if cut:
+            answers.append(cut)
+            continue
         merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
         if merge:   # a branch reached this Output: it ran
             parts = [out[p][1] for p in merge if out[p][1]]

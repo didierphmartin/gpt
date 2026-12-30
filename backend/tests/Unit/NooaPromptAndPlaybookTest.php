@@ -81,6 +81,47 @@ final class NooaPromptAndPlaybookTest extends TestCase
         return $a;
     }
 
+    /** start -> PB (2) -> Output $pb, start -> B (3) -> Output $b; with $join, B and PB both feed Output $pb only. */
+    private static function playbookAndAgent(string $pb, string $b, bool $join = false): array
+    {
+        $a = self::playbookAnalyzed();
+        $a['byId'] = ['1' => $a['byId']['1'], '2' => $a['byId']['2'], '3' => $a['byId']['3'],
+            $pb => ['id' => $pb, 'type' => 'output', 'config' => []]];
+        $a['parents'] = ['2' => ['1'], '3' => ['1'], $pb => $join ? ['2', '3'] : ['2']];
+        if (!$join) {
+            $a['byId'][$b] = ['id' => $b, 'type' => 'output', 'config' => []];
+            $a['parents'][$b] = ['3'];
+        }
+        $a['edges'] = [['from' => '1', 'to' => '2'], ['from' => '1', 'to' => '3']];
+        foreach ($a['parents'] as $to => $froms) {
+            foreach ((string) $to === '2' || (string) $to === '3' ? [] : $froms as $from) {
+                $a['edges'][] = ['from' => $from, 'to' => (string) $to];
+            }
+        }
+        $outs = $join ? [$pb] : [$pb, $b];
+        $a['layers'] = [['1'], ['2', '3'], $outs];
+        $a['order'] = array_merge(...$a['layers']);
+        return $a;
+    }
+
+    public function testAnOutputCutOffByAFailureAnswersWithIt(): void
+    {
+        $failure = "Playbook 'PB' failed, so the nodes after it did not run.";
+        foreach (['cut off first' => [self::playbookAndAgent('9', '10'), true],
+                  'cut off second' => [self::playbookAndAgent('10', '9'), false],
+                  'join' => [self::playbookAndAgent('9', '10', true), true]] as $case => [$analyzed, $fails]) {
+            foreach (self::programs($analyzed) as $layout => $code) {
+                $answer = self::check('run', $code, 'failed')['answer'];
+                $fails ? $this->assertStringStartsWith($failure, $answer, "{$case} {$layout}")
+                    : $this->assertSame('answer of 3', $answer, "{$case} {$layout}");
+            }
+        }
+        foreach (self::programs(self::playbookAndAgent('10', '9')) as $layout => $code) {
+            $res = self::check('run', $code, 'failed', json_encode(['texts' => ['3' => '']]));
+            $this->assertStringStartsWith($failure, $res['answer'], $layout);
+        }
+    }
+
     /** The single file and the A2A orchestrator of an analysis. */
     private static function programs(array $analyzed): array
     {
@@ -147,7 +188,7 @@ final class NooaPromptAndPlaybookTest extends TestCase
             $res = self::check('run', $code, $status);
             $this->assertSame(['2'], $res['ran']);
             $this->assertSame(['2' => 'failed'], $res['exits']);
-            $this->assertSame('', $res['answer']);
+            $this->assertStringStartsWith("Playbook 'PB' failed, so the nodes after it did not run.", $res['answer']);
         }
         $res = self::check('run', $code, 'resolved');
         $this->assertSame(['2', '3'], $res['ran']);
@@ -160,7 +201,7 @@ final class NooaPromptAndPlaybookTest extends TestCase
         $files = array_column($pkg['files'], 'code', 'path');
         $res = self::check('run', $files['orchestrator.py'], 'failed');
         $this->assertSame(['2'], $res['ran']);
-        $this->assertSame('', $res['answer']);
+        $this->assertStringStartsWith("Playbook 'PB' failed", $res['answer']);
         $this->assertSame(['2', '3'], self::check('run', $files['orchestrator.py'], 'resolved')['ran']);
     }
 }

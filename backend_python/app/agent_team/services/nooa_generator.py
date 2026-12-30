@@ -158,15 +158,15 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         pkg = CompiledA2AEmit.package(
             analyzed, cls.packageFiles(analyzed), runNodes, files,
             _name_slug(php_strval(analyzed['workflow']['name']).lower()) + '_nooa_a2a', 'NVIDIA NOOA')
-        if not php_empty(analyzed.get('playbooks')):
-            pkg['files'] = [{'code': cls._withPlaybookFailure(f['code']),
-                             **{k: v for k, v in f.items() if k != 'code'}}
-                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         layout = CompiledA2AEmit.layout(analyzed)
         startId = php_strval(_first(analyzed.get('startNodeId'), ''))
         outputs = cls._severalOutputs(analyzed, lambda p: p == startId or p in layout)
+        if not php_empty(analyzed.get('playbooks')):
+            pkg['files'] = [{'code': cls._withPlaybookFailure(f['code'], bool(outputs)),
+                             **{k: v for k, v in f.items() if k != 'code'}}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         if outputs:
-            pkg['files'] = [{'code': cls._withSeveralOutputs(f['code'], outputs),
+            pkg['files'] = [{'code': cls._withSeveralOutputs(f['code'], outputs, not php_empty(analyzed.get('playbooks'))),
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         if CopilotCompile.isCopilot(analyzed):
@@ -179,12 +179,19 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'nooa', 'a2a')
 
     @staticmethod
-    def _withPlaybookFailure(code: str) -> str:
+    def _withPlaybookFailure(code: str, severalOutputs: bool) -> str:
         """The A2A orchestrator with a failed playbook's rule (run_node's "failed"): nothing after it runs."""
+        merge = '    if GRAPH["output"]:\n'
+        start = '    unrouted = ""\n'
+        if code.count(merge) != 1 or code.count(start) != 1:
+            raise RuntimeError('NOOA: the run of the A2A orchestrator no longer matches')
+        cut = '' if severalOutputs else T.withPlaybookFailure__ret
+        code = code.replace(start, start + '    lost = {}       # node id -> the failure message of the playbook that cut it off\n')
+        code = code.replace(merge, T.withPlaybookFailure__lost + cut + merge)
         anchor = '                unrouted = res["text"]\n        return res["text"]\n'
         if code.count(anchor) != 1:
             raise RuntimeError('NOOA: the run_node of the A2A orchestrator no longer matches')
-        return code.replace(anchor, T.withPlaybookFailure__ret)
+        return code.replace(anchor, T.withPlaybookFailure__ret_2)
 
     @staticmethod
     def _severalOutputs(analyzed: dict, runs) -> list:
@@ -201,7 +208,7 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         return [[i, [p for p in (php_strval(p) for p in (parents.get(i) or [])) if runs(p)]] for i in ids]
 
     @staticmethod
-    def _withSeveralOutputs(code: str, outputs: list) -> str:
+    def _withSeveralOutputs(code: str, outputs: list, hasPlaybooks: bool) -> str:
         """The A2A orchestrator of a workflow with several Output nodes: the driver's rule for the run's answer."""
         start = code.find('    if GRAPH["output"]:\n')
         last = '    return merged or unrouted\n'
@@ -212,7 +219,8 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         return (code[:start]
                 + "    # Several Output nodes, by id: the run's answer is the first one that ran and gave a non-empty answer;\n"
                 + "    # with none, why a dispatcher did not route; else empty.\n"
-                + f"    outputs = [{literal}]\n" + T.withSeveralOutputs__pick + code[end + len(last):])
+                + f"    outputs = [{literal}]\n" + T.withSeveralOutputs__pick.replace('        #--CUT--\n', T.withSeveralOutputs__cut if hasPlaybooks else '')
+                + code[end + len(last):])
 
     @staticmethod
     def _withCopilotPlaybookArm(support: str) -> str:
