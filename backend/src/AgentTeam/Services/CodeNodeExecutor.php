@@ -25,6 +25,11 @@ final class CodeNodeExecutor
     public const OLD_NODE_ERROR = 'code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)';
     /** Extra seconds beyond the node's own timeout before the process is killed. */
     private const KILL_GRACE_S = 5;
+    /**
+     * Seconds allowed for Node and Pyodide to start (3-4 s measured, more on a cold disk or a busy host): the node's
+     * own timeout starts once Pyodide has loaded, the kill clock at spawn.
+     */
+    private const PYODIDE_START_S = 20;
 
     public function __construct(private \PDO $db, private array $config)
     {
@@ -56,22 +61,37 @@ final class CodeNodeExecutor
         return rtrim($runFolder, '/') . '/' . $rest;
     }
 
-    /** The workflow's output folder when set, else a per-run temp folder. */
-    public static function runFolder(?string $outputFolder, string $runId): string
+    /**
+     * The run's own folder, which the backend owns: <temp>/synergyai-runs/<run id> (a random id per run). The
+     * workflow's output_folder is not used: the user sets it, and it names a folder of their output storage, not a
+     * server path, so a ref under it could reach any server file (`node-output:/.env`).
+     */
+    public static function runFolder(string $runId): string
     {
-        return ($outputFolder !== null && $outputFolder !== '')
-            ? $outputFolder
-            : sys_get_temp_dir() . '/synergyai-runs/' . $runId;
+        return sys_get_temp_dir() . '/synergyai-runs/' . $runId;
     }
 
-    /** $parents with an absolute `path` added to each file whose ref resolves under $runFolder (the ref stays). */
-    public static function withFilePaths(array $parents, string $runFolder): array
+    /**
+     * $parents with each file's `path` set here alone: any `path` a file already carries is dropped (an upstream node
+     * chose it), and a file whose ref resolves to an existing file under $runFolder gets that file's real path. A
+     * link that leads out of the folder gives no path. With no run folder, every path is dropped. The ref stays.
+     */
+    public static function withFilePaths(array $parents, ?string $runFolder): array
     {
+        $root = $runFolder !== null ? realpath($runFolder) : false;
         foreach ($parents as &$p) {
-            foreach ($p['files'] ?? [] as $i => $f) {
-                $path = is_array($f) && is_string($f['ref'] ?? null) ? self::resolveFileRef($f['ref'], $runFolder) : null;
-                if ($path !== null) {
-                    $p['files'][$i]['path'] = $path;
+            if (!is_array($p) || !is_array($p['files'] ?? null)) {
+                continue;
+            }
+            foreach ($p['files'] as $i => $f) {
+                if (!is_array($f)) {
+                    continue;
+                }
+                unset($p['files'][$i]['path']);
+                $path = $root !== false && is_string($f['ref'] ?? null) ? self::resolveFileRef($f['ref'], $runFolder) : null;
+                $real = $path !== null ? realpath($path) : false;
+                if ($real !== false && is_file($real) && str_starts_with($real, $root . '/')) {
+                    $p['files'][$i]['path'] = $real;
                 }
             }
         }
@@ -80,9 +100,7 @@ final class CodeNodeExecutor
 
     public function run(array $node, array $edges, array $nodeIds, string $userId, array $parents, string $userPrompt, ?string $runFolder = null): array
     {
-        if ($runFolder !== null) {
-            $parents = self::withFilePaths($parents, $runFolder);
-        }
+        $parents = self::withFilePaths($parents, $runFolder);
         $servers = $this->servers($userId);
         $slugToUrl = [];
         foreach ($servers as $slug => $s) {
@@ -96,7 +114,7 @@ final class CodeNodeExecutor
             'arg_decls' => $data['arg_decls'],
             'servers' => (object) array_intersect_key($servers, array_flip($data['mcp_servers'])),
         ];
-        return ['data' => $data, 'result' => $this->spawn($request, $data['timeout_s'] + self::KILL_GRACE_S)];
+        return ['data' => $data, 'result' => $this->spawn($request, $data['timeout_s'] + self::KILL_GRACE_S + self::PYODIDE_START_S)];
     }
 
     /**

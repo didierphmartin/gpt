@@ -30,6 +30,9 @@ CHILD_ENV = ['PATH', 'SYSTEMROOT']
 OLD_NODE_ERROR = 'code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)'
 # Extra seconds beyond the node's own timeout before the process is killed.
 KILL_GRACE_S = 5
+# Seconds allowed for Node and Pyodide to start (3-4 s measured, more on a cold disk or a busy host): the node's own
+# timeout starts once Pyodide has loaded, the kill clock at spawn.
+PYODIDE_START_S = 20
 
 
 def _resolve(p: str) -> str:
@@ -96,37 +99,53 @@ class CodeNodeExecutor:
         return runFolder.rstrip('/') + '/' + rest
 
     @staticmethod
-    def runFolder(outputFolder: str | None, runId: str) -> str:
-        """The workflow's output folder when set, else a per-run temp folder (PHP: sys_get_temp_dir())."""
-        return outputFolder if outputFolder is not None and outputFolder != '' else (
-            tempfile.gettempdir() + '/synergyai-runs/' + runId)
+    def runFolder(runId: str) -> str:
+        """The run's own folder, which the backend owns: <temp>/synergyai-runs/<run id> (a random id per run; PHP:
+        sys_get_temp_dir()). The workflow's output_folder is not used: the user sets it, and it names a folder of
+        their output storage, not a server path, so a ref under it could reach any server file (`node-output:/.env`)."""
+        return tempfile.gettempdir() + '/synergyai-runs/' + runId
 
     @staticmethod
-    def withFilePaths(parents: list, runFolder: str) -> list:
-        """parents with an absolute `path` added to each file whose ref resolves under runFolder (the ref stays).
+    def withFilePaths(parents: list, runFolder: str | None) -> list:
+        """parents with each file's `path` set here alone: any `path` a file already carries is dropped (an upstream
+        node chose it), and a file whose ref resolves to an existing file under runFolder gets that file's real path.
+        A link that leads out of the folder gives no path. With no run folder, every path is dropped. The ref stays.
         The input is not changed (PHP arrays are values)."""
+        root = None
+        if runFolder is not None:
+            try:
+                root = os.path.realpath(runFolder, strict=True)
+            except OSError:
+                root = None
+
+        def staged(f):
+            if not isinstance(f, dict):
+                return f
+            f = {k: v for k, v in f.items() if k != 'path'}
+            ref = f.get('ref')
+            path = CodeNodeExecutor.resolveFileRef(ref, runFolder) if root is not None and isinstance(ref, str) else None
+            if path is not None:
+                try:
+                    real = os.path.realpath(path, strict=True)
+                except OSError:
+                    real = None
+                if real is not None and real.startswith(root + '/') and os.path.isfile(real):
+                    f['path'] = real
+            return f
+
         out = []
         for p in parents:
             files = p.get('files') if isinstance(p, dict) else None
-            if isinstance(files, (list, dict)):
-                items = files.items() if isinstance(files, dict) else enumerate(files)
-                newFiles = {} if isinstance(files, dict) else []
-                for i, f in items:
-                    ref = f.get('ref') if isinstance(f, dict) else None
-                    path = CodeNodeExecutor.resolveFileRef(ref, runFolder) if isinstance(ref, str) else None
-                    f = {**f, 'path': path} if path is not None else f
-                    if isinstance(newFiles, dict):
-                        newFiles[i] = f
-                    else:
-                        newFiles.append(f)
-                p = {**p, 'files': newFiles}
+            if isinstance(files, dict):
+                p = {**p, 'files': {i: staged(f) for i, f in files.items()}}
+            elif isinstance(files, list):
+                p = {**p, 'files': [staged(f) for f in files]}
             out.append(p)
         return out
 
     def run(self, node: dict, edges: list, nodeIds: list, userId: str, parents: list, userPrompt: str,
             runFolder: str | None = None) -> dict:
-        if runFolder is not None:
-            parents = CodeNodeExecutor.withFilePaths(parents, runFolder)
+        parents = CodeNodeExecutor.withFilePaths(parents, runFolder)
         servers = self._servers(userId)
         slugToUrl = {slug: s['url'] for slug, s in servers.items()}
         data = CodeNodeEmit.nodeData(node, edges, slugToUrl, nodeIds)
@@ -139,7 +158,7 @@ class CodeNodeExecutor:
             'arg_decls': data['arg_decls'],
             'servers': {slug: s for slug, s in servers.items() if slug in data['mcp_servers']},
         }
-        return {'data': data, 'result': self._spawn(request, data['timeout_s'] + KILL_GRACE_S)}
+        return {'data': data, 'result': self._spawn(request, data['timeout_s'] + KILL_GRACE_S + PYODIDE_START_S)}
 
     def _servers(self, userId: str) -> dict:
         """slug => {url, headers}: enabled global servers plus the user's own; the user's row wins a name clash."""

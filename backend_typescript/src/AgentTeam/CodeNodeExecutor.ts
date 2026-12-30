@@ -27,6 +27,11 @@ const CHILD_ENV = ['PATH', 'SYSTEMROOT'];
 export const OLD_NODE_ERROR = 'code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)';
 /** Extra seconds beyond the node's own timeout before the process is killed. */
 const KILL_GRACE_S = 5;
+/**
+ * Seconds allowed for Node and Pyodide to start (3-4 s measured, more on a cold disk or a busy host): the node's own
+ * timeout starts once Pyodide has loaded, the kill clock at spawn.
+ */
+const PYODIDE_START_S = 20;
 
 export interface CodeNodeResult {
   ok: boolean;
@@ -65,21 +70,38 @@ export class CodeNodeExecutor {
     return runFolder.replace(/\/+$/, '') + '/' + rest;
   }
 
-  /** The workflow's output folder when set, else a per-run temp folder (PHP: sys_get_temp_dir()). */
-  static runFolder(outputFolder: string | null | undefined, runId: string): string {
-    return outputFolder !== null && outputFolder !== undefined && outputFolder !== ''
-      ? outputFolder
-      : os.tmpdir() + '/synergyai-runs/' + runId;
+  /**
+   * The run's own folder, which the backend owns: <temp>/synergyai-runs/<run id> (a random id per run; PHP:
+   * sys_get_temp_dir()). The workflow's output_folder is not used: the user sets it, and it names a folder of their
+   * output storage, not a server path, so a ref under it could reach any server file (`node-output:/.env`).
+   */
+  static runFolder(runId: string): string {
+    return os.tmpdir() + '/synergyai-runs/' + runId;
   }
 
-  /** parents with an absolute `path` added to each file whose ref resolves under runFolder (the ref stays). */
-  static withFilePaths(parents: CodeParent[], runFolder: string): CodeParent[] {
+  /**
+   * parents with each file's `path` set here alone: any `path` a file already carries is dropped (an upstream node
+   * chose it), and a file whose ref resolves to an existing file under runFolder gets that file's real path. A link
+   * that leads out of the folder gives no path. With no run folder, every path is dropped. The ref stays.
+   */
+  static withFilePaths(parents: CodeParent[], runFolder: string | null): CodeParent[] {
+    const realOf = (p: string): string | null => {
+      try {
+        return fs.realpathSync(p);
+      } catch {
+        return null;
+      }
+    };
+    const root = runFolder !== null ? realOf(runFolder) : null;
     return parents.map((p) => {
-      if (!Array.isArray(p.files)) return p;
+      if (p === null || typeof p !== 'object' || !Array.isArray(p.files)) return p;
       const files = p.files.map((f: any) => {
-        const resolved = f !== null && typeof f === 'object' && typeof f.ref === 'string'
+        if (f === null || typeof f !== 'object' || Array.isArray(f)) return f;
+        const { path: _dropped, ...rest } = f;
+        const resolved = root !== null && runFolder !== null && typeof f.ref === 'string'
           ? CodeNodeExecutor.resolveFileRef(f.ref, runFolder) : null;
-        return resolved !== null ? { ...f, path: resolved } : f;
+        const real = resolved !== null ? realOf(resolved) : null;
+        return real !== null && real.startsWith(root + '/') && fs.statSync(real).isFile() ? { ...rest, path: real } : rest;
       });
       return { ...p, files };
     });
@@ -94,9 +116,7 @@ export class CodeNodeExecutor {
     userPrompt: string,
     runFolder: string | null = null
   ): Promise<{ data: CodeNodeData; result: CodeNodeResult }> {
-    if (runFolder !== null) {
-      parents = CodeNodeExecutor.withFilePaths(parents, runFolder);
-    }
+    parents = CodeNodeExecutor.withFilePaths(parents, runFolder);
     const servers = await this.servers(userId);
     const slugToUrl: Record<string, string> = {};
     for (const [slug, s] of Object.entries(servers)) slugToUrl[slug] = s.url;
@@ -113,7 +133,7 @@ export class CodeNodeExecutor {
       arg_decls: data.arg_decls,
       servers: picked,
     };
-    return { data, result: await this.spawn(request, data.timeout_s + KILL_GRACE_S) };
+    return { data, result: await this.spawn(request, data.timeout_s + KILL_GRACE_S + PYODIDE_START_S) };
   }
 
   /** slug => {url, headers}: enabled global servers plus the user's own; the user's row wins a name clash. */

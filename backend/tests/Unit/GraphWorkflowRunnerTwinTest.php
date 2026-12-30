@@ -5,6 +5,7 @@ namespace Quantis\AIPortfolioAssistant\Tests\Unit;
 use AgentTeam\Models\Workflow;
 use AgentTeam\Services\AgentRepository;
 use AgentTeam\Services\AgentRunner;
+use AgentTeam\Services\CodeNodeExecutor;
 use AgentTeam\Services\CodeNodeStep;
 use AgentTeam\Services\GraphWorkflowRunner;
 use AgentTeam\Services\SkillToolBridge;
@@ -29,6 +30,8 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
     private string $runsDir;
     /** @var array<int,array> events the run emitted */
     private array $events = [];
+    /** Called with each event as the run emits it. */
+    private ?\Closure $onEvent = null;
 
     protected function setUp(): void
     {
@@ -83,6 +86,9 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
         // The browser at the editor: it answers a twin_pause as soon as it sees the call (the bridge rendezvous).
         $runner->setStreamContext(new StreamContext(function (array $ev) use ($answer): void {
             $this->events[] = $ev;
+            if ($this->onEvent !== null) {
+                ($this->onEvent)($ev);
+            }
             if (($ev['type'] ?? '') === 'client_tool_call' && $answer !== null) {
                 (new SkillToolBridge())->writeResult((string) $ev['tool_call_id'], ['tool_call_id' => $ev['tool_call_id']] + $answer);
             }
@@ -312,10 +318,36 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
         self::assertSame(['done'], $s1['config']['exits'], 'a Step has one output port');
     }
 
+    /** The run's own folder (CodeNodeExecutor::runFolder), filled with $files once the run has its id. */
+    private function fillRunFolder(array $files, ?string &$folder): void
+    {
+        $this->onEvent = function (array $ev) use ($files, &$folder): void {
+            if (($ev['type'] ?? '') === 'workflow_start') {
+                $folder = CodeNodeExecutor::runFolder((string) $ev['run_id']);
+                foreach ($files as $name => $body) {
+                    @mkdir(dirname($folder . '/' . $name), 0777, true);
+                    file_put_contents($folder . '/' . $name, $body);
+                }
+            }
+        };
+    }
+
+    private static function rmTree(?string $dir): void
+    {
+        if ($dir === null || !is_dir($dir)) {
+            return;
+        }
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST) as $f) {
+            $f->isDir() ? rmdir($f->getPathname()) : unlink($f->getPathname());
+        }
+        rmdir($dir);
+    }
+
     public function test_a_file_ref_reaches_the_next_code_step_as_a_path_through_a_workflow_exit(): void
     {
-        mkdir($this->runsDir . '/r1');
-        file_put_contents($this->runsDir . '/r1/a.csv', "col1,col2\n1,2\n");
+        $folder = null;
+        $this->fillRunFolder(['r1/a.csv' => "col1,col2\n1,2\n"], $folder);
         $make = "def run(input, call_tool):\n    return {'route': 'done', 'text': 't', "
             . "'files': [{'name': 'a.csv', 'ref': 'node-output:/r1/a.csv', 'type': 'text/csv'}]}\n";
         $read = "def run(input, call_tool):\n    f = input['files'][0]\n    return open(f['path']).readline().strip()\n";
@@ -324,13 +356,46 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
             self::step(3, 'Read', self::code($read)), ['id' => 4, 'node_type' => 'output', 'config' => []]];
         $edges = [self::edge(1, 2), self::edge(2, 5), self::edge(5, 3), self::edge(3, 4)];
         try {
-            $out = $this->runTwin($nodes, $edges, [], null, ['output_folder' => $this->runsDir]);
+            $out = $this->runTwin($nodes, $edges);
         } finally {
-            @unlink($this->runsDir . '/r1/a.csv');
-            @rmdir($this->runsDir . '/r1');
+            self::rmTree($folder);
         }
+        self::assertNotNull($folder);
         self::assertTrue($out['success'], $out['error'] ?? '');
         self::assertSame('col1,col2', $out['output']);
         self::assertSame('node-output:/r1/a.csv', $out['node_outputs'][5]['envelope']['files'][0]['ref']);
+    }
+
+    /**
+     * Final review C-1: node A passes on a file with a `path` of its choosing, or a ref under a workflow output_folder
+     * that names a server folder; node B must not get the server's file in either case.
+     */
+    public function test_two_code_nodes_cannot_pass_a_server_file_on(): void
+    {
+        $dir = sys_get_temp_dir() . '/twin_c1_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        file_put_contents($dir . '/secret.txt', 'SERVER-SECRET');
+        $read = "def run(input, call_tool):\n    f = input['files'][0]\n"
+            . "    return {'route': 'done', 'output': 'path ' + repr(f.get('path')) + ': ' + (open(f['path']).read() if f.get('path') else '-')}\n";
+        $cases = [
+            'a path of its own' => ["'files': [{'name': 'loot.txt', 'ref': 'anything', 'path': " . var_export($dir . '/secret.txt', true) . "}]", []],
+            'a ref under output_folder' => ["'files': [{'name': 'secret.txt', 'ref': 'node-output:/secret.txt', 'type': 'text/plain'}]",
+                ['output_folder' => $dir]],
+        ];
+        try {
+            foreach ($cases as $case => [$files, $wf]) {
+                $a = "def run(input, call_tool):\n    return {'route': 'done', 'text': 'here', {$files}}\n";
+                $nodes = [['id' => 1, 'node_type' => 'start', 'config' => []],
+                    ['id' => 2, 'node_type' => 'code', 'config' => ['name' => 'A', 'code' => $a, 'exits' => ['done'], 'mcp_servers' => [], 'timeout_s' => 10]],
+                    ['id' => 3, 'node_type' => 'code', 'config' => ['name' => 'B', 'code' => $read, 'exits' => ['done'], 'mcp_servers' => [], 'timeout_s' => 10]],
+                    ['id' => 4, 'node_type' => 'output', 'config' => []]];
+                $out = $this->runTwin($nodes, [self::edge(1, 2), self::edge(2, 3), self::edge(3, 4)], [], null, $wf);
+                self::assertTrue($out['success'], "{$case}: " . ($out['error'] ?? ''));
+                self::assertSame('path None: -', $out['output'], $case);
+            }
+        } finally {
+            @unlink($dir . '/secret.txt');
+            @rmdir($dir);
+        }
     }
 }

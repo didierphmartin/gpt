@@ -239,8 +239,6 @@ export class GraphWorkflowRunner {
 
   private runId = '';
   private currentWorkflowId: number | null = null;
-  /** The workflow's output folder (null: none), for the code nodes' run folder (CodeNodeExecutor.runFolder). */
-  private outputFolder: string | null = null;
   private parallelEmitted: Record<number, boolean> = {};
 
   private templateProcessor: PromptTemplateProcessor | null = null;
@@ -449,7 +447,6 @@ export class GraphWorkflowRunner {
     this.routedTo = {};
     this.runId = randomBytes(16).toString('hex');
     this.currentWorkflowId = workflow.id ?? null;
-    this.outputFolder = workflow.outputFolder ?? null;
     this.parallelEmitted = {};
     this.currentUserId = userId;
     this.clientSkills = clientSkills;
@@ -1074,7 +1071,7 @@ export class GraphWorkflowRunner {
     const nodeId = phpIntval(node.id);
     const parents = CodeNodeStep.harnessParents(nodeId, edges, this.graphNodes, this.nodeOutputs);
     const run = await this.makeCodeNodeExecutor().run(node, edges, Object.keys(this.graphNodes), String(userId), parents, userPrompt,
-      CodeNodeExecutor.runFolder(this.outputFolder, this.runId));
+      CodeNodeExecutor.runFolder(this.runId));
     const res = run.result;
     for (const c of res.tool_calls ?? []) {
       this.nodeLog(node, 'info', 'tool', `${c.server}.${c.tool} ok=${c.ok ? 'true' : 'false'} (${c.ms} ms)`);

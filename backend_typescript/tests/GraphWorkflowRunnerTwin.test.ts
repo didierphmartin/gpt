@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { makeRunnerHarness } from './support/runnerHarness';
 import { installSqliteDb, Sqlite } from './support/sqliteSchemaDb';
+import { CodeNodeExecutor } from '../src/AgentTeam/CodeNodeExecutor';
 import { CodeNodeStep } from '../src/AgentTeam/CodeNodeStep';
 import { SkillToolBridge } from '../src/AgentTeam/SkillToolBridge';
 import { StreamContext } from '../src/AgentTeam/StreamContext';
@@ -31,7 +32,7 @@ const edge = (from: number, to: number, tag: string | null = null) => ({
  * back for a twin_pause call (null: nobody answers). attended: setAttended (the config key otherwise).
  */
 async function runTwin(nodes: any[], edges: any[], config: Record<string, any> = {}, answer: Record<string, any> | null = null,
-  wf: Record<string, any> = {}): Promise<{ out: any; events: any[] }> {
+  wf: Record<string, any> = {}, onEvent: ((ev: any) => void) | null = null): Promise<{ out: any; events: any[] }> {
   const lowered = TwinStep.lowerGraph({ nodes, edges });
   const h = makeRunnerHarness({ nodes: lowered.nodes, edges: lowered.edges, config: { code_nodes: { node: nodeBin() }, ...config } });
   h.runner.archiveRunToConversationContexts = async () => {};
@@ -39,6 +40,7 @@ async function runTwin(nodes: any[], edges: any[], config: Record<string, any> =
   // The browser at the editor: it answers a twin_pause as soon as it sees the call (the bridge rendezvous).
   h.runner.setStreamContext(new StreamContext((ev: any) => {
     events.push(ev);
+    if (onEvent !== null) onEvent(ev);
     if ((ev.type ?? '') === 'client_tool_call' && answer !== null) {
       SkillToolBridge.writeResult(String(ev.tool_call_id), { tool_call_id: ev.tool_call_id, ...answer });
     }
@@ -306,10 +308,20 @@ test('test_component_step_runs_its_component_with_one_exit', async () => {
   assert.deepEqual(s1.config.exits, ['done'], 'a Step has one output port');
 });
 
+/** An onEvent for runTwin: fills the run's own folder (CodeNodeExecutor.runFolder) once the run has its id. */
+function fillRunFolder(files: Record<string, string>, seen: { folder: string | null }): (ev: any) => void {
+  return (ev: any) => {
+    if ((ev.type ?? '') !== 'workflow_start') return;
+    seen.folder = CodeNodeExecutor.runFolder(String(ev.run_id));
+    for (const [name, body] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(seen.folder, name)), { recursive: true });
+      fs.writeFileSync(path.join(seen.folder, name), body);
+    }
+  };
+}
+
 test('test_a_file_ref_reaches_the_next_code_step_as_a_path_through_a_workflow_exit', async () => {
-  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'wfout_'));
-  fs.mkdirSync(path.join(dir, 'r1'));
-  fs.writeFileSync(path.join(dir, 'r1/a.csv'), 'col1,col2\n1,2\n');
+  const seen: { folder: string | null } = { folder: null };
   const make = "def run(input, call_tool):\n    return {'route': 'done', 'text': 't', "
     + "'files': [{'name': 'a.csv', 'ref': 'node-output:/r1/a.csv', 'type': 'text/csv'}]}\n";
   const read = "def run(input, call_tool):\n    f = input['files'][0]\n    return open(f['path']).readline().strip()\n";
@@ -319,13 +331,42 @@ test('test_a_file_ref_reaches_the_next_code_step_as_a_path_through_a_workflow_ex
   const edges = [edge(1, 2), edge(2, 5), edge(5, 3), edge(3, 4)];
   let out: any;
   try {
-    ({ out } = await runTwin(nodes, edges, {}, null, { outputFolder: dir }));
+    ({ out } = await runTwin(nodes, edges, {}, null, {}, fillRunFolder({ 'r1/a.csv': 'col1,col2\n1,2\n' }, seen)));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (seen.folder !== null) fs.rmSync(seen.folder, { recursive: true, force: true });
   }
+  assert.notEqual(seen.folder, null);
   assert.equal(out.success, true, out.error ?? '');
   assert.equal(out.output, 'col1,col2');
   assert.equal(out.node_outputs[5].envelope.files[0].ref, 'node-output:/r1/a.csv');
+});
+
+// Final review C-1: node A passes on a file with a `path` of its choosing, or a ref under a workflow output_folder
+// that names a server folder; node B must not get the server's file in either case.
+test('test_two_code_nodes_cannot_pass_a_server_file_on', async () => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'twin_c1_'));
+  fs.writeFileSync(path.join(dir, 'secret.txt'), 'SERVER-SECRET');
+  const read = "def run(input, call_tool):\n    f = input['files'][0]\n"
+    + "    return {'route': 'done', 'output': 'path ' + repr(f.get('path')) + ': ' + (open(f['path']).read() if f.get('path') else '-')}\n";
+  const cases: Array<[string, string, Record<string, any>]> = [
+    ['a path of its own', `'files': [{'name': 'loot.txt', 'ref': 'anything', 'path': ${JSON.stringify(path.join(dir, 'secret.txt'))}}]`, {}],
+    ['a ref under output_folder', "'files': [{'name': 'secret.txt', 'ref': 'node-output:/secret.txt', 'type': 'text/plain'}]",
+      { outputFolder: dir, output_folder: dir }],
+  ];
+  try {
+    for (const [name, files, wf] of cases) {
+      const a = `def run(input, call_tool):\n    return {'route': 'done', 'text': 'here', ${files}}\n`;
+      const nodes = [{ id: 1, node_type: 'start', config: {} },
+        { id: 2, node_type: 'code', config: { name: 'A', code: a, exits: ['done'], mcp_servers: [], timeout_s: 10 } },
+        { id: 3, node_type: 'code', config: { name: 'B', code: read, exits: ['done'], mcp_servers: [], timeout_s: 10 } },
+        { id: 4, node_type: 'output', config: {} }];
+      const { out } = await runTwin(nodes, [edge(1, 2), edge(2, 3), edge(3, 4)], {}, null, wf);
+      assert.equal(out.success, true, `${name}: ${out.error ?? ''}`);
+      assert.equal(out.output, 'path None: -', name);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('harnessParents compares a text and data as PHP arrays: {} equals [], a list equals its 0..n-1 object', () => {

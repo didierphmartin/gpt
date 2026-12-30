@@ -282,13 +282,74 @@ test('runaway code is stopped with a timeout error', async () => {
   const t0 = Date.now();
   const out = await exec().run(node, [], [2], '3', [], '');
   // Pyodide has no threads (threaded=False): the loop never ends by itself, the executor kills it.
-  assert.deepEqual(out.result, { ok: false, error: 'code node timed out after 6s (process killed)', stdout: '', tool_calls: [] });
-  assert.ok(Date.now() - t0 < 10_000);
+  // Killed at timeout_s + KILL_GRACE_S (5) + PYODIDE_START_S (20).
+  assert.deepEqual(out.result, { ok: false, error: 'code node timed out after 26s (process killed)', stdout: '', tool_calls: [] });
+  assert.ok(Date.now() - t0 < 30_000);
+});
+
+// The kill clock starts at spawn, the node's own timeout once Pyodide has loaded: a slow start (a Node that takes
+// 6 s to start, as on a cold disk) must not cost a node that uses nearly all of its timeout_s its error exit.
+test('a slow start does not kill a node that ends just inside its timeout', async () => {
+  installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
+  const bin = nodeBin().includes('/') ? nodeBin() : spawnSync('sh', ['-c', `command -v ${nodeBin()}`], { encoding: 'utf8' }).stdout.trim();
+  const { stub, cleanup } = stubNode(`sleep 6; exec '${bin}' "$@"`);
+  try {
+    const code = "import time\ndef run(i, c):\n    end = time.monotonic() + 1.7\n    while time.monotonic() < end:\n        pass\n"
+      + "    return {'route': 'b', 'output': 'gave up'}\n";
+    const node = execNode(code);
+    node.config.timeout_s = 2;
+    const out = await new CodeNodeExecutor({ code_nodes: { node: stub } }).run(node, [], [2], '3', [], '');
+    assertRan(out);
+    assert.equal(out.result.route, 'b');
+    assert.equal(out.result.output_text, 'gave up');
+  } finally {
+    cleanup();
+  }
+});
+
+// An upstream node can put any `path` on a file it passes on (final review C-1: two plain code nodes read a server
+// file). Only a path the executor derives from a node-output ref under the run folder is staged.
+test('a path a parent file carries is never staged', async () => {
+  installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn_c1_'));
+  fs.mkdirSync(path.join(dir, 'run'));
+  fs.writeFileSync(path.join(dir, 'secret.txt'), 'SERVER-SECRET');
+  try {
+    const parents: any[] = [{ name: 'A', text: 'here', files: [
+      { name: 'loot.txt', ref: 'anything', path: path.join(dir, 'secret.txt') },
+      { name: 'loot2.txt', ref: 'node-output:/missing.txt', path: path.join(dir, 'secret.txt') },
+    ] }];
+    const code = "def run(input, call_tool):\n    return {'route': 'a', 'output': repr([f.get('path') for f in input['files']])}\n";
+    for (const runFolder of [path.join(dir, 'run'), null]) {
+      const out = await exec().run(execNode(code), [], [2], '3', parents, '', runFolder);
+      assertRan(out);
+      assert.equal(out.result.output_text, '[None, None]');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a ref that links out of the run folder is not staged', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn_c1_'));
+  fs.mkdirSync(path.join(dir, 'run'));
+  fs.writeFileSync(path.join(dir, 'secret.txt'), 'SERVER-SECRET');
+  fs.symlinkSync(path.join(dir, 'secret.txt'), path.join(dir, 'run', 'link.txt'));
+  fs.writeFileSync(path.join(dir, 'run', 'own.txt'), 'mine');
+  try {
+    const parents: any[] = [{ name: 'A', text: '', files: [{ name: 'link.txt', ref: 'node-output:/link.txt' },
+      { name: 'own.txt', ref: 'node-output:/own.txt' }] }];
+    const out: any[] = CodeNodeExecutor.withFilePaths(parents, path.join(dir, 'run'));
+    assert.equal('path' in out[0].files[0], false);
+    assert.equal(out[0].files[1].path, fs.realpathSync(path.join(dir, 'run', 'own.txt')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a child that never stops is killed by the executor', async () => {
   installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
-  const { stub, cleanup } = stubNode('exec sleep 30');
+  const { stub, cleanup } = stubNode('exec sleep 60');
   try {
     const node = execNode(ONE);
     node.config.timeout_s = 1;
@@ -296,7 +357,7 @@ test('a child that never stops is killed by the executor', async () => {
     const out = await new CodeNodeExecutor({ code_nodes: { node: stub } }).run(node, [], [2], '3', [], '');
     assert.equal(out.result.ok, false);
     assert.ok(String(out.result.error).includes('(process killed)'));
-    assert.ok(Date.now() - t0 < (1 + 5 + 2) * 1000);
+    assert.ok(Date.now() - t0 < (1 + 5 + 20 + 3) * 1000);
   } finally {
     cleanup();
   }

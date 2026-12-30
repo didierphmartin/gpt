@@ -193,31 +193,128 @@ test('escape: module.register loader hook and a new worker', () => {
     });
 });
 
-test('escape: no JsProxy is left in modules or gc once the harness runs', () => {
+// Every JsProxy Python can still find, wherever it sits: module and object dicts (keys and values), lists, tuples,
+// sets, and functions' closure cells and defaults (test 9 once walked only what SCRUB walks). The one handle left
+// on purpose is the MCP bridge's call in the transport's closure (the same calls call_tool makes).
+test('escape: the only JsProxy left once the harness runs is the bridge call in the transport closure', () => {
     const source = `
 import sys, gc
 def run(input, call_tool):
     JsProxy = sys.modules["pyodide.ffi"].JsProxy
-    left = []
+    left = set()
+    def look(where, vals):
+        for v in vals:
+            if isinstance(v, JsProxy):
+                left.add(where)
     for o in list(sys.modules.values()) + gc.get_objects():
-        d = o if isinstance(o, dict) else getattr(o, "__dict__", None)
-        if isinstance(d, dict):
-            left += [k for k, v in list(d.items()) if isinstance(v, JsProxy)]
-        elif isinstance(o, (list, tuple)):
-            left += ["[item]" for v in o if isinstance(v, JsProxy)]
-    return {"route": "done", "output": "left: " + repr(left)}
+        try:
+            if isinstance(o, dict):
+                look("dict", list(o.keys()) + list(o.values()))
+            elif isinstance(o, (list, tuple, set, frozenset)):
+                look(type(o).__name__, list(o))
+            if callable(getattr(o, "__code__", None)) or hasattr(o, "__closure__"):
+                look(getattr(o, "__qualname__", "?") + " closure", [c.cell_contents for c in (o.__closure__ or ())])
+                look(getattr(o, "__qualname__", "?") + " defaults", list(o.__defaults__ or ()) + list((o.__kwdefaults__ or {}).values()))
+            d = getattr(o, "__dict__", None)
+            if isinstance(d, dict) and not isinstance(o, type(sys)):
+                look(type(o).__name__ + " attrs", list(d.values()))
+        except Exception:
+            pass
+    return {"route": "done", "output": "left: " + repr(sorted(left))}
 `;
     const res = runNode(req(source, { exits: ['done'] }));
     assert.equal(res.ok, true, JSON.stringify(res));
-    assert.equal(res.output_text, 'left: []');
+    assert.equal(res.output_text, "left: ['_make_transport.<locals>._transport closure']");
 });
 
-// Second layer: lockDown() alone, in a Node with the launcher's flags, for when a route to globalThis is ever found.
-test('lockDown refuses kill, _kill, _debugProcess, module.register, workers, bindings, native writes; env empty', () => {
+// The reviewer's route to Pyodide's internal API object (final review, route 1): a capture_this getter on
+// Object.prototype, read by Pyodide's destroyed-proxy path with this = API. And route 2's next step: getters for the
+// warning flags Node reads on process, and replacing a shared method JS code calls with its own objects.
+const FROZEN = String.raw`
+import sys
+ffi = sys.modules["pyodide.ffi"]
+got = []
+def run(input, call_tool):
+    Arr = ffi.to_js([]).constructor
+    Obj = getattr(getattr(Arr, "prototype"), "__proto__").constructor
+    D = lambda d: ffi.to_js(d, dict_converter=Obj.fromEntries)
+    grab = ffi.create_proxy(lambda this, *a: got.append(this), capture_this=True)
+    out = []
+    def attempt(name, f):
+        try:
+            f()
+            out.append(name + ": ALLOWED")
+        except Exception as e:
+            out.append(name + ": " + str(e))
+    attempt("debug_ffi", lambda: Obj.defineProperty(Obj.prototype, "debug_ffi", D({"get": grab, "configurable": True})))
+    q = ffi.create_proxy(lambda: 1); q.destroy()
+    for n in ["noDeprecation", "throwDeprecation", "traceDeprecation", "traceProcessWarnings"]:
+        attempt(n, lambda n=n: Obj.defineProperty(Obj.prototype, n, D({"get": grab, "configurable": True})))
+    attempt("Array.isArray", lambda: setattr(Arr, "isArray", grab))
+    attempt("Object.prototype.toString", lambda: setattr(Obj.prototype, "toString", grab))
+    attempt("Function.prototype.call", lambda: setattr(Arr.constructor.prototype, "call", grab))
+    attempt("Map.prototype", lambda: Obj.defineProperty(Obj.getPrototypeOf(ffi.to_js({"a": 1})), "x", D({"get": grab})))
+    return {"route": "done", "output": "captured " + str(len(got)) + " | " + " | ".join(out)}
+`;
+
+test('escape: shared built-ins are frozen, so a capture_this getter or method never sees Pyodide or Node objects', () => {
+    const res = runNode(req(FROZEN, { exits: ['done'] }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const [captured, ...parts] = res.output_text.split(' | ');
+    assert.equal(captured, 'captured 0', res.output_text);
+    const why = Object.fromEntries(parts.map((x) => [x.slice(0, x.indexOf(': ')), x.slice(x.indexOf(': ') + 2)]));
+    for (const n of ['debug_ffi', 'noDeprecation', 'throwDeprecation', 'traceDeprecation', 'traceProcessWarnings', 'Map.prototype']) {
+        assert.match(why[n] ?? '(missing)', /Cannot define property \w+, object is not extensible/, `${n}: ${why[n]}`);
+    }
+    assert.match(why['Array.isArray'], /Cannot assign to read only property 'isArray'/);
+    for (const n of ['Object.prototype.toString', 'Function.prototype.call']) {
+        assert.match(why[n] ?? '(missing)', /read only property '\w+' of a frozen built-in/, `${n}: ${why[n]}`);
+    }
+});
+
+test('escape: no shared object reachable from the JS values Python makes is extensible', () => {
+    const source = String.raw`
+import sys
+ffi = sys.modules["pyodide.ffi"]
+def run(input, call_tool):
+    Arr = ffi.to_js([]).constructor
+    Obj = getattr(getattr(Arr, "prototype"), "__proto__").constructor
+    starts = {"array": ffi.to_js([1]), "map": ffi.to_js({"a": 1}), "set": ffi.to_js({1}), "bytes": ffi.to_js(b"ab"),
+              "obj": ffi.to_js({"a": 1}, dict_converter=Obj.fromEntries)}
+    try:
+        Arr.constructor("x")
+    except ffi.JsException as e:
+        starts["err"] = e.js_error
+    same = getattr(Obj, "is")
+    seen, extensible, todo = [], [], list(starts.items())
+    while todo and len(seen) < 3000:
+        where, o = todo.pop()
+        if not isinstance(o, ffi.JsProxy) or any(same(o, s) for s in seen):
+            continue
+        seen.append(o)
+        if where not in starts and Obj.isExtensible(o):
+            extensible.append(where)
+        todo.append((where + ".__proto__", Obj.getPrototypeOf(o)))
+        for k in Obj.getOwnPropertyNames(o):
+            d = Obj.getOwnPropertyDescriptor(o, k)
+            for part in ("value", "get", "set"):
+                v = getattr(d, part, None)
+                if isinstance(v, ffi.JsProxy):
+                    todo.append((where + "." + str(k), v))
+    return {"route": "done", "output": "walked " + str(len(seen) > 100) + "; extensible: " + repr(extensible)}
+`;
+    const res = runNode(req(source, { exits: ['done'] }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.output_text, 'walked True; extensible: []');
+});
+
+// Second layer: lockDown() alone, in a Node with the launcher's flags, as if code had got past the first layer.
+test('lockDown refuses kill, _kill, _debugProcess, module.register, workers, bindings, native writes, setPriority, active handles; env empty', () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cn-lock-')));
-    const victims = [1, 2, 3, 4, 5].map(() => spawn('sleep', ['60'], { stdio: 'ignore' }));
+    const victims = [1, 2, 3, 4, 5, 6].map(() => spawn('sleep', ['60'], { stdio: 'ignore' }));
     try {
-        const [v1, v2, v3, v4, v5] = victims.map((v) => v.pid);
+        const [v1, v2, v3, v4, v5, v6] = victims.map((v) => v.pid);
+        const nice = os.getPriority(v6);
         const script = path.join(dir, 'lock.mjs');
         fs.writeFileSync(script, `
 import { lockDown } from ${JSON.stringify(LAUNCHER)};
@@ -239,6 +336,13 @@ await t('dlopen', () => process.dlopen({ exports: {} }, '/usr/lib/libz.dylib'));
 await t('trace_events', () => process.getBuiltinModule('trace_events').createTracing({ categories: ['node'] }).enable());
 await t('heap snapshot', () => process.getBuiltinModule('v8').setHeapSnapshotNearHeapLimit(1));
 await t('prepareStackTrace', () => { Error.prepareStackTrace = (e, f) => f; });
+await t('setPriority', () => process.getBuiltinModule('os').setPriority(${v6}, 5));
+await t('esm setPriority', async () => (await import('node:os')).setPriority(${v6}, 5));
+await t('_getActiveHandles', () => process._getActiveHandles());
+await t('_getActiveRequests', () => process._getActiveRequests());
+for (const n of ['noDeprecation', 'throwDeprecation', 'traceDeprecation', 'traceProcessWarnings']) {
+    await t(n, () => Object.defineProperty(process, n, { get() { return 1; } }));
+}
 await new Promise((r) => setTimeout(r, 500));
 process.stdout.write(JSON.stringify(out));
 `);
@@ -248,11 +352,15 @@ process.stdout.write(JSON.stringify(out));
         const out = JSON.parse(p.stdout || '{}');
         assert.equal(out.env, 0, p.stdout + p.stderr);
         for (const k of ['kill', 'esm kill', '_kill', '_debugProcess', 'register', 'esm register', 'Worker', '_linkedBinding',
-            'dlopen', 'trace_events', 'heap snapshot']) {
+            'dlopen', 'trace_events', 'heap snapshot', 'setPriority', 'esm setPriority', '_getActiveHandles', '_getActiveRequests']) {
             assert.match(out[k] ?? '', /is not allowed in a code node/, `${k}: ${out[k]}`);
         }
         assert.match(out.binding, /binding spawn_sync refused/);
         assert.match(out.prepareStackTrace, /read only property 'prepareStackTrace'/);
+        for (const n of ['noDeprecation', 'throwDeprecation', 'traceDeprecation', 'traceProcessWarnings']) {
+            assert.match(out[n] ?? '', /Cannot redefine property/, `${n}: ${out[n]}`);
+        }
+        assert.equal(os.getPriority(victims[5].pid), nice, 'the victim\'s nice value is unchanged');
         for (const v of victims) process.kill(v.pid, 0);   // all still alive
         assert.deepEqual(fs.readdirSync(dir), ['lock.mjs']);   // no trace log or snapshot written
     } finally {

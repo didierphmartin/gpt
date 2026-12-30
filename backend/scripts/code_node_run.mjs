@@ -13,11 +13,26 @@
  *
  * Each parent file with a host `path` is read here and staged in Pyodide's memory filesystem at
  * /scratch/input/<sender>/<name> (the editor's layout, code-node.js stagedFiles); its `path` becomes that location.
- * Node's permission model (no fs write, no child process, fs read only of what nodeFlags lists) holds even for code
- * that gets past the harness's import check and reaches Node's globalThis.
+ * The executors set every such `path` themselves (CodeNodeExecutor::withFilePaths: only a node-output ref under the
+ * run's own folder) and drop any `path` an upstream node put on a file.
  *
  * call_tool goes to code_node_mcp_worker.mjs, a worker thread started before Pyodide loads, which alone holds the
  * servers' URLs and headers (mcpBridge): Python's call stays synchronous, and no header value enters Pyodide.
+ *
+ * What each layer guarantees:
+ * - Layer 1 makes it hard for Python to reach Pyodide's internals or Node's objects, with no guarantee: the `js` and
+ *   `pyodide_js` modules are gone and leftover JsProxy handles cleared (SCRUB), code generation from strings is off
+ *   (nodeFlags), and the shared built-ins are frozen (freezeIntrinsics), which closed the one known route (a
+ *   capture_this getter on Object.prototype gave Pyodide's API object, then Node's process).
+ * - Layer 2 holds even with Node's real process in hand (checked against the final review's escape): Node's permission
+ *   model (no fs write, no child process, fs read only of what nodeFlags lists) and lockDown() (empty environment;
+ *   signals, priorities, workers, loader hooks, bindings, native writes and the launcher's handles refused).
+ *   The MCP headers live only in the worker's isolate.
+ * Not covered today, for code that gets past layer 1:
+ * - network egress: Node 22's permission model has no network control, so such code can open connections from the
+ *   server's network position (localhost services, the DB host, a cloud metadata address), not the editor's;
+ * - forging its own node's result (writing its own JSON on stdout): it changes only what this node reports;
+ * - process.umask of its own process.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -108,8 +123,9 @@ export function stageFiles(parents) {
  * Before the code runs, Python loses every handle on JavaScript that Pyodide leaves lying around: the `js` and
  * `pyodide_js` modules are unregistered in JS (see runNode) and dropped here from sys.modules, and every module
  * global, dict value, list item or object attribute that is a JsProxy (pyodide.webloop's scheduleCallback,
- * pyodide._package_loader's loadedPackages, the JS modules' loaders ...) is set to None. With code generation from strings off (nodeFlags), a JS object reached
- * anyway gives no route to Node's globalThis.
+ * pyodide._package_loader's loadedPackages, the JS modules' loaders ...) is set to None. It cannot stop the code
+ * from making new JS values (pyodide.ffi.to_js, create_proxy): with code generation from strings off (nodeFlags) and
+ * the built-ins frozen (freezeIntrinsics), those reach no known route to Pyodide's internals or Node's objects.
  */
 const SCRUB = `
 def _scrub_js():
@@ -227,15 +243,20 @@ export function mcpBridge(servers, timeoutS, { workerPath = MCP_WORKER } = {}) {
 /**
  * What the permission model leaves open to code that escapes to Node's globalThis, closed before Pyodide loads:
  * - the inherited environment (backend keys, DB password): every variable is removed (the launcher needs none);
- * - signals to other processes of the same user (process.kill / _kill / _debugProcess could stop the backend);
+ * - signals to other processes of the same user (process.kill / _kill / _debugProcess could stop the backend), and
+ *   their priority (os.setPriority);
+ * - the launcher's own handles (process._getActiveHandles / _getActiveRequests: the MCP port, past the harness's
+ *   tool_calls record);
+ * - getters for the warning flags Node's warning handler reads on process (own read-only properties instead);
  * - native bindings and addons (process.binding answers 'constants' only, which Pyodide's start-up asks for, since
  *   permission mode refuses the real one; _linkedBinding and dlopen refused);
  * - new workers and module.register loader hooks (each runs in a thread with its own, unpatched process object);
  * - Error.prepareStackTrace (CallSite getThis() handed out the WebAssembly instance);
  * - files Node writes natively despite no fs-write permission: trace_events logs and near-heap-limit snapshots.
- * This is the second layer: the first is that Python has no route to globalThis (SCRUB, and nodeFlags' no code
- * generation from strings). process.getBuiltinModule('process') is this same object; syncBuiltinESMExports carries the changes to the ESM
- * named exports (import('node:process').kill and the like).
+ * This is the second layer, for code that gets past the first (SCRUB, no code generation from strings, frozen
+ * built-ins), which makes reaching Node hard but guarantees nothing. Left open: network egress, umask of this
+ * process, and writing a forged result on stdout (see the header). process.getBuiltinModule('process') is this same
+ * object; syncBuiltinESMExports carries the changes to the ESM named exports (import('node:process').kill and the like).
  */
 export function lockDown() {
     for (const k of Object.keys(process.env)) delete process.env[k];
@@ -250,6 +271,15 @@ export function lockDown() {
     process.kill = refuse('process.kill');
     process._kill = refuse('process._kill');
     process._debugProcess = refuse('process._debugProcess');
+    // The launcher's own handles (the MCP port: calls past the harness's tool_calls record) and the nice value of
+    // other processes of the same user.
+    process._getActiveHandles = refuse('process._getActiveHandles');
+    process._getActiveRequests = refuse('process._getActiveRequests');
+    os.setPriority = refuse('os.setPriority');
+    // Node's warning handler reads these on process: as own read-only properties no prototype getter is consulted.
+    for (const n of ['noDeprecation', 'throwDeprecation', 'traceDeprecation', 'traceProcessWarnings']) {
+        Object.defineProperty(process, n, { value: process[n], writable: false, configurable: false });
+    }
     nodeModule.register = refuse('module.register');
     workerThreads.Worker = refuse('Worker');
     traceEvents.createTracing = refuse('trace_events');
@@ -258,6 +288,104 @@ export function lockDown() {
     // instance (Pyodide's internals): fixed to undefined, so stacks stay strings.
     Object.defineProperty(Error, 'prepareStackTrace', { value: undefined, writable: false, configurable: false });
     syncBuiltinESMExports();
+}
+
+/**
+ * The shared built-in objects Python can reach from any JS value it makes (to_js, create_proxy, a JsException's
+ * error): the standard constructors and namespaces, the ones with no global name (%TypedArray%, the generator and
+ * async function constructors, the iterator prototypes), and the event and text classes Pyodide uses. freezeIntrinsics
+ * also freezes everything reachable from these through properties and prototypes.
+ */
+function intrinsicRoots(extra) {
+    const names = ['Object', 'Function', 'Array', 'Number', 'Boolean', 'String', 'Symbol', 'BigInt', 'Math', 'JSON',
+        'Reflect', 'Proxy', 'Atomics', 'Date', 'RegExp', 'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef',
+        'FinalizationRegistry', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Error', 'AggregateError', 'EvalError',
+        'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError', 'Int8Array', 'Uint8Array',
+        'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array',
+        'BigInt64Array', 'BigUint64Array', 'Intl', 'WebAssembly', 'Iterator', 'EventTarget', 'Event', 'AbortSignal',
+        'AbortController', 'TextDecoder', 'TextEncoder', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURI',
+        'encodeURIComponent', 'decodeURI', 'decodeURIComponent', 'escape', 'unescape'];
+    const roots = names.map((n) => globalThis[n]).filter((v) => v !== undefined);
+    const proto = Object.getPrototypeOf;
+    roots.push(proto(Int8Array), proto(function* () {}), proto(async function () {}), proto(async function* () {}),
+        proto([][Symbol.iterator]()), proto(new Map()[Symbol.iterator]()), proto(new Set()[Symbol.iterator]()),
+        proto(''[Symbol.iterator]()), proto(/a/[Symbol.matchAll]('')), proto((function* () {})()),
+        proto((async function* () {})()));
+    // An error's own `stack` accessor: V8 shares its getter and setter between errors.
+    const stack = Object.getOwnPropertyDescriptor(new Error(), 'stack');
+    if (stack) roots.push(stack.get, stack.set);
+    return roots.concat(extra);
+}
+
+/**
+ * Properties that ordinary code assigns on its own objects although a shared prototype holds them (err.name = ...,
+ * obj.toString = ...): frozen as plain data they would throw ("the override mistake"), so they become a getter that
+ * gives the original value and a setter that puts an own property on the object assigned to. Both are this
+ * launcher's functions and cannot be replaced.
+ */
+const OVERRIDABLE = {
+    Object: ['constructor', 'toString', 'toLocaleString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable'],
+    Function: ['constructor', 'toString', 'apply', 'call', 'bind'],
+    Array: ['constructor', 'toString', 'push', 'concat', 'join', 'slice', 'splice', 'map', 'filter', 'forEach', 'indexOf'],
+    Promise: ['constructor', 'then', 'catch', 'finally'],
+    Error: ['constructor', 'name', 'message', 'toString'],
+    AggregateError: ['constructor', 'name', 'message'], EvalError: ['constructor', 'name', 'message'],
+    RangeError: ['constructor', 'name', 'message'], ReferenceError: ['constructor', 'name', 'message'],
+    SyntaxError: ['constructor', 'name', 'message'], TypeError: ['constructor', 'name', 'message'],
+    URIError: ['constructor', 'name', 'message'],
+};
+
+function overridable(obj, name) {
+    const d = Object.getOwnPropertyDescriptor(obj, name);
+    if (!d || !('value' in d) || !d.configurable) return;
+    const value = d.value;
+    Object.defineProperty(obj, name, {
+        get() { return value; },
+        set(v) {
+            if (this === obj) throw new TypeError(`Cannot assign to read only property '${name}' of a frozen built-in`);
+            Object.defineProperty(this, name, { value: v, writable: true, enumerable: true, configurable: true });
+        },
+        enumerable: d.enumerable, configurable: false,
+    });
+}
+
+/**
+ * The first layer's structural guard, after Pyodide has loaded and before the user's code runs: every shared
+ * built-in object Python can reach is frozen. Python can still make a JS function that receives `this`
+ * (pyodide.ffi.create_proxy(..., capture_this=True)), but it can no longer install it where JavaScript code reads
+ * or calls it on objects of its own: a getter on Object.prototype read with this = Pyodide's internal API, or with
+ * this = Node's process through a warning handler; a replaced Array.isArray or TextDecoder.prototype.decode handed
+ * Pyodide's internals as arguments. Error.stackTraceLimit stays writable (Pyodide's PythonError sets it; V8 ignores a
+ * value that is not a number). `extra`: Pyodide's own shared objects (the prototype of the Map that to_js makes).
+ */
+export function freezeIntrinsics(extra = []) {
+    for (const [ctor, names] of Object.entries(OVERRIDABLE)) {
+        for (const n of names) overridable(globalThis[ctor].prototype, n);
+    }
+    const seen = new Set();
+    const todo = intrinsicRoots(extra);
+    while (todo.length) {
+        const o = todo.pop();
+        if (o === null || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o)) continue;
+        seen.add(o);
+        todo.push(Object.getPrototypeOf(o));
+        for (const k of Reflect.ownKeys(o)) {
+            const d = Object.getOwnPropertyDescriptor(o, k);
+            if ('value' in d) todo.push(d.value); else todo.push(d.get, d.set);
+        }
+    }
+    for (const o of seen) {
+        if (o === Error) {
+            for (const k of Reflect.ownKeys(Error)) {
+                const d = Object.getOwnPropertyDescriptor(Error, k);
+                Object.defineProperty(Error, k, 'value' in d && k !== 'stackTraceLimit'
+                    ? { configurable: false, writable: false } : { configurable: false });
+            }
+            Object.preventExtensions(Error);
+        } else {
+            Object.freeze(o);
+        }
+    }
 }
 
 async function runNode(req, harnessDir, pyodideDir) {
@@ -286,9 +414,12 @@ async function runNode(req, harnessDir, pyodideDir) {
     }));
     // A plain wrapper: Python's handle on it has no begin() to move the deadline.
     pyodide.registerJsModule(BRIDGE_MODULE, { call: (server, tool, argsJson) => bridge(server, tool, argsJson) });
+    // to_js turns a dict into a Map of Pyodide's own Map subclass, whose prototype every such Map shares.
+    const literalMap = Object.getPrototypeOf(pyodide.runPython('import pyodide.ffi\npyodide.ffi.to_js({})'));
     pyodide.runPython(PREP);
     for (const name of ['pyodide_js', 'js', BRIDGE_MODULE]) pyodide.unregisterJsModule(name);
     pyodide.runPython(SCRUB);
+    freezeIntrinsics([literalMap]);
     bridge.begin();
     pyodide.runPython(DRIVER);
     return JSON.parse(pyodide.globals.get('_code_res_json'));

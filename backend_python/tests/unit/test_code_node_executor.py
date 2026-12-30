@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import time
@@ -126,19 +127,61 @@ def test_runaway_code_is_stopped_with_a_timeout_error():
     t = time.time()
     out = _exec().run(node, [], [2], '3', [], '')
     # Pyodide has no threads (threaded=False): the loop never ends by itself, the executor kills it.
-    assert out['result'] == {'ok': False, 'error': 'code node timed out after 6s (process killed)', 'stdout': '', 'tool_calls': []}
-    assert time.time() - t < 10
+    # Killed at timeout_s + KILL_GRACE_S (5) + PYODIDE_START_S (20).
+    assert out['result'] == {'ok': False, 'error': 'code node timed out after 26s (process killed)', 'stdout': '', 'tool_calls': []}
+    assert time.time() - t < 30
+
+
+def test_a_slow_start_does_not_kill_a_node_that_ends_just_inside_its_timeout(tmp_path):
+    """The kill clock starts at spawn, the node's own timeout once Pyodide has loaded: a slow start (a Node that takes
+    6 s to start, as on a cold disk) must not cost a node that uses nearly all of its timeout_s its error exit."""
+    stub = _stub(tmp_path, f"sleep 6; exec '{shutil.which(_node_bin())}' \"$@\"")
+    code = ("import time\ndef run(i, c):\n    end = time.monotonic() + 1.7\n    while time.monotonic() < end:\n        pass\n"
+            "    return {'route': 'b', 'output': 'gave up'}\n")
+    node = _node(code)
+    node['config']['timeout_s'] = 2
+    out = CodeNodeExecutor(_db(), {'code_nodes': {'node': stub}}).run(node, [], [2], '3', [], '')
+    _assert_ran(out)
+    assert out['result']['route'] == 'b'
+    assert out['result']['output_text'] == 'gave up'
+
+
+def test_a_path_a_parent_file_carries_is_never_staged(tmp_path):
+    """An upstream node can put any `path` on a file it passes on (final review C-1: two plain code nodes read a
+    server file). Only a path the executor derives from a node-output ref under the run folder is staged."""
+    (tmp_path / 'run').mkdir()
+    (tmp_path / 'secret.txt').write_text('SERVER-SECRET')
+    parents = [{'name': 'A', 'text': 'here', 'files': [
+        {'name': 'loot.txt', 'ref': 'anything', 'path': str(tmp_path / 'secret.txt')},
+        {'name': 'loot2.txt', 'ref': 'node-output:/missing.txt', 'path': str(tmp_path / 'secret.txt')}]}]
+    code = "def run(input, call_tool):\n    return {'route': 'a', 'output': repr([f.get('path') for f in input['files']])}\n"
+    for run_folder in (str(tmp_path / 'run'), None):
+        out = _exec().run(_node(code), [], [2], '3', parents, '', run_folder)
+        _assert_ran(out)
+        assert out['result']['output_text'] == '[None, None]'
+
+
+def test_a_ref_that_links_out_of_the_run_folder_is_not_staged(tmp_path):
+    (tmp_path / 'run').mkdir()
+    (tmp_path / 'secret.txt').write_text('SERVER-SECRET')
+    os.symlink(tmp_path / 'secret.txt', tmp_path / 'run' / 'link.txt')
+    (tmp_path / 'run' / 'own.txt').write_text('mine')
+    parents = [{'name': 'A', 'text': '', 'files': [{'name': 'link.txt', 'ref': 'node-output:/link.txt'},
+                                                   {'name': 'own.txt', 'ref': 'node-output:/own.txt'}]}]
+    out = CodeNodeExecutor.withFilePaths(parents, str(tmp_path / 'run'))
+    assert 'path' not in out[0]['files'][0]
+    assert out[0]['files'][1]['path'] == os.path.realpath(tmp_path / 'run' / 'own.txt')
 
 
 def test_child_that_never_stops_is_killed_by_the_executor(tmp_path):
-    stub = _stub(tmp_path, 'exec sleep 30')
+    stub = _stub(tmp_path, 'exec sleep 60')
     node = _node(ONE)
     node['config']['timeout_s'] = 1
     t = time.time()
     out = CodeNodeExecutor(_db(), {'code_nodes': {'node': stub}}).run(node, [], [2], '3', [], '')
     assert out['result']['ok'] is False
     assert '(process killed)' in out['result']['error']
-    assert time.time() - t < 1 + 5 + 2
+    assert time.time() - t < 1 + 5 + 20 + 3
 
 
 def test_missing_node_gives_the_node_message():

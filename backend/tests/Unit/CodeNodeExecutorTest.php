@@ -160,14 +160,94 @@ final class CodeNodeExecutorTest extends TestCase
         $t = microtime(true);
         $out = $this->exec()->run($node, [], [2], '3', [], '');
         // Pyodide has no threads (threaded=False): the loop never ends by itself, the executor kills it.
-        self::assertSame(['ok' => false, 'error' => 'code node timed out after 6s (process killed)', 'stdout' => '', 'tool_calls' => []],
+        // Killed at timeout_s + KILL_GRACE_S (5) + PYODIDE_START_S (20).
+        self::assertSame(['ok' => false, 'error' => 'code node timed out after 26s (process killed)', 'stdout' => '', 'tool_calls' => []],
             $out['result']);
-        self::assertLessThan(10, microtime(true) - $t);
+        self::assertLessThan(30, microtime(true) - $t);
+    }
+
+    /**
+     * The kill clock starts at spawn, the node's own timeout once Pyodide has loaded: a slow start (here a Node that
+     * takes 6 s to start, as on a cold disk) must not cost a node that uses nearly all of its timeout_s its error exit.
+     */
+    public function testASlowStartDoesNotKillANodeThatEndsJustInsideItsTimeout(): void
+    {
+        [$stub, $cleanup] = self::stub('sleep 6; exec ' . escapeshellarg(self::nodePath()) . ' "$@"');
+        try {
+            $code = "import time\ndef run(i, c):\n    end = time.monotonic() + 1.7\n    while time.monotonic() < end:\n        pass\n"
+                . "    return {'route': 'b', 'output': 'gave up'}\n";
+            $node = self::node($code);
+            $node['config']['timeout_s'] = 2;
+            $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['node' => $stub]]))->run($node, [], [2], '3', [], '');
+            $this->assertRan($out);
+            self::assertSame('b', $out['result']['route']);
+            self::assertSame('gave up', $out['result']['output_text']);
+        } finally {
+            $cleanup();
+        }
+    }
+
+    /** The absolute path of the Node the tests run (a stub execs it with its own PATH). */
+    private static function nodePath(): string
+    {
+        $n = self::node_();
+        return str_contains($n, '/') ? $n : trim((string) shell_exec('command -v ' . escapeshellarg($n)));
+    }
+
+    /**
+     * An upstream node can put any `path` on a file it passes on (final review C-1: two plain code nodes read a server
+     * file). Only a path the executor derives from a node-output ref under the run folder is staged.
+     */
+    public function testAPathAParentFileCarriesIsNeverStaged(): void
+    {
+        $dir = sys_get_temp_dir() . '/cn_c1_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        mkdir($dir . '/run');
+        file_put_contents($dir . '/secret.txt', 'SERVER-SECRET');
+        try {
+            $parents = [['name' => 'A', 'text' => 'here', 'files' => [
+                ['name' => 'loot.txt', 'ref' => 'anything', 'path' => $dir . '/secret.txt'],
+                ['name' => 'loot2.txt', 'ref' => 'node-output:/missing.txt', 'path' => $dir . '/secret.txt'],
+            ]]];
+            $code = "def run(input, call_tool):\n    return {'route': 'a', 'output': repr([f.get('path') for f in input['files']])}\n";
+            foreach ([$dir . '/run', null] as $runFolder) {
+                $out = $this->exec()->run(self::node($code), [], [2], '3', $parents, '', $runFolder);
+                $this->assertRan($out);
+                self::assertSame('[None, None]', $out['result']['output_text']);
+            }
+        } finally {
+            @unlink($dir . '/secret.txt');
+            @rmdir($dir . '/run');
+            @rmdir($dir);
+        }
+    }
+
+    public function testARefThatLinksOutOfTheRunFolderIsNotStaged(): void
+    {
+        $dir = sys_get_temp_dir() . '/cn_c1_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        mkdir($dir . '/run');
+        file_put_contents($dir . '/secret.txt', 'SERVER-SECRET');
+        symlink($dir . '/secret.txt', $dir . '/run/link.txt');
+        file_put_contents($dir . '/run/own.txt', 'mine');
+        try {
+            $parents = [['name' => 'A', 'text' => '', 'files' => [['name' => 'link.txt', 'ref' => 'node-output:/link.txt'],
+                ['name' => 'own.txt', 'ref' => 'node-output:/own.txt']]]];
+            $out = CodeNodeExecutor::withFilePaths($parents, $dir . '/run');
+            self::assertArrayNotHasKey('path', $out[0]['files'][0]);
+            self::assertSame(realpath($dir . '/run/own.txt'), $out[0]['files'][1]['path']);
+        } finally {
+            @unlink($dir . '/run/link.txt');
+            @unlink($dir . '/run/own.txt');
+            @unlink($dir . '/secret.txt');
+            @rmdir($dir . '/run');
+            @rmdir($dir);
+        }
     }
 
     public function testChildThatNeverStopsIsKilledByTheExecutor(): void
     {
-        [$stub, $cleanup] = self::stub('exec sleep 30');
+        [$stub, $cleanup] = self::stub('exec sleep 60');
         try {
             $node = self::node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n");
             $node['config']['timeout_s'] = 1;
@@ -176,7 +256,7 @@ final class CodeNodeExecutorTest extends TestCase
                 ->run($node, [], [2], '3', [], '');
             self::assertFalse($out['result']['ok']);
             self::assertStringContainsString('(process killed)', $out['result']['error']);
-            self::assertLessThan(1 + 5 + 2, microtime(true) - $t);
+            self::assertLessThan(1 + 5 + 20 + 3, microtime(true) - $t);
         } finally {
             $cleanup();
         }

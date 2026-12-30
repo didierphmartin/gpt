@@ -68,7 +68,6 @@ class GraphWorkflowRunner
     private ExecutionTraceStore $traceStore;
     private string $runId = '';
     private ?int $currentWorkflowId = null;
-    private ?string $outputFolder = null;
     /** @var array<int,array> skill round-trip result (output/script/argv) keyed by node id */
     private array $skillResultByNode = [];
     /** @var array<int,bool> parallel nodes already finalized/emitted this run */
@@ -344,7 +343,6 @@ class GraphWorkflowRunner
         // Phase 0: one run_id correlates all node traces of this workflow run.
         $this->runId = bin2hex(random_bytes(16));
         $this->currentWorkflowId = method_exists($workflow, 'getId') ? $workflow->getId() : null;
-        $this->outputFolder = method_exists($workflow, 'getOutputFolder') ? $workflow->getOutputFolder() : null;
         $this->skillResultByNode = [];
         $this->parallelEmitted = [];
         $this->currentUserId = $userId;
@@ -1986,7 +1984,7 @@ class GraphWorkflowRunner
         $parents = CodeNodeStep::harnessParents((int) $node['id'], $edges, $this->graphNodes, $this->nodeOutputs);
         $run = (new CodeNodeExecutor($this->db, $this->config))
             ->run($node, $edges, array_keys($this->graphNodes), (string) $userId, $parents, $userPrompt,
-                CodeNodeExecutor::runFolder($this->outputFolder, $this->runId));
+                CodeNodeExecutor::runFolder($this->runId));
         $res = $run['result'];
         foreach ($res['tool_calls'] ?? [] as $c) {
             $this->nodeLog($node, 'info', 'tool', "{$c['server']}.{$c['tool']} ok=" . ($c['ok'] ? 'true' : 'false') . " ({$c['ms']} ms)");

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'fs';
 import os from 'os';
+import path from 'path';
 import './support/fakeDb';
 import { WorkflowController } from '../src/Controllers/WorkflowController';
 import { CodeNodeExecutor } from '../src/AgentTeam/CodeNodeExecutor';
@@ -42,16 +44,24 @@ test('testParentFilesGetAnAbsolutePath', () => {
   const parents = [{ name: 'p', text: '', start: false, files: [
     { name: 'a.csv', ref: 'node-output:/r1/a.csv', type: 'text/csv' },
     { name: 'b', ref: 'mcp-resource://s/u', type: 'x' }] }];
-  const out = CodeNodeExecutor.withFilePaths(parents, '/tmp/x');
-  assert.equal(out[0].files![0].path, '/tmp/x/r1/a.csv');
-  assert.ok(!('path' in out[0].files![1]));
-  assert.equal(out[0].files![0].ref, 'node-output:/r1/a.csv');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin_wfp_'));
+  fs.mkdirSync(path.join(dir, 'r1'));
+  fs.writeFileSync(path.join(dir, 'r1', 'a.csv'), 'x');
+  try {
+    const out = CodeNodeExecutor.withFilePaths(parents, dir);
+    assert.equal(out[0].files![0].path, fs.realpathSync(path.join(dir, 'r1', 'a.csv')));
+    assert.ok(!('path' in out[0].files![1]));
+    assert.equal(out[0].files![0].ref, 'node-output:/r1/a.csv');
+    // A ref to a file that is not there gives no path.
+    assert.ok(!('path' in CodeNodeExecutor.withFilePaths(parents, path.join(dir, 'r1'))[0].files![0]));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test('testRunFolderPrefersTheOutputFolder', () => {
-  assert.equal(CodeNodeExecutor.runFolder('/data/out', 'abc'), '/data/out');
-  assert.equal(CodeNodeExecutor.runFolder(null, 'abc'), os.tmpdir() + '/synergyai-runs/abc');
-  assert.equal(CodeNodeExecutor.runFolder('', 'abc'), os.tmpdir() + '/synergyai-runs/abc');
+// The run folder is the backend's own, per run: the workflow's output_folder (the user's text) is not used.
+test('testRunFolderIsTheRunsOwnTempFolder', () => {
+  assert.equal(CodeNodeExecutor.runFolder('abc'), os.tmpdir() + '/synergyai-runs/abc');
 });
 
 test('testUndocumentedSteps', () => {

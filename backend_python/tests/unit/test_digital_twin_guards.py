@@ -6,6 +6,7 @@ step unattended (it fails at once); with it, the step asks the browser.
 """
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 
@@ -49,21 +50,24 @@ def test_run_stream_is_unattended_unless_the_body_opts_in():
     assert WorkflowController.runIsAttended({'attended': True}) is True
 
 
-def test_parent_files_get_an_absolute_path():
+def test_parent_files_get_an_absolute_path(tmp_path):
+    (tmp_path / 'r1').mkdir()
+    (tmp_path / 'r1' / 'a.csv').write_text('x')
     parents = [{'name': 'p', 'text': '', 'files': [
         {'name': 'a.csv', 'ref': 'node-output:/r1/a.csv', 'type': 'text/csv'},
         {'name': 'b', 'ref': 'mcp-resource://s/u', 'type': 'x'}]}]
-    out = CodeNodeExecutor.withFilePaths(parents, '/tmp/x')
-    assert out[0]['files'][0]['path'] == '/tmp/x/r1/a.csv'
+    out = CodeNodeExecutor.withFilePaths(parents, str(tmp_path))
+    assert out[0]['files'][0]['path'] == os.path.realpath(tmp_path / 'r1' / 'a.csv')
     assert 'path' not in out[0]['files'][1]
     assert out[0]['files'][0]['ref'] == 'node-output:/r1/a.csv'
     assert 'path' not in parents[0]['files'][0], 'the input is not changed (PHP arrays are values)'
+    # A ref to a file that is not there gives no path.
+    assert 'path' not in CodeNodeExecutor.withFilePaths(parents, str(tmp_path / 'r1'))[0]['files'][0]
 
 
-def test_run_folder_prefers_the_output_folder():
-    assert CodeNodeExecutor.runFolder('/data/out', 'abc') == '/data/out'
-    assert CodeNodeExecutor.runFolder(None, 'abc') == tempfile.gettempdir() + '/synergyai-runs/abc'
-    assert CodeNodeExecutor.runFolder('', 'abc') == tempfile.gettempdir() + '/synergyai-runs/abc'
+def test_run_folder_is_the_runs_own_temp_folder():
+    """The run folder is the backend's own, per run: the workflow's output_folder (the user's text) is not used."""
+    assert CodeNodeExecutor.runFolder('abc') == tempfile.gettempdir() + '/synergyai-runs/abc'
 
 
 def test_undocumented_steps():

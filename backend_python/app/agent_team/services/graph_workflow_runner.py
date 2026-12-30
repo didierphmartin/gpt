@@ -267,8 +267,6 @@ class GraphWorkflowRunner:
         self.pricingCache: dict = {}
         self.runId: str = ''
         self.currentWorkflowId: int | None = None
-        # The workflow's output folder (None: none), for the code nodes' run folder (CodeNodeExecutor.runFolder).
-        self.outputFolder: str | None = None
         # skill round-trip result (output/script/argv) keyed by node id
         self.skillResultByNode: dict = {}
         # parallel nodes already finalized/emitted this run
@@ -462,7 +460,6 @@ class GraphWorkflowRunner:
         # Phase 0: one run_id correlates all node traces of this workflow run.
         self.runId = secrets.token_hex(16)
         self.currentWorkflowId = workflow.getId() if hasattr(workflow, 'getId') else None
-        self.outputFolder = workflow.getOutputFolder() if hasattr(workflow, 'getOutputFolder') else None
         self.skillResultByNode = {}
         self.parallelEmitted = {}
         self.currentUserId = userId
@@ -1924,7 +1921,7 @@ class GraphWorkflowRunner:
         nodeId = php_intval(node.get('id'))
         parents = CodeNodeStep.harnessParents(nodeId, edges, self.graphNodes, self.nodeOutputs)
         run = self._makeCodeNodeExecutor().run(node, edges, list(self.graphNodes.keys()), str(userId), parents, userPrompt,
-                                               CodeNodeExecutor.runFolder(self.outputFolder, self.runId))
+                                               CodeNodeExecutor.runFolder(self.runId))
         res = run['result']
         for c in res.get('tool_calls') or []:
             self._nodeLog(node, 'info', 'tool',

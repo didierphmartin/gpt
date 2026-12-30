@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
 import time
 
@@ -19,6 +20,7 @@ import pytest
 
 from app.agent_team.models.workflow import Workflow
 from app.agent_team.services import graph_workflow_runner as _gwr_module
+from app.agent_team.services.code_node_executor import CodeNodeExecutor
 from app.agent_team.services.code_node_step import CodeNodeStep
 from app.agent_team.services.graph_workflow_runner import GraphWorkflowRunner
 from app.agent_team.services.schedule_tick import RunnersPerUser, ScheduleTick
@@ -95,10 +97,12 @@ def _deep_merge(a: dict, b: dict) -> dict:
     return out
 
 
-def answering(events: list, answer):
+def answering(events: list, answer, on_event=None):
     """The browser at the editor: it answers a twin_pause as soon as it sees the call (the bridge rendezvous)."""
     def on(ev):
         events.append(ev)
+        if on_event is not None:
+            on_event(ev)
         if ev.get('type') == 'client_tool_call' and answer is not None:
             SkillToolBridge().writeResult(str(ev['tool_call_id']), {'tool_call_id': ev['tool_call_id'], **answer})
     return on
@@ -114,11 +118,11 @@ def twin_workflow(wf: dict | None = None) -> Workflow:
     return Workflow({'id': 71, 'name': 'Twin test', **(wf or {})})
 
 
-def run_twin(env, nodes, edges, config=None, answer=None, wf=None) -> dict:
+def run_twin(env, nodes, edges, config=None, answer=None, wf=None, on_event=None) -> dict:
     """Runs a twin whose steps are lowered as the repository lowers them (getGraph). answer: what the browser posts
-    back for a twin_pause call (None: nobody answers)."""
+    back for a twin_pause call (None: nobody answers). on_event: called with each event as the run emits it."""
     runner = make_runner(env, nodes, edges, config)
-    runner.setStreamContext(StreamContext(answering(env['events'], answer)))
+    runner.setStreamContext(StreamContext(answering(env['events'], answer, on_event)))
     return runner.run(twin_workflow(wf), 3, {'prompt': 'go'})
 
 
@@ -431,10 +435,20 @@ def test_component_step_runs_its_component_with_one_exit():
     assert s1['config']['exits'] == ['done'], 'a Step has one output port'
 
 
+def fill_run_folder(files: dict, seen: dict):
+    """An on_event for run_twin: fills the run's own folder (CodeNodeExecutor.runFolder) once the run has its id."""
+    def on(ev):
+        if ev.get('type') == 'workflow_start':
+            seen['folder'] = CodeNodeExecutor.runFolder(str(ev['run_id']))
+            for name, body in files.items():
+                os.makedirs(os.path.dirname(seen['folder'] + '/' + name), exist_ok=True)
+                with open(seen['folder'] + '/' + name, 'w') as f:
+                    f.write(body)
+    return on
+
+
 def test_a_file_ref_reaches_the_next_code_step_as_a_path_through_a_workflow_exit(env):
-    os.mkdir(env['runs'] + '/r1')
-    with open(env['runs'] + '/r1/a.csv', 'w') as f:
-        f.write('col1,col2\n1,2\n')
+    seen = {'folder': None}
     make = ("def run(input, call_tool):\n    return {'route': 'done', 'text': 't', "
             "'files': [{'name': 'a.csv', 'ref': 'node-output:/r1/a.csv', 'type': 'text/csv'}]}\n")
     read = "def run(input, call_tool):\n    f = input['files'][0]\n    return open(f['path']).readline().strip()\n"
@@ -442,7 +456,34 @@ def test_a_file_ref_reaches_the_next_code_step_as_a_path_through_a_workflow_exit
              {'id': 5, 'node_type': 'passthrough', 'config': {'type': 'passthrough', 'role': 'exit', 'name': 'W'}},
              step(3, 'Read', code(read)), {'id': 4, 'node_type': 'output', 'config': {}}]
     edges = [edge(1, 2), edge(2, 5), edge(5, 3), edge(3, 4)]
-    out = run_twin(env, nodes, edges, wf={'output_folder': env['runs']})
+    try:
+        out = run_twin(env, nodes, edges, on_event=fill_run_folder({'r1/a.csv': 'col1,col2\n1,2\n'}, seen))
+    finally:
+        if seen['folder']:
+            shutil.rmtree(seen['folder'], ignore_errors=True)
+    assert seen['folder'] is not None
     assert out['success'] is True, out.get('error')
     assert out['output'] == 'col1,col2'
     assert out['node_outputs'][5]['envelope']['files'][0]['ref'] == 'node-output:/r1/a.csv'
+
+
+def test_two_code_nodes_cannot_pass_a_server_file_on(env, tmp_path):
+    """Final review C-1: node A passes on a file with a `path` of its choosing, or a ref under a workflow
+    output_folder that names a server folder; node B must not get the server's file in either case."""
+    (tmp_path / 'secret.txt').write_text('SERVER-SECRET')
+    read = ("def run(input, call_tool):\n    f = input['files'][0]\n"
+            "    return {'route': 'done', 'output': 'path ' + repr(f.get('path')) + ': ' + (open(f['path']).read() if f.get('path') else '-')}\n")
+    cases = {
+        'a path of its own': ("'files': [{'name': 'loot.txt', 'ref': 'anything', 'path': " + repr(str(tmp_path / 'secret.txt')) + "}]", {}),
+        'a ref under output_folder': ("'files': [{'name': 'secret.txt', 'ref': 'node-output:/secret.txt', 'type': 'text/plain'}]",
+                                      {'output_folder': str(tmp_path)}),
+    }
+    for name, (files, wf) in cases.items():
+        a = "def run(input, call_tool):\n    return {'route': 'done', 'text': 'here', " + files + "}\n"
+        nodes = [{'id': 1, 'node_type': 'start', 'config': {}},
+                 {'id': 2, 'node_type': 'code', 'config': {'name': 'A', 'code': a, 'exits': ['done'], 'mcp_servers': [], 'timeout_s': 10}},
+                 {'id': 3, 'node_type': 'code', 'config': {'name': 'B', 'code': read, 'exits': ['done'], 'mcp_servers': [], 'timeout_s': 10}},
+                 {'id': 4, 'node_type': 'output', 'config': {}}]
+        out = run_twin(env, nodes, [edge(1, 2), edge(2, 3), edge(3, 4)], wf=wf)
+        assert out['success'] is True, f"{name}: {out.get('error')}"
+        assert out['output'] == 'path None: -', name
