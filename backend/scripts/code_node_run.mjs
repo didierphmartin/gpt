@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+/**
+ * Run one code node for the server-side workflow runner in Pyodide, under a permission-restricted Node.
+ *
+ * The contract is code_node_harness.py's -- the file the editor and compiled programs run -- called as the editor's
+ * worker does (pyodide.worker.js CODE_DRIVER, threaded=False), so a code node behaves the same everywhere.
+ *
+ *   node <nodeFlags(...)> code_node_run.mjs <harnessDir> [<pyodideDir>]     (real paths; pyodideDir defaults to
+ *   ../../frontend/vendor/pyodide/v0.27.7 from this script)
+ *
+ * stdin:  {"source", "exits", "timeout_s", "parents", "user_prompt", "name", "args"?, "arg_decls"?, "servers": {slug: {"url", "headers"}}}
+ * stdout: the harness result {"ok", "route"?, "output_text"?, "error"?, "stdout", "tool_calls"}
+ *
+ * Each parent file with a host `path` is read here and staged in Pyodide's memory filesystem at
+ * /scratch/input/<sender>/<name> (the editor's layout, code-node.js stagedFiles); its `path` becomes that location.
+ * Node's permission model (no fs write, no child process, fs read only of what nodeFlags lists) holds even for code
+ * that gets past the harness's import check and reaches Node's globalThis.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPTS = ['code_node_run.mjs', 'code_node_mcp_worker.mjs'];
+const INPUT_ROOT = '/scratch/input';
+export const OLD_NODE_ERROR = 'code nodes on this server need Node.js 22 or later (set CODE_NODE_NODE to its path)';
+
+/** The real path of p (macOS /tmp -> /private/tmp); p resolved when it does not exist (yet). */
+function real(p) {
+    try { return fs.realpathSync(p); } catch (_) { return path.resolve(p); }
+}
+
+/** An input file as the request names it and its real path: Node checks the path string it is given. */
+function inputReadable(p) {
+    const abs = path.resolve(p);
+    return [abs, real(abs)];
+}
+
+/**
+ * The node flags for one launch: permission mode, a worker allowed (the MCP worker), and read access only to the
+ * launcher scripts, the harness folder, the Pyodide folder (real paths: launch the script and pass both folders by
+ * their real paths, as Node's module loader resolves real paths) and each input file. Never fs write, never child
+ * process.
+ */
+export function nodeFlags(scriptDir, harnessDir, pyodideDir, inputPaths) {
+    const paths = [
+        ...SCRIPTS.map((s) => path.join(real(scriptDir), s)),
+        real(harnessDir), real(pyodideDir),
+        ...(inputPaths || []).flatMap(inputReadable),
+    ];
+    return ['--permission', '--allow-worker', ...[...new Set(paths)].map((p) => `--allow-fs-read=${p}`)];
+}
+
+function errorResult(error) {
+    return { ok: false, error, stdout: '', tool_calls: [] };
+}
+
+function safeName(name) {
+    return String(name || 'node').replace(/[^A-Za-z0-9._-]/g, '_');
+}
+
+/**
+ * parents with each file that has a host `path` staged (code-node.js stagedFiles): <root>/<sender>/<name>, or
+ * <root>/<sender>_<sender id>/ when another sender already staged files under that name. Server parents carry no
+ * id: their position in the list stands in for it. Returns the parents to hand the harness and path -> bytes.
+ */
+export function stageFiles(parents) {
+    const staged = {};
+    const out = (parents || []).map((p, i) => {
+        const files = (p.files || []).filter((f) => f && typeof f.path === 'string');
+        if (!files.length) return p;
+        let folder = safeName(p.name);
+        if (Object.keys(staged).some((k) => k.startsWith(`${INPUT_ROOT}/${folder}/`))) {
+            folder = `${folder}_${safeName(String(p.id ?? i))}`;
+        }
+        return { ...p, files: (p.files || []).map((f) => {
+            if (!f || typeof f.path !== 'string') return f;
+            const at = `${INPUT_ROOT}/${folder}/${f.name}`;
+            staged[at] = fs.readFileSync(f.path);
+            return { ...f, path: at };
+        }) };
+    });
+    return { parents: out, staged };
+}
+
+const DRIVER = `
+import json, sys, types
+_req = json.loads(_code_req_json)
+del _code_req_json
+_h = types.ModuleType("code_node_harness")
+exec(_req["harness"], _h.__dict__)
+sys.modules["code_node_harness"] = _h
+
+def _transport(server, tool, args):
+    raise _h.ToolError("no MCP server on this node")
+
+_res = _h.execute(_req["source"], _h.decode_input(_req["parents"], _req["user_prompt"]),
+                  _req["exits"], _req["servers"], _transport, int(_req["timeout_s"]), threaded=False,
+                  node_name=_req.get("name") or "", args=_req.get("args"),
+                  arg_decls=_req.get("arg_decls"), meta=_h.received_meta(_req["parents"]), loop=_req.get("loop"))
+_code_res_json = json.dumps(_res, ensure_ascii=False)
+`;
+
+/**
+ * Node permission mode refuses process.binding, which Pyodide's start-up calls for 'constants' only: answer that
+ * one, refuse the rest.
+ */
+function restrictBinding() {
+    const constants = { fs: fs.constants, os: os.constants };
+    process.binding = (name) => {
+        if (name === 'constants') return constants;
+        throw new Error(`binding ${name} refused`);
+    };
+}
+
+async function runNode(req, harnessDir, pyodideDir) {
+    const harness = fs.readFileSync(path.join(harnessDir, 'code_node_harness.py'), 'utf8');
+    const { parents, staged } = stageFiles(req.parents || []);
+    restrictBinding();
+    const { loadPyodide } = await import(pathToFileURL(path.join(pyodideDir, 'pyodide.mjs')).href);
+    // Pyodide's own output goes to stderr: stdout carries the result alone.
+    const toStderr = (line) => process.stderr.write(`${line}\n`);
+    const pyodide = await loadPyodide({
+        indexURL: pyodideDir.endsWith('/') ? pyodideDir : `${pyodideDir}/`, jsglobals: {},
+        stdout: toStderr, stderr: toStderr, messageCallback: toStderr, errorCallback: toStderr,
+    });
+    for (const [at, bytes] of Object.entries(staged)) {
+        pyodide.FS.mkdirTree(path.posix.dirname(at));
+        pyodide.FS.writeFile(at, new Uint8Array(bytes));
+    }
+    pyodide.globals.set('_code_req_json', JSON.stringify({
+        harness, source: req.source, exits: req.exits, timeout_s: req.timeout_s, parents,
+        user_prompt: req.user_prompt || '', name: req.name, args: req.args, arg_decls: req.arg_decls,
+        loop: req.loop, servers: Object.keys(req.servers || {}),
+    }));
+    await pyodide.runPythonAsync(DRIVER);
+    return JSON.parse(pyodide.globals.get('_code_res_json'));
+}
+
+function readStdin() {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        process.stdin.on('data', (c) => chunks.push(c));
+        process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        process.stdin.on('error', reject);
+    });
+}
+
+function print(result, code) {
+    process.stdout.write(JSON.stringify(result), () => process.exit(code));
+}
+
+async function main() {
+    if (Number(process.versions.node.split('.')[0]) < 22) {
+        print(errorResult(OLD_NODE_ERROR), 1);
+        return;
+    }
+    const harnessDir = process.argv[2];
+    const pyodideDir = process.argv[3] || path.resolve(SCRIPT_DIR, '../../frontend/vendor/pyodide/v0.27.7');
+    try {
+        const req = JSON.parse(await readStdin());
+        print(await runNode(req, harnessDir, pyodideDir), 0);
+    } catch (e) {
+        print(errorResult(`code node runner failed: ${e && e.message ? e.message : e}`), 1);
+    }
+}
+
+function isMain() {
+    if (!process.argv[1]) return false;
+    const self = fileURLToPath(import.meta.url);
+    try { return fs.realpathSync(process.argv[1]) === self; } catch (_) { return path.resolve(process.argv[1]) === self; }
+}
+
+if (isMain()) main();
