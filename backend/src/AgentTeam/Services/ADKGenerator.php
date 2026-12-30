@@ -45,7 +45,7 @@ class ADKGenerator
         return CompiledArchitectureDoc::attach([
             'filename' => $filename,
             'code'     => self::emitAdk($analyzed),
-            'package_files' => CompiledPackage::singleFiles($analyzed, ADKPackage::TARGET, $filename),
+            'package_files' => ADKWorkflowNodes::withReadmeNote(CompiledPackage::singleFiles($analyzed, ADKPackage::TARGET, $filename), $analyzed),
         ], $analyzed, 'adk', 'single');
     }
 
@@ -70,7 +70,7 @@ class ADKGenerator
                 . 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             );
         }
-        WorkflowGraphAnalyzer::refuseWorkflowNodes($this->graphRepo->getGraph($workflowId), $loopTarget);
+        WorkflowGraphAnalyzer::refuseWorkflowNodes($this->graphRepo->getGraph($workflowId), $loopTarget, true);   // compiled: ADKWorkflowNodes
         $analyzer = new WorkflowGraphAnalyzer($this->db, $this->workflowRepo, $this->graphRepo, $this->agentRepo);
         $analyzed = $analyzer->analyze($workflowId, $userId);
         WorkflowGraphAnalyzer::refuseLoops($analyzed, $loopTarget);
@@ -115,8 +115,38 @@ class ADKGenerator
             }
         }
 
-        return $this->withLlmAccessApplied(CompiledRuntimeEmit::analyzeRuntime($analyzed, $analyzer, $this->db, $this->agentRepo,
-            $this->graphRepo->getGraph($workflowId), $workflowId, $userId));
+        $analyzed = CompiledRuntimeEmit::analyzeRuntime($analyzed, $analyzer, $this->db, $this->agentRepo,
+            $this->graphRepo->getGraph($workflowId), $workflowId, $userId);
+        // A dispatcher whose only branches are Workflow nodes routes by its decision model too.
+        foreach (array_keys(ADKWorkflowNodes::dispatchMenus($analyzed)) as $did) {
+            $analyzed['decisions'][(string) $did] ??= DispatcherDecisionFacts::of($this->db, $this->agentRepo,
+                (array) $analyzed['byId'][$did], (string) $analyzed['workflow']['name']);
+        }
+        return $this->withLlmAccessApplied($analyzed);
+    }
+
+    /**
+     * The Start's documents, and those of the workflows used as steps, copied together (one name space) into the
+     * package's start_documents/; $analyzed then points at the copies. Returns the files.
+     */
+    private function packDocuments(array &$analyzed): array
+    {
+        $all = array_values((array) ($analyzed['startDocuments'] ?? []));
+        $counts = [];
+        foreach (ADKWorkflowNodes::passthroughs($analyzed) as $id => $p) {
+            if ($p['documents'] !== []) {
+                $counts[$id] = count($p['documents']);
+                array_push($all, ...$p['documents']);
+            }
+        }
+        $docs = LangGraphPackage::startDocuments($all, $this->startDocuments);
+        $at = count($all) - array_sum($counts);
+        $analyzed['startDocuments'] = array_slice($docs['docs'], 0, $at);
+        foreach ($counts as $id => $n) {
+            $analyzed['byId'][$id]['config']['documents'] = array_slice($docs['docs'], $at, $n);
+            $at += $n;
+        }
+        return $docs['files'];
     }
 
     /**
@@ -148,7 +178,9 @@ class ADKGenerator
             $lines[] = $text;
             $at[] = $section;
         };
-        $add('common', self::headerBlock($analyzed));
+        $steps = ADKWorkflowNodes::used($analyzed);   // workflows used as steps (ADKWorkflowNodes)
+        $header = self::headerBlock($analyzed);
+        $add('common', $steps ? ADKWorkflowNodes::headerBlock($header) : $header);
 
         $add('common', self::banner('MODEL FACTORY',
             'Maps a node provider+model to an ADK model. Gemini is native;',
@@ -257,7 +289,7 @@ class ADKGenerator
             $add('common', CopilotCompile::isCopilot($analyzed) ? self::withCopilotPlaybookArm($support) : $support);
             $add('common', PlaybookEmit::runtimeBlock());
             $add('common', PlaybookEmit::metadataBlock($analyzed['playbooks']));
-            $add('common', self::playbookAgentBlock());
+            $add('common', $steps ? ADKWorkflowNodes::playbookAgentBlock(self::playbookAgentBlock()) : self::playbookAgentBlock());
             $entries = self::playbookInstancesEntries($analyzed);
             $last = array_key_last($entries);
             foreach ($entries as $id => $text) {   // a blank line between nodes, as one joined block had
@@ -270,11 +302,37 @@ class ADKGenerator
                 'harness the workflow editor runs (CODE_HARNESS): no model. Its',
                 'output is state["node_<id>"], the exit it took state["route_<id>"].'));
             $add('common', CompiledRuntimeEmit::codeHarnessBlock(!empty($analyzed['package'])));
-            $add('common', self::codeAgentBlock());
+            $add('common', $steps ? ADKWorkflowNodes::codeAgentBlock(self::codeAgentBlock()) : self::codeAgentBlock());
             $entries = self::codeInstancesEntries($analyzed);
             $last = array_key_last($entries);
             foreach ($entries as $id => $text) {   // a blank line between nodes, as one joined block had
                 $add("node:{$id}", $id === $last ? $text : $text . "\n");
+            }
+        }
+        if ($steps) {
+            $add('common', self::banner('WORKFLOWS USED AS STEPS',
+                'A Workflow node is that workflow\'s own nodes between an entry and an',
+                'exit step. Its nodes see the entry\'s input as their request, and a',
+                'failure among them names the workflow.'));
+            $add('common', ADKWorkflowNodes::runtimeBlock());
+            $parents = [];
+            $took = [];
+            foreach (ADKWorkflowNodes::passthroughs($analyzed) as $id => $p) {
+                $parents[$id] = self::codeParents($analyzed, (string) $id);
+                $took[$id] = self::tookExits($analyzed, (string) $id);
+            }
+            $add('workflow', ADKWorkflowNodes::stepsBlock($analyzed, $parents, $took));
+            $add('workflow', ADKWorkflowNodes::stepsTable($analyzed));
+            $menus = self::menus($analyzed);
+            $wrappers = [];
+            foreach ((array) ($analyzed['order'] ?? []) as $id) {
+                $id = (string) $id;
+                if (ADKWorkflowNodes::isInside($analyzed, $id) && !isset($menus[$id])) {
+                    $wrappers[] = ADKWorkflowNodes::wrapper($analyzed, $id, "node_{$id}", false);
+                }
+            }
+            if ($wrappers !== []) {
+                $add('workflow', implode("\n", $wrappers));
             }
         }
         $dispatchers = self::dispatcherInstancesBlock($analyzed);
@@ -293,7 +351,7 @@ class ADKGenerator
             $add('common', "from dataclasses import dataclass, field\nfrom functools import cached_property\n\n"
                 . LangGraphRuntime::decisionAdaptersBlock(array_values(array_intersect(array_keys($protocols),
                     array_keys(LangGraphRuntime::ADAPTER_CLASSES)))));
-            $add('common', self::dispatcherAgentBlock());
+            $add('common', $steps ? ADKWorkflowNodes::dispatcherAgentBlock(self::dispatcherAgentBlock()) : self::dispatcherAgentBlock());
             $add('workflow', $dispatchers);
         }
         if (self::needsGates($analyzed)) {
@@ -307,7 +365,8 @@ class ADKGenerator
             'Each node\'s start and completion (a code node\'s exit, a',
             'dispatcher\'s route) go to GRAPH_RECORDER when the package\'s',
             'listener set one: runs/ and GET /live, the editor\'s live canvas.'));
-        $add('common', CompiledRuntimeEmit::recordingBlock($analyzed, true));
+        $add('common', CompiledRuntimeEmit::recordingBlock(
+            $steps ? ADKWorkflowNodes::forRecording($analyzed, self::menus($analyzed)) : $analyzed, true));
         $add('workflow', self::banner('ORCHESTRATION',
             'The workflow graph as TOPOLOGICAL LAYERS: independent nodes at',
             'the same depth run together in a ParallelAgent; the layers run',
@@ -332,9 +391,8 @@ class ADKGenerator
     {
         $analyzed = $this->analyzeWorkflow($workflowId, $userId, 'A2A');
         CompiledA2AEmit::refuse($analyzed);
-        $docs = LangGraphPackage::startDocuments($analyzed['startDocuments'] ?? [], $this->startDocuments);
-        $analyzed['startDocuments'] = $docs['docs'];
-        return self::a2aPackage($analyzed, $docs['files'], $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot());
+        $files = $this->packDocuments($analyzed);
+        return self::a2aPackage($analyzed, $files, $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot());
     }
 
     /** The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files. */
@@ -359,7 +417,8 @@ class ADKGenerator
                 ? ['code' => self::withCopilotLauncher($f['code'])] + $f : $f, $pkg['files']);
         }
         $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
-            ? ['code' => self::withFirstOutputAnswer($f['code'], $analyzed)] + $f : $f, $pkg['files']);
+            ? ['code' => self::withFirstOutputAnswer(ADKWorkflowNodes::orchestrator($f['code'], $analyzed, CompiledA2AEmit::layout($analyzed)), $analyzed)] + $f : $f, $pkg['files']);
+        $pkg['files'] = ADKWorkflowNodes::withReadmeNote($pkg['files'], $analyzed);
         return CompiledArchitectureDoc::attach($pkg, $analyzed, 'adk', 'a2a');
     }
 
@@ -370,7 +429,7 @@ class ADKGenerator
     private static function withFirstOutputAnswer(string $code, array $analyzed): string
     {
         $start = (string) ($analyzed['startNodeId'] ?? '');
-        $layout = CompiledA2AEmit::layout($analyzed);
+        $layout = CompiledA2AEmit::layout($analyzed) + ADKWorkflowNodes::passthroughs($analyzed);   // the nodes the walk runs
         $outputs = [];
         foreach ((array) $analyzed['byId'] as $id => $node) {
             if (WorkflowGraphAnalyzer::typeOf($node) === 'output') {
@@ -505,8 +564,7 @@ PY;
         $name = $wf ? $wf->getName() : 'workflow';
         $analyzed = $this->analyzeWorkflow($workflowId, $userId);
         $analyzed['package'] = true;
-        $docs = LangGraphPackage::startDocuments($analyzed['startDocuments'] ?? [], $this->startDocuments);
-        $analyzed['startDocuments'] = $docs['docs'];
+        $documentFiles = $this->packDocuments($analyzed);
 
         [$workflowPy, $commonPy, $agentFiles] = self::packageFiles($analyzed);
         $pkg = RunServerEmitter::package(
@@ -518,7 +576,8 @@ PY;
             true   // api.py also runs the Start's cron / watch loop: POST /listen, GET /live
         );
         $pkg['files'] = array_merge($pkg['files'], $agentFiles,
-            ADKPackage::files($analyzed, $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $docs['files']));
+            ADKPackage::files($analyzed, $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles));
+        $pkg['files'] = ADKWorkflowNodes::withReadmeNote($pkg['files'], $analyzed);
         return CompiledArchitectureDoc::attach($pkg, $analyzed, 'adk', 'modular');
     }
 
@@ -655,6 +714,9 @@ PY . "\nMlflowTracing.start(" . PythonEmitHelpers::pyStr((string) $analyzed['wor
             ],
             'storage' => ['enabled' => !empty($analyzed['outputStorageEnabled']), 'folder' => $analyzed['outputFolder'] ?? null],
         ]));
+        if (ADKWorkflowNodes::used($analyzed)) {
+            $docBody .= "\n\n" . $esc(ADKWorkflowNodes::compiledInNote($analyzed));
+        }
         $mlflow = self::mlflowTracingBlock($analyzed);
         // A dispatcher's chosen child is told who routed the request to it (the editor's routedPrompt).
         $routed = self::menus($analyzed) === [] ? ''
@@ -717,7 +779,7 @@ PY;
     /** A code node's inputs as [state_key, name, is_start]; a dispatcher parent stands for its own parents (it receives the email, not the dispatcher's notes). */
     public static function codeParents(array $analyzed, string $id, array $seen = []): array
     {
-        $menus = WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
+        $menus = ADKWorkflowNodes::dispatchMenus($analyzed);
         $out = [];
         foreach ((array) ($analyzed['parents'][$id] ?? []) as $p) {
             $p = (string) $p;
@@ -800,6 +862,7 @@ PY;
                 . "node_{$id} = _CodeAgent(\n"
                 . "    name=\"node_{$id}\",\n"
                 . "    node_id=\"{$id}\",\n"
+                . self::promptKeyArg($analyzed, $id)
                 . '    display=' . PythonEmitHelpers::pyStr($cd['display']) . ",\n"
                 . (!empty($analyzed['package'])
                     ? '    source_file=' . PythonEmitHelpers::pyStr(ADKPackage::codePath($analyzed, $id)) . ",\n"
@@ -829,9 +892,9 @@ PY;
     public static function menus(array $analyzed): array
     {
         $out = [];
-        foreach (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] as $did => $targets) {
-            $targets = array_values(array_filter($targets,
-                fn($t) => CompiledRuntimeEmit::menuNestable($analyzed, (string) $t['id'])));
+        foreach (ADKWorkflowNodes::dispatchMenus($analyzed) as $did => $targets) {
+            $targets = array_values(array_filter($targets, fn($t) => CompiledRuntimeEmit::menuNestable($analyzed, (string) $t['id'])
+                || ADKWorkflowNodes::isRole($analyzed, (string) $t['id'], 'entry')));
             if ($targets !== []) {
                 $out[$did] = $targets;
             }
@@ -870,7 +933,30 @@ PY;
     /** A dispatcher's child no route leads to: a playbook or an Output on its link is not a branch. */
     private static function isNeverRouted(array $analyzed, string $id): bool
     {
-        return isset($analyzed['playbooks'][$id]) || WorkflowGraphAnalyzer::typeOf($analyzed['byId'][$id] ?? []) === 'output';
+        return isset($analyzed['playbooks'][$id]) || WorkflowGraphAnalyzer::typeOf($analyzed['byId'][$id] ?? []) === 'output'
+            || ADKWorkflowNodes::isRole($analyzed, $id, 'exit');   // a used workflow's Output
+    }
+
+    /** parent key => [route key, exits leading to $id]: a parent with exits counts only through the one it took. */
+    private static function tookExits(array $analyzed, string $id): array
+    {
+        $took = [];
+        foreach ((array) ($analyzed['parents'][$id] ?? []) as $p) {
+            $targets = self::takenExits($analyzed, (string) $p);
+            if ($targets !== null) {
+                $exits = array_keys(array_filter($targets,
+                    fn($children) => in_array($id, array_map('strval', $children), true)));
+                $took["node_{$p}"] = ["route_{$p}", array_map('strval', $exits)];
+            }
+        }
+        return $took;
+    }
+
+    /** The prompt_key= line of a node of a used workflow (other nodes keep the class default). */
+    private static function promptKeyArg(array $analyzed, string $id): string
+    {
+        $key = ADKWorkflowNodes::promptKey($analyzed, $id);
+        return $key === 'user_prompt' ? '' : "    prompt_key=\"{$key}\",\n";
     }
 
     /**
@@ -1330,7 +1416,23 @@ PY;
     /** Uniform node descriptors (shared documentation; see WorkflowGraphAnalyzer::docNodes). */
     private static function docNodes(array $analyzed): array
     {
-        return PlaybookEmit::docNodes($analyzed);
+        $nodes = PlaybookEmit::docNodes($analyzed);
+        $pass = ADKWorkflowNodes::passthroughs($analyzed);
+        if ($pass === []) {
+            return $nodes;
+        }
+        $menus = self::menus($analyzed);
+        return array_map(function (array $n) use ($pass, $menus): array {
+            $id = (string) $n['id'];
+            if (isset($pass[$id])) {
+                $n['supported'] = true;
+                $n['type'] = $pass[$id]['role'] === 'entry' ? 'workflow start' : 'workflow end';
+            }
+            if (isset($menus[$id])) {
+                $n['dispatch'] = array_column($menus[$id], 'name');
+            }
+            return $n;
+        }, $nodes);
     }
 
     /** DATA FLOW section of the module docstring (ADK-specific mechanics). */
@@ -1387,6 +1489,7 @@ TXT;
             $docById[$dn['id']] = $dn;
         }
         $menus = self::menus($analyzed);
+        $pass = ADKWorkflowNodes::passthroughs($analyzed);
         foreach ($analyzed['agents'] as $id => $ag) {
             $instr = (string) $ag['systemPrompt'];
             // NOTE: ## Skill / skill_content is NOT appended — skills are now
@@ -1417,6 +1520,7 @@ TXT;
             $agentParents = array_values(array_filter(
                 $analyzed['parents'][$id] ?? [],
                 fn($p) => isset($analyzed['agents'][$p]) || isset($analyzed['code'][$p]) || isset($analyzed['playbooks'][$p])
+                    || isset($pass[(string) $p])
             ));
             $parentKeysPy = '[' . implode(', ', array_map(fn($p) => '"node_' . $p . '"', $agentParents)) . ']';
 
@@ -1504,7 +1608,9 @@ TXT;
             // it research agents anchor on their training era (see MAF fix).
             // Callable provider: the prompt is used VERBATIM (braces and all) and the
             // parents' outputs are appended from state at call time.
-            $entry .= "    instruction=_agent_instruction(" . PythonEmitHelpers::pyStr($instr) . ", {$parentKeysPy}),\n";
+            $promptKey = ADKWorkflowNodes::promptKey($analyzed, (string) $id, 'raw_prompt');
+            $entry .= "    instruction=_agent_instruction(" . PythonEmitHelpers::pyStr($instr) . ", {$parentKeysPy}"
+                . ($promptKey === 'raw_prompt' ? '' : ", \"{$promptKey}\"") . "),\n";
             $entry .= "    tools={$toolsPy},\n";
             if ($schemaOnAgent) {
                 $entry .= "    output_schema={$schemaPy},   # the node's output schema\n";
@@ -1861,7 +1967,8 @@ PY;
             foreach ((array) ($analyzed['parents'][$pid] ?? []) as $p) {
                 $p = (string) $p;
                 // Only parents that actually write a state key can be read back.
-                if (isset($analyzed['agents'][$p]) || isset($analyzed['playbooks'][$p]) || isset($analyzed['code'][$p])) {
+                if (isset($analyzed['agents'][$p]) || isset($analyzed['playbooks'][$p]) || isset($analyzed['code'][$p])
+                    || isset(ADKWorkflowNodes::passthroughs($analyzed)[$p])) {
                     $keys[] = '"node_' . $p . '"';
                 }
             }
@@ -1869,6 +1976,7 @@ PY;
             $entry .= "node_{$pid} = _PlaybookAgent(\n";
             $entry .= "    name=\"node_{$pid}\",\n";
             $entry .= "    node_id=\"{$pid}\",\n";
+            $entry .= self::promptKeyArg($analyzed, $pid);
             $entry .= '    source_keys=[' . implode(', ', $keys) . "],\n";
             $entry .= ")";
             $out[(string) $pid] = $entry;
@@ -2083,16 +2191,10 @@ PY;
             }
             $parents = $analyzed['parents'][$id] ?? [];
             $keys = [];
-            $took = [];
             foreach ($parents as $p) {
                 $keys[] = '"node_' . $p . '"';
-                $targets = self::takenExits($analyzed, (string) $p);
-                if ($targets !== null) {
-                    $exits = array_keys(array_filter($targets,
-                        fn($children) => in_array($id, array_map('strval', $children), true)));
-                    $took["node_{$p}"] = ["route_{$p}", array_map('strval', $exits)];
-                }
             }
+            $took = self::tookExits($analyzed, $id);
             $keysPy = '[' . implode(', ', $keys) . ']';
             $tookPy = $took === [] ? '' : ', took=' . PythonEmitHelpers::jsonToPython((object) $took);
 
@@ -2142,6 +2244,9 @@ PY;
                     self::dispatcherEntry($analyzed, $menus, $nested, $cid, $out);
                 }
                 $agent = isset($menus[$cid]) ? "node_{$cid}__dispatch" : "node_{$cid}";
+                if (ADKWorkflowNodes::isInside($analyzed, $cid)) {
+                    $agent = "wf_{$cid}";
+                }
                 $subs[] = $agent;
             } else {
                 $gated = true;
@@ -2154,7 +2259,8 @@ PY;
         foreach ((array) ($analyzed['parents'][$did] ?? []) as $p) {
             if (WorkflowGraphAnalyzer::typeOf($analyzed['byId'][$p] ?? []) === 'start') {
                 $taskKeys[] = '"user_prompt"';
-            } elseif (isset($analyzed['agents'][$p]) || isset($analyzed['code'][$p]) || isset($analyzed['playbooks'][$p])) {
+            } elseif (isset($analyzed['agents'][$p]) || isset($analyzed['code'][$p]) || isset($analyzed['playbooks'][$p])
+                || isset(ADKWorkflowNodes::passthroughs($analyzed)[(string) $p])) {
                 $taskKeys[] = '"node_' . $p . '"';
             }
         }
@@ -2168,6 +2274,7 @@ PY;
         $entry .= "    name=\"node_{$did}__dispatch\",\n";
         $entry .= "    route_key=\"node_{$did}\",\n";
         $entry .= "    node_id=\"{$did}\",\n";
+        $entry .= self::promptKeyArg($analyzed, $did);
         $entry .= '    display=' . PythonEmitHelpers::pyStr(CompiledRuntimeEmit::displayName($analyzed, $did)) . ",\n";
         $dec = $analyzed['decisions'][$did] ?? null;
         if ($dec !== null) {
@@ -2181,6 +2288,9 @@ PY;
         $entry .= "    menu=[" . implode(', ', $entries) . "],\n";
         $entry .= "    sub_agents=[" . implode(', ', $subs) . "],\n";
         $entry .= ")";
+        if (ADKWorkflowNodes::isInside($analyzed, $did)) {
+            $entry .= "\n" . ADKWorkflowNodes::wrapper($analyzed, $did, "node_{$did}__dispatch", true);
+        }
         $out[$did] = $entry;
     }
 
@@ -2200,7 +2310,7 @@ PY;
             $t = WorkflowGraphAnalyzer::typeOf($analyzed['byId'][$id]);
             // 'playbook' is here because the target runs playbook nodes now: a
             // node missing from this list is silently dropped from root_agent.
-            return in_array($t, ['agent', 'agent-template', 'output', 'playbook', 'code'], true);
+            return in_array($t, ['agent', 'agent-template', 'output', 'playbook', 'code', 'passthrough'], true);
         };
         // A dispatcher owns its menu (see dispatcherInstancesBlock): the wrapper
         // stands in for the dispatcher node, and the children it may pick are
@@ -2219,6 +2329,9 @@ PY;
                 }
                 if ($isRunnable($id)) {
                     $var = isset($menus[$id]) ? "node_{$id}__dispatch" : "node_{$id}";
+                    if (ADKWorkflowNodes::isInside($analyzed, $id)) {
+                        $var = "wf_{$id}";
+                    }
                     $rules = self::gateRules($analyzed, $id);
                     if ($rules !== null) {
                         $when = '[' . implode(', ', array_map(fn($r) => '[' . implode(', ', array_map([PythonEmitHelpers::class, 'pyStr'], $r)) . ']', $rules)) . ']';
@@ -2280,6 +2393,13 @@ PY;
         foreach (($analyzed['playbooks'] ?? []) as $nid => $pd) {
             $nodeNames[(string) $nid] = (string) $pd['display'];
         }
+        $steps = ADKWorkflowNodes::used($analyzed);
+        foreach ($nodeNames as $nid => $n) {
+            $nodeNames[$nid] = ADKWorkflowNodes::logName($analyzed, (string) $nid, $n);
+        }
+        foreach (ADKWorkflowNodes::passthroughs($analyzed) as $nid => $p) {
+            $nodeNames[(string) $nid] = $p['name'];
+        }
         $outputIds = [];
         foreach (($analyzed['byId'] ?? []) as $nid => $node) {
             if (WorkflowGraphAnalyzer::typeOf($node) === 'output') {
@@ -2308,6 +2428,7 @@ PY;
             "OUTPUT_IDS = {$outputIdsPy}  # the Output nodes: named \"Output\" in the logs, not timed in the summary\n" .
             "\n" .
             "async def run_workflow(prompt: str, session: str | None = None) -> str:\n" .
+            ($steps ? "    raw_prompt = prompt   # [user_prompt]: the request without the Start's documents\n" : '') .
             "    if START_DOCUMENTS:\n" .
             "        doc_parts = []\n" .
             "        for doc in START_DOCUMENTS:\n" .
@@ -2340,7 +2461,7 @@ PY;
             // Seed the request into state: a node whose only parent is Start has
             // no {node_<id>} to read, and the playbook interpreter falls back to
             // this key for the REQUEST it is asked to execute.
-            "    adk_session = await session_service.create_session(app_name=\"workflow\", user_id=\"local\", state={\"user_prompt\": prompt})\n" .
+            "    adk_session = await session_service.create_session(app_name=\"workflow\", user_id=\"local\", state={\"user_prompt\": prompt" . ($steps ? ", \"raw_prompt\": raw_prompt" : '') . "})\n" .
             "    _run_reset()\n" .
             "    if START_NODE:\n" .
             "        _rec_node_start(START_NODE[0], START_NODE[1], \"start\", input=prompt)\n" .
@@ -2385,6 +2506,8 @@ PY;
             "                final = event.content.parts[0].text or final\n" .
             "                if author in OUTPUT_NODE_KEYS:\n" .
             "                    outputs[author] = event.content.parts[0].text or \"\"\n" .
+            ($steps ? "        _check_workflow_ends((await session_service.get_session(\n"
+                . "            app_name=\"workflow\", user_id=\"local\", session_id=adk_session.id)).state, WORKFLOW_STEPS)\n" : '') .
             "        if OUTPUT_NODE_KEYS:   # the answer: the first Output by node id that answered (the editor's and server's rule)\n" .
             "            final = next((outputs[k] for k in sorted(outputs, key=lambda k: (len(k), k)) if outputs[k]), \"\")\n" .
             "        final = final or _RUN[\"unrouted\"]   # nothing reached the Output: why the dispatcher did not route\n" .

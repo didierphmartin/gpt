@@ -130,6 +130,11 @@ final class CompiledWorkflowNodeRefusalTest extends TestCase
     /** @dataProvider refusingTargets */
     public function testEachGeneratorRefuses(string $target): void
     {
+        if ($target === 'Google ADK') {   // compiles them (ADKWorkflowNodes; AdkWorkflowNodeTest runs the programs)
+            self::generate($target, self::db());
+            $this->addToAssertionCount(1);
+            return;
+        }
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage(sprintf(self::MESSAGE, $target));
         self::generate($target, self::db());
