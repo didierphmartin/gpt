@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:372
+# backend/src/AgentTeam/Services/ADKGenerator.php:385
 copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model call goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util
@@ -12,7 +12,7 @@ copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     _copilot_spec.loader.exec_module(copilot_bridge)
     os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:390
+# backend/src/AgentTeam/Services/ADKGenerator.php:403
 withCopilotPlaybookArm__ret = r'''    match p:
         case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
@@ -26,7 +26,7 @@ withCopilotPlaybookArm__ret = r'''    match p:
         case "claude":
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:407
+# backend/src/AgentTeam/Services/ADKGenerator.php:420
 _class__A2A_RUN_NODE = r'''async def _adk_state(agent, text: str) -> dict:
     """Run one ADK agent on `text` in a session of its own; returns the session state after the run (the
     node's answer is state["node_<id>"])."""
@@ -61,7 +61,7 @@ async def run_node(request_text: str, trace) -> dict:
     state = await _adk_state(getattr(W, f"node_{nid}"), request_text)
     return {"text": str(state.get(f"node_{nid}", "")), "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:528
+# backend/src/AgentTeam/Services/ADKGenerator.php:541
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's ADK agent runs, their LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -107,7 +107,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:685
+# backend/src/AgentTeam/Services/ADKGenerator.php:701
 codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -154,7 +154,7 @@ codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:831
+# backend/src/AgentTeam/Services/ADKGenerator.php:904
 gateAgentBlock__ret = r'''class _Gate(BaseAgent):
     """Runs its node only when the workflow reached it: a parent ran (its state key exists) and,
     for a code node with several exits, the exit it took leads here. A node after a choice that
@@ -169,7 +169,7 @@ gateAgentBlock__ret = r'''class _Gate(BaseAgent):
         async for ev in self.sub_agents[0].run_async(ctx):
             yield ev'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:872
+# backend/src/AgentTeam/Services/ADKGenerator.php:945
 modelFactoryBlock__ret = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -187,7 +187,7 @@ modelFactoryBlock__ret = r'''        case "copilot":
         case _:
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:894
+# backend/src/AgentTeam/Services/ADKGenerator.php:967
 keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thinking: str | None = None):
     """Resolve a (provider, model) pair to an ADK model.
 
@@ -255,7 +255,7 @@ keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thin
             # Fallback: best-effort litellm prefixed spec.
             return LiteLlm(model=model if "/" in model else p + "/" + model)'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:998
+# backend/src/AgentTeam/Services/ADKGenerator.php:1071
 skillRunnerBlock__py = (
     '# Skills use the same virtual dirs the browser interpreter provides: "/outputs"\n'
     '# (persisted, mounted to the host outputs folder, bucketed per skill group) and\n'
@@ -367,7 +367,7 @@ skillRunnerBlock__py = (
     'RUN_SKILL_SCRIPT_TOOL = FunctionTool(_run_skill_script)'
 )
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1108
+# backend/src/AgentTeam/Services/ADKGenerator.php:1181
 skillRunnerBlock__ret = r'''
 
 def _read_skill_md(dir_name: str) -> str:
@@ -440,7 +440,7 @@ class _SkillCaptureAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1219
+# backend/src/AgentTeam/Services/ADKGenerator.php:1292
 dataFlowDoc__ret = r'''HOW THIS FILE IS ORGANISED (top to bottom):
   1. _make_model(provider, model)  -- maps a node's provider+model to an ADK model
                                       (Gemini = native string; every other provider goes
@@ -480,7 +480,7 @@ A PLAYBOOK node is an interpreter, not an agent: the model re-decides each
 round from the running transcript of tool calls, and that transcript IS the
 node output, published to session.state like any other node's result.'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1558
+# backend/src/AgentTeam/Services/ADKGenerator.php:1631
 outputSchemaBlock__ret = r'''
 
 class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
@@ -497,7 +497,7 @@ class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
         async for event in self.sub_agents[0].run_async(ctx):
             yield event'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1575
+# backend/src/AgentTeam/Services/ADKGenerator.php:1648
 outputSchemaBlock__ret_2 = r'''class _StructuredAnswer:
     """A node's output schema, applied through ADK's LlmAgent(output_schema=...): ADK sends the JSON Schema to the
     provider (Gemini: response schema; Claude / OpenAI through LiteLLM: response_format json_schema) and parses the
@@ -586,7 +586,7 @@ class _SchemaLlmAgent(LlmAgent):
                 raise
             raise RuntimeError(f"{self.name}: the answer is not the JSON its output schema asks for ({e})") from e'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1674
+# backend/src/AgentTeam/Services/ADKGenerator.php:1747
 passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
     """Output (fan-in) node: emit the parent(s) result VERBATIM -- no LLM -- so
     formatting such as HTML is preserved. A single parent is passed through
@@ -610,7 +610,7 @@ passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1711
+# backend/src/AgentTeam/Services/ADKGenerator.php:1784
 playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
     """Runs one playbook node and publishes its transcript as the node output."""
     node_id: str = ""
@@ -621,14 +621,16 @@ playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
         parents = [("parent", str(ctx.session.state.get(k, ""))) for k in self.source_keys]
         request = _pb_request_text(parents, ctx.session.state.get("user_prompt", ""))
         text = await run_playbook_node(pb, request)
+        # The editor's exits: a run that resolved takes "done", any other "failed" (a _Gate reads route_<id>).
+        route = "done" if text.rstrip().endswith("[playbook run: resolved]") else "failed"
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=text)]),
-            actions=EventActions(state_delta={"node_" + self.node_id: text}),
+            actions=EventActions(state_delta={"node_" + self.node_id: text, "route_" + self.node_id: route}),
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1778
+# backend/src/AgentTeam/Services/ADKGenerator.php:1853
 dispatcherAgentBlock__ret = (
     'class _DispatcherAgent(BaseAgent):\n'
     '    """DISPATCHER node: run the chooser, then run ONLY the child it named.\n'
@@ -666,6 +668,26 @@ dispatcherAgentBlock__ret = (
     '            if r is not None and r.available():\n'
     '                return c["provider"]\n'
     '        return "llm"\n'
+    '\n'
+    '    def _task(self, st) -> str:\n'
+    '        """What the dispatcher was given: its parents\' outputs on this run, else the request."""\n'
+    '        task = "\\n\\n".join(str(st.get(k, "")) for k in self.task_keys if str(st.get(k, "")).strip())\n'
+    '        return task or str(st.get("user_prompt", ""))\n'
+    '\n'
+    '    def _routed(self, chosen, text: str, notes: str = "") -> dict:\n'
+    '        """The state a route leaves: what the chosen child reads, which child it is (the _Gate of a child with\n'
+    '        other parents too) and the routed-request words its instruction gets."""\n'
+    '        name = str(chosen[1])\n'
+    '        words = ("\\n\\n## Routed request\\n"\n'
+    '                 f\'The dispatcher "{self.display}" reviewed this request and routed it to you, "{name}", \'\n'
+    '                 f\'because it falls under your responsibility. Handle it yourself as "{name}". \'\n'
+    '                 "Do not redirect the requester to another department or agent, and do not ask who should handle it."\n'
+    '                 + (f"\\nNotes from the dispatcher: {notes}" if notes else ""))\n'
+    '        return {self.route_key: text, "route_" + self.node_id: str(chosen[0]), "routed_node_" + str(chosen[0]): words}\n'
+    '\n'
+    '    def _child(self, chosen):\n'
+    '        """The chosen child nested here; None for one that runs in its own layer."""\n'
+    '        return next((a for a in self.sub_agents[1:] if a.name == str(chosen[2])), None)\n'
     '\n'
     '    async def _run_async_impl(self, ctx):\n'
     '        _rec_node_start(self.node_id, self.display, "agent")\n'
@@ -707,28 +729,26 @@ dispatcherAgentBlock__ret = (
     '            )\n'
     '            return\n'
     '        notes = "\\n".join(lines[1:]).strip()\n'
-    '        task = "\\n\\n".join(str(ctx.session.state.get(k, "")) for k in self.task_keys\n'
-    '                           if str(ctx.session.state.get(k, "")).strip())\n'
-    '        text = (task or reply) + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")\n'
+    '        text = (self._task(ctx.session.state) or reply) + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")\n'
     '        print(f"[node] [{self.name}] routed to {str(chosen[1])!r}"\n'
     '              + (f" -- notes: {notes[:120]!r}" if notes else ""), flush=True)\n'
     '        yield Event(\n'
     '            author=self.name,\n'
     '            content=types.Content(role="model", parts=[types.Part(text=text)]),\n'
-    '            actions=EventActions(state_delta={self.route_key: text}),\n'
+    '            actions=EventActions(state_delta=self._routed(chosen, text, notes)),\n'
     '        )\n'
     '        _rec_node_complete(self.node_id, self.display, "agent", output=text,\n'
     '                           route={"id": str(chosen[0]), "name": str(chosen[1])})\n'
-    '        picked = next(a for a in self.sub_agents[1:] if a.name == str(chosen[2]))\n'
-    '        async for ev in picked.run_async(ctx):\n'
-    '            yield ev\n'
+    '        picked = self._child(chosen)\n'
+    '        if picked is not None:\n'
+    '            async for ev in picked.run_async(ctx):\n'
+    '                yield ev\n'
     '\n'
     '    async def _run_decision(self, ctx, key: str):\n'
     '        """Decision model `key` only (no LLM turn): routed -> that child; unclear / low confidence -> the\n'
     '        unclear branch when set, else the run stops here ("Not classified"); anything else stops it (Error)."""\n'
     '        st = ctx.session.state\n'
-    '        task = "\\n\\n".join(str(st.get(k, "")) for k in self.task_keys\n'
-    '                           if str(st.get(k, "")).strip()) or str(st.get("user_prompt", ""))\n'
+    '        task = self._task(st)\n'
     '        targets = [{"id": str(e[0]), "name": str(e[1]), "description": ""} for e in self.menu]\n'
     '        router = self._router(key)\n'
     '        if router is None:\n'
@@ -771,11 +791,12 @@ dispatcherAgentBlock__ret = (
     '        yield Event(\n'
     '            author=self.name,\n'
     '            content=types.Content(role="model", parts=[types.Part(text=task)]),\n'
-    '            actions=EventActions(state_delta={self.route_key: task}),\n'
+    '            actions=EventActions(state_delta=self._routed(chosen, task)),\n'
     '        )\n'
-    '        picked = next(a for a in self.sub_agents[1:] if a.name == str(chosen[2]))\n'
-    '        async for ev in picked.run_async(ctx):\n'
-    '            yield ev'
+    '        picked = self._child(chosen)\n'
+    '        if picked is not None:\n'
+    '            async for ev in picked.run_async(ctx):\n'
+    '                yield ev'
 )
 
 SHA256 = {
@@ -793,6 +814,6 @@ SHA256 = {
     'outputSchemaBlock__ret': 'a313cfb0e40bcfde8607076ef769bd308fa8877cb99b3861672997e89a927453',
     'outputSchemaBlock__ret_2': '25f3d8a8e7d85d4231b936682c30e98fdd1400d6a54d69c2bc2ad19e7233663b',
     'passThroughAgentBlock__ret': '282fe3768ee5ad60e5c3c00a3ca45ab23e4dd6b0c4acd11602f0157d572d8090',
-    'playbookAgentBlock__ret': '988a748490a103ef4d33cb7676129fb99cbef9f45254b5c44f33681fc3e458bd',
-    'dispatcherAgentBlock__ret': 'adbbd243a728280f2e03d835c5e64386e13c5bc007fd369a2a6df9475ae09acd',
+    'playbookAgentBlock__ret': '98046fdedabd0313e3ee06c3b2b5cb26ecb8fbc7fb3e4dd768dbc62bcf8a40d9',
+    'dispatcherAgentBlock__ret': '2e28473596dc4ed8bcf3cec3ae184378ce514cfb5bc6b4e269a690a678a060ef',
 }

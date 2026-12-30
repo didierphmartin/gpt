@@ -17,6 +17,7 @@ import { LangGraphPackage, SkillsRoot } from './compiler/LangGraphPackage';
 import { LangGraphRuntime } from './compiler/LangGraphRuntime';
 import { ADKPackage } from './compiler/ADKPackage';
 import { CopilotCompile } from './compiler/CopilotCompile';
+import { CodeNodeEmit } from './CodeNodeEmit';
 
 /** What the generator reads a workflow, its graph and its agents through (WorkflowRepository, WorkflowGraphRepository, AgentRepository). */
 export interface ADKRepositories {
@@ -170,6 +171,12 @@ export class ADKGenerator {
       }
       PlaybookEmit.refuseLangGraphOnly(pnode, (await this.graphRepo.getGraph(workflowId))['edges'] ?? []);
       playbooks[strval(pid)] = PlaybookEmit.nodeData(pnode, await analyzer.availableToolsById(userId), defaults, userId);
+      const exits = pnode['config']?.['exits'] ?? null;
+      if (is_array(exits) && count(exits) > 0) {   // done / failed: its children are gated on the exit taken
+        analyzed['playbookExits'] ??= oarr();
+        analyzed['playbookExits'][strval(pid)] = CodeNodeEmit.exitTargets(strval(pid), values(exits).map(strval),
+          (await this.graphRepo.getGraph(workflowId))['edges'] ?? []);
+      }
     }
 
     return this.withLlmAccessApplied(await CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, db, this.agentRepo,
@@ -382,6 +389,14 @@ export class ADKGenerator {
   static async a2aPackage(analyzedIn: any, documentFiles: any = [], skillsRoot: SkillsRoot | null = null): Promise<any> {
     CompiledA2AEmit.refuse(analyzedIn);
     const analyzed: any = oarr(entries(analyzedIn));   // PHP passes the array by value
+    for (const [pid, targets] of entries(toArr(analyzed['playbookExits'] ?? []))) {
+      if (values(targets).some((children) => count(children) > 0)) {
+        throw new Error('Playbook node "' + CompiledRuntimeEmit.displayName(analyzed, strval(pid))
+          + '": nodes after its exits are not supported by the ADK A2A packaging yet. Compile this workflow'
+          + ' as a single file or with agents in separate files.');
+      }
+    }
+    analyzed['dispatchMenus'] = ADKGenerator.menus(analyzed);   // the orchestrator's menus are ADK's
     analyzed['package'] = true;
     const runNodes = oarr(keysOf(CompiledA2AEmit.layout(analyzed)).map((k) => [k, ADKGenerator.A2A_RUN_NODE] as [string, string]));
     const files = await ADKPackage.files(analyzed, skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles, 'a2a');
@@ -560,6 +575,9 @@ async def run_node(request_text: str, trace) -> dict:
 
   /** Emit the file header: module docstring + all top-level imports. */
   private static headerBlock(analyzed: any): string {
+    // A dispatcher's chosen child is told who routed the request to it (the editor's routedPrompt).
+    const routed = count(ADKGenerator.menus(analyzed)) === 0 ? ''
+      : '\n        text += str(ctx.state.get("routed_" + ctx.agent_name.removesuffix("_agent"), ""))   # routed here by a dispatcher';
     // Copilot mode: the bridge starts here, once per process, after the .env (COPILOT_GITHUB_TOKEN) is read.
     const copilot = CopilotCompile.isCopilot(analyzed) ? '\n' + ADKGenerator.copilotBridgeStart() : '';
     const esc = (s: string): string => str_replace(['"""', '\\'], ["'''", '\\\\'], s);
@@ -622,7 +640,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
     """
     def _instr(ctx):
         text = ("Current date: " + _TODAY + ". Treat this as 'now'; "
-                "prefer your tools for current data over memory.\n\n" + prompt)
+                "prefer your tools for current data over memory.\n\n" + prompt)${routed}
         for key in parent_keys:
             text += "\n\n## Input from " + key + "\n" + str(ctx.state.get(key, ""))
         return text
@@ -729,24 +747,72 @@ def _agent_instruction(prompt: str, parent_keys: list):
   }
 
   /**
-   * The nodes downstream of a choice: a child of a code node with several exits, of a dispatcher's
-   * nested menu child, or of a node already downstream of one. Only these get a _Gate.
+   * The dispatch menus as this target routes them: agent and code children only (the editor's
+   * _wfDispatchTargets and DispatchRouting::targets: a playbook on a dispatcher's link is not a
+   * branch). A dispatcher with no such child is a plain agent.
+   */
+  static menus(analyzed: any): any {
+    const out: any = oarr();
+    for (const [did, targets] of entries(GraphAnalyzer.dispatchMenus(analyzed)['menus'])) {
+      const kept = values(targets).filter((t: any) => CompiledRuntimeEmit.menuNestable(analyzed, strval(t['id'])));
+      if (kept.length > 0) {
+        out[strval(did)] = kept;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The menu children that run inside their dispatcher, child id => dispatcher id: those with no
+   * other parent. ADK gives an agent one parent, so a child that other nodes also lead to (two
+   * dispatchers sharing a branch) stays in its layer behind a _Gate on the dispatcher's route.
+   */
+  static nestedTargets(analyzed: any): Record<string, string> {
+    const out: Record<string, string> = Object.create(null);
+    for (const [did, targets] of entries(ADKGenerator.menus(analyzed))) {
+      for (const t of values(targets)) {
+        const cid = strval(t['id']);
+        const parents = new Set(values(dig(analyzed, 'parents', cid) ?? []).map(strval));
+        if (parents.size === 1 && parents.has(strval(did))) {
+          out[cid] = strval(did);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** exit => child ids of a node that takes one exit (a code node with several, a playbook with exits), else null. */
+  private static takenExits(analyzed: any, id: string): any {
+    if (count(dig(analyzed, 'code', id, 'exits') ?? []) > 1) {
+      return analyzed['code'][id]['exit_targets'];
+    }
+    return dig(analyzed, 'playbookExits', id);
+  }
+
+  /**
+   * The nodes downstream of a choice: a child of a node with exits, a dispatcher's child, or a node
+   * already downstream of one. Only these get a _Gate (a child nested in its dispatcher needs none).
    */
   private static conditionalNodes(analyzed: any): Record<string, boolean> {
-    const nested: Record<string, boolean> = {};
-    for (const targets of values(GraphAnalyzer.dispatchMenus(analyzed)['menus'])) {
-      for (const t of values(targets)) {
-        if (CompiledRuntimeEmit.menuNestable(analyzed, strval(t['id']))) {
-          nested[strval(t['id'])] = true;
-        }
+    const menus = ADKGenerator.menus(analyzed);
+    const nested = ADKGenerator.nestedTargets(analyzed);
+    const targets = new Set<string>();
+    for (const menu of values(menus)) {
+      for (const t of values(menu)) {
+        targets.add(strval(t['id']));
       }
     }
     const cond: any = oarr();
     for (const n0 of values(analyzed['order'] ?? [])) {
       const n = strval(n0);
+      if (targets.has(n) && !(n in nested)) {
+        cond[n] = true;
+        continue;
+      }
       for (const p0 of values(dig(analyzed, 'parents', n) ?? [])) {
         const p = strval(p0);
-        if (count(dig(analyzed, 'code', p, 'exits') ?? []) > 1 || Object.hasOwn(nested, p) || has(cond, p)) {
+        if (ADKGenerator.takenExits(analyzed, p) !== null || p in nested || has(cond, p)
+          || (has(menus, p) && isset(analyzed, 'playbooks', n))) {
           cond[n] = true;
           break;
         }
@@ -757,24 +823,30 @@ def _agent_instruction(prompt: str, parent_keys: list):
 
   /**
    * A conditional node's _Gate rules [parent_key, route_key, exit] (any one holding runs it), or null:
-   * Start -> ["user_prompt", "", ""]; a code node with several exits -> one rule per exit leading here;
-   * any other parent -> it ran.
+   * Start -> ["user_prompt", "", ""]; a node with exits -> one rule per exit leading here; a
+   * dispatcher -> it chose this node (never, for a playbook: it is not a branch, so it is skipped
+   * once a route is taken); any other parent -> it ran.
    */
   static gateRules(analyzed: any, id: string): string[][] | null {
     if (!has(ADKGenerator.conditionalNodes(analyzed), id)) {
       return null;
     }
+    const menus = ADKGenerator.menus(analyzed);
     const rules: string[][] = [];
     for (const p0 of values(dig(analyzed, 'parents', id) ?? [])) {
       const p = strval(p0);
+      const exits = ADKGenerator.takenExits(analyzed, p);
+      const isTarget = values(dig(menus, p) ?? []).some((t: any) => strval(t['id']) === id);
       if (GraphAnalyzer.typeOf(dig(analyzed, 'byId', p) ?? []) === 'start') {
         rules.push(['user_prompt', '', '']);
-      } else if (count(dig(analyzed, 'code', p, 'exits') ?? []) > 1) {
-        for (const [exit, children] of entries(analyzed['code'][p]['exit_targets'])) {
+      } else if (exits !== null) {
+        for (const [exit, children] of entries(exits)) {
           if (in_array(id, values(children).map(strval), true)) {
             rules.push([`node_${p}`, `route_${p}`, strval(exit)]);
           }
         }
+      } else if (isTarget || (has(menus, p) && isset(analyzed, 'playbooks', id))) {
+        rules.push([`node_${p}`, `route_${p}`, id]);
       } else {
         rules.push([`node_${p}`, '', '']);
       }
@@ -1188,7 +1260,7 @@ node output, published to session.state like any other node's result.`;
     for (const dn of ADKGenerator.docNodes(analyzed)) {
       docById[strval(dn['id'])] = dn;
     }
-    const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
+    const menus = ADKGenerator.menus(analyzed);
     for (const [id, ag0] of entries(analyzed['agents'])) {
       const ag: any = oarr(entries(ag0));   // PHP copies $ag: the clamps below change only this node's view
       let instr = strval(ag['systemPrompt']);
@@ -1218,7 +1290,7 @@ node output, published to session.state like any other node's result.`;
       // callable instruction bypasses injection (bypass_state_injection),
       // the same route the skill steps already use.
       const agentParents = values(dig(analyzed, 'parents', id) ?? []).filter(
-        (p: any) => isset(analyzed, 'agents', strval(p)) || isset(analyzed, 'code', strval(p)),
+        (p: any) => isset(analyzed, 'agents', strval(p)) || isset(analyzed, 'code', strval(p)) || isset(analyzed, 'playbooks', strval(p)),
       );
       const parentKeysPy = '[' + agentParents.map((p: any) => '"node_' + strval(p) + '"').join(', ') + ']';
 
@@ -1428,7 +1500,7 @@ node output, published to session.state like any other node's result.`;
     if (!is_array(schema) || !is_array(schema['schema'] ?? null)) {
       return null;
     }
-    return has(GraphAnalyzer.dispatchMenus(analyzed)['menus'], id) ? null : schema;
+    return has(ADKGenerator.menus(analyzed), id) ? null : schema;
   }
 
   /** A tool-less _SchemaLlmAgent turn on the node's model and budget: inputKey's answer as the schema's JSON, to outKey. */
@@ -1621,10 +1693,12 @@ class _SchemaLlmAgent(LlmAgent):
         parents = [("parent", str(ctx.session.state.get(k, ""))) for k in self.source_keys]
         request = _pb_request_text(parents, ctx.session.state.get("user_prompt", ""))
         text = await run_playbook_node(pb, request)
+        # The editor's exits: a run that resolved takes "done", any other "failed" (a _Gate reads route_<id>).
+        route = "done" if text.rstrip().endswith("[playbook run: resolved]") else "failed"
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=text)]),
-            actions=EventActions(state_delta={"node_" + self.node_id: text}),
+            actions=EventActions(state_delta={"node_" + self.node_id: text, "route_" + self.node_id: route}),
             turn_complete=True,
         )`;
   }
@@ -1704,6 +1778,26 @@ class _SchemaLlmAgent(LlmAgent):
                 return c["provider"]
         return "llm"
 
+    def _task(self, st) -> str:
+        """What the dispatcher was given: its parents' outputs on this run, else the request."""
+        task = "\n\n".join(str(st.get(k, "")) for k in self.task_keys if str(st.get(k, "")).strip())
+        return task or str(st.get("user_prompt", ""))
+
+    def _routed(self, chosen, text: str, notes: str = "") -> dict:
+        """The state a route leaves: what the chosen child reads, which child it is (the _Gate of a child with
+        other parents too) and the routed-request words its instruction gets."""
+        name = str(chosen[1])
+        words = ("\n\n## Routed request\n"
+                 f'The dispatcher "{self.display}" reviewed this request and routed it to you, "{name}", '
+                 f'because it falls under your responsibility. Handle it yourself as "{name}". '
+                 "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+                 + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+        return {self.route_key: text, "route_" + self.node_id: str(chosen[0]), "routed_node_" + str(chosen[0]): words}
+
+    def _child(self, chosen):
+        """The chosen child nested here; None for one that runs in its own layer."""
+        return next((a for a in self.sub_agents[1:] if a.name == str(chosen[2])), None)
+
     async def _run_async_impl(self, ctx):
         _rec_node_start(self.node_id, self.display, "agent")
         mode = self._mode()
@@ -1744,28 +1838,26 @@ class _SchemaLlmAgent(LlmAgent):
             )
             return
         notes = "\n".join(lines[1:]).strip()
-        task = "\n\n".join(str(ctx.session.state.get(k, "")) for k in self.task_keys
-                           if str(ctx.session.state.get(k, "")).strip())
-        text = (task or reply) + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        text = (self._task(ctx.session.state) or reply) + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
         print(f"[node] [{self.name}] routed to {str(chosen[1])!r}"
               + (f" -- notes: {notes[:120]!r}" if notes else ""), flush=True)
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=text)]),
-            actions=EventActions(state_delta={self.route_key: text}),
+            actions=EventActions(state_delta=self._routed(chosen, text, notes)),
         )
         _rec_node_complete(self.node_id, self.display, "agent", output=text,
                            route={"id": str(chosen[0]), "name": str(chosen[1])})
-        picked = next(a for a in self.sub_agents[1:] if a.name == str(chosen[2]))
-        async for ev in picked.run_async(ctx):
-            yield ev
+        picked = self._child(chosen)
+        if picked is not None:
+            async for ev in picked.run_async(ctx):
+                yield ev
 
     async def _run_decision(self, ctx, key: str):
         """Decision model ${'`'}key${'`'} only (no LLM turn): routed -> that child; unclear / low confidence -> the
         unclear branch when set, else the run stops here ("Not classified"); anything else stops it (Error)."""
         st = ctx.session.state
-        task = "\n\n".join(str(st.get(k, "")) for k in self.task_keys
-                           if str(st.get(k, "")).strip()) or str(st.get("user_prompt", ""))
+        task = self._task(st)
         targets = [{"id": str(e[0]), "name": str(e[1]), "description": ""} for e in self.menu]
         router = self._router(key)
         if router is None:
@@ -1808,11 +1900,12 @@ class _SchemaLlmAgent(LlmAgent):
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=task)]),
-            actions=EventActions(state_delta={self.route_key: task}),
+            actions=EventActions(state_delta=self._routed(chosen, task)),
         )
-        picked = next(a for a in self.sub_agents[1:] if a.name == str(chosen[2]))
-        async for ev in picked.run_async(ctx):
-            yield ev`;
+        picked = self._child(chosen)
+        if picked is not None:
+            async for ev in picked.run_async(ctx):
+                yield ev`;
   }
 
   /**
@@ -1833,8 +1926,9 @@ class _SchemaLlmAgent(LlmAgent):
       for (const p0 of values(parents)) {
         const p = strval(p0);
         keys.push('"node_' + p + '"');
-        if (count(dig(analyzed, 'code', p, 'exits') ?? []) > 1) {
-          const exits = entries(analyzed['code'][p]['exit_targets'])
+        const targets = ADKGenerator.takenExits(analyzed, p);
+        if (targets !== null) {
+          const exits = entries(targets)
             .filter(([, children]) => in_array(id, values(children).map(strval), true))
             .map(([exit]) => strval(exit));
           took[`node_${p}`] = [`route_${p}`, exits];
@@ -1861,57 +1955,73 @@ class _SchemaLlmAgent(LlmAgent):
    * the workflow has no dispatcher.
    */
   private static dispatcherInstancesBlock(analyzed: any): string {
-    const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
-    if (count(menus) === 0) {
-      return '';
+    const menus = ADKGenerator.menus(analyzed);
+    const nested = ADKGenerator.nestedTargets(analyzed);
+    const out = new Map<string, string>();   // insertion order, as PHP's array
+    for (const [did] of entries(menus)) {
+      ADKGenerator.dispatcherEntry(analyzed, menus, nested, strval(did), out);
     }
-    const out: string[] = [];
-    for (const [did0, targets] of entries(menus)) {
-      const did = strval(did0);
-      // Only children this target actually emits can be nested: a playbook
-      // on the menu has no agent here, so routing to it runs nothing --
-      // the same outcome as the node being skipped anywhere else.
-      const menuEntries: string[] = [];
-      const subs = [`node_${did}`];
-      for (const t of values(targets)) {
-        const cid = strval(t['id']);
-        if (!CompiledRuntimeEmit.menuNestable(analyzed, cid)) {
-          continue;
+    return [...out.values()].join('\n\n');
+  }
+
+  /** Appends did's wrapper to out, after those of the dispatchers nested in its menu (Python defines them first). */
+  private static dispatcherEntry(analyzed: any, menus: any, nested: Record<string, string>, did: string,
+    out: Map<string, string>): void {
+    if (out.has(did)) {
+      return;
+    }
+    const menuEntries: string[] = [];
+    const subs = [`node_${did}`];
+    let gated = false;
+    for (const t of values(menus[did])) {
+      const cid = strval(t['id']);
+      let agent = '';   // runs in its own layer, behind a _Gate
+      if (nested[cid] === did) {
+        if (has(menus, cid)) {
+          ADKGenerator.dispatcherEntry(analyzed, menus, nested, cid, out);
         }
-        menuEntries.push('[' + PythonEmitHelpers.pyStr(cid) + ', '
-          + PythonEmitHelpers.pyStr(strval(t['name'])) + ', '
-          + PythonEmitHelpers.pyStr(`node_${cid}`) + ']');
-        subs.push(`node_${cid}`);
+        agent = has(menus, cid) ? `node_${cid}__dispatch` : `node_${cid}`;
+        subs.push(agent);
+      } else {
+        gated = true;
       }
-      if (subs.length < 2) {
-        continue;   // nothing routable -- leave the node as a plain agent
-      }
-      const taskKeys = values(dig(analyzed, 'parents', did) ?? []).filter(
-        (p: any) => isset(analyzed, 'agents', strval(p)) || isset(analyzed, 'code', strval(p)),
-      );
-      const taskKeysPy = '[' + taskKeys.map((p: any) => '"node_' + strval(p) + '"').join(', ') + ']';
-      let entry = `# DISPATCHER ${did}: the chooser plus its menu. Only the child it names runs;\n`;
-      entry += '# the others are never scheduled (they are NOT in a layer of their own).\n';
-      entry += `node_${did}__dispatch = _DispatcherAgent(\n`;
-      entry += `    name="node_${did}__dispatch",\n`;
-      entry += `    route_key="node_${did}",\n`;
-      entry += `    node_id="${did}",\n`;
-      entry += '    display=' + PythonEmitHelpers.pyStr(CompiledRuntimeEmit.displayName(analyzed, did)) + ',\n';
-      const dec = dig(analyzed, 'decisions', did);
-      if (dec !== null) {
-        entry += '    routing_mode=' + PythonEmitHelpers.pyStr(strval(dec['routing_mode'])) + ',\n';
-        entry += '    decision=' + (count(dec['decision']) === 0 ? '[]' : PythonEmitHelpers.jsonToPython(dec['decision'])) + ',\n';
-        entry += '    decision_question=' + PythonEmitHelpers.pyStr(strval(dec['decision_question'])) + ',\n';
-        entry += '    min_confidence=' + var_export_scalar(new PhpFloat(floatval(dec['min_confidence']))) + ',\n';
-        entry += '    unclear_branch=' + PythonEmitHelpers.pyStr(strval(dec['unclear_branch'])) + ',\n';
-      }
-      entry += `    task_keys=${taskKeysPy},\n`;
-      entry += '    menu=[' + menuEntries.join(', ') + '],\n';
-      entry += '    sub_agents=[' + subs.join(', ') + '],\n';
-      entry += ')';
-      out.push(entry);
+      menuEntries.push('[' + PythonEmitHelpers.pyStr(cid) + ', '
+        + PythonEmitHelpers.pyStr(strval(t['name'])) + ', '
+        + PythonEmitHelpers.pyStr(agent) + ']');
     }
-    return out.join('\n\n');
+    const taskKeys: string[] = [];
+    for (const p0 of values(dig(analyzed, 'parents', did) ?? [])) {
+      const p = strval(p0);
+      if (GraphAnalyzer.typeOf(dig(analyzed, 'byId', p) ?? []) === 'start') {
+        taskKeys.push('"user_prompt"');
+      } else if (isset(analyzed, 'agents', p) || isset(analyzed, 'code', p) || isset(analyzed, 'playbooks', p)) {
+        taskKeys.push('"node_' + p + '"');
+      }
+    }
+    const taskKeysPy = '[' + taskKeys.join(', ') + ']';
+    let entry = `# DISPATCHER ${did}: the chooser plus its menu. Only the child it names runs;\n`;
+    entry += '# the others are never scheduled (they are NOT in a layer of their own).\n';
+    if (gated) {
+      entry += '# A child with other parents too (agent "") runs in its layer, gated on this dispatcher\'s route.\n';
+    }
+    entry += `node_${did}__dispatch = _DispatcherAgent(\n`;
+    entry += `    name="node_${did}__dispatch",\n`;
+    entry += `    route_key="node_${did}",\n`;
+    entry += `    node_id="${did}",\n`;
+    entry += '    display=' + PythonEmitHelpers.pyStr(CompiledRuntimeEmit.displayName(analyzed, did)) + ',\n';
+    const dec = dig(analyzed, 'decisions', did);
+    if (dec !== null) {
+      entry += '    routing_mode=' + PythonEmitHelpers.pyStr(strval(dec['routing_mode'])) + ',\n';
+      entry += '    decision=' + (count(dec['decision']) === 0 ? '[]' : PythonEmitHelpers.jsonToPython(dec['decision'])) + ',\n';
+      entry += '    decision_question=' + PythonEmitHelpers.pyStr(strval(dec['decision_question'])) + ',\n';
+      entry += '    min_confidence=' + var_export_scalar(new PhpFloat(floatval(dec['min_confidence']))) + ',\n';
+      entry += '    unclear_branch=' + PythonEmitHelpers.pyStr(strval(dec['unclear_branch'])) + ',\n';
+    }
+    entry += `    task_keys=${taskKeysPy},\n`;
+    entry += '    menu=[' + menuEntries.join(', ') + '],\n';
+    entry += '    sub_agents=[' + subs.join(', ') + '],\n';
+    entry += ')';
+    out.set(did, entry);
   }
 
   /**
@@ -1936,25 +2046,18 @@ class _SchemaLlmAgent(LlmAgent):
     // NOT layer members -- ADK gives an agent exactly one parent, and
     // leaving them in a ParallelAgent is precisely the fan-out a dispatcher
     // is not.
-    const dispatch = GraphAnalyzer.dispatchMenus(analyzed);
-    const nested: Record<string, boolean> = {};
-    for (const targets of values(dispatch['menus'])) {
-      for (const t of values(targets)) {
-        if (CompiledRuntimeEmit.menuNestable(analyzed, strval(t['id']))) {
-          nested[strval(t['id'])] = true;
-        }
-      }
-    }
+    const menus = ADKGenerator.menus(analyzed);
+    const nested = ADKGenerator.nestedTargets(analyzed);
     const layerExprs: string[] = [];
     for (const [k, layer] of entries(analyzed['layers'])) {
       const vars: string[] = [];
       for (const id0 of values(layer)) {
         const id = strval(id0);
-        if (Object.hasOwn(nested, id)) {
+        if (id in nested) {
           continue;
         }
         if (isRunnable(id)) {
-          let v = has(dispatch['menus'], id) ? `node_${id}__dispatch` : `node_${id}`;
+          let v = has(menus, id) ? `node_${id}__dispatch` : `node_${id}`;
           const rules = ADKGenerator.gateRules(analyzed, id);
           if (rules !== null) {
             const when = '[' + rules.map((r) => '[' + r.map((x) => PythonEmitHelpers.pyStr(x)).join(', ') + ']').join(', ') + ']';

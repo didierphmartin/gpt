@@ -108,6 +108,11 @@ class ADKGenerator
             PlaybookEmit::refuseLangGraphOnly($pnode, $this->graphRepo->getGraph($workflowId)['edges'] ?? []);
             $analyzed['playbooks'][(string) $pid] =
                 PlaybookEmit::nodeData($pnode, $analyzer->availableToolsById($userId), $defaults, $userId);
+            $exits = $pnode['config']['exits'] ?? null;
+            if (is_array($exits) && $exits !== []) {   // done / failed: its children are gated on the exit taken
+                $analyzed['playbookExits'][(string) $pid] = CodeNodeEmit::exitTargets((string) $pid,
+                    array_values(array_map('strval', $exits)), $this->graphRepo->getGraph($workflowId)['edges'] ?? []);
+            }
         }
 
         return $this->withLlmAccessApplied(CompiledRuntimeEmit::analyzeRuntime($analyzed, $analyzer, $this->db, $this->agentRepo,
@@ -336,6 +341,14 @@ class ADKGenerator
     public static function a2aPackage(array $analyzed, array $documentFiles = [], string|\Closure|null $skillsRoot = null): array
     {
         CompiledA2AEmit::refuse($analyzed);
+        foreach ((array) ($analyzed['playbookExits'] ?? []) as $pid => $targets) {
+            if (array_filter($targets)) {
+                throw new \RuntimeException('Playbook node "' . CompiledRuntimeEmit::displayName($analyzed, (string) $pid)
+                    . '": nodes after its exits are not supported by the ADK A2A packaging yet. Compile this workflow'
+                    . ' as a single file or with agents in separate files.');
+            }
+        }
+        $analyzed['dispatchMenus'] = self::menus($analyzed);   // the orchestrator's menus are ADK's
         $analyzed['package'] = true;
         $runNodes = array_map(fn() => self::A2A_RUN_NODE, CompiledA2AEmit::layout($analyzed));
         $files = ADKPackage::files($analyzed, $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles, 'a2a');
@@ -602,6 +615,9 @@ PY . "\nMlflowTracing.start(" . PythonEmitHelpers::pyStr((string) $analyzed['wor
             'storage' => ['enabled' => !empty($analyzed['outputStorageEnabled']), 'folder' => $analyzed['outputFolder'] ?? null],
         ]));
         $mlflow = self::mlflowTracingBlock($analyzed);
+        // A dispatcher's chosen child is told who routed the request to it (the editor's routedPrompt).
+        $routed = self::menus($analyzed) === [] ? ''
+            : "\n        text += str(ctx.state.get(\"routed_\" + ctx.agent_name.removesuffix(\"_agent\"), \"\"))   # routed here by a dispatcher";
         // Copilot mode: the bridge starts here, once per process, after the .env (COPILOT_GITHUB_TOKEN) is read.
         $copilot = CopilotCompile::isCopilot($analyzed) ? "\n" . self::copilotBridgeStart() : '';
         return <<<PY
@@ -646,7 +662,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
     """
     def _instr(ctx):
         text = ("Current date: " + _TODAY + ". Treat this as 'now'; "
-                "prefer your tools for current data over memory.\\n\\n" + prompt)
+                "prefer your tools for current data over memory.\\n\\n" + prompt){$routed}
         for key in parent_keys:
             text += "\\n\\n## Input from " + key + "\\n" + str(ctx.state.get(key, ""))
         return text
@@ -765,25 +781,76 @@ PY;
 
 
     /**
-     * The nodes downstream of a choice: a child of a code node with several exits, of a dispatcher's
-     * nested menu child, or of a node already downstream of one. Only these get a _Gate.
+     * The dispatch menus as this target routes them: agent and code children only (the editor's
+     * _wfDispatchTargets and DispatchRouting::targets: a playbook on a dispatcher's link is not a
+     * branch). A dispatcher with no such child is a plain agent.
+     */
+    public static function menus(array $analyzed): array
+    {
+        $out = [];
+        foreach (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] as $did => $targets) {
+            $targets = array_values(array_filter($targets,
+                fn($t) => CompiledRuntimeEmit::menuNestable($analyzed, (string) $t['id'])));
+            if ($targets !== []) {
+                $out[$did] = $targets;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * The menu children that run inside their dispatcher, [child id => dispatcher id]: those with no
+     * other parent. ADK gives an agent one parent, so a child that other nodes also lead to (two
+     * dispatchers sharing a branch) stays in its layer behind a _Gate on the dispatcher's route.
+     */
+    public static function nestedTargets(array $analyzed): array
+    {
+        $out = [];
+        foreach (self::menus($analyzed) as $did => $targets) {
+            foreach ($targets as $t) {
+                $cid = (string) $t['id'];
+                if (array_values(array_unique(array_map('strval', (array) ($analyzed['parents'][$cid] ?? [])))) === [(string) $did]) {
+                    $out[$cid] = (string) $did;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** [exit => child ids] of a node that takes one exit (a code node with several, a playbook with exits), else null. */
+    private static function takenExits(array $analyzed, string $id): ?array
+    {
+        if (count($analyzed['code'][$id]['exits'] ?? []) > 1) {
+            return $analyzed['code'][$id]['exit_targets'];
+        }
+        return $analyzed['playbookExits'][$id] ?? null;
+    }
+
+    /**
+     * The nodes downstream of a choice: a child of a node with exits, a dispatcher's child, or a node
+     * already downstream of one. Only these get a _Gate (a child nested in its dispatcher needs none).
      */
     private static function conditionalNodes(array $analyzed): array
     {
-        $nested = [];
-        foreach (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] as $targets) {
-            foreach ($targets as $t) {
-                if (CompiledRuntimeEmit::menuNestable($analyzed, (string) $t['id'])) {
-                    $nested[(string) $t['id']] = true;
-                }
+        $menus = self::menus($analyzed);
+        $nested = self::nestedTargets($analyzed);
+        $targets = [];
+        foreach ($menus as $menu) {
+            foreach ($menu as $t) {
+                $targets[(string) $t['id']] = true;
             }
         }
         $cond = [];
         foreach ((array) ($analyzed['order'] ?? []) as $n) {
             $n = (string) $n;
+            if (isset($targets[$n]) && !isset($nested[$n])) {
+                $cond[$n] = true;
+                continue;
+            }
             foreach ((array) ($analyzed['parents'][$n] ?? []) as $p) {
                 $p = (string) $p;
-                if (count($analyzed['code'][$p]['exits'] ?? []) > 1 || isset($nested[$p]) || isset($cond[$p])) {
+                if (self::takenExits($analyzed, $p) !== null || isset($nested[$p]) || isset($cond[$p])
+                    || (isset($menus[$p]) && isset($analyzed['playbooks'][$n]))) {
                     $cond[$n] = true;
                     break;
                 }
@@ -794,25 +861,31 @@ PY;
 
     /**
      * A conditional node's _Gate rules [parent_key, route_key, exit] (any one holding runs it), or null:
-     * Start -> ["user_prompt", "", ""]; a code node with several exits -> one rule per exit leading here;
-     * any other parent -> it ran.
+     * Start -> ["user_prompt", "", ""]; a node with exits -> one rule per exit leading here; a
+     * dispatcher -> it chose this node (never, for a playbook: it is not a branch, so it is skipped
+     * once a route is taken); any other parent -> it ran.
      */
     public static function gateRules(array $analyzed, string $id): ?array
     {
         if (!isset(self::conditionalNodes($analyzed)[$id])) {
             return null;
         }
+        $menus = self::menus($analyzed);
         $rules = [];
         foreach ((array) ($analyzed['parents'][$id] ?? []) as $p) {
             $p = (string) $p;
+            $exits = self::takenExits($analyzed, $p);
+            $isTarget = in_array($id, array_map(fn($t) => (string) $t['id'], $menus[$p] ?? []), true);
             if (WorkflowGraphAnalyzer::typeOf($analyzed['byId'][$p] ?? []) === 'start') {
                 $rules[] = ['user_prompt', '', ''];
-            } elseif (count($analyzed['code'][$p]['exits'] ?? []) > 1) {
-                foreach ($analyzed['code'][$p]['exit_targets'] as $exit => $children) {
+            } elseif ($exits !== null) {
+                foreach ($exits as $exit => $children) {
                     if (in_array($id, array_map('strval', $children), true)) {
                         $rules[] = ["node_{$p}", "route_{$p}", (string) $exit];
                     }
                 }
+            } elseif ($isTarget || (isset($menus[$p]) && isset($analyzed['playbooks'][$id]))) {
+                $rules[] = ["node_{$p}", "route_{$p}", $id];
             } else {
                 $rules[] = ["node_{$p}", '', ''];
             }
@@ -1266,7 +1339,7 @@ TXT;
         foreach (self::docNodes($analyzed) as $dn) {
             $docById[$dn['id']] = $dn;
         }
-        $menus = WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
+        $menus = self::menus($analyzed);
         foreach ($analyzed['agents'] as $id => $ag) {
             $instr = (string) $ag['systemPrompt'];
             // NOTE: ## Skill / skill_content is NOT appended — skills are now
@@ -1296,7 +1369,7 @@ TXT;
             // the same route the skill steps already use.
             $agentParents = array_values(array_filter(
                 $analyzed['parents'][$id] ?? [],
-                fn($p) => isset($analyzed['agents'][$p]) || isset($analyzed['code'][$p])
+                fn($p) => isset($analyzed['agents'][$p]) || isset($analyzed['code'][$p]) || isset($analyzed['playbooks'][$p])
             ));
             $parentKeysPy = '[' . implode(', ', array_map(fn($p) => '"node_' . $p . '"', $agentParents)) . ']';
 
@@ -1507,7 +1580,7 @@ TXT;
         if (!is_array($schema) || !is_array($schema['schema'] ?? null)) {
             return null;
         }
-        return isset(WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'][$id]) ? null : $schema;
+        return isset(self::menus($analyzed)[$id]) ? null : $schema;
     }
 
     /** A tool-less _SchemaLlmAgent turn on the node's model and budget: $inputKey's answer as the schema's JSON, to $outKey. */
@@ -1719,10 +1792,12 @@ class _PlaybookAgent(BaseAgent):
         parents = [("parent", str(ctx.session.state.get(k, ""))) for k in self.source_keys]
         request = _pb_request_text(parents, ctx.session.state.get("user_prompt", ""))
         text = await run_playbook_node(pb, request)
+        # The editor's exits: a run that resolved takes "done", any other "failed" (a _Gate reads route_<id>).
+        route = "done" if text.rstrip().endswith("[playbook run: resolved]") else "failed"
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=text)]),
-            actions=EventActions(state_delta={"node_" + self.node_id: text}),
+            actions=EventActions(state_delta={"node_" + self.node_id: text, "route_" + self.node_id: route}),
             turn_complete=True,
         )
 PY;
@@ -1813,6 +1888,26 @@ class _DispatcherAgent(BaseAgent):
                 return c["provider"]
         return "llm"
 
+    def _task(self, st) -> str:
+        """What the dispatcher was given: its parents' outputs on this run, else the request."""
+        task = "\n\n".join(str(st.get(k, "")) for k in self.task_keys if str(st.get(k, "")).strip())
+        return task or str(st.get("user_prompt", ""))
+
+    def _routed(self, chosen, text: str, notes: str = "") -> dict:
+        """The state a route leaves: what the chosen child reads, which child it is (the _Gate of a child with
+        other parents too) and the routed-request words its instruction gets."""
+        name = str(chosen[1])
+        words = ("\n\n## Routed request\n"
+                 f'The dispatcher "{self.display}" reviewed this request and routed it to you, "{name}", '
+                 f'because it falls under your responsibility. Handle it yourself as "{name}". '
+                 "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+                 + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+        return {self.route_key: text, "route_" + self.node_id: str(chosen[0]), "routed_node_" + str(chosen[0]): words}
+
+    def _child(self, chosen):
+        """The chosen child nested here; None for one that runs in its own layer."""
+        return next((a for a in self.sub_agents[1:] if a.name == str(chosen[2])), None)
+
     async def _run_async_impl(self, ctx):
         _rec_node_start(self.node_id, self.display, "agent")
         mode = self._mode()
@@ -1853,28 +1948,26 @@ class _DispatcherAgent(BaseAgent):
             )
             return
         notes = "\n".join(lines[1:]).strip()
-        task = "\n\n".join(str(ctx.session.state.get(k, "")) for k in self.task_keys
-                           if str(ctx.session.state.get(k, "")).strip())
-        text = (task or reply) + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        text = (self._task(ctx.session.state) or reply) + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
         print(f"[node] [{self.name}] routed to {str(chosen[1])!r}"
               + (f" -- notes: {notes[:120]!r}" if notes else ""), flush=True)
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=text)]),
-            actions=EventActions(state_delta={self.route_key: text}),
+            actions=EventActions(state_delta=self._routed(chosen, text, notes)),
         )
         _rec_node_complete(self.node_id, self.display, "agent", output=text,
                            route={"id": str(chosen[0]), "name": str(chosen[1])})
-        picked = next(a for a in self.sub_agents[1:] if a.name == str(chosen[2]))
-        async for ev in picked.run_async(ctx):
-            yield ev
+        picked = self._child(chosen)
+        if picked is not None:
+            async for ev in picked.run_async(ctx):
+                yield ev
 
     async def _run_decision(self, ctx, key: str):
         """Decision model `key` only (no LLM turn): routed -> that child; unclear / low confidence -> the
         unclear branch when set, else the run stops here ("Not classified"); anything else stops it (Error)."""
         st = ctx.session.state
-        task = "\n\n".join(str(st.get(k, "")) for k in self.task_keys
-                           if str(st.get(k, "")).strip()) or str(st.get("user_prompt", ""))
+        task = self._task(st)
         targets = [{"id": str(e[0]), "name": str(e[1]), "description": ""} for e in self.menu]
         router = self._router(key)
         if router is None:
@@ -1917,11 +2010,12 @@ class _DispatcherAgent(BaseAgent):
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=task)]),
-            actions=EventActions(state_delta={self.route_key: task}),
+            actions=EventActions(state_delta=self._routed(chosen, task)),
         )
-        picked = next(a for a in self.sub_agents[1:] if a.name == str(chosen[2]))
-        async for ev in picked.run_async(ctx):
-            yield ev
+        picked = self._child(chosen)
+        if picked is not None:
+            async for ev in picked.run_async(ctx):
+                yield ev
 PY;
     }
 
@@ -1945,8 +2039,9 @@ PY;
             $took = [];
             foreach ($parents as $p) {
                 $keys[] = '"node_' . $p . '"';
-                if (count($analyzed['code'][$p]['exits'] ?? []) > 1) {
-                    $exits = array_keys(array_filter($analyzed['code'][$p]['exit_targets'],
+                $targets = self::takenExits($analyzed, (string) $p);
+                if ($targets !== null) {
+                    $exits = array_keys(array_filter($targets,
                         fn($children) => in_array($id, array_map('strval', $children), true)));
                     $took["node_{$p}"] = ["route_{$p}", array_map('strval', $exits)];
                 }
@@ -1974,58 +2069,72 @@ PY;
      */
     private static function dispatcherInstancesBlock(array $analyzed): string
     {
-        $menus = WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
-        if ($menus === []) {
-            return '';
-        }
+        $menus = self::menus($analyzed);
+        $nested = self::nestedTargets($analyzed);
         $out = [];
-        foreach ($menus as $did => $targets) {
-            $did = (string) $did;
-            // Only children this target actually emits can be nested: a playbook
-            // on the menu has no agent here, so routing to it runs nothing --
-            // the same outcome as the node being skipped anywhere else.
-            $entries = [];
-            $subs    = ["node_{$did}"];
-            foreach ($targets as $t) {
-                $cid = (string) $t['id'];
-                if (!CompiledRuntimeEmit::menuNestable($analyzed, $cid)) {
-                    continue;
-                }
-                $entries[] = '[' . PythonEmitHelpers::pyStr($cid) . ', '
-                    . PythonEmitHelpers::pyStr((string) $t['name']) . ', '
-                    . PythonEmitHelpers::pyStr("node_{$cid}") . ']';
-                $subs[] = "node_{$cid}";
-            }
-            if (count($subs) < 2) {
-                continue;   // nothing routable -- leave the node as a plain agent
-            }
-            $taskKeys = array_values(array_filter(
-                $analyzed['parents'][$did] ?? [],
-                fn($p) => isset($analyzed['agents'][$p]) || isset($analyzed['code'][$p])
-            ));
-            $taskKeysPy = '[' . implode(', ', array_map(fn($p) => '"node_' . $p . '"', $taskKeys)) . ']';
-            $entry  = "# DISPATCHER {$did}: the chooser plus its menu. Only the child it names runs;\n";
-            $entry .= "# the others are never scheduled (they are NOT in a layer of their own).\n";
-            $entry .= "node_{$did}__dispatch = _DispatcherAgent(\n";
-            $entry .= "    name=\"node_{$did}__dispatch\",\n";
-            $entry .= "    route_key=\"node_{$did}\",\n";
-            $entry .= "    node_id=\"{$did}\",\n";
-            $entry .= '    display=' . PythonEmitHelpers::pyStr(CompiledRuntimeEmit::displayName($analyzed, $did)) . ",\n";
-            $dec = $analyzed['decisions'][$did] ?? null;
-            if ($dec !== null) {
-                $entry .= '    routing_mode=' . PythonEmitHelpers::pyStr($dec['routing_mode']) . ",\n";
-                $entry .= '    decision=' . ($dec['decision'] === [] ? '[]' : PythonEmitHelpers::jsonToPython($dec['decision'])) . ",\n";
-                $entry .= '    decision_question=' . PythonEmitHelpers::pyStr($dec['decision_question']) . ",\n";
-                $entry .= '    min_confidence=' . var_export((float) $dec['min_confidence'], true) . ",\n";
-                $entry .= '    unclear_branch=' . PythonEmitHelpers::pyStr($dec['unclear_branch']) . ",\n";
-            }
-            $entry .= "    task_keys={$taskKeysPy},\n";
-            $entry .= "    menu=[" . implode(', ', $entries) . "],\n";
-            $entry .= "    sub_agents=[" . implode(', ', $subs) . "],\n";
-            $entry .= ")";
-            $out[] = $entry;
+        foreach (array_keys($menus) as $did) {
+            self::dispatcherEntry($analyzed, $menus, $nested, (string) $did, $out);
         }
         return implode("\n\n", $out);
+    }
+
+    /** Appends $did's wrapper to $out, after those of the dispatchers nested in its menu (Python defines them first). */
+    private static function dispatcherEntry(array $analyzed, array $menus, array $nested, string $did, array &$out): void
+    {
+        if (isset($out[$did])) {
+            return;
+        }
+        $entries = [];
+        $subs    = ["node_{$did}"];
+        $gated   = false;
+        foreach ($menus[$did] as $t) {
+            $cid = (string) $t['id'];
+            $agent = '';   // runs in its own layer, behind a _Gate
+            if (($nested[$cid] ?? null) === $did) {
+                if (isset($menus[$cid])) {
+                    self::dispatcherEntry($analyzed, $menus, $nested, $cid, $out);
+                }
+                $agent = isset($menus[$cid]) ? "node_{$cid}__dispatch" : "node_{$cid}";
+                $subs[] = $agent;
+            } else {
+                $gated = true;
+            }
+            $entries[] = '[' . PythonEmitHelpers::pyStr($cid) . ', '
+                . PythonEmitHelpers::pyStr((string) $t['name']) . ', '
+                . PythonEmitHelpers::pyStr($agent) . ']';
+        }
+        $taskKeys = [];
+        foreach ((array) ($analyzed['parents'][$did] ?? []) as $p) {
+            if (WorkflowGraphAnalyzer::typeOf($analyzed['byId'][$p] ?? []) === 'start') {
+                $taskKeys[] = '"user_prompt"';
+            } elseif (isset($analyzed['agents'][$p]) || isset($analyzed['code'][$p]) || isset($analyzed['playbooks'][$p])) {
+                $taskKeys[] = '"node_' . $p . '"';
+            }
+        }
+        $taskKeysPy = '[' . implode(', ', $taskKeys) . ']';
+        $entry  = "# DISPATCHER {$did}: the chooser plus its menu. Only the child it names runs;\n";
+        $entry .= "# the others are never scheduled (they are NOT in a layer of their own).\n";
+        if ($gated) {
+            $entry .= "# A child with other parents too (agent \"\") runs in its layer, gated on this dispatcher's route.\n";
+        }
+        $entry .= "node_{$did}__dispatch = _DispatcherAgent(\n";
+        $entry .= "    name=\"node_{$did}__dispatch\",\n";
+        $entry .= "    route_key=\"node_{$did}\",\n";
+        $entry .= "    node_id=\"{$did}\",\n";
+        $entry .= '    display=' . PythonEmitHelpers::pyStr(CompiledRuntimeEmit::displayName($analyzed, $did)) . ",\n";
+        $dec = $analyzed['decisions'][$did] ?? null;
+        if ($dec !== null) {
+            $entry .= '    routing_mode=' . PythonEmitHelpers::pyStr($dec['routing_mode']) . ",\n";
+            $entry .= '    decision=' . ($dec['decision'] === [] ? '[]' : PythonEmitHelpers::jsonToPython($dec['decision'])) . ",\n";
+            $entry .= '    decision_question=' . PythonEmitHelpers::pyStr($dec['decision_question']) . ",\n";
+            $entry .= '    min_confidence=' . var_export((float) $dec['min_confidence'], true) . ",\n";
+            $entry .= '    unclear_branch=' . PythonEmitHelpers::pyStr($dec['unclear_branch']) . ",\n";
+        }
+        $entry .= "    task_keys={$taskKeysPy},\n";
+        $entry .= "    menu=[" . implode(', ', $entries) . "],\n";
+        $entry .= "    sub_agents=[" . implode(', ', $subs) . "],\n";
+        $entry .= ")";
+        $out[$did] = $entry;
     }
 
     /**
@@ -2051,15 +2160,8 @@ PY;
         // NOT layer members -- ADK gives an agent exactly one parent, and
         // leaving them in a ParallelAgent is precisely the fan-out a dispatcher
         // is not.
-        $dispatch = WorkflowGraphAnalyzer::dispatchMenus($analyzed);
-        $nested = [];
-        foreach ($dispatch['menus'] as $did => $targets) {
-            foreach ($targets as $t) {
-                if (CompiledRuntimeEmit::menuNestable($analyzed, (string) $t['id'])) {
-                    $nested[(string) $t['id']] = true;
-                }
-            }
-        }
+        $menus = self::menus($analyzed);
+        $nested = self::nestedTargets($analyzed);
         $layerExprs = [];
         foreach ($analyzed['layers'] as $k => $layer) {
             $vars = [];
@@ -2069,7 +2171,7 @@ PY;
                     continue;
                 }
                 if ($isRunnable($id)) {
-                    $var = isset($dispatch['menus'][$id]) ? "node_{$id}__dispatch" : "node_{$id}";
+                    $var = isset($menus[$id]) ? "node_{$id}__dispatch" : "node_{$id}";
                     $rules = self::gateRules($analyzed, $id);
                     if ($rules !== null) {
                         $when = '[' . implode(', ', array_map(fn($r) => '[' . implode(', ', array_map([PythonEmitHelpers::class, 'pyStr'], $r)) . ']', $rules)) . ']';

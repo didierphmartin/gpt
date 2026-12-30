@@ -38,7 +38,8 @@ class CompiledA2AEmit:
     @classmethod
     def layout(cls, analyzed: dict) -> dict:
         """node id => {display, kind, file, port, index[, menu]}, one per agent / dispatcher / playbook node."""
-        menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
+        # A target that routes differently passes its own menus (ADK: no playbook branches).
+        menus = analyzed['dispatchMenus'] if 'dispatchMenus' in analyzed else WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
         out: dict = {}
         i = 0
         for nid in analyzed.get('order') or []:

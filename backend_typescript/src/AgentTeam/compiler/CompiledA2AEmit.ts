@@ -66,7 +66,8 @@ export class CompiledA2AEmit
      * 8701 + index (A2A_BASE_PORT moves the range).
      */
     static layout(analyzed: any): Record<string, A2AServerEntry> {
-        const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
+        // A target that routes differently passes its own menus (ADK: no playbook branches).
+        const menus = analyzed['dispatchMenus'] ?? GraphAnalyzer.dispatchMenus(analyzed)['menus'];
         const out: Record<string, A2AServerEntry> = oarr();
         let i = 0;
         for (const rawNid of values(toArr(analyzed['order'] ?? []))) {

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from app.agent_team.services.code_node_emit import CodeNodeEmit
 from app.agent_team.services.compiled_a2a_emit import CompiledA2AEmit
 from app.agent_team.services.compiled_architecture_doc import CompiledArchitectureDoc
 from app.agent_team.services.compiled_package import CompiledPackage
@@ -146,6 +147,10 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             PlaybookEmit.refuseLangGraphOnly(pnode, self.graphRepo.getGraph(workflowId).get('edges') or [])
             analyzed['playbooks'][str(pid)] = PlaybookEmit.nodeData(pnode, analyzer.availableToolsById(userId),
                                                                     defaults, userId)
+            exits = _d(pnode.get('config')).get('exits')
+            if _l(exits):   # done / failed: its children are gated on the exit taken
+                analyzed.setdefault('playbookExits', {})[str(pid)] = CodeNodeEmit.exitTargets(
+                    str(pid), [php_strval(x) for x in _l(exits)], self.graphRepo.getGraph(workflowId).get('edges') or [])
 
         return self._withLlmAccessApplied(CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
                                                   self.graphRepo.getGraph(workflowId), workflowId, userId))
@@ -327,6 +332,12 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         """The A2A package of an analysis (no database)."""
         CompiledA2AEmit.refuse(analyzed)
         analyzed = dict(analyzed)
+        for pid, targets in _d(analyzed.get('playbookExits')).items():
+            if any(_l(children) for children in _d(targets).values()):
+                raise RuntimeError('Playbook node "' + CompiledRuntimeEmit.displayName(analyzed, php_strval(pid))
+                                   + '": nodes after its exits are not supported by the ADK A2A packaging yet. Compile this workflow'
+                                   + ' as a single file or with agents in separate files.')
+        analyzed['dispatchMenus'] = cls.menus(analyzed)   # the orchestrator's menus are ADK's
         analyzed['package'] = True
         runNodes = {nid: T._class__A2A_RUN_NODE for nid in CompiledA2AEmit.layout(analyzed)}
         root = skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot()
@@ -452,6 +463,9 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             },
             'storage': {'enabled': bool(analyzed.get('outputStorageEnabled')), 'folder': analyzed.get('outputFolder')},
         }))
+        # A dispatcher's chosen child is told who routed the request to it (the editor's routedPrompt).
+        routed = ('' if not cls.menus(analyzed) else
+                  '\n        text += str(ctx.state.get("routed_" + ctx.agent_name.removesuffix("_agent"), ""))   # routed here by a dispatcher')
         # Copilot mode: the bridge starts here, once per process, after the .env (COPILOT_GITHUB_TOKEN) is read.
         copilot = '\n' + T.copilotBridgeStart__ret if CopilotCompile.isCopilot(analyzed) else ''
         return f'''"""Standalone Google ADK workflow: {name}
@@ -495,7 +509,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
     """
     def _instr(ctx):
         text = ("Current date: " + _TODAY + ". Treat this as 'now'; "
-                "prefer your tools for current data over memory.\\n\\n" + prompt)
+                "prefer your tools for current data over memory.\\n\\n" + prompt){routed}
         for key in parent_keys:
             text += "\\n\\n## Input from " + key + "\\n" + str(ctx.state.get(key, ""))
         return text
@@ -546,38 +560,81 @@ def _agent_instruction(prompt: str, parent_keys: list):
         return out
 
     @staticmethod
-    def _conditionalNodes(analyzed: dict) -> dict:
-        """The nodes downstream of a choice: a child of a code node with several exits, of a dispatcher's
-        nested menu child, or of a node already downstream of one. Only these get a _Gate."""
-        nested: dict = {}
-        for targets in WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus'].values():
+    def menus(analyzed: dict) -> dict:
+        """The dispatch menus as this target routes them: agent and code children only (the editor's
+        _wfDispatchTargets and DispatchRouting::targets: a playbook on a dispatcher's link is not a
+        branch). A dispatcher with no such child is a plain agent."""
+        out: dict = {}
+        for did, targets in WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus'].items():
+            kept = [t for t in targets if CompiledRuntimeEmit.menuNestable(analyzed, php_strval(t['id']))]
+            if kept:
+                out[php_strval(did)] = kept
+        return out
+
+    @classmethod
+    def nestedTargets(cls, analyzed: dict) -> dict:
+        """The menu children that run inside their dispatcher, child id => dispatcher id: those with no
+        other parent. ADK gives an agent one parent, so a child that other nodes also lead to (two
+        dispatchers sharing a branch) stays in its layer behind a _Gate on the dispatcher's route."""
+        out: dict = {}
+        for did, targets in cls.menus(analyzed).items():
             for t in targets:
-                if CompiledRuntimeEmit.menuNestable(analyzed, php_strval(t['id'])):
-                    nested[php_strval(t['id'])] = True
+                cid = php_strval(t['id'])
+                if {php_strval(p) for p in _l(_d(analyzed.get('parents')).get(cid))} == {did}:
+                    out[cid] = did
+        return out
+
+    @staticmethod
+    def _takenExits(analyzed: dict, id_: str):
+        """exit => child ids of a node that takes one exit (a code node with several, a playbook with exits), else None."""
+        if _count(_code_exits(analyzed, id_)) > 1:
+            return analyzed['code'][id_]['exit_targets']
+        return _d(analyzed.get('playbookExits')).get(id_)
+
+    @classmethod
+    def _conditionalNodes(cls, analyzed: dict) -> dict:
+        """The nodes downstream of a choice: a child of a node with exits, a dispatcher's child, or a node
+        already downstream of one. Only these get a _Gate (a child nested in its dispatcher needs none)."""
+        menus = cls.menus(analyzed)
+        nested = cls.nestedTargets(analyzed)
+        targets = {php_strval(t['id']) for menu in menus.values() for t in menu}
+        playbooks = _d(analyzed.get('playbooks'))
         cond: dict = {}
         for n in _l(analyzed.get('order')):
             n = php_strval(n)
+            if n in targets and n not in nested:
+                cond[n] = True
+                continue
             for p in _l(_d(analyzed.get('parents')).get(n)):
                 p = php_strval(p)
-                if _count(_code_exits(analyzed, p)) > 1 or p in nested or p in cond:
+                if (cls._takenExits(analyzed, p) is not None or p in nested or p in cond
+                        or (p in menus and n in playbooks)):
                     cond[n] = True
                     break
         return cond
 
     @classmethod
     def gateRules(cls, analyzed: dict, id_: str):
-        """A conditional node's _Gate rules [parent_key, route_key, exit], or None."""
+        """A conditional node's _Gate rules [parent_key, route_key, exit] (any one holding runs it), or None:
+        Start -> ["user_prompt", "", ""]; a node with exits -> one rule per exit leading here; a
+        dispatcher -> it chose this node (never, for a playbook: it is not a branch, so it is skipped
+        once a route is taken); any other parent -> it ran."""
         if id_ not in cls._conditionalNodes(analyzed):
             return None
+        menus = cls.menus(analyzed)
         rules = []
         for p in _l(_d(analyzed.get('parents')).get(id_)):
             p = php_strval(p)
+            exits = cls._takenExits(analyzed, p)
+            isTarget = id_ in [php_strval(t['id']) for t in menus.get(p, [])]
             if WorkflowGraphAnalyzer.typeOf(_d(analyzed.get('byId')).get(p) or {}) == 'start':
                 rules.append(['user_prompt', '', ''])
-            elif _count(_code_exits(analyzed, p)) > 1:
-                for exit_, children in _d(analyzed['code'][p]['exit_targets']).items():
+            elif exits is not None:
+                for exit_, children in _d(exits).items():
                     if id_ in [php_strval(c) for c in _l(children)]:
                         rules.append([f'node_{p}', f'route_{p}', php_strval(exit_)])
+            elif isTarget or (p in menus and id_ in _d(analyzed.get('playbooks'))):
+                rules.append([f'node_{p}', f'route_{p}', id_])
             else:
                 rules.append([f'node_{p}', '', ''])
         return rules
@@ -612,9 +669,10 @@ def _agent_instruction(prompt: str, parent_keys: list):
         """One LlmAgent entry per agent node id (the package puts each in its own file)."""
         out: dict = {}
         docById = {dn['id']: dn for dn in cls._docNodes(analyzed)}
-        menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
+        menus = cls.menus(analyzed)
         agents = _d(analyzed.get('agents'))
         codes = _d(analyzed.get('code'))
+        playbooks = _d(analyzed.get('playbooks'))
         for id_, ag in agents.items():
             ag = dict(ag)
             sid = php_strval(id_)
@@ -631,7 +689,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
 
             # Parent outputs are read from session state by the instruction PROVIDER (_agent_instruction).
             agentParents = [p for p in _l(_d(analyzed.get('parents')).get(sid))
-                            if php_strval(p) in agents or php_strval(p) in codes]
+                            if php_strval(p) in agents or php_strval(p) in codes or php_strval(p) in playbooks]
             parentKeysPy = '[' + ', '.join('"node_' + php_strval(p) + '"' for p in agentParents) + ']'
 
             skills = _l(ag.get('skills'))
@@ -795,7 +853,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
         schema = ag.get('output_schema') if isinstance(ag, dict) else None
         if not isinstance(schema, dict) or not isinstance(schema.get('schema'), dict):
             return None
-        return None if id_ in WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus'] else schema
+        return None if id_ in ADKGenerator.menus(analyzed) else schema
 
     @staticmethod
     def _schemaTurnPy(var: str, model: str, inputKey: str, descPy: str, schemaPy: str, ag: dict, outKey: str) -> str:
@@ -865,8 +923,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
             out[pid] = entry
         return out
 
-    @staticmethod
-    def outputConsolidatorsEntries(analyzed: dict) -> dict:
+    @classmethod
+    def outputConsolidatorsEntries(cls, analyzed: dict) -> dict:
         """Each output node as a non-LLM _PassThroughAgent forwarding its parent(s) output verbatim."""
         out: dict = {}
         for id_, node in _d(analyzed.get('byId')).items():
@@ -877,8 +935,9 @@ def _agent_instruction(prompt: str, parent_keys: list):
             took = PhpObj()
             for p in _l(_d(analyzed.get('parents')).get(id_)):
                 keys.append('"node_' + php_strval(p) + '"')
-                if _count(_code_exits(analyzed, p)) > 1:
-                    exits = [php_strval(e) for e, children in _d(analyzed['code'][php_strval(p)]['exit_targets']).items()
+                targets = cls._takenExits(analyzed, php_strval(p))
+                if targets is not None:
+                    exits = [php_strval(e) for e, children in _d(targets).items()
                              if id_ in [php_strval(c) for c in _l(children)]]
                     took[f'node_{php_strval(p)}'] = [f'route_{php_strval(p)}', exits]
             keysPy = '[' + ', '.join(keys) + ']'
@@ -893,50 +952,64 @@ def _agent_instruction(prompt: str, parent_keys: list):
     def _outputConsolidatorsBlock(cls, analyzed: dict) -> str:
         return '\n\n'.join(cls.outputConsolidatorsEntries(analyzed).values())
 
-    @staticmethod
-    def _dispatcherInstancesBlock(analyzed: dict) -> str:
+    @classmethod
+    def _dispatcherInstancesBlock(cls, analyzed: dict) -> str:
         """One `node_<id>__dispatch = _DispatcherAgent(...)` per dispatcher node; '' when none."""
-        menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
-        if not menus:
-            return ''
-        out = []
-        agents = _d(analyzed.get('agents'))
-        codes = _d(analyzed.get('code'))
-        for did, targets in menus.items():
-            did = php_strval(did)
-            entries = []
-            subs = [f'node_{did}']
-            for t in targets:
-                cid = php_strval(t['id'])
-                if not CompiledRuntimeEmit.menuNestable(analyzed, cid):
-                    continue
-                entries.append('[' + py_str(cid) + ', ' + py_str(php_strval(t['name'])) + ', ' + py_str(f'node_{cid}') + ']')
-                subs.append(f'node_{cid}')
-            if len(subs) < 2:
-                continue   # nothing routable -- leave the node as a plain agent
-            taskKeys = [p for p in _l(_d(analyzed.get('parents')).get(did))
-                        if php_strval(p) in agents or php_strval(p) in codes]
-            taskKeysPy = '[' + ', '.join('"node_' + php_strval(p) + '"' for p in taskKeys) + ']'
-            entry = f'# DISPATCHER {did}: the chooser plus its menu. Only the child it names runs;\n'
-            entry += '# the others are never scheduled (they are NOT in a layer of their own).\n'
-            entry += f'node_{did}__dispatch = _DispatcherAgent(\n'
-            entry += f'    name="node_{did}__dispatch",\n'
-            entry += f'    route_key="node_{did}",\n'
-            entry += f'    node_id="{did}",\n'
-            entry += '    display=' + py_str(CompiledRuntimeEmit.displayName(analyzed, did)) + ',\n'
-            dec = _d(analyzed.get('decisions')).get(did)
-            if dec is not None:
-                entry += '    routing_mode=' + py_str(dec['routing_mode']) + ',\n'
-                entry += '    decision=' + ('[]' if not dec['decision'] else json_to_python(dec['decision'])) + ',\n'
-                entry += '    decision_question=' + py_str(dec['decision_question']) + ',\n'
-                entry += '    min_confidence=' + var_export_float(php_floatval(dec['min_confidence'])) + ',\n'
-                entry += '    unclear_branch=' + py_str(dec['unclear_branch']) + ',\n'
-            entry += f'    task_keys={taskKeysPy},\n'
-            entry += '    menu=[' + ', '.join(entries) + '],\n'
-            entry += '    sub_agents=[' + ', '.join(subs) + '],\n'
-            entry += ')'
-            out.append(entry)
-        return '\n\n'.join(out)
+        menus = cls.menus(analyzed)
+        nested = cls.nestedTargets(analyzed)
+        out: dict = {}
+        for did in menus:
+            cls._dispatcherEntry(analyzed, menus, nested, did, out)
+        return '\n\n'.join(out.values())
+
+    @classmethod
+    def _dispatcherEntry(cls, analyzed: dict, menus: dict, nested: dict, did: str, out: dict) -> None:
+        """Appends did's wrapper to out, after those of the dispatchers nested in its menu (Python defines them first)."""
+        if did in out:
+            return
+        entries = []
+        subs = [f'node_{did}']
+        gated = False
+        for t in menus[did]:
+            cid = php_strval(t['id'])
+            agent = ''   # runs in its own layer, behind a _Gate
+            if nested.get(cid) == did:
+                if cid in menus:
+                    cls._dispatcherEntry(analyzed, menus, nested, cid, out)
+                agent = f'node_{cid}__dispatch' if cid in menus else f'node_{cid}'
+                subs.append(agent)
+            else:
+                gated = True
+            entries.append('[' + py_str(cid) + ', ' + py_str(php_strval(t['name'])) + ', ' + py_str(agent) + ']')
+        taskKeys = []
+        for p in _l(_d(analyzed.get('parents')).get(did)):
+            p = php_strval(p)
+            if WorkflowGraphAnalyzer.typeOf(_d(analyzed.get('byId')).get(p) or {}) == 'start':
+                taskKeys.append('"user_prompt"')
+            elif p in _d(analyzed.get('agents')) or p in _d(analyzed.get('code')) or p in _d(analyzed.get('playbooks')):
+                taskKeys.append('"node_' + p + '"')
+        taskKeysPy = '[' + ', '.join(taskKeys) + ']'
+        entry = f'# DISPATCHER {did}: the chooser plus its menu. Only the child it names runs;\n'
+        entry += '# the others are never scheduled (they are NOT in a layer of their own).\n'
+        if gated:
+            entry += '# A child with other parents too (agent "") runs in its layer, gated on this dispatcher\'s route.\n'
+        entry += f'node_{did}__dispatch = _DispatcherAgent(\n'
+        entry += f'    name="node_{did}__dispatch",\n'
+        entry += f'    route_key="node_{did}",\n'
+        entry += f'    node_id="{did}",\n'
+        entry += '    display=' + py_str(CompiledRuntimeEmit.displayName(analyzed, did)) + ',\n'
+        dec = _d(analyzed.get('decisions')).get(did)
+        if dec is not None:
+            entry += '    routing_mode=' + py_str(dec['routing_mode']) + ',\n'
+            entry += '    decision=' + ('[]' if not dec['decision'] else json_to_python(dec['decision'])) + ',\n'
+            entry += '    decision_question=' + py_str(dec['decision_question']) + ',\n'
+            entry += '    min_confidence=' + var_export_float(php_floatval(dec['min_confidence'])) + ',\n'
+            entry += '    unclear_branch=' + py_str(dec['unclear_branch']) + ',\n'
+        entry += f'    task_keys={taskKeysPy},\n'
+        entry += '    menu=[' + ', '.join(entries) + '],\n'
+        entry += '    sub_agents=[' + ', '.join(subs) + '],\n'
+        entry += ')'
+        out[did] = entry
 
     @classmethod
     def _rootBlock(cls, analyzed: dict) -> str:
@@ -946,12 +1019,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
         def isRunnable(id_: str) -> bool:
             return WorkflowGraphAnalyzer.typeOf(byId[id_]) in ('agent', 'agent-template', 'output', 'playbook', 'code')
 
-        dispatch = WorkflowGraphAnalyzer.dispatchMenus(analyzed)
-        nested: dict = {}
-        for targets in dispatch['menus'].values():
-            for t in targets:
-                if CompiledRuntimeEmit.menuNestable(analyzed, php_strval(t['id'])):
-                    nested[php_strval(t['id'])] = True
+        menus = cls.menus(analyzed)
+        nested = cls.nestedTargets(analyzed)
         layerExprs = []
         layers = analyzed['layers']
         for k, layer in (layers.items() if isinstance(layers, dict) else enumerate(layers)):
@@ -961,7 +1030,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
                 if id_ in nested:
                     continue
                 if isRunnable(id_):
-                    var = f'node_{id_}__dispatch' if id_ in dispatch['menus'] else f'node_{id_}'
+                    var = f'node_{id_}__dispatch' if id_ in menus else f'node_{id_}'
                     rules = cls.gateRules(analyzed, id_)
                     if rules is not None:
                         when = '[' + ', '.join('[' + ', '.join(py_str(x) for x in r) + ']' for r in rules) + ']'

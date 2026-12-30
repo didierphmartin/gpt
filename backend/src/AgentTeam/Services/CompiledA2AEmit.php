@@ -48,7 +48,8 @@ final class CompiledA2AEmit
      */
     public static function layout(array $analyzed): array
     {
-        $menus = WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
+        // A target that routes differently passes its own menus (ADK: no playbook branches).
+        $menus = $analyzed['dispatchMenus'] ?? WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
         $out = [];
         $i = 0;
         foreach ((array) ($analyzed['order'] ?? []) as $nid) {
