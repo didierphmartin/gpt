@@ -465,10 +465,11 @@ class WorkflowGraphAnalyzer:
                 if frm != nid or to == '':
                     continue
                 child = byId.get(to)
-                # A Workflow node is a branch too: its entry (WorkflowNodeGraph), as DispatchRouting has it.
+                # A Workflow node is a branch too: its entry (WorkflowNodeGraph) as DispatchRouting has it.
                 isEntry = (isinstance(child, dict) and WorkflowGraphAnalyzer.typeOf(child) == 'passthrough'
-                           and (child.get('config') or {}).get('role') == 'entry')
-                if not isinstance(child, dict) or (not isEntry and WorkflowGraphAnalyzer.typeOf(child) not in ('agent', 'agent-template', 'playbook', 'code')):
+                           and isinstance(child.get('config'), dict) and child['config'].get('role') == 'entry')
+                if not isinstance(child, dict) or (not isEntry and WorkflowGraphAnalyzer.typeOf(child)
+                                                   not in ('agent', 'agent-template', 'playbook', 'code')):
                     continue
                 targets.append({'id': to, 'name': WorkflowGraphAnalyzer._displayNameOf(child, analyzed, to)})
                 routedBy[to] = nid

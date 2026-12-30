@@ -27,6 +27,7 @@ from app.agent_team.services.compiler_php import PhpObj, json_encode, json_to_py
 from app.agent_team.services.compiler_text import nooa_generator as T
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
+from app.agent_team.services.nooa_workflow_steps import NOOAWorkflowSteps
 from app.agent_team.services.playbook_emit import PlaybookEmit
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
 from app.agent_team.services.run_server_emitter import RunServerEmitter
@@ -86,11 +87,18 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
     def generate(self, workflowId: int, userId: str | None = None) -> dict:
         analyzed = self._analyzeWorkflow(workflowId, userId)
         filename = _filename(analyzed)
+        packageFiles = CompiledPackage.singleFiles(self._withAllDocuments(analyzed), self.TARGET, filename)
         return CompiledArchitectureDoc.attach({
             'filename': filename,
             'code': self.emitNooa(analyzed),
-            'package_files': CompiledPackage.singleFiles(analyzed, self.TARGET, filename),
+            'package_files': NOOAWorkflowSteps.withReadme(packageFiles, analyzed) if NOOAWorkflowSteps.has(analyzed)
+            else packageFiles,
         }, analyzed, 'nooa', 'single')
+
+    @staticmethod
+    def _withAllDocuments(analyzed: dict) -> dict:
+        """analyzed for the files that list what the program reads: the used workflows' Start documents included."""
+        return {**analyzed, 'startDocuments': NOOAWorkflowSteps.documents(analyzed)}
 
     def _analyzeWorkflow(self, workflowId: int, userId: str | None, loopTarget: str = 'NVIDIA OO Agents') -> dict:
         """Everything emitNooa() needs, read from the database at compile time (the program never reads it)."""
@@ -102,7 +110,7 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                 'This workflow is set to swarm orchestration, which NOOA cannot compile. '
                 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             )
-        WorkflowGraphAnalyzer.refuseWorkflowNodes(self.graphRepo.getGraph(workflowId), loopTarget)
+        WorkflowGraphAnalyzer.refuseWorkflowNodes(self.graphRepo.getGraph(workflowId), loopTarget, True)
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
         WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
@@ -138,22 +146,26 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
     def generateA2A(self, workflowId: int, userId: str | None = None) -> dict:
         """A2A: one A2A agent server per node plus an orchestrator -- LangGraph's A2A design (CompiledA2AEmit)."""
         analyzed = self._analyzeWorkflow(workflowId, userId, 'A2A')
+        NOOAWorkflowSteps.refuseA2A(analyzed)
         CompiledA2AEmit.refuse(analyzed)
-        docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
-        analyzed['startDocuments'] = docs['docs']
-        return self.a2aPackage(analyzed, docs['files'],
+        documentFiles = NOOAWorkflowSteps.packageDocuments(analyzed, self.startDocuments)
+        return self.a2aPackage(analyzed, documentFiles,
                                self.skillsRoot if self.skillsRoot is not None else LangGraphPackage.defaultSkillsRoot())
 
     @classmethod
     def a2aPackage(cls, analyzed: dict, documentFiles: list | None = None, skillsRoot: str | None = None) -> dict:
         """The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files."""
+        NOOAWorkflowSteps.refuseA2A(analyzed)
         CompiledA2AEmit.refuse(analyzed)
         analyzed = dict(analyzed)
         analyzed['package'] = True
+        steps = NOOAWorkflowSteps.steps(analyzed)
         runNode = (cls._withOutputSchema(T._class__A2A_RUN_NODE, 'the A2A run_node') if cls._schemaNodes(analyzed)
                    else T._class__A2A_RUN_NODE)
+        if NOOAWorkflowSteps.fillsAnyPrompt(analyzed):
+            runNode = NOOAWorkflowSteps.a2aRunNode(runNode)
         runNodes = {k: runNode for k in CompiledA2AEmit.layout(analyzed)}
-        files = CompiledPackage.files(analyzed, skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
+        files = CompiledPackage.files(cls._withAllDocuments(analyzed), skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
                                       documentFiles or [], cls.TARGET, 'a2a')
         pkg = CompiledA2AEmit.package(
             analyzed, cls.packageFiles(analyzed), runNodes, files,
@@ -165,7 +177,12 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         layout = CompiledA2AEmit.layout(analyzed)
         startId = php_strval(_first(analyzed.get('startNodeId'), ''))
-        outputs = cls._severalOutputs(analyzed, lambda p: p == startId or p in layout)
+        outputs = cls._severalOutputs(analyzed, lambda p: p == startId or p in layout or p in steps)
+        if steps:
+            pkg['files'] = [{'code': NOOAWorkflowSteps.orchestrator(f['code'], cls._a2aGraph(analyzed, layout)),
+                             **{k: v for k, v in f.items() if k != 'code'}}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+            pkg['files'] = NOOAWorkflowSteps.withReadme(pkg['files'], analyzed)
         if outputs:
             pkg['files'] = [{'code': cls._withSeveralOutputs(f['code'], outputs),
                              **{k: v for k, v in f.items() if k != 'code'}}
@@ -178,6 +195,39 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'nooa', 'a2a')
+
+    @staticmethod
+    def _a2aGraph(analyzed: dict, layout: dict) -> dict:
+        """The A2A orchestrator's GRAPH when a workflow is used as a step: CompiledA2AEmit's, with the steps' entries
+        and exits."""
+        steps = NOOAWorkflowSteps.steps(analyzed)
+        startId = php_strval(_first(analyzed.get('startNodeId'), ''))
+        outId = ''
+        for id_, node in analyzed['byId'].items():
+            if WorkflowGraphAnalyzer.typeOf(node) == 'output':
+                outId = php_strval(id_)
+                break
+        parentsMap = analyzed.get('parents') or {}
+
+        def eff(id_: str) -> list:
+            keep = [p for p in (php_strval(p) for p in (parentsMap.get(id_) or []))
+                    if p == startId or p in layout or p in steps]
+            return keep or ([startId] if startId != '' else [])
+
+        nodes: dict = {}
+        layers = []
+        for layer in list(analyzed['layers']):
+            ids = [n for n in (php_strval(n) for n in (layer or [])) if n in layout or n in steps]
+            for n in ids:
+                step = steps.get(n)
+                name = php_strval(step['name'] if step else layout[n]['display'])
+                nodes[n] = {'kind': php_strval(step['role'] if step else layout[n]['kind']), 'name': name,
+                            'parents': eff(n), **NOOAWorkflowSteps.graphFields(analyzed, n, name)}
+            if ids:
+                layers.append(ids)
+        return {'start': startId, 'output': outId, 'output_parents': eff(outId) if outId != '' else [],
+                'sinks': layers[-1] if outId == '' and layers else [], 'layers': layers, 'nodes': PhpObj(nodes),
+                'exits': NOOAWorkflowSteps.exits(analyzed)}
 
     @staticmethod
     def _hasExits(analyzed: dict, nid: str) -> bool:
@@ -283,8 +333,7 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
 
         analyzed = self._analyzeWorkflow(workflowId, userId)
         analyzed['package'] = True
-        docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
-        analyzed['startDocuments'] = docs['docs']
+        documentFiles = NOOAWorkflowSteps.packageDocuments(analyzed, self.startDocuments)
         workflowPy, commonPy, nodeFiles = self.packageFiles(analyzed)
         pkg = RunServerEmitter.package(
             {'code': workflowPy},
@@ -295,8 +344,11 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             True,   # api.py also runs the Start's cron / watch loop: POST /listen, GET /live
         )
         pkg['files'] = pkg['files'] + nodeFiles + CompiledPackage.files(
-            analyzed, self.skillsRoot if self.skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
-            docs['files'], self.TARGET)
+            self._withAllDocuments(analyzed),
+            self.skillsRoot if self.skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
+            documentFiles, self.TARGET)
+        if NOOAWorkflowSteps.has(analyzed):
+            pkg['files'] = NOOAWorkflowSteps.withReadme(pkg['files'], analyzed)
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'nooa', 'modular')
 
     @classmethod
@@ -309,7 +361,8 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         """The script as [runtime parts, assembly parts]: the package's common.py and workflow.py, in the single file's order."""
         hasMcp = not php_empty(analyzed.get('usedCatalog'))
         hasSkills = any(not php_empty(ag.get('skills')) for ag in analyzed['agents'].values())
-        hasDocs = not php_empty(analyzed.get('startDocuments'))
+        hasDocs = bool(NOOAWorkflowSteps.documents(analyzed))
+        hasSteps = NOOAWorkflowSteps.has(analyzed)
         banner = cls._banner
         hasMenus = bool(WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus'])
 
@@ -358,6 +411,11 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                             'Console liveness: run banner, per-node start/done lines, a 15s',
                             'heartbeat naming in-flight nodes, and the closing RUN SUMMARY.'))
         parts.append(T.progressBlock__ret)
+        if hasSteps:
+            parts.append(banner('WORKFLOW STEPS',
+                                'Workflows used as steps of this one, compiled in: their entry and',
+                                'exit, what their nodes see as the user request, and the failures.'))
+            parts.append(NOOAWorkflowSteps.runtimeBlock(NOOAWorkflowSteps.fillsAnyPrompt(analyzed)))
         schemaNodes = cls._schemaNodes(analyzed)
         if schemaNodes:
             parts.append(banner('OUTPUT SCHEMAS',
@@ -415,7 +473,8 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                             'Each node\'s start and completion (a code node\'s exit, a',
                             'dispatcher\'s route) go to GRAPH_RECORDER when the package\'s',
                             'listener set one: runs/ and GET /live, the editor\'s live canvas.'))
-        parts.append(CompiledRuntimeEmit.recordingBlock(analyzed) + '\n\n\n' + CompiledRuntimeEmit.idRecordingHelpers())
+        parts.append(CompiledRuntimeEmit.recordingBlock(analyzed) + '\n\n\n' + CompiledRuntimeEmit.idRecordingHelpers()
+                     + ('\n\n\n' + NOOAWorkflowSteps.recordingBlock(analyzed) if hasSteps else ''))
         parts.append(banner('WORKFLOW GLOBALS',
                             'Identity + the Start node prompt baked as DEFAULT_PROMPT',
                             '(CLI args override it) + output storage settings.'))
@@ -473,14 +532,14 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             'target': 'NVIDIA OO Agents (Python) -- one NOOA Agent class per node, asyncio orchestration',
             'dispatch_supported': True,
             'workflow': analyzed['workflow'],
-            'nodes': PlaybookEmit.docNodes(analyzed),
+            'nodes': NOOAWorkflowSteps.docRows(PlaybookEmit.docNodes(analyzed), analyzed),
             'edges': [[e['from'], e['to']] for e in (analyzed.get('edges') or [])],
             'layers': analyzed.get('layers') or [],
             'data_flow': T.dataFlowDoc__ret,
             'run': {
                 'deps': [CompiledPackage.PIP_REQUIREMENTS] if not php_empty(analyzed.get('package'))
                 else ['# "mcp<2": nooa 0.0.8 targets the mcp 1.x SDK API (mcp 2.0 changed the client yield shape).',
-                      CompiledPackage.pipInstall(analyzed, NOOAGenerator.TARGET)],
+                      CompiledPackage.pipInstall(NOOAGenerator._withAllDocuments(analyzed), NOOAGenerator.TARGET)],
                 'usage': 'python ' + ('workflow.py' if not php_empty(analyzed.get('package')) else _filename(analyzed)) + ' "your prompt here"',
             },
             'storage': {'enabled': not php_empty(analyzed.get('outputStorageEnabled')),
@@ -707,10 +766,13 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                          + f', {maxT}, {temp}, {think})):')
             # NOOA reads the class docstring as a template ({expr} is evaluated, a lone brace crashes) and Python
             # dedents it: the docstring only names the attribute that holds the prompt.
-            lines.append('    "{type(self)._node_prompt}"')
-            lines.append('')
-            lines.append('    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).')
-            lines.append('    _node_prompt = ' + py_str(prompt))
+            if NOOAWorkflowSteps.fillsPrompt(analyzed, id_):
+                lines.extend(NOOAWorkflowSteps.filledPromptLines(prompt))
+            else:
+                lines.append('    "{type(self)._node_prompt}"')
+                lines.append('')
+                lines.append('    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).')
+                lines.append('    _node_prompt = ' + py_str(prompt))
             if hasMcp and serverUrls:
                 lines.append('')
                 lines.append('    # MCP server(s) selected for this node (tools via self).')
@@ -845,7 +907,11 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                 outId = php_strval(id_)
                 break
 
+        steps = NOOAWorkflowSteps.steps(analyzed)
+
         def kind(id_: str):
+            if id_ in steps:
+                return steps[id_]['role']
             if id_ in code:
                 return 'code'
             if id_ in playbooks:
@@ -876,9 +942,11 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                 k = kind(nid)
                 if k is None:
                     continue
-                name = php_strval(_first((code.get(nid) or {}).get('display'), (playbooks.get(nid) or {}).get('display'),
+                name = php_strval(_first((steps.get(nid) or {}).get('name'), (code.get(nid) or {}).get('display'),
+                                         (playbooks.get(nid) or {}).get('display'),
                                          (agents.get(nid) or {}).get('name'), nid))
-                nodes[nid] = {'kind': k, 'name': name, 'parents': eff(nid)}
+                nodes[nid] = {'kind': k, 'name': name, 'parents': eff(nid),
+                              **NOOAWorkflowSteps.graphFields(analyzed, nid, name)}
                 if k == 'dispatcher':
                     nodes[nid]['menu'] = [[php_strval(t['id']), php_strval(t['name'])] for t in menus[nid]]
                 if k == 'playbook' and cls._hasExits(analyzed, nid):
@@ -890,7 +958,8 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         graph = {'start': startId,
                  **({'outputs': outputs} if outputs
                     else {'output': outId, 'output_parents': eff(outId) if outId != '' else []}),
-                 'sinks': layers[-1] if outId == '' and layers else [], 'layers': layers, 'nodes': PhpObj(nodes)}
+                 'sinks': layers[-1] if outId == '' and layers else [], 'layers': layers, 'nodes': PhpObj(nodes),
+                 **({'exits': NOOAWorkflowSteps.exits(analyzed)} if steps else {})}
 
         body = []
         if hasDocs:
@@ -916,13 +985,16 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             ]
         body.append('    return await _run_graph(prompt)')
 
-        return ('GRAPH = ' + json_to_python(graph) + '\n\n\n' + cls._driverBlock(bool(code), bool(menus), bool(outputs)) + '\n\n\n'
+        return ('GRAPH = ' + json_to_python(graph) + '\n\n\n' + cls._driverBlock(bool(code), bool(menus), bool(outputs), bool(steps),
+                                                               NOOAWorkflowSteps.fillsAnyPrompt(analyzed)) + '\n\n\n'
                 + 'async def run_workflow(prompt: str, session: str | None = None) -> str:\n' + '\n'.join(body))
 
     @staticmethod
-    def _driverBlock(hasCode: bool, hasDispatch: bool, severalOutputs: bool) -> str:
+    def _driverBlock(hasCode: bool, hasDispatch: bool, severalOutputs: bool, hasSteps: bool, fillsPrompts: bool) -> str:
         """_run_graph(): walk GRAPH's layers, running the reached nodes of each together; the Output's merge is the answer."""
         py = T.driverBlock__py
+        if hasSteps:
+            py = NOOAWorkflowSteps.driver(py, fillsPrompts)
 
         # A workflow without dispatchers or code nodes gets no branch for them.
         def cut(py: str, frm: str, to: str, keep: bool) -> str:
