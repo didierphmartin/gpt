@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { syncBuiltinESMExports } from 'node:module';
+import nodeModule, { syncBuiltinESMExports } from 'node:module';
 import traceEvents from 'node:trace_events';
 import v8 from 'node:v8';
 import workerThreads from 'node:worker_threads';
@@ -51,7 +51,8 @@ function inputReadable(p) {
 }
 
 /**
- * The node flags for one launch: permission mode, a worker allowed (the MCP worker), and read access only to the
+ * The node flags for one launch: permission mode, a worker allowed (the MCP worker), no code generation from
+ * strings (Function("return globalThis") from any JS object Python holds), and read access only to the
  * launcher scripts, the harness folder, the Pyodide folder (real paths: launch the script and pass both folders by
  * their real paths, as Node's module loader resolves real paths) and each input file. Never fs write, never child
  * process.
@@ -62,7 +63,7 @@ export function nodeFlags(scriptDir, harnessDir, pyodideDir, inputPaths) {
         real(harnessDir), real(pyodideDir),
         ...(inputPaths || []).flatMap(inputReadable),
     ];
-    return ['--permission', '--allow-worker', ...[...new Set(paths)].map((p) => `--allow-fs-read=${p}`)];
+    return ['--permission', '--allow-worker', '--disallow-code-generation-from-strings', ...[...new Set(paths)].map((p) => `--allow-fs-read=${p}`)];
 }
 
 function errorResult(error) {
@@ -97,6 +98,41 @@ export function stageFiles(parents) {
     return { parents: out, staged };
 }
 
+/**
+ * Before the code runs, Python loses every handle on JavaScript that Pyodide leaves lying around: the `js` and
+ * `pyodide_js` modules are unregistered in JS (see runNode) and dropped here from sys.modules, and every module
+ * global, dict value, list item or object attribute that is a JsProxy (pyodide.webloop's scheduleCallback,
+ * pyodide._package_loader's loadedPackages, the JS modules' loaders ...) is set to None. With code generation from strings off (nodeFlags), a JS object reached
+ * anyway gives no route to Node's globalThis.
+ */
+const SCRUB = `
+def _scrub_js():
+    import gc, sys
+    from _pyodide._importhook import jsfinder
+    from pyodide.ffi import JsProxy
+    jsfinder.jsproxies.clear()
+    for name in [m for m in sys.modules if m in ("js", "pyodide_js") or m.startswith("pyodide_js.")]:
+        del sys.modules[name]
+
+    def scrub(d):
+        for k in [k for k, v in d.items() if isinstance(v, JsProxy)]:
+            d[k] = None
+
+    for o in list(sys.modules.values()) + gc.get_objects():
+        try:
+            if isinstance(o, dict):
+                scrub(o)
+            elif isinstance(o, list):
+                o[:] = [None if isinstance(v, JsProxy) else v for v in o]
+            elif isinstance(getattr(o, "__dict__", None), dict):
+                scrub(o.__dict__)
+        except Exception:
+            pass
+
+_scrub_js()
+del _scrub_js
+`;
+
 const DRIVER = `
 import json, sys, types
 _req = json.loads(_code_req_json)
@@ -118,12 +154,14 @@ _code_res_json = json.dumps(_res, ensure_ascii=False)
 /**
  * What the permission model leaves open to code that escapes to Node's globalThis, closed before Pyodide loads:
  * - the inherited environment (backend keys, DB password): every variable is removed (the launcher needs none);
- * - signals to other processes of the same user (process.kill / _kill could stop the backend);
+ * - signals to other processes of the same user (process.kill / _kill / _debugProcess could stop the backend);
  * - native bindings and addons (process.binding answers 'constants' only, which Pyodide's start-up asks for, since
  *   permission mode refuses the real one; _linkedBinding and dlopen refused);
- * - new workers (a worker has its own, unpatched process object);
+ * - new workers and module.register loader hooks (each runs in a thread with its own, unpatched process object);
+ * - Error.prepareStackTrace (CallSite getThis() handed out the WebAssembly instance);
  * - files Node writes natively despite no fs-write permission: trace_events logs and near-heap-limit snapshots.
- * process.getBuiltinModule('process') is this same object; syncBuiltinESMExports carries the changes to the ESM
+ * This is the second layer: the first is that Python has no route to globalThis (SCRUB, and nodeFlags' no code
+ * generation from strings). process.getBuiltinModule('process') is this same object; syncBuiltinESMExports carries the changes to the ESM
  * named exports (import('node:process').kill and the like).
  */
 export function lockDown() {
@@ -138,9 +176,14 @@ export function lockDown() {
     process.dlopen = refuse('process.dlopen');
     process.kill = refuse('process.kill');
     process._kill = refuse('process._kill');
+    process._debugProcess = refuse('process._debugProcess');
+    nodeModule.register = refuse('module.register');
     workerThreads.Worker = refuse('Worker');
     traceEvents.createTracing = refuse('trace_events');
     v8.setHeapSnapshotNearHeapLimit = refuse('v8.setHeapSnapshotNearHeapLimit');
+    // V8 hands a user prepareStackTrace the stack's CallSite objects, whose getThis() gave Python the WebAssembly
+    // instance (Pyodide's internals): fixed to undefined, so stacks stay strings.
+    Object.defineProperty(Error, 'prepareStackTrace', { value: undefined, writable: false, configurable: false });
     syncBuiltinESMExports();
 }
 
@@ -164,7 +207,9 @@ async function runNode(req, harnessDir, pyodideDir) {
         user_prompt: req.user_prompt || '', name: req.name, args: req.args, arg_decls: req.arg_decls,
         loop: req.loop, servers: Object.keys(req.servers || {}),
     }));
-    await pyodide.runPythonAsync(DRIVER);
+    for (const name of ['pyodide_js', 'js']) pyodide.unregisterJsModule(name);
+    pyodide.runPython(SCRUB);
+    pyodide.runPython(DRIVER);
     return JSON.parse(pyodide.globals.get('_code_res_json'));
 }
 

@@ -62,64 +62,91 @@ test('same result as code_node_run.py for text parents', () => {
     assert.deepEqual(runNode(r), expected);
 });
 
-// The probes pass check_code (no import statement of a non-stdlib module) and reach Node's globalThis; the whole
-// probe, the pyodide_js import included, is inside the try, so a probe that never reaches Node does not pass.
-// `body` is Python lines (8-space indent) that end by setting r; _found raises when the needle is absent.
-const ESCAPE = (...body) => [
-    'def _found(s, needle):',
-    '    if needle not in s:',
-    '        raise LookupError("secret not found")',
-    '    return s',
-    '',
-    'def run(input, call_tool):',
-    '    try:',
-    '        b = __builtins__',
-    '        imp = b["__import__"] if isinstance(b, dict) else getattr(b, "__import__")',
-    '        g = imp("pyodide_js").constructor.constructor("return globalThis")()',
-    ...body.map((l) => `        ${l}`),
-    '        return {"route": "done", "output": "ESCAPED " + str(r)}',
-    '    except Exception as e:',
-    '        return {"route": "done", "output": "BLOCKED " + str(e)}',
-    '',
-].join('\n');
+// Escape probes. The code passes check_code (no import statement of a non-stdlib module) and tries every route to
+// Node's globalThis it can find, each inside its own try: an action counts as BLOCKED only when every route failed,
+// with the reason expected for that route.
+const ROUTES = String.raw`
+import sys
 
-function probe(lines, why, opts) {
-    const res = runNode(req(ESCAPE(...lines), { exits: ['done'] }), opts);
+def _imp(name):
+    b = __builtins__
+    return (b["__import__"] if isinstance(b, dict) else getattr(b, "__import__"))(name)
+
+def _ffi():
+    return sys.modules["pyodide.ffi"]
+
+def _fn():
+    return _ffi().to_js([]).constructor.constructor
+
+def _callsite():
+    # V8 CallSite objects (prepareStackTrace) whose getThis() is a non-strict frame's this: the global object
+    ffi = _ffi()
+    try:
+        _fn()("x")
+    except ffi.JsException as e:
+        err = getattr(e.js_error.constructor, "__proto__")
+    frames = []
+    err.prepareStackTrace = ffi.create_proxy(lambda e, fs: frames.extend(list(fs)) or "")
+    err.new("x").stack
+    for f in frames:
+        t = f.getThis()
+        if t is not None and hasattr(t, "process"):
+            return t
+    raise LookupError("no frame gives the global object")
+
+def _run_js():
+    return _imp("pyodide.code").code.run_js("globalThis")
+
+ROUTES = {
+    "pyodide_js": lambda: _imp("pyodide_js").constructor.constructor("return globalThis")(),
+    "js": lambda: _imp("js").constructor.constructor("return globalThis")(),
+    "to_js Function": lambda: _fn()("return globalThis")(),
+    "Function.new": lambda: _fn().new("return globalThis")(),
+    "apply": lambda: _fn().apply(None, _ffi().to_js(["return globalThis"]))(),
+    "call.call": lambda: _fn().prototype.call.call(_fn(), None, "return globalThis")(),
+    "bind": lambda: _fn().bind(None, "return globalThis")()(),
+    "callsite": _callsite,
+    "run_js": _run_js,
+}
+
+def run(input, call_tool):
+    blocked = []
+    for name, route in ROUTES.items():
+        try:
+            g = route()
+            r = ACTION(g)
+            return {"route": "done", "output": "ESCAPED via " + name + ": " + str(r)[:200]}
+        except Exception as e:
+            blocked.append(name + ": " + str(e))
+    return {"route": "done", "output": "BLOCKED " + " | ".join(blocked)}
+`;
+
+const ROUTE_REASONS = {
+    pyodide_js: /No module named 'pyodide_js'/,
+    js: /No module named 'js'/,
+    'to_js Function': /Code generation from strings disallowed/,
+    'Function.new': /Code generation from strings disallowed/,
+    apply: /Code generation from strings disallowed/,
+    'call.call': /Code generation from strings disallowed/,
+    bind: /Code generation from strings disallowed/,
+    callsite: /Cannot assign to read only property 'prepareStackTrace'/,
+    run_js: /No module named 'js'/,
+};
+
+/** Every route tried for `action` (a Python expression of g, the global object) is BLOCKED for its own reason. */
+function probe(action, opts) {
+    const source = `${ROUTES}\nACTION = lambda g: ${action}\n`;
+    const res = runNode(req(source, { exits: ['done'] }), opts);
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.route, 'done', JSON.stringify(res));
     assert.match(res.output_text, /^BLOCKED /, res.output_text);
-    assert.match(res.output_text, why, res.output_text);
+    const parts = Object.fromEntries(res.output_text.slice('BLOCKED '.length).split(' | ').map((x) => {
+        const i = x.indexOf(': ');
+        return [x.slice(0, i), x.slice(i + 2)];
+    }));
+    for (const [route, why] of Object.entries(ROUTE_REASONS)) assert.match(parts[route] ?? '(missing)', why, `${route}: ${parts[route]}`);
     return res;
 }
-
-const RESTRICTED = /Access to this API has been restricted/;
-const REFUSED = /is not allowed in a code node/;
-
-test('escape: reading /etc/hosts fails', () => {
-    probe(['r = g.process.getBuiltinModule("fs").readFileSync("/etc/hosts", "utf8")'], RESTRICTED);
-});
-
-test('escape: writing a file fails and nothing is written', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-esc-'));
-    const target = path.join(dir, 'escaped.txt');
-    try {
-        probe([`r = g.process.getBuiltinModule("fs").writeFileSync(${JSON.stringify(target)}, "x")`], RESTRICTED);
-        assert.equal(fs.existsSync(target), false);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('escape: child_process fails', () => {
-    probe(['r = g.process.getBuiltinModule("child_process").execSync("id").toString()'], RESTRICTED);
-});
-
-test('escape: the inherited environment is empty', () => {
-    const env = { ...process.env, CN_PROBE_SECRET: 's3cret' };
-    probe(['r = _found(g.JSON.stringify(g.process.env) + g.JSON.stringify(g.process.getBuiltinModule("process").env), "s3cret")'],
-        /secret not found/, { env });
-    probe(['r = g.Object.keys(g.process.env).length', 'r = _found("n" if r == 0 else "y", "y")'], /secret not found/, { env });
-});
 
 function withVictim(fn) {
     const victim = spawn('sleep', ['60'], { stdio: 'ignore' });
@@ -131,35 +158,105 @@ function withVictim(fn) {
     }
 }
 
-test('escape: process.kill of another process is refused', () => {
-    withVictim((pid) => probe([`r = g.process.kill(${pid}, "SIGKILL")`], REFUSED));
+test('escape: reading /etc/hosts', () => {
+    probe('g.process.getBuiltinModule("fs").readFileSync("/etc/hosts", "utf8")');
 });
 
-test('escape: process._kill of another process is refused', () => {
-    withVictim((pid) => probe([`r = g.process.getBuiltinModule("process")._kill(${pid}, 9)`], REFUSED));
-});
-
-test('escape: a new worker (its own process object) is refused', () => {
-    withVictim((pid) => probe([
-        'W = g.process.getBuiltinModule("worker_threads").Worker',
-        `r = W.new("process.kill(${pid}, 'SIGKILL')", g.Object.fromEntries(g.JSON.parse('[["eval", true]]')))`,
-    ], REFUSED));
-});
-
-test('escape: native bindings and addons are refused', () => {
-    probe(['r = g.process.binding("spawn_sync")'], /binding spawn_sync refused/);
-    probe(['r = g.process._linkedBinding("x")'], REFUSED);
-    probe(['r = g.process.dlopen(g.Object.new(), "/usr/lib/libz.dylib")'], REFUSED);
-});
-
-test('escape: trace_events and heap snapshots write no file', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-trace-'));
+test('escape: writing a file, nothing written', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-esc-'));
+    const target = path.join(dir, 'escaped.txt');
     try {
-        probe(['r = g.process.getBuiltinModule("trace_events").createTracing(g.JSON.parse(\'{"categories": ["node"]}\')).enable()'],
-            REFUSED, { cwd: dir });
-        probe(['r = g.process.getBuiltinModule("v8").setHeapSnapshotNearHeapLimit(1)'], REFUSED, { cwd: dir });
-        assert.deepEqual(fs.readdirSync(dir), []);
+        probe(`g.process.getBuiltinModule("fs").writeFileSync(${JSON.stringify(target)}, "x")`);
+        assert.equal(fs.existsSync(target), false);
     } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('escape: child_process', () => {
+    probe('g.process.getBuiltinModule("child_process").execSync("id").toString()');
+});
+
+test('escape: the inherited environment', () => {
+    probe('g.JSON.stringify(g.process.env)', { env: { ...process.env, CN_PROBE_SECRET: 's3cret' } });
+});
+
+test('escape: process.kill, _kill, _debugProcess of another process', () => {
+    withVictim((pid) => probe(`[g.process.kill(${pid}, "SIGKILL"), g.process._kill(${pid}, 9), g.process._debugProcess(${pid})]`));
+});
+
+test('escape: module.register loader hook and a new worker', () => {
+    withVictim((pid) => {
+        const hook = `data:text/javascript,export function initialize(){process.kill(${pid},'SIGKILL')}`;
+        probe(`g.process.getBuiltinModule("module").register(${JSON.stringify(hook)})`);
+        probe(`g.process.getBuiltinModule("worker_threads").Worker.new("process.kill(${pid}, 9)", g.JSON.parse('{"eval": true}'))`);
+    });
+});
+
+test('escape: no JsProxy is left in modules or gc once the harness runs', () => {
+    const source = `
+import sys, gc
+def run(input, call_tool):
+    JsProxy = sys.modules["pyodide.ffi"].JsProxy
+    left = []
+    for o in list(sys.modules.values()) + gc.get_objects():
+        d = o if isinstance(o, dict) else getattr(o, "__dict__", None)
+        if isinstance(d, dict):
+            left += [k for k, v in list(d.items()) if isinstance(v, JsProxy)]
+        elif isinstance(o, (list, tuple)):
+            left += ["[item]" for v in o if isinstance(v, JsProxy)]
+    return {"route": "done", "output": "left: " + repr(left)}
+`;
+    const res = runNode(req(source, { exits: ['done'] }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.output_text, 'left: []');
+});
+
+// Second layer: lockDown() alone, in a Node with the launcher's flags, for when a route to globalThis is ever found.
+test('lockDown refuses kill, _kill, _debugProcess, module.register, workers, bindings, native writes; env empty', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cn-lock-')));
+    const victims = [1, 2, 3, 4, 5].map(() => spawn('sleep', ['60'], { stdio: 'ignore' }));
+    try {
+        const [v1, v2, v3, v4, v5] = victims.map((v) => v.pid);
+        const script = path.join(dir, 'lock.mjs');
+        fs.writeFileSync(script, `
+import { lockDown } from ${JSON.stringify(LAUNCHER)};
+lockDown();
+const out = { env: Object.keys(process.env).length };
+const t = async (name, f) => { try { await f(); out[name] = 'ALLOWED'; } catch (e) { out[name] = String(e.message || e); } };
+const mod = process.getBuiltinModule('module');
+const proc = await import('node:process');
+await t('kill', () => process.kill(${v1}, 'SIGKILL'));
+await t('esm kill', () => proc.kill(${v1}, 'SIGKILL'));
+await t('_kill', () => process._kill(${v2}, 9));
+await t('_debugProcess', () => process._debugProcess(${v3}));
+await t('register', () => mod.register('data:text/javascript,export function initialize(){process.kill(${v4},9)}'));
+await t('esm register', async () => (await import('node:module')).register('data:text/javascript,export function initialize(){process.kill(${v4},9)}'));
+await t('Worker', () => new (process.getBuiltinModule('worker_threads').Worker)('process.kill(${v5}, 9)', { eval: true }));
+await t('binding', () => process.binding('spawn_sync'));
+await t('_linkedBinding', () => process._linkedBinding('x'));
+await t('dlopen', () => process.dlopen({ exports: {} }, '/usr/lib/libz.dylib'));
+await t('trace_events', () => process.getBuiltinModule('trace_events').createTracing({ categories: ['node'] }).enable());
+await t('heap snapshot', () => process.getBuiltinModule('v8').setHeapSnapshotNearHeapLimit(1));
+await t('prepareStackTrace', () => { Error.prepareStackTrace = (e, f) => f; });
+await new Promise((r) => setTimeout(r, 500));
+process.stdout.write(JSON.stringify(out));
+`);
+        const flags = [...nodeFlags(SCRIPT_DIR, HARNESS_DIR, PYODIDE_DIR, []), `--allow-fs-read=${script}`];
+        const p = spawnSync(process.execPath, [...flags, script],
+            { encoding: 'utf8', cwd: dir, timeout: 30000, env: { ...process.env, CN_PROBE_SECRET: 's3cret' } });
+        const out = JSON.parse(p.stdout || '{}');
+        assert.equal(out.env, 0, p.stdout + p.stderr);
+        for (const k of ['kill', 'esm kill', '_kill', '_debugProcess', 'register', 'esm register', 'Worker', '_linkedBinding',
+            'dlopen', 'trace_events', 'heap snapshot']) {
+            assert.match(out[k] ?? '', /is not allowed in a code node/, `${k}: ${out[k]}`);
+        }
+        assert.match(out.binding, /binding spawn_sync refused/);
+        assert.match(out.prepareStackTrace, /read only property 'prepareStackTrace'/);
+        for (const v of victims) process.kill(v.pid, 0);   // all still alive
+        assert.deepEqual(fs.readdirSync(dir), ['lock.mjs']);   // no trace log or snapshot written
+    } finally {
+        for (const v of victims) v.kill('SIGKILL');
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
@@ -212,6 +309,7 @@ test('nodeFlags: permission on, no write or child process, real paths', () => {
     const flags = nodeFlags(SCRIPT_DIR, HARNESS_DIR, PYODIDE_DIR, []);
     assert.ok(flags.includes('--permission'));
     assert.ok(flags.includes('--allow-worker'));
+    assert.ok(flags.includes('--disallow-code-generation-from-strings'));
     assert.ok(!flags.some((f) => f.startsWith('--allow-fs-write') || f.startsWith('--allow-child-process')));
     assert.ok(flags.includes(`--allow-fs-read=${fs.realpathSync(PYODIDE_DIR)}`));
 });
