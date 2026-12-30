@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from app.agent_team.services.adk_workflow_nodes import ADKWorkflowNodes
 from app.agent_team.services.code_node_emit import CodeNodeEmit
 from app.agent_team.services.compiled_a2a_emit import CompiledA2AEmit
 from app.agent_team.services.compiled_architecture_doc import CompiledArchitectureDoc
@@ -21,6 +22,7 @@ from app.agent_team.services.compiler_php import PhpObj, array_values, j, json_e
 from app.agent_team.services.compiler_text import adk_generator as T
 from app.agent_team.services.compiler_text import python_emit_helpers as T_PEH
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
+from app.agent_team.services.dispatcher_decision_facts import DispatcherDecisionFacts
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.lang_graph_runtime import LangGraphRuntime
 from app.agent_team.services.playbook_emit import PlaybookEmit
@@ -111,7 +113,8 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         return CompiledArchitectureDoc.attach({
             'filename': filename,
             'code': self.emitAdk(analyzed),
-            'package_files': CompiledPackage.singleFiles(analyzed, ADKPackage.TARGET, filename),
+            'package_files': ADKWorkflowNodes.withReadmeNote(
+                CompiledPackage.singleFiles(analyzed, ADKPackage.TARGET, filename), analyzed),
         }, analyzed, 'adk', 'single')
 
     def _analyzeWorkflow(self, workflowId: int, userId: str | None, loopTarget: str = 'Google ADK') -> dict:
@@ -123,7 +126,7 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 'This workflow is set to swarm orchestration, which ADK cannot compile. '
                 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             )
-        WorkflowGraphAnalyzer.refuseWorkflowNodes(self.graphRepo.getGraph(workflowId), loopTarget)
+        WorkflowGraphAnalyzer.refuseWorkflowNodes(self.graphRepo.getGraph(workflowId), loopTarget, True)   # compiled: ADKWorkflowNodes
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
         WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
@@ -152,8 +155,33 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 analyzed.setdefault('playbookExits', {})[str(pid)] = CodeNodeEmit.exitTargets(
                     str(pid), [php_strval(x) for x in _l(exits)], self.graphRepo.getGraph(workflowId).get('edges') or [])
 
-        return self._withLlmAccessApplied(CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
-                                                  self.graphRepo.getGraph(workflowId), workflowId, userId))
+        analyzed = CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
+                                                      self.graphRepo.getGraph(workflowId), workflowId, userId)
+        # A dispatcher whose only branches are Workflow nodes routes by its decision model too.
+        for did in ADKWorkflowNodes.dispatchMenus(analyzed):
+            did = php_strval(did)
+            if not _d(analyzed.get('decisions')).get(did):
+                analyzed['decisions'] = _d(analyzed.get('decisions'))
+                analyzed['decisions'][did] = DispatcherDecisionFacts.of(
+                    self.db, self.agentRepo, analyzed['byId'][did], php_strval(analyzed['workflow']['name']))
+        return self._withLlmAccessApplied(analyzed)
+
+    def _packDocuments(self, analyzed: dict) -> list:
+        """The Start's documents, and those of the workflows used as steps, copied together (one name space) into
+        the package's start_documents/; analyzed then points at the copies. Returns the files."""
+        all_ = _l(analyzed.get('startDocuments'))
+        counts = []
+        for id_, p in ADKWorkflowNodes.passthroughs(analyzed).items():
+            if p['documents']:
+                counts.append((id_, len(p['documents'])))
+                all_ += p['documents']
+        docs = LangGraphPackage.startDocuments(all_, self.startDocuments)
+        at = len(all_) - sum(n for _, n in counts)
+        analyzed['startDocuments'] = docs['docs'][:at]
+        for id_, n in counts:
+            analyzed['byId'][id_]['config']['documents'] = docs['docs'][at:at + n]
+            at += n
+        return docs['files']
 
     @classmethod
     def emitAdk(cls, analyzed: dict) -> str:
@@ -175,7 +203,9 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 add(f'node:{id_}', entries[id_] if id_ == keys[-1] else entries[id_] + '\n')
 
         b = cls._banner
-        add('common', cls._headerBlock(analyzed))
+        steps = ADKWorkflowNodes.used(analyzed)   # workflows used as steps (ADKWorkflowNodes)
+        header = cls._headerBlock(analyzed)
+        add('common', ADKWorkflowNodes.headerBlock(header) if steps else header)
 
         add('common', b('MODEL FACTORY',
                         'Maps a node provider+model to an ADK model. Gemini is native;',
@@ -266,7 +296,7 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             add('common', cls._withCopilotPlaybookArm(support) if CopilotCompile.isCopilot(analyzed) else support)
             add('common', PlaybookEmit.runtimeBlock())
             add('common', PlaybookEmit.metadataBlock(analyzed['playbooks']))
-            add('common', T.playbookAgentBlock__ret)
+            add('common', ADKWorkflowNodes.playbookAgentBlock(T.playbookAgentBlock__ret) if steps else T.playbookAgentBlock__ret)
             add_entries(cls.playbookInstancesEntries(analyzed))
         if analyzed.get('code'):
             add('common', b('CODE NODES',
@@ -274,8 +304,27 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                             'harness the workflow editor runs (CODE_HARNESS): no model. Its',
                             'output is state["node_<id>"], the exit it took state["route_<id>"].'))
             add('common', CompiledRuntimeEmit.codeHarnessBlock(bool(analyzed.get('package'))))
-            add('common', T.codeAgentBlock__ret)
+            add('common', ADKWorkflowNodes.codeAgentBlock(T.codeAgentBlock__ret) if steps else T.codeAgentBlock__ret)
             add_entries(cls.codeInstancesEntries(analyzed))
+        if steps:
+            add('common', b('WORKFLOWS USED AS STEPS',
+                            'A Workflow node is that workflow\'s own nodes between an entry and an',
+                            'exit step. Its nodes see the entry\'s input as their request, and a',
+                            'failure among them names the workflow.'))
+            add('common', ADKWorkflowNodes.runtimeBlock())
+            parents: dict = {}
+            took: dict = {}
+            for id_ in ADKWorkflowNodes.passthroughs(analyzed):
+                parents[id_] = cls.codeParents(analyzed, id_)
+                took[id_] = cls._tookExits(analyzed, id_)
+            add('workflow', ADKWorkflowNodes.stepsBlock(analyzed, parents, took))
+            add('workflow', ADKWorkflowNodes.stepsTable(analyzed))
+            menus = cls.menus(analyzed)
+            wrappers = [ADKWorkflowNodes.wrapper(analyzed, id_, f'node_{id_}', False)
+                        for id_ in map(php_strval, _l(analyzed.get('order')))
+                        if ADKWorkflowNodes.isInside(analyzed, id_) and id_ not in menus]
+            if wrappers:
+                add('workflow', '\n'.join(wrappers))
         dispatchers = cls._dispatcherInstancesBlock(analyzed)
         if dispatchers != '':
             add('common', b('DISPATCHER NODES',
@@ -289,7 +338,7 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                     protocols[c['protocol']] = True
             add('common', 'from dataclasses import dataclass, field\nfrom functools import cached_property\n\n'
                 + LangGraphRuntime.decisionAdaptersBlock([p for p in protocols if p in LangGraphRuntime.ADAPTER_CLASSES]))
-            add('common', T.dispatcherAgentBlock__ret)
+            add('common', ADKWorkflowNodes.dispatcherAgentBlock(T.dispatcherAgentBlock__ret) if steps else T.dispatcherAgentBlock__ret)
             add('workflow', dispatchers)
         if cls._needsGates(analyzed):
             add('common', b('ROUTING',
@@ -301,7 +350,8 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                         'Each node\'s start and completion (a code node\'s exit, a',
                         'dispatcher\'s route) go to GRAPH_RECORDER when the package\'s',
                         'listener set one: runs/ and GET /live, the editor\'s live canvas.'))
-        add('common', CompiledRuntimeEmit.recordingBlock(analyzed, True))
+        add('common', CompiledRuntimeEmit.recordingBlock(
+            ADKWorkflowNodes.forRecording(analyzed, cls.menus(analyzed)) if steps else analyzed, True))
         add('workflow', b('ORCHESTRATION',
                           'The workflow graph as TOPOLOGICAL LAYERS: independent nodes at',
                           'the same depth run together in a ParallelAgent; the layers run',
@@ -322,9 +372,8 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         runtime each server imports. Code nodes and Start options are refused."""
         analyzed = self._analyzeWorkflow(workflowId, userId, 'A2A')
         CompiledA2AEmit.refuse(analyzed)
-        docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
-        analyzed['startDocuments'] = docs['docs']
-        return self.a2aPackage(analyzed, docs['files'],
+        files = self._packDocuments(analyzed)
+        return self.a2aPackage(analyzed, files,
                                self.skillsRoot if self.skillsRoot is not None else LangGraphPackage.defaultSkillsRoot())
 
     @classmethod
@@ -348,8 +397,11 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         if CopilotCompile.isCopilot(analyzed):
             pkg['files'] = [{'code': cls._withCopilotLauncher(f['code']), **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
-        pkg['files'] = [{'code': cls._withFirstOutputAnswer(f['code'], analyzed), **{k: v for k, v in f.items() if k != 'code'}}
+        pkg['files'] = [{'code': cls._withFirstOutputAnswer(
+                            ADKWorkflowNodes.orchestrator(f['code'], analyzed, CompiledA2AEmit.layout(analyzed)), analyzed),
+                         **{k: v for k, v in f.items() if k != 'code'}}
                         if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+        pkg['files'] = ADKWorkflowNodes.withReadmeNote(pkg['files'], analyzed)
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'a2a')
 
     @staticmethod
@@ -357,7 +409,7 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         """The orchestrator's answer under the run's rule (mainBlock's): the first Output node, by id, that was
         reached and answered; else why a dispatcher did not route. The shared orchestrator merges one Output only."""
         start = php_strval(analyzed.get('startNodeId') if analyzed.get('startNodeId') is not None else '')
-        layout = CompiledA2AEmit.layout(analyzed)
+        layout = {**CompiledA2AEmit.layout(analyzed), **ADKWorkflowNodes.passthroughs(analyzed)}   # the nodes the walk runs
         outputs = []
         for id_, node in _d(analyzed.get('byId')).items():
             id_ = php_strval(id_)
@@ -419,8 +471,7 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         name = wf.getName() if wf else 'workflow'
         analyzed = self._analyzeWorkflow(workflowId, userId)
         analyzed['package'] = True
-        docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
-        analyzed['startDocuments'] = docs['docs']
+        documentFiles = self._packDocuments(analyzed)
 
         workflowPy, commonPy, agentFiles = self.packageFiles(analyzed)
         pkg = RunServerEmitter.package(
@@ -433,7 +484,8 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         )
         pkg['files'] = list(pkg['files']) + list(agentFiles) + ADKPackage.files(
             analyzed, self.skillsRoot if self.skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
-            docs['files'])
+            documentFiles)
+        pkg['files'] = ADKWorkflowNodes.withReadmeNote(pkg['files'], analyzed)
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'modular')
 
     @classmethod
@@ -495,6 +547,8 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             },
             'storage': {'enabled': bool(analyzed.get('outputStorageEnabled')), 'folder': analyzed.get('outputFolder')},
         }))
+        if ADKWorkflowNodes.used(analyzed):
+            docBody += '\n\n' + esc(ADKWorkflowNodes.compiledInNote(analyzed))
         # A dispatcher's chosen child is told who routed the request to it (the editor's routedPrompt).
         routed = ('' if not cls.menus(analyzed) else
                   '\n        text += str(ctx.state.get("routed_" + ctx.agent_name.removesuffix("_agent"), ""))   # routed here by a dispatcher')
@@ -551,7 +605,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
     def codeParents(cls, analyzed: dict, id_: str, seen: dict | None = None) -> list:
         """A code node's inputs as [state_key, name, is_start]; a dispatcher parent stands for its own parents."""
         seen = seen or {}
-        menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
+        menus = ADKWorkflowNodes.dispatchMenus(analyzed)
         out: list = []
         for p in _l(_d(analyzed.get('parents')).get(id_)):
             p = php_strval(p)
@@ -579,6 +633,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
                         + f'node_{id_} = _CodeAgent(\n'
                         + f'    name="node_{id_}",\n'
                         + f'    node_id="{id_}",\n'
+                        + ADKGenerator._promptKeyArg(analyzed, id_)
                         + '    display=' + py_str(cd['display']) + ',\n'
                         + ('    source_file=' + py_str(ADKPackage.codePath(analyzed, id_)) + ',\n'
                            if analyzed.get('package') else '    source=' + py_str(cd['source']) + ',\n')
@@ -597,8 +652,9 @@ def _agent_instruction(prompt: str, parent_keys: list):
         _wfDispatchTargets and DispatchRouting::targets: a playbook on a dispatcher's link is not a
         branch). A dispatcher with no such child is a plain agent."""
         out: dict = {}
-        for did, targets in WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus'].items():
-            kept = [t for t in targets if CompiledRuntimeEmit.menuNestable(analyzed, php_strval(t['id']))]
+        for did, targets in ADKWorkflowNodes.dispatchMenus(analyzed).items():
+            kept = [t for t in targets if CompiledRuntimeEmit.menuNestable(analyzed, php_strval(t['id']))
+                    or ADKWorkflowNodes.isRole(analyzed, php_strval(t['id']), 'entry')]
             if kept:
                 out[php_strval(did)] = kept
         return out
@@ -627,7 +683,26 @@ def _agent_instruction(prompt: str, parent_keys: list):
     def _isNeverRouted(analyzed: dict, id_: str) -> bool:
         """A dispatcher's child no route leads to: a playbook or an Output on its link is not a branch."""
         return (id_ in _d(analyzed.get('playbooks'))
-                or WorkflowGraphAnalyzer.typeOf(_d(analyzed.get('byId')).get(id_) or {}) == 'output')
+                or WorkflowGraphAnalyzer.typeOf(_d(analyzed.get('byId')).get(id_) or {}) == 'output'
+                or ADKWorkflowNodes.isRole(analyzed, id_, 'exit'))   # a used workflow's Output
+
+    @classmethod
+    def _tookExits(cls, analyzed: dict, id_: str) -> dict:
+        """parent key => [route key, exits leading to id_]: a parent with exits counts only through the one it took."""
+        took: dict = {}
+        for p in _l(_d(analyzed.get('parents')).get(id_)):
+            p = php_strval(p)
+            targets = cls._takenExits(analyzed, p)
+            if targets is not None:
+                exits = [php_strval(e) for e, children in _d(targets).items() if id_ in [php_strval(c) for c in _l(children)]]
+                took[f'node_{p}'] = [f'route_{p}', exits]
+        return took
+
+    @staticmethod
+    def _promptKeyArg(analyzed: dict, id_: str) -> str:
+        """The prompt_key= line of a node of a used workflow (other nodes keep the class default)."""
+        key = ADKWorkflowNodes.promptKey(analyzed, id_)
+        return '' if key == 'user_prompt' else f'    prompt_key="{key}",\n'
 
     @classmethod
     def _conditionalNodes(cls, analyzed: dict) -> dict:
@@ -699,7 +774,22 @@ def _agent_instruction(prompt: str, parent_keys: list):
     @staticmethod
     def _docNodes(analyzed: dict) -> list:
         """Uniform node descriptors (shared documentation; see WorkflowGraphAnalyzer.docNodes)."""
-        return PlaybookEmit.docNodes(analyzed)
+        nodes = PlaybookEmit.docNodes(analyzed)
+        pass_ = ADKWorkflowNodes.passthroughs(analyzed)
+        if not pass_:
+            return nodes
+        menus = ADKGenerator.menus(analyzed)
+        out = []
+        for n in nodes:
+            n = dict(n)
+            id_ = php_strval(n['id'])
+            if id_ in pass_:
+                n['supported'] = True
+                n['type'] = 'workflow start' if pass_[id_]['role'] == 'entry' else 'workflow end'
+            if id_ in menus:
+                n['dispatch'] = [t['name'] for t in menus[id_]]
+            out.append(n)
+        return out
 
     @classmethod
     def agentEntries(cls, analyzed: dict) -> dict:
@@ -710,6 +800,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
         agents = _d(analyzed.get('agents'))
         codes = _d(analyzed.get('code'))
         playbooks = _d(analyzed.get('playbooks'))
+        pass_ = ADKWorkflowNodes.passthroughs(analyzed)
         for id_, ag in agents.items():
             ag = dict(ag)
             sid = php_strval(id_)
@@ -726,7 +817,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
 
             # Parent outputs are read from session state by the instruction PROVIDER (_agent_instruction).
             agentParents = [p for p in _l(_d(analyzed.get('parents')).get(sid))
-                            if php_strval(p) in agents or php_strval(p) in codes or php_strval(p) in playbooks]
+                            if php_strval(p) in agents or php_strval(p) in codes or php_strval(p) in playbooks
+                            or php_strval(p) in pass_]
             parentKeysPy = '[' + ', '.join('"node_' + php_strval(p) + '"' for p in agentParents) + ']'
 
             skills = _l(ag.get('skills'))
@@ -800,7 +892,9 @@ def _agent_instruction(prompt: str, parent_keys: list):
             entry += f'{agentVar} = ' + ('_SchemaLlmAgent' if schemaOnAgent else 'LlmAgent') + '(\n'
             entry += f'    name="{agentVar}",\n'
             entry += f'    model={model},\n'
-            entry += '    instruction=_agent_instruction(' + py_str(instr) + f', {parentKeysPy}),\n'
+            promptKey = ADKWorkflowNodes.promptKey(analyzed, sid, 'raw_prompt')
+            entry += ('    instruction=_agent_instruction(' + py_str(instr) + f', {parentKeysPy}'
+                      + ('' if promptKey == 'raw_prompt' else f', "{promptKey}"') + '),\n')
             entry += f'    tools={toolsPy},\n'
             if schemaOnAgent:
                 entry += f'    output_schema={schemaPy},   # the node\'s output schema\n'
@@ -949,12 +1043,14 @@ def _agent_instruction(prompt: str, parent_keys: list):
             for p in _l(_d(analyzed.get('parents')).get(pid)):
                 p = php_strval(p)
                 # Only parents that actually write a state key can be read back.
-                if p in _d(analyzed.get('agents')) or p in _d(analyzed.get('playbooks')) or p in _d(analyzed.get('code')):
+                if (p in _d(analyzed.get('agents')) or p in _d(analyzed.get('playbooks')) or p in _d(analyzed.get('code'))
+                        or p in ADKWorkflowNodes.passthroughs(analyzed)):
                     keys.append('"node_' + p + '"')
             entry = f'# Playbook node {pid} -- ' + php_strval(pd['display']).replace('\n', ' ').replace('"', "'") + '\n'
             entry += f'node_{pid} = _PlaybookAgent(\n'
             entry += f'    name="node_{pid}",\n'
             entry += f'    node_id="{pid}",\n'
+            entry += ADKGenerator._promptKeyArg(analyzed, pid)
             entry += '    source_keys=[' + ', '.join(keys) + '],\n'
             entry += ')'
             out[pid] = entry
@@ -1014,6 +1110,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
                 if cid in menus:
                     cls._dispatcherEntry(analyzed, menus, nested, cid, out)
                 agent = f'node_{cid}__dispatch' if cid in menus else f'node_{cid}'
+                if ADKWorkflowNodes.isInside(analyzed, cid):
+                    agent = f'wf_{cid}'
                 subs.append(agent)
             else:
                 gated = True
@@ -1023,7 +1121,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
             p = php_strval(p)
             if WorkflowGraphAnalyzer.typeOf(_d(analyzed.get('byId')).get(p) or {}) == 'start':
                 taskKeys.append('"user_prompt"')
-            elif p in _d(analyzed.get('agents')) or p in _d(analyzed.get('code')) or p in _d(analyzed.get('playbooks')):
+            elif (p in _d(analyzed.get('agents')) or p in _d(analyzed.get('code')) or p in _d(analyzed.get('playbooks'))
+                  or p in ADKWorkflowNodes.passthroughs(analyzed)):
                 taskKeys.append('"node_' + p + '"')
         taskKeysPy = '[' + ', '.join(taskKeys) + ']'
         entry = f'# DISPATCHER {did}: the chooser plus its menu. Only the child it names runs;\n'
@@ -1034,6 +1133,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
         entry += f'    name="node_{did}__dispatch",\n'
         entry += f'    route_key="node_{did}",\n'
         entry += f'    node_id="{did}",\n'
+        entry += ADKGenerator._promptKeyArg(analyzed, did)
         entry += '    display=' + py_str(CompiledRuntimeEmit.displayName(analyzed, did)) + ',\n'
         dec = _d(analyzed.get('decisions')).get(did)
         if dec is not None:
@@ -1046,6 +1146,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
         entry += '    menu=[' + ', '.join(entries) + '],\n'
         entry += '    sub_agents=[' + ', '.join(subs) + '],\n'
         entry += ')'
+        if ADKWorkflowNodes.isInside(analyzed, did):
+            entry += '\n' + ADKWorkflowNodes.wrapper(analyzed, did, f'node_{did}__dispatch', True)
         out[did] = entry
 
     @classmethod
@@ -1054,7 +1156,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
         byId = _d(analyzed.get('byId'))
 
         def isRunnable(id_: str) -> bool:
-            return WorkflowGraphAnalyzer.typeOf(byId[id_]) in ('agent', 'agent-template', 'output', 'playbook', 'code')
+            return WorkflowGraphAnalyzer.typeOf(byId[id_]) in ('agent', 'agent-template', 'output', 'playbook', 'code',
+                                                              'passthrough')
 
         menus = cls.menus(analyzed)
         nested = cls.nestedTargets(analyzed)
@@ -1068,6 +1171,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
                     continue
                 if isRunnable(id_):
                     var = f'node_{id_}__dispatch' if id_ in menus else f'node_{id_}'
+                    if ADKWorkflowNodes.isInside(analyzed, id_):
+                        var = f'wf_{id_}'
                     rules = cls.gateRules(analyzed, id_)
                     if rules is not None:
                         when = '[' + ', '.join('[' + ', '.join(py_str(x) for x in r) + ']' for r in rules) + ']'
@@ -1101,6 +1206,10 @@ def _agent_instruction(prompt: str, parent_keys: list):
             nodeNames[php_strval(nid)] = php_strval(cd['display'])
         for nid, pd in _d(analyzed.get('playbooks')).items():
             nodeNames[php_strval(nid)] = php_strval(pd['display'])
+        steps = ADKWorkflowNodes.used(analyzed)
+        nodeNames = {nid: ADKWorkflowNodes.logName(analyzed, nid, n) for nid, n in nodeNames.items()}
+        for nid, step in ADKWorkflowNodes.passthroughs(analyzed).items():
+            nodeNames[nid] = step['name']
         outputIds = [php_strval(nid) for nid, node in _d(analyzed.get('byId')).items()
                      if WorkflowGraphAnalyzer.typeOf(node) == 'output']
         outputIdsPy = json_to_python(outputIds)
@@ -1121,10 +1230,22 @@ def _agent_instruction(prompt: str, parent_keys: list):
             f'OUTPUT_FOLDER = {folderPy}\n'
             f'NODE_NAMES = {nodeNamesPy}  # node id -> human name (for readable logs)\n'
             f'OUTPUT_IDS = {outputIdsPy}  # the Output nodes: named "Output" in the logs, not timed in the summary\n'
-            + _MAIN_BODY
+            + (ADKGenerator._mainBodyWithSteps() if steps else _MAIN_BODY)
             + (CompiledRuntimeEmit.packageListenBlock() if analyzed.get('package') else
                _CLI_HEAD + sp + _CLI_MID + outRoot + _CLI_TAIL)
         )
+
+    @staticmethod
+    def _mainBodyWithSteps() -> str:
+        """_MAIN_BODY for a program with workflows used as steps: the bare request is kept, and their ends checked."""
+        code = _MAIN_BODY
+        code = ADKWorkflowNodes.patch(code, '    if START_DOCUMENTS:\n',
+                                      "    raw_prompt = prompt   # [user_prompt]: the request without the Start's documents\n    if START_DOCUMENTS:\n")
+        code = ADKWorkflowNodes.patch(code, 'state={"user_prompt": prompt})\n', 'state={"user_prompt": prompt, "raw_prompt": raw_prompt})\n')
+        return ADKWorkflowNodes.patch(code, '        if OUTPUT_NODE_KEYS:   #',
+                                      '        _check_workflow_ends((await session_service.get_session(\n'
+                                      '            app_name="workflow", user_id="local", session_id=adk_session.id)).state, WORKFLOW_STEPS)\n'
+                                      '        if OUTPUT_NODE_KEYS:   #')
 
     @staticmethod
     def _adkToolBuilderBlock(analyzed: dict) -> str:

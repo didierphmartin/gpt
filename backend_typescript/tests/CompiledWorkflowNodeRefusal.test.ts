@@ -9,6 +9,9 @@ import { ADKGenerator } from '../src/AgentTeam/ADKGenerator';
 import { MAFGenerator } from '../src/AgentTeam/MAFGenerator';
 import { NOOAGenerator } from '../src/AgentTeam/NOOAGenerator';
 import { g, loader, simpleB } from './support/workflowNodeFixtures';
+import { installSqliteDb } from './support/sqliteDb';
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
 
 /**
  * Twin of backend/tests/Unit/CompiledWorkflowNodeRefusalTest.php (Workflow-node, twin-pause and link-tag cases). Until each target compiles Workflow nodes, it names the node and says where it runs.
@@ -81,6 +84,12 @@ async function generate(target: string): Promise<any> {
 // LangGraph compiles Workflow nodes: it no longer refuses them.
 for (const target of TARGETS.filter((t) => t !== 'LangGraph')) {
   test(`testEachGeneratorRefuses (${target})`, async () => {
+    if (target === 'Google ADK') {   // compiles them (ADKWorkflowNodes; AdkWorkflowNodesParity compares the bytes)
+      const sqlite = installSqliteDb();
+      for (const stmt of JSON.parse(readFileSync(path.join(__dirname, 'fixtures/compiler/schema.json'), 'utf8'))) sqlite.exec(stmt);
+      await generate(target);
+      return;
+    }
     await assert.rejects(generate(target), (e: any) => e instanceof Error && e.message === MESSAGE(target));
   });
 }

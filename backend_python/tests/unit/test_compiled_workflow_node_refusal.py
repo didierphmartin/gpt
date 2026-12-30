@@ -11,6 +11,7 @@ from app.agent_team.services.maf_generator import MAFGenerator
 from app.agent_team.services.nooa_generator import NOOAGenerator
 from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer as A
 from app.agent_team.services.workflow_node_graph import WorkflowNodeGraph
+from tests.unit import compiler_fixtures as cf
 from tests.unit.workflow_node_fixtures import g, loader, simpleB
 
 TARGETS = [('LangGraph', LangGraphGenerator), ('Google ADK', ADKGenerator),
@@ -65,6 +66,10 @@ REFUSING = [(t, c) for t, c in TARGETS if t != 'LangGraph']
 def test_each_generator_refuses(target, cls):
     """Each generator reads getGraph (expanded as the repository does) and refuses before it analyzes anything else."""
     gen = cls(None, WfRepo(), GraphRepo(), AgentRepo(), '/nonexistent/skills')
+    if target == 'Google ADK':   # compiles them (ADKWorkflowNodes; test_adk_workflow_node_differential)
+        gen.db = cf.fixture_db([])
+        assert gen.generate(44, '3')['code']
+        return
     with pytest.raises(RuntimeError) as e:
         gen.generate(44, '3')
     assert str(e.value) == message(target)

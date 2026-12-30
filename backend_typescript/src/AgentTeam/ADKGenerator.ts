@@ -16,6 +16,8 @@ import { RunServerEmitter } from './compiler/RunServerEmitter';
 import { LangGraphPackage, SkillsRoot } from './compiler/LangGraphPackage';
 import { LangGraphRuntime } from './compiler/LangGraphRuntime';
 import { ADKPackage } from './compiler/ADKPackage';
+import { ADKWorkflowNodes } from './compiler/ADKWorkflowNodes';
+import { DispatcherDecisionFacts } from './compiler/DispatcherDecisionFacts';
 import { CopilotCompile } from './compiler/CopilotCompile';
 import { CodeNodeEmit } from './CodeNodeEmit';
 
@@ -111,7 +113,7 @@ export class ADKGenerator {
     return CompiledArchitectureDoc.attach({
       filename,
       code: ADKGenerator.emitAdk(analyzed),
-      package_files: CompiledPackage.singleFiles(analyzed, ADKPackage.TARGET, filename),
+      package_files: ADKWorkflowNodes.withReadmeNote(CompiledPackage.singleFiles(analyzed, ADKPackage.TARGET, filename), analyzed),
     }, analyzed, 'adk', 'single');
   }
 
@@ -139,7 +141,7 @@ export class ADKGenerator {
         + 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.',
       );
     }
-    GraphAnalyzer.refuseWorkflowNodes(await this.graphRepo.getGraph(workflowId), loopTarget);
+    GraphAnalyzer.refuseWorkflowNodes(await this.graphRepo.getGraph(workflowId), loopTarget, true);   // compiled: ADKWorkflowNodes
     const analyzer = new GraphAnalyzer(this.workflowRepo, this.graphRepo, this.agentRepo);
     const analyzed: any = oarr(entries(await analyzer.analyze(workflowId, userId)));
     GraphAnalyzer.refuseLoops(analyzed, loopTarget);
@@ -179,8 +181,38 @@ export class ADKGenerator {
       }
     }
 
-    return this.withLlmAccessApplied(await CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, db, this.agentRepo,
-      await this.graphRepo.getGraph(workflowId), workflowId, userId));
+    const runtime: any = await CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, db, this.agentRepo,
+      await this.graphRepo.getGraph(workflowId), workflowId, userId);
+    // A dispatcher whose only branches are Workflow nodes routes by its decision model too.
+    for (const did of keysOf(ADKWorkflowNodes.dispatchMenus(runtime))) {
+      runtime['decisions'] ??= oarr();
+      runtime['decisions'][did] ??= await DispatcherDecisionFacts.of(db, this.agentRepo,
+        toArr(runtime['byId'][did]), strval(runtime['workflow']['name']));
+    }
+    return this.withLlmAccessApplied(runtime);
+  }
+
+  /**
+   * The Start's documents, and those of the workflows used as steps, copied together (one name space) into the
+   * package's start_documents/; `analyzed` then points at the copies. Returns the files.
+   */
+  private packDocuments(analyzed: any): any {
+    const all: any[] = [...values<any>(analyzed['startDocuments'] ?? [])];
+    const counts: Array<[string, number]> = [];
+    for (const [id, p] of entries<any>(ADKWorkflowNodes.passthroughs(analyzed))) {
+      if (p.documents.length) {
+        counts.push([id, p.documents.length]);
+        all.push(...p.documents);
+      }
+    }
+    const docs = LangGraphPackage.startDocuments(all, this.startDocuments);
+    let at = all.length - counts.reduce((n, c) => n + c[1], 0);
+    analyzed['startDocuments'] = docs['docs'].slice(0, at);
+    for (const [id, n] of counts) {
+      analyzed['byId'][id]['config']['documents'] = docs['docs'].slice(at, at + n);
+      at += n;
+    }
+    return docs['files'];
   }
 
   /**
@@ -207,7 +239,9 @@ export class ADKGenerator {
         add(`node:${id}`, id === last ? text : text + '\n');
       }
     };
-    add('common', ADKGenerator.headerBlock(analyzed));
+    const steps = ADKWorkflowNodes.used(analyzed);   // workflows used as steps (ADKWorkflowNodes)
+    const header = ADKGenerator.headerBlock(analyzed);
+    add('common', steps ? ADKWorkflowNodes.headerBlock(header) : header);
 
     add('common', ADKGenerator.banner('MODEL FACTORY',
       'Maps a node provider+model to an ADK model. Gemini is native;',
@@ -315,7 +349,7 @@ export class ADKGenerator {
       add('common', CopilotCompile.isCopilot(analyzed) ? ADKGenerator.withCopilotPlaybookArm(support) : support);
       add('common', PlaybookEmit.runtimeBlock());
       add('common', PlaybookEmit.metadataBlock(analyzed['playbooks']));
-      add('common', ADKGenerator.playbookAgentBlock());
+      add('common', steps ? ADKWorkflowNodes.playbookAgentBlock(ADKGenerator.playbookAgentBlock()) : ADKGenerator.playbookAgentBlock());
       addEntries(ADKGenerator.playbookInstancesEntries(analyzed));
     }
     if (!empty(analyzed['code'])) {
@@ -324,8 +358,33 @@ export class ADKGenerator {
         'harness the workflow editor runs (CODE_HARNESS): no model. Its',
         'output is state["node_<id>"], the exit it took state["route_<id>"].'));
       add('common', CompiledRuntimeEmit.codeHarnessBlock(!empty(analyzed['package'])));
-      add('common', ADKGenerator.codeAgentBlock());
+      add('common', steps ? ADKWorkflowNodes.codeAgentBlock(ADKGenerator.codeAgentBlock()) : ADKGenerator.codeAgentBlock());
       addEntries(ADKGenerator.codeInstancesEntries(analyzed));
+    }
+    if (steps) {
+      add('common', ADKGenerator.banner('WORKFLOWS USED AS STEPS',
+        'A Workflow node is that workflow\'s own nodes between an entry and an',
+        'exit step. Its nodes see the entry\'s input as their request, and a',
+        'failure among them names the workflow.'));
+      add('common', ADKWorkflowNodes.runtimeBlock());
+      const parents: any = oarr();
+      const took: any = oarr();
+      for (const id of keysOf(ADKWorkflowNodes.passthroughs(analyzed))) {
+        parents[id] = ADKGenerator.codeParents(analyzed, id);
+        took[id] = ADKGenerator.tookExits(analyzed, id);
+      }
+      add('workflow', ADKWorkflowNodes.stepsBlock(analyzed, parents, took));
+      add('workflow', ADKWorkflowNodes.stepsTable(analyzed));
+      const menus = ADKGenerator.menus(analyzed);
+      const wrappers: string[] = [];
+      for (const id of values<any>(analyzed['order'] ?? []).map(strval)) {
+        if (ADKWorkflowNodes.isInside(analyzed, id) && !has(menus, id)) {
+          wrappers.push(ADKWorkflowNodes.wrapper(analyzed, id, `node_${id}`, false));
+        }
+      }
+      if (wrappers.length) {
+        add('workflow', wrappers.join('\n'));
+      }
     }
     const dispatchers = ADKGenerator.dispatcherInstancesBlock(analyzed);
     if (dispatchers !== '') {
@@ -342,7 +401,7 @@ export class ADKGenerator {
       }
       add('common', 'from dataclasses import dataclass, field\nfrom functools import cached_property\n\n'
         + LangGraphRuntime.decisionAdaptersBlock(keysOf(protocols).filter((p) => has(LangGraphRuntime.ADAPTER_CLASSES, p))));
-      add('common', ADKGenerator.dispatcherAgentBlock());
+      add('common', steps ? ADKWorkflowNodes.dispatcherAgentBlock(ADKGenerator.dispatcherAgentBlock()) : ADKGenerator.dispatcherAgentBlock());
       add('workflow', dispatchers);
     }
     if (ADKGenerator.needsGates(analyzed)) {
@@ -356,7 +415,8 @@ export class ADKGenerator {
       'Each node\'s start and completion (a code node\'s exit, a',
       'dispatcher\'s route) go to GRAPH_RECORDER when the package\'s',
       'listener set one: runs/ and GET /live, the editor\'s live canvas.'));
-    add('common', CompiledRuntimeEmit.recordingBlock(analyzed, true));
+    add('common', CompiledRuntimeEmit.recordingBlock(
+      steps ? ADKWorkflowNodes.forRecording(analyzed, ADKGenerator.menus(analyzed)) : analyzed, true));
     add('workflow', ADKGenerator.banner('ORCHESTRATION',
       'The workflow graph as TOPOLOGICAL LAYERS: independent nodes at',
       'the same depth run together in a ParallelAgent; the layers run',
@@ -380,9 +440,8 @@ export class ADKGenerator {
   async generateA2A(workflowId: number, userId: string | null = null): Promise<any> {
     const analyzed = await this.analyzeWorkflow(workflowId, userId, 'A2A');
     CompiledA2AEmit.refuse(analyzed);
-    const docs = LangGraphPackage.startDocuments(analyzed['startDocuments'] ?? [], this.startDocuments);
-    analyzed['startDocuments'] = docs['docs'];
-    return ADKGenerator.a2aPackage(analyzed, docs['files'], this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot());
+    const files = this.packDocuments(analyzed);
+    return ADKGenerator.a2aPackage(analyzed, files, this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot());
   }
 
   /** The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files. */
@@ -413,8 +472,10 @@ export class ADKGenerator {
     pkg['files'] = values(pkg['files']).map((f: any) => {
       if (f['path'] !== 'orchestrator.py') return f;
       const { code, ...rest } = f;
-      return { code: ADKGenerator.withFirstOutputAnswer(code, analyzed), ...rest };
+      return { code: ADKGenerator.withFirstOutputAnswer(
+        ADKWorkflowNodes.orchestrator(code, analyzed, CompiledA2AEmit.layout(analyzed)), analyzed), ...rest };
     });
+    pkg['files'] = ADKWorkflowNodes.withReadmeNote(pkg['files'], analyzed);
     return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'a2a');
   }
 
@@ -515,8 +576,7 @@ async def run_node(request_text: str, trace) -> dict:
     const name = wf ? strval(ADKGenerator.workflowField(wf, 'getName', 'name')) : 'workflow';
     const analyzed = await this.analyzeWorkflow(workflowId, userId);
     analyzed['package'] = true;
-    const docs = LangGraphPackage.startDocuments(analyzed['startDocuments'] ?? [], this.startDocuments);
-    analyzed['startDocuments'] = docs['docs'];
+    const documentFiles = this.packDocuments(analyzed);
 
     const [workflowPy, commonPy, agentFiles] = ADKGenerator.packageFiles(analyzed);
     const pkg: any = RunServerEmitter.package(
@@ -528,7 +588,8 @@ async def run_node(request_text: str, trace) -> dict:
       true,   // api.py also runs the Start's cron / watch loop: POST /listen, GET /live
     );
     pkg['files'] = [...pkg['files'], ...agentFiles,
-      ...await ADKPackage.files(analyzed, this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), docs['files'])];
+      ...await ADKPackage.files(analyzed, this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles)];
+    pkg['files'] = ADKWorkflowNodes.withReadmeNote(pkg['files'], analyzed);
     return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'modular');
   }
 
@@ -585,7 +646,8 @@ async def run_node(request_text: str, trace) -> dict:
    */
   private static withFirstOutputAnswer(code: string, analyzed: any): string {
     const start = strval(analyzed['startNodeId'] ?? '');
-    const layout = CompiledA2AEmit.layout(analyzed);
+    const layout = oarr([...entries(CompiledA2AEmit.layout(analyzed)),
+      ...entries(ADKWorkflowNodes.passthroughs(analyzed))]);   // the nodes the walk runs
     const outputs: string[] = [];
     for (const [id0, node] of entries(analyzed['byId'])) {
       const id = strval(id0);
@@ -624,7 +686,7 @@ async def run_node(request_text: str, trace) -> dict:
     const copilot = CopilotCompile.isCopilot(analyzed) ? '\n' + ADKGenerator.copilotBridgeStart() : '';
     const esc = (s: string): string => str_replace(['"""', '\\'], ["'''", '\\\\'], s);
     const name = esc(strval(analyzed['workflow']['name']));
-    const docBody = esc(PythonEmitHelpers.workflowDocBlock({
+    let docBody = esc(PythonEmitHelpers.workflowDocBlock({
       target: 'Google ADK (Python) -- LlmAgent per node, Sequential/Parallel layers',
       dispatch_supported: true,
       generated_at: analyzed['generated_at'] ?? null,   // tests pin it; otherwise now
@@ -641,6 +703,9 @@ async def run_node(request_text: str, trace) -> dict:
       },
       storage: { enabled: !empty(analyzed['outputStorageEnabled']), folder: analyzed['outputFolder'] ?? null },
     }));
+    if (ADKWorkflowNodes.used(analyzed)) {
+      docBody += '\n\n' + esc(ADKWorkflowNodes.compiledInNote(analyzed));
+    }
     return String.raw`"""Standalone Google ADK workflow: ${name}
 
 ${docBody}
@@ -691,7 +756,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
 
   /** A code node's inputs as [state_key, name, is_start]; a dispatcher parent stands for its own parents (it receives the email, not the dispatcher's notes). */
   static codeParents(analyzed: any, id: string, seen: Record<string, boolean> = {}): Array<[string, string, boolean]> {
-    const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
+    const menus = ADKWorkflowNodes.dispatchMenus(analyzed);
     let out: Array<[string, string, boolean]> = [];
     for (const p0 of values(dig(analyzed, 'parents', id) ?? [])) {
       const p = strval(p0);
@@ -769,6 +834,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
         + `node_${id} = _CodeAgent(\n`
         + `    name="node_${id}",\n`
         + `    node_id="${id}",\n`
+        + ADKGenerator.promptKeyArg(analyzed, id)
         + '    display=' + PythonEmitHelpers.pyStr(strval(cd['display'])) + ',\n'
         + (!empty(analyzed['package'])
           ? '    source_file=' + PythonEmitHelpers.pyStr(ADKPackage.codePath(analyzed, id)) + ',\n'
@@ -795,8 +861,9 @@ def _agent_instruction(prompt: str, parent_keys: list):
    */
   static menus(analyzed: any): any {
     const out: any = oarr();
-    for (const [did, targets] of entries(GraphAnalyzer.dispatchMenus(analyzed)['menus'])) {
-      const kept = values(targets).filter((t: any) => CompiledRuntimeEmit.menuNestable(analyzed, strval(t['id'])));
+    for (const [did, targets] of entries(ADKWorkflowNodes.dispatchMenus(analyzed))) {
+      const kept = values(targets).filter((t: any) => CompiledRuntimeEmit.menuNestable(analyzed, strval(t['id']))
+        || ADKWorkflowNodes.isRole(analyzed, strval(t['id']), 'entry'));
       if (kept.length > 0) {
         out[strval(did)] = kept;
       }
@@ -833,7 +900,28 @@ def _agent_instruction(prompt: str, parent_keys: list):
 
   /** A dispatcher's child no route leads to: a playbook or an Output on its link is not a branch. */
   private static isNeverRouted(analyzed: any, id: string): boolean {
-    return isset(analyzed, 'playbooks', id) || GraphAnalyzer.typeOf(dig(analyzed, 'byId', id) ?? []) === 'output';
+    return isset(analyzed, 'playbooks', id) || GraphAnalyzer.typeOf(dig(analyzed, 'byId', id) ?? []) === 'output'
+      || ADKWorkflowNodes.isRole(analyzed, id, 'exit');   // a used workflow's Output
+  }
+
+  /** parent key => [route key, exits leading to id]: a parent with exits counts only through the one it took. */
+  private static tookExits(analyzed: any, id: string): any {
+    const took: any = oarr();
+    for (const p0 of values(dig(analyzed, 'parents', id) ?? [])) {
+      const p = strval(p0);
+      const targets = ADKGenerator.takenExits(analyzed, p);
+      if (targets !== null) {
+        const exits = entries<any>(targets).filter(([, children]) => values(children).map(strval).includes(id)).map(([e]) => e);
+        took[`node_${p}`] = [`route_${p}`, exits];
+      }
+    }
+    return took;
+  }
+
+  /** The prompt_key= line of a node of a used workflow (other nodes keep the class default). */
+  private static promptKeyArg(analyzed: any, id: string): string {
+    const key = ADKWorkflowNodes.promptKey(analyzed, id);
+    return key === 'user_prompt' ? '' : `    prompt_key="${key}",\n`;
   }
 
   /**
@@ -1245,7 +1333,22 @@ class _SkillCaptureAgent(BaseAgent):
 
   /** Uniform node descriptors (shared documentation; see GraphAnalyzer.docNodes). */
   private static docNodes(analyzed: any): any[] {
-    return PlaybookEmit.docNodes(analyzed);
+    const nodes = PlaybookEmit.docNodes(analyzed);
+    const pass = ADKWorkflowNodes.passthroughs(analyzed);
+    if (keysOf(pass).length === 0) return nodes;
+    const menus = ADKGenerator.menus(analyzed);
+    return nodes.map((node: any) => {
+      const n: any = oarr(entries(node));
+      const id = strval(n['id']);
+      if (has(pass, id)) {
+        n['supported'] = true;
+        n['type'] = pass[id].role === 'entry' ? 'workflow start' : 'workflow end';
+      }
+      if (has(menus, id)) {
+        n['dispatch'] = values<any>(menus[id]).map((t) => t['name']);
+      }
+      return n;
+    });
   }
 
   /** DATA FLOW section of the module docstring (ADK-specific mechanics). */
@@ -1308,6 +1411,7 @@ node output, published to session.state like any other node's result.`;
       docById[strval(dn['id'])] = dn;
     }
     const menus = ADKGenerator.menus(analyzed);
+    const pass = ADKWorkflowNodes.passthroughs(analyzed);
     for (const [id, ag0] of entries(analyzed['agents'])) {
       const ag: any = oarr(entries(ag0));   // PHP copies $ag: the clamps below change only this node's view
       let instr = strval(ag['systemPrompt']);
@@ -1337,7 +1441,8 @@ node output, published to session.state like any other node's result.`;
       // callable instruction bypasses injection (bypass_state_injection),
       // the same route the skill steps already use.
       const agentParents = values(dig(analyzed, 'parents', id) ?? []).filter(
-        (p: any) => isset(analyzed, 'agents', strval(p)) || isset(analyzed, 'code', strval(p)) || isset(analyzed, 'playbooks', strval(p)),
+        (p: any) => isset(analyzed, 'agents', strval(p)) || isset(analyzed, 'code', strval(p)) || isset(analyzed, 'playbooks', strval(p))
+          || has(pass, strval(p)),
       );
       const parentKeysPy = '[' + agentParents.map((p: any) => '"node_' + strval(p) + '"').join(', ') + ']';
 
@@ -1439,7 +1544,9 @@ node output, published to session.state like any other node's result.`;
       // it research agents anchor on their training era (see MAF fix).
       // Callable provider: the prompt is used VERBATIM (braces and all) and the
       // parents' outputs are appended from state at call time.
-      entry += '    instruction=_agent_instruction(' + PythonEmitHelpers.pyStr(instr) + `, ${parentKeysPy}),\n`;
+      const promptKey = ADKWorkflowNodes.promptKey(analyzed, strval(id), 'raw_prompt');
+      entry += '    instruction=_agent_instruction(' + PythonEmitHelpers.pyStr(instr) + `, ${parentKeysPy}`
+        + (promptKey === 'raw_prompt' ? '' : `, "${promptKey}"`) + '),\n';
       entry += `    tools=${toolsPy},\n`;
       if (schemaOnAgent) {
         entry += `    output_schema=${schemaPy},   # the node's output schema\n`;
@@ -1759,7 +1866,8 @@ class _SchemaLlmAgent(LlmAgent):
       for (const p0 of values(dig(analyzed, 'parents', pid) ?? [])) {
         const p = strval(p0);
         // Only parents that actually write a state key can be read back.
-        if (isset(analyzed, 'agents', p) || isset(analyzed, 'playbooks', p) || isset(analyzed, 'code', p)) {
+        if (isset(analyzed, 'agents', p) || isset(analyzed, 'playbooks', p) || isset(analyzed, 'code', p)
+          || has(ADKWorkflowNodes.passthroughs(analyzed), p)) {
           keys.push('"node_' + p + '"');
         }
       }
@@ -1767,6 +1875,7 @@ class _SchemaLlmAgent(LlmAgent):
       entry += `node_${pid} = _PlaybookAgent(\n`;
       entry += `    name="node_${pid}",\n`;
       entry += `    node_id="${pid}",\n`;
+      entry += ADKGenerator.promptKeyArg(analyzed, pid);
       entry += '    source_keys=[' + keys.join(', ') + '],\n';
       entry += ')';
       out[pid] = entry;
@@ -2028,6 +2137,9 @@ class _SchemaLlmAgent(LlmAgent):
           ADKGenerator.dispatcherEntry(analyzed, menus, nested, cid, out);
         }
         agent = has(menus, cid) ? `node_${cid}__dispatch` : `node_${cid}`;
+        if (ADKWorkflowNodes.isInside(analyzed, cid)) {
+          agent = `wf_${cid}`;
+        }
         subs.push(agent);
       } else {
         gated = true;
@@ -2041,7 +2153,8 @@ class _SchemaLlmAgent(LlmAgent):
       const p = strval(p0);
       if (GraphAnalyzer.typeOf(dig(analyzed, 'byId', p) ?? []) === 'start') {
         taskKeys.push('"user_prompt"');
-      } else if (isset(analyzed, 'agents', p) || isset(analyzed, 'code', p) || isset(analyzed, 'playbooks', p)) {
+      } else if (isset(analyzed, 'agents', p) || isset(analyzed, 'code', p) || isset(analyzed, 'playbooks', p)
+        || has(ADKWorkflowNodes.passthroughs(analyzed), p)) {
         taskKeys.push('"node_' + p + '"');
       }
     }
@@ -2055,6 +2168,7 @@ class _SchemaLlmAgent(LlmAgent):
     entry += `    name="node_${did}__dispatch",\n`;
     entry += `    route_key="node_${did}",\n`;
     entry += `    node_id="${did}",\n`;
+    entry += ADKGenerator.promptKeyArg(analyzed, did);
     entry += '    display=' + PythonEmitHelpers.pyStr(CompiledRuntimeEmit.displayName(analyzed, did)) + ',\n';
     const dec = dig(analyzed, 'decisions', did);
     if (dec !== null) {
@@ -2068,6 +2182,9 @@ class _SchemaLlmAgent(LlmAgent):
     entry += '    menu=[' + menuEntries.join(', ') + '],\n';
     entry += '    sub_agents=[' + subs.join(', ') + '],\n';
     entry += ')';
+    if (ADKWorkflowNodes.isInside(analyzed, did)) {
+      entry += '\n' + ADKWorkflowNodes.wrapper(analyzed, did, `node_${did}__dispatch`, true);
+    }
     out.set(did, entry);
   }
 
@@ -2086,7 +2203,7 @@ class _SchemaLlmAgent(LlmAgent):
       const t = GraphAnalyzer.typeOf(analyzed['byId'][id]);
       // 'playbook' is here because the target runs playbook nodes now: a
       // node missing from this list is silently dropped from root_agent.
-      return in_array(t, ['agent', 'agent-template', 'output', 'playbook', 'code'], true);
+      return in_array(t, ['agent', 'agent-template', 'output', 'playbook', 'code', 'passthrough'], true);
     };
     // A dispatcher owns its menu (see dispatcherInstancesBlock): the wrapper
     // stands in for the dispatcher node, and the children it may pick are
@@ -2105,6 +2222,9 @@ class _SchemaLlmAgent(LlmAgent):
         }
         if (isRunnable(id)) {
           let v = has(menus, id) ? `node_${id}__dispatch` : `node_${id}`;
+          if (ADKWorkflowNodes.isInside(analyzed, id)) {
+            v = `wf_${id}`;
+          }
           const rules = ADKGenerator.gateRules(analyzed, id);
           if (rules !== null) {
             const when = '[' + rules.map((r) => '[' + r.map((x) => PythonEmitHelpers.pyStr(x)).join(', ') + ']').join(', ') + ']';
@@ -2155,6 +2275,13 @@ class _SchemaLlmAgent(LlmAgent):
     for (const [nid, pd] of entries(analyzed['playbooks'] ?? [])) {
       nodeNames[strval(nid)] = strval(pd['display']);
     }
+    const steps = ADKWorkflowNodes.used(analyzed);
+    for (const nid of keysOf(nodeNames)) {
+      nodeNames[nid] = ADKWorkflowNodes.logName(analyzed, nid, nodeNames[nid]);
+    }
+    for (const [nid, p] of entries<any>(ADKWorkflowNodes.passthroughs(analyzed))) {
+      nodeNames[nid] = p.name;
+    }
     const outputIds: string[] = [];
     for (const [nid, node] of entries(analyzed['byId'] ?? [])) {
       if (GraphAnalyzer.typeOf(node) === 'output') {
@@ -2181,7 +2308,7 @@ class _SchemaLlmAgent(LlmAgent):
       + `NODE_NAMES = ${nodeNamesPy}  # node id -> human name (for readable logs)\n`
       + `OUTPUT_IDS = ${outputIdsPy}  # the Output nodes: named "Output" in the logs, not timed in the summary\n`
       + '\n'
-      + ADKGenerator.RUN_WORKFLOW
+      + (steps ? ADKGenerator.runWorkflowWithSteps() : ADKGenerator.RUN_WORKFLOW)
       + (!empty(analyzed['package']) ? CompiledRuntimeEmit.packageListenBlock() : String.raw`if __name__ == "__main__":
     # argparse would fight the prompt's own spaces; the runner
     # passes it space-split; sys.argv[1] alone would keep only the first word.
@@ -2216,6 +2343,18 @@ class _SchemaLlmAgent(LlmAgent):
     else:
         print("  Document not saved (output storage is OFF in the workflow settings) -- "
               "the output is printed above.", flush=True)`);
+  }
+
+  /** RUN_WORKFLOW for a program with workflows used as steps: the bare request is kept, and their ends checked. */
+  private static runWorkflowWithSteps(): string {
+    let code = ADKGenerator.RUN_WORKFLOW;
+    code = ADKWorkflowNodes.patch(code, '    if START_DOCUMENTS:\n',
+      "    raw_prompt = prompt   # [user_prompt]: the request without the Start's documents\n    if START_DOCUMENTS:\n");
+    code = ADKWorkflowNodes.patch(code, 'state={"user_prompt": prompt})\n', 'state={"user_prompt": prompt, "raw_prompt": raw_prompt})\n');
+    return ADKWorkflowNodes.patch(code, '        if OUTPUT_NODE_KEYS:   #',
+      '        _check_workflow_ends((await session_service.get_session(\n'
+      + '            app_name="workflow", user_id="local", session_id=adk_session.id)).state, WORKFLOW_STEPS)\n'
+      + '        if OUTPUT_NODE_KEYS:   #');
   }
 
   /** run_workflow() and the CLI ENTRY comment above the entry point (mainBlock()'s fixed text). */

@@ -1,0 +1,276 @@
+{
+    "description": "Workflow nodes: a code node with exits and a playbook inside a used workflow",
+    "user_id": "3",
+    "workflow": {
+        "id": 1,
+        "name": "A",
+        "user_id": "3"
+    },
+    "graph": {
+        "nodes": [
+            {
+                "id": 1,
+                "workflow_id": 1,
+                "node_type": "start",
+                "agent_id": null,
+                "config": {
+                    "type": "start",
+                    "name": "Start"
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": "1"
+            },
+            {
+                "id": 500000000,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "entry",
+                    "name": "W",
+                    "workflow_name": "D",
+                    "host_id": 2,
+                    "path": [
+                        "W"
+                    ],
+                    "description": "",
+                    "documents": []
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000001,
+                "workflow_id": 1,
+                "node_type": "code",
+                "agent_id": null,
+                "config": {
+                    "type": "code",
+                    "name": "Split",
+                    "code": "def run(input, call_tool):\n    return {'route': 'yes', 'output': 'ok'}\n",
+                    "exits": [
+                        "yes",
+                        "no"
+                    ],
+                    "host_id": 2,
+                    "path": [
+                        "W"
+                    ],
+                    "workflow_name": "D",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000002,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "yes-agent",
+                    "agent_name": "yes-agent",
+                    "instructions": "You are yes-agent. Request: [user_prompt]",
+                    "agent_provider": "openai",
+                    "model": "gpt-test",
+                    "tools": [],
+                    "host_id": 2,
+                    "path": [
+                        "W"
+                    ],
+                    "workflow_name": "D",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000003,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "no-agent",
+                    "agent_name": "no-agent",
+                    "instructions": "You are no-agent. Request: [user_prompt]",
+                    "agent_provider": "openai",
+                    "model": "gpt-test",
+                    "tools": [],
+                    "host_id": 2,
+                    "path": [
+                        "W"
+                    ],
+                    "workflow_name": "D",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000004,
+                "workflow_id": 1,
+                "node_type": "playbook",
+                "agent_id": null,
+                "config": {
+                    "type": "playbook",
+                    "name": "Reset",
+                    "playbook": "Title: Reset\nInstructions: Say hello.\n",
+                    "agent_provider": "claude",
+                    "model": "m",
+                    "host_id": 2,
+                    "path": [
+                        "W"
+                    ],
+                    "workflow_name": "D",
+                    "prompt_from": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 500000005,
+                "workflow_id": 1,
+                "node_type": "passthrough",
+                "agent_id": null,
+                "config": {
+                    "type": "passthrough",
+                    "role": "exit",
+                    "name": "W",
+                    "workflow_name": "D",
+                    "host_id": 2,
+                    "path": [
+                        "W"
+                    ],
+                    "entry_id": 500000000
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": null
+            },
+            {
+                "id": 3,
+                "workflow_id": 1,
+                "node_type": "agent",
+                "agent_id": null,
+                "config": {
+                    "type": "agent",
+                    "name": "after",
+                    "agent_name": "after",
+                    "instructions": "You are after. Request: [user_prompt]",
+                    "agent_provider": "openai",
+                    "model": "gpt-test",
+                    "tools": []
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": "3"
+            },
+            {
+                "id": 4,
+                "workflow_id": 1,
+                "node_type": "output",
+                "agent_id": null,
+                "config": {
+                    "type": "output",
+                    "name": "Out"
+                },
+                "pos_x": 0,
+                "pos_y": 0,
+                "drawflow_node_id": "4"
+            }
+        ],
+        "edges": [
+            {
+                "id": 100,
+                "workflow_id": 1,
+                "from_node_id": 1,
+                "to_node_id": 500000000,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 101,
+                "workflow_id": 1,
+                "from_node_id": 500000005,
+                "to_node_id": 3,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 102,
+                "workflow_id": 1,
+                "from_node_id": 3,
+                "to_node_id": 4,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000006,
+                "workflow_id": 1,
+                "from_node_id": 500000000,
+                "to_node_id": 500000001,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000007,
+                "workflow_id": 1,
+                "from_node_id": 500000001,
+                "to_node_id": 500000002,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000008,
+                "workflow_id": 1,
+                "from_node_id": 500000001,
+                "to_node_id": 500000003,
+                "from_port": "output_2",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000009,
+                "workflow_id": 1,
+                "from_node_id": 500000002,
+                "to_node_id": 500000004,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000010,
+                "workflow_id": 1,
+                "from_node_id": 500000004,
+                "to_node_id": 500000005,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            },
+            {
+                "id": 500000011,
+                "workflow_id": 1,
+                "from_node_id": 500000003,
+                "to_node_id": 500000005,
+                "from_port": "output_1",
+                "to_port": "input_1",
+                "condition_expr": null
+            }
+        ]
+    },
+    "sql": []
+}
