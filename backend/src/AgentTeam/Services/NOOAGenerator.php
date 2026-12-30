@@ -50,10 +50,12 @@ class NOOAGenerator
     {
         $analyzed = $this->analyzeWorkflow($workflowId, $userId);
         $filename = self::filename($analyzed);
+        $packageFiles = CompiledPackage::singleFiles(self::withAllDocuments($analyzed), self::TARGET, $filename);
         return CompiledArchitectureDoc::attach([
             'filename' => $filename,
             'code'     => self::emitNooa($analyzed),
-            'package_files' => CompiledPackage::singleFiles($analyzed, self::TARGET, $filename),
+            'package_files' => NOOAWorkflowSteps::has($analyzed)
+                ? NOOAWorkflowSteps::withReadme($packageFiles, $analyzed) : $packageFiles,
         ], $analyzed, 'nooa', 'single');
     }
 
@@ -61,6 +63,12 @@ class NOOAGenerator
     private static function filename(array $analyzed): string
     {
         return strtolower((string) preg_replace('/[^a-z0-9_]+/i', '_', (string) $analyzed['workflow']['name'])) . '_nooa.py';
+    }
+
+    /** $analyzed for the files that list what the program reads: the used workflows' Start documents included. */
+    private static function withAllDocuments(array $analyzed): array
+    {
+        return ['startDocuments' => NOOAWorkflowSteps::documents($analyzed)] + $analyzed;
     }
 
     /** Everything emitNooa() needs, read from the database at compile time (the program itself never reads it). */
@@ -78,7 +86,7 @@ class NOOAGenerator
                 . 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             );
         }
-        WorkflowGraphAnalyzer::refuseWorkflowNodes($this->graphRepo->getGraph($workflowId), $loopTarget);
+        WorkflowGraphAnalyzer::refuseWorkflowNodes($this->graphRepo->getGraph($workflowId), $loopTarget, true);
         $analyzer = new WorkflowGraphAnalyzer($this->db, $this->workflowRepo, $this->graphRepo, $this->agentRepo);
         $analyzed = $analyzer->analyze($workflowId, $userId);
         WorkflowGraphAnalyzer::refuseLoops($analyzed, $loopTarget);
@@ -139,21 +147,26 @@ class NOOAGenerator
     public function generateA2A(int $workflowId, ?string $userId = null): array
     {
         $analyzed = $this->analyzeWorkflow($workflowId, $userId, 'A2A');
+        NOOAWorkflowSteps::refuseA2A($analyzed);
         CompiledA2AEmit::refuse($analyzed);
-        $docs = LangGraphPackage::startDocuments($analyzed['startDocuments'] ?? [], $this->startDocuments);
-        $analyzed['startDocuments'] = $docs['docs'];
-        return self::a2aPackage($analyzed, $docs['files'], $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot());
+        [$analyzed, $documentFiles] = NOOAWorkflowSteps::packageDocuments($analyzed, $this->startDocuments);
+        return self::a2aPackage($analyzed, $documentFiles, $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot());
     }
 
     /** The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files. */
     public static function a2aPackage(array $analyzed, array $documentFiles = [], string|\Closure|null $skillsRoot = null): array
     {
+        NOOAWorkflowSteps::refuseA2A($analyzed);
         CompiledA2AEmit::refuse($analyzed);
         $analyzed['package'] = true;
+        $steps = NOOAWorkflowSteps::steps($analyzed);
         $runNode = self::schemaNodes($analyzed) !== [] ? self::withOutputSchema(self::A2A_RUN_NODE, 'the A2A run_node')
             : self::A2A_RUN_NODE;
+        if (NOOAWorkflowSteps::fillsAnyPrompt($analyzed)) {
+            $runNode = NOOAWorkflowSteps::a2aRunNode($runNode);
+        }
         $runNodes = array_map(fn() => $runNode, CompiledA2AEmit::layout($analyzed));
-        $files = CompiledPackage::files($analyzed, $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles,
+        $files = CompiledPackage::files(self::withAllDocuments($analyzed), $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles,
             self::TARGET, 'a2a');
         $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
             preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_nooa_a2a', 'NVIDIA NOOA');
@@ -165,7 +178,13 @@ class NOOAGenerator
         }
         $layout = CompiledA2AEmit::layout($analyzed);
         $startId = (string) ($analyzed['startNodeId'] ?? '');
-        $outputs = self::severalOutputs($analyzed, fn(string $p): bool => $p === $startId || isset($layout[$p]));
+        $outputs = self::severalOutputs($analyzed,
+            fn(string $p): bool => $p === $startId || isset($layout[$p]) || isset($steps[$p]));
+        if ($steps !== []) {
+            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py' ? ['code' => NOOAWorkflowSteps::orchestrator(
+                $f['code'], $analyzed, self::a2aGraph($analyzed, $layout))] + $f : $f, $pkg['files']);
+            $pkg['files'] = NOOAWorkflowSteps::withReadme($pkg['files'], $analyzed);
+        }
         if ($outputs !== []) {
             $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
                 ? ['code' => self::withSeveralOutputs($f['code'], $outputs)] + $f : $f, $pkg['files']);
@@ -178,6 +197,47 @@ class NOOAGenerator
                 ? ['code' => self::withCopilotBridgeStart($f['code'], 'the A2A orchestrator')] + $f : $f, $pkg['files']);
         }
         return CompiledArchitectureDoc::attach($pkg, $analyzed, 'nooa', 'a2a');
+    }
+
+    /**
+     * The A2A orchestrator's GRAPH when a workflow is used as a step: CompiledA2AEmit::orchestrator()'s, with the
+     * steps' entries and exits (they have no server) and each copied node's fields.
+     */
+    private static function a2aGraph(array $analyzed, array $layout): array
+    {
+        $steps = NOOAWorkflowSteps::steps($analyzed);
+        $startId = (string) ($analyzed['startNodeId'] ?? '');
+        $outId = '';
+        foreach ((array) $analyzed['byId'] as $id => $node) {
+            if (WorkflowGraphAnalyzer::typeOf($node) === 'output') { $outId = (string) $id; break; }
+        }
+        $eff = function (string $id) use ($analyzed, $layout, $steps, $startId): array {
+            $keep = [];
+            foreach ((array) ($analyzed['parents'][$id] ?? []) as $p) {
+                $p = (string) $p;
+                if ($p === $startId || isset($layout[$p]) || isset($steps[$p])) {
+                    $keep[] = $p;
+                }
+            }
+            return $keep ?: ($startId !== '' ? [$startId] : []);
+        };
+        $nodes = [];
+        $layers = [];
+        foreach (array_values((array) $analyzed['layers']) as $layer) {
+            $ids = array_values(array_filter(array_map('strval', (array) $layer),
+                fn($n) => isset($layout[$n]) || isset($steps[$n])));
+            foreach ($ids as $n) {
+                $name = (string) ($steps[$n]['name'] ?? $layout[$n]['display']);
+                $nodes[$n] = ['kind' => (string) ($steps[$n]['role'] ?? $layout[$n]['kind']), 'name' => $name,
+                    'parents' => $eff($n)] + NOOAWorkflowSteps::graphFields($analyzed, $n, $name);
+            }
+            if ($ids) {
+                $layers[] = $ids;
+            }
+        }
+        return ['start' => $startId, 'output' => $outId, 'output_parents' => $outId !== '' ? $eff($outId) : [],
+            'sinks' => $outId === '' && $layers ? end($layers) : [], 'layers' => $layers, 'nodes' => (object) $nodes,
+            'exits' => NOOAWorkflowSteps::exits($analyzed)];
     }
 
     /** Does the playbook node have exits (done / failed)? Without them a failure fails the run. */
@@ -390,8 +450,7 @@ PY;
 
         $analyzed = $this->analyzeWorkflow($workflowId, $userId);
         $analyzed['package'] = true;
-        $docs = LangGraphPackage::startDocuments($analyzed['startDocuments'] ?? [], $this->startDocuments);
-        $analyzed['startDocuments'] = $docs['docs'];
+        [$analyzed, $documentFiles] = NOOAWorkflowSteps::packageDocuments($analyzed, $this->startDocuments);
         [$workflowPy, $commonPy, $nodeFiles] = self::packageFiles($analyzed);
         $pkg = RunServerEmitter::package(
             ['code' => $workflowPy],
@@ -401,8 +460,11 @@ PY;
             $commonPy,
             true   // api.py also runs the Start's cron / watch loop: POST /listen, GET /live
         );
-        $pkg['files'] = array_merge($pkg['files'], $nodeFiles, CompiledPackage::files($analyzed,
-            $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $docs['files'], self::TARGET));
+        $pkg['files'] = array_merge($pkg['files'], $nodeFiles, CompiledPackage::files(self::withAllDocuments($analyzed),
+            $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles, self::TARGET));
+        if (NOOAWorkflowSteps::has($analyzed)) {
+            $pkg['files'] = NOOAWorkflowSteps::withReadme($pkg['files'], $analyzed);
+        }
         return CompiledArchitectureDoc::attach($pkg, $analyzed, 'nooa', 'modular');
     }
 
@@ -424,7 +486,8 @@ PY;
         foreach ($analyzed['agents'] as $ag) {
             if (!empty($ag['skills'])) { $hasSkills = true; break; }
         }
-        $hasDocs = !empty($analyzed['startDocuments']);
+        $hasDocs = NOOAWorkflowSteps::documents($analyzed) !== [];
+        $hasSteps = NOOAWorkflowSteps::has($analyzed);
 
         $copilot = CopilotCompile::isCopilot($analyzed);
         $parts = [];
@@ -475,6 +538,12 @@ PY;
             'Console liveness: run banner, per-node start/done lines, a 15s',
             'heartbeat naming in-flight nodes, and the closing RUN SUMMARY.');
         $parts[] = self::progressBlock();
+        if ($hasSteps) {
+            $parts[] = self::banner('WORKFLOW STEPS',
+                'Workflows used as steps of this one, compiled in: their entry and',
+                'exit, what their nodes see as the user request, and the failures.');
+            $parts[] = NOOAWorkflowSteps::runtimeBlock(NOOAWorkflowSteps::fillsAnyPrompt($analyzed));
+        }
         $schemaNodes = self::schemaNodes($analyzed);
         if ($schemaNodes !== []) {
             $parts[] = self::banner('OUTPUT SCHEMAS',
@@ -540,7 +609,8 @@ PY;
             'Each node\'s start and completion (a code node\'s exit, a',
             'dispatcher\'s route) go to GRAPH_RECORDER when the package\'s',
             'listener set one: runs/ and GET /live, the editor\'s live canvas.');
-        $parts[] = CompiledRuntimeEmit::recordingBlock($analyzed) . "\n\n\n" . CompiledRuntimeEmit::idRecordingHelpers();
+        $parts[] = CompiledRuntimeEmit::recordingBlock($analyzed) . "\n\n\n" . CompiledRuntimeEmit::idRecordingHelpers()
+            . ($hasSteps ? "\n\n\n" . NOOAWorkflowSteps::recordingBlock($analyzed) : '');
         $parts[] = self::banner('WORKFLOW GLOBALS',
             'Identity + the Start node prompt baked as DEFAULT_PROMPT',
             '(CLI args override it) + output storage settings.');
@@ -702,14 +772,14 @@ TXT;
             'target' => 'NVIDIA OO Agents (Python) -- one NOOA Agent class per node, asyncio orchestration',
             'dispatch_supported' => true,
             'workflow' => $analyzed['workflow'],
-            'nodes' => PlaybookEmit::docNodes($analyzed),
+            'nodes' => NOOAWorkflowSteps::docRows(PlaybookEmit::docNodes($analyzed), $analyzed),
             'edges' => array_map(fn($e) => [$e['from'], $e['to']], (array) ($analyzed['edges'] ?? [])),
             'layers' => $analyzed['layers'] ?? [],
             'data_flow' => self::dataFlowDoc(),
             'run' => [
                 'deps' => !empty($analyzed['package']) ? [CompiledPackage::PIP_REQUIREMENTS]
                     : ['# "mcp<2": nooa 0.0.8 targets the mcp 1.x SDK API (mcp 2.0 changed the client yield shape).',
-                       CompiledPackage::pipInstall($analyzed, self::TARGET)],
+                       CompiledPackage::pipInstall(self::withAllDocuments($analyzed), self::TARGET)],
                 'usage' => 'python ' . (!empty($analyzed['package']) ? 'workflow.py' : self::filename($analyzed)) . ' "your prompt here"',
             ],
             'storage' => ['enabled' => !empty($analyzed['outputStorageEnabled']), 'folder' => $analyzed['outputFolder'] ?? null],
@@ -1356,10 +1426,14 @@ PY . $skillStep;
                 . ', ' . PythonEmitHelpers::pyStr($model) . ", {$maxT}, {$temp}, {$think})):";
             // NOOA reads the class docstring as a template ({expr} is evaluated, a lone brace crashes) and Python
             // dedents it: the docstring only names the attribute that holds the prompt.
-            $lines[] = '    "{type(self)._node_prompt}"';
-            $lines[] = '';
-            $lines[] = '    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).';
-            $lines[] = '    _node_prompt = ' . PythonEmitHelpers::pyStr($prompt);
+            if (NOOAWorkflowSteps::fillsPrompt($analyzed, $id)) {
+                array_push($lines, ...NOOAWorkflowSteps::filledPromptLines($prompt));
+            } else {
+                $lines[] = '    "{type(self)._node_prompt}"';
+                $lines[] = '';
+                $lines[] = '    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).';
+                $lines[] = '    _node_prompt = ' . PythonEmitHelpers::pyStr($prompt);
+            }
             if ($hasMcp && $serverUrls) {
                 $lines[] = '';
                 $lines[] = '    # MCP server(s) selected for this node (tools via self).';
@@ -1602,8 +1676,10 @@ PY . $skillStep;
         foreach ($analyzed['byId'] as $id => $node) {
             if (WorkflowGraphAnalyzer::typeOf($node) === 'output') { $outId = (string) $id; break; }
         }
-        $kind = function (string $id) use ($agents, $playbooks, $code, $menus): ?string {
+        $steps = NOOAWorkflowSteps::steps($analyzed);
+        $kind = function (string $id) use ($agents, $playbooks, $code, $menus, $steps): ?string {
             return match (true) {
+                isset($steps[$id]) => $steps[$id]['role'],
                 isset($code[$id]) => 'code',
                 isset($playbooks[$id]) => 'playbook',
                 isset($menus[$id]) && isset($agents[$id]) => 'dispatcher',
@@ -1632,8 +1708,10 @@ PY . $skillStep;
                 if ($k === null) {
                     continue;
                 }
-                $name = (string) ($code[$nid]['display'] ?? $playbooks[$nid]['display'] ?? $agents[$nid]['name'] ?? $nid);
-                $nodes[$nid] = ['kind' => $k, 'name' => $name, 'parents' => $eff($nid)];
+                $name = (string) ($steps[$nid]['name'] ?? $code[$nid]['display'] ?? $playbooks[$nid]['display']
+                    ?? $agents[$nid]['name'] ?? $nid);
+                $nodes[$nid] = ['kind' => $k, 'name' => $name, 'parents' => $eff($nid)]
+                    + NOOAWorkflowSteps::graphFields($analyzed, $nid, $name);
                 if ($k === 'dispatcher') {
                     $nodes[$nid]['menu'] = array_map(fn($t) => [(string) $t['id'], (string) $t['name']], $menus[$nid]);
                 }
@@ -1650,7 +1728,8 @@ PY . $skillStep;
         $graph = ['start' => $startId]
             + ($outputs !== [] ? ['outputs' => $outputs]
                 : ['output' => $outId, 'output_parents' => $outId !== '' ? $eff($outId) : []])
-            + ['sinks' => $outId === '' && $layers ? end($layers) : [], 'layers' => $layers, 'nodes' => (object) $nodes];
+            + ['sinks' => $outId === '' && $layers ? end($layers) : [], 'layers' => $layers, 'nodes' => (object) $nodes]
+            + ($steps !== [] ? ['exits' => NOOAWorkflowSteps::exits($analyzed)] : []);
 
         $body   = [];
         if ($hasDocs) {
@@ -1676,12 +1755,14 @@ PY . $skillStep;
         }
         $body[] = '    return await _run_graph(prompt)';
 
-        return 'GRAPH = ' . PythonEmitHelpers::jsonToPython($graph) . "\n\n\n" . self::driverBlock($code !== [], $menus !== [], $outputs !== []) . "\n\n\n"
+        return 'GRAPH = ' . PythonEmitHelpers::jsonToPython($graph) . "\n\n\n" . self::driverBlock($code !== [], $menus !== [], $outputs !== [], $steps !== [],
+            NOOAWorkflowSteps::fillsAnyPrompt($analyzed)) . "\n\n\n"
             . "async def run_workflow(prompt: str, session: str | None = None) -> str:\n" . implode("\n", $body);
     }
 
     /** _run_graph(): walk GRAPH's layers, running the reached nodes of each together; the Output's merge is the answer. */
-    private static function driverBlock(bool $hasCode, bool $hasDispatch, bool $severalOutputs): string
+    private static function driverBlock(bool $hasCode, bool $hasDispatch, bool $severalOutputs, bool $hasSteps,
+        bool $fillsPrompts): string
     {
         $py = <<<'PY'
 async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
@@ -1853,6 +1934,9 @@ async def _run_graph(prompt: str) -> str:
     return next((a for a in answers if a), "") or _RUN["unrouted"]
     #--END-SEVERAL-OUTPUTS--
 PY;
+        if ($hasSteps) {
+            $py = NOOAWorkflowSteps::driver($py, $fillsPrompts);
+        }
         // A workflow without dispatchers or code nodes gets no branch for them (and so no reference to
         // run_dispatcher, DECISIONS, CODE_HARNESS or CODE_NODES, which it does not define).
         $cut = function (string $py, string $from, string $to, bool $keep): string {

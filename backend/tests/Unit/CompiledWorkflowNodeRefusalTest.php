@@ -15,7 +15,8 @@ use AgentTeam\Services\WorkflowRepository;
 use PHPUnit\Framework\TestCase;
 use Quantis\AIPortfolioAssistant\Tests\Unit\Support\DispatcherDemoFixture;
 
-/** Until each target compiles Workflow nodes (plans 3 and 4), it names the node and says where it runs. */
+/** Until each target compiles Workflow nodes (plans 3 and 4), it names the node and says where it runs. NOOA compiles them
+ *  (NooaWorkflowNodeTest); it still refuses the rest. */
 final class CompiledWorkflowNodeRefusalTest extends TestCase
 {
     private const MESSAGE = 'This workflow uses workflow "B" (node "W"). %s programs cannot run Workflow nodes yet: '
@@ -120,11 +121,11 @@ final class CompiledWorkflowNodeRefusalTest extends TestCase
         return $db;
     }
 
-    /** The targets that do not compile Workflow nodes yet (LangGraphWorkflowNodeTest, MafWorkflowNodeTest).
+    /** The targets that do not compile Workflow nodes yet (LangGraphWorkflowNodeTest, MafWorkflowNodeTest, NOOA).
      *  @return array<string,array{string}> */
     public static function refusingTargets(): array
     {
-        return array_diff_key(self::targets(), ['langgraph' => true, 'maf' => true]);
+        return array_diff_key(self::targets(), ['langgraph' => true, 'maf' => true, 'nooa' => true]);
     }
 
     /** @dataProvider refusingTargets */
