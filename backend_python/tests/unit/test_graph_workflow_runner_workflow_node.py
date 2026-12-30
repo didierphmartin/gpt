@@ -316,3 +316,16 @@ def test_parallel_nodes_in_b_see_the_entry_input_and_a_gets_its_prompt_back(h):
     assert 'Q=FROM-A1' in h.call('b1')['instructions']
     assert 'Q=FROM-A1' in h.call('b2')['instructions']
     assert h.call('a4')['instructions'].startswith('A=A-PROMPT')
+
+
+def test_the_entry_passes_on_its_lone_senders_data_and_files(tmp_path):
+    """Spec "The node passes on" / entry: what the Workflow node received, data and files too, not only its text."""
+    runner = GraphWorkflowRunner(FakeDb(), FakeAgentRepository(None), None, None, {'workflow_runs_dir': str(tmp_path)})
+    entry = {'id': 500000001, 'node_type': 'passthrough', 'config': {'role': 'entry', 'name': 'W'}}
+    files = [{'name': 'a.pdf', 'ref': 'node-output:/r/a.pdf', 'type': 'application/pdf'}]
+    runner.graphNodes = {5: {'id': 5, 'node_type': 'code', 'config': {'name': 'Pick'}}, 500000001: entry}
+    runner.nodeOutputs = {5: {'output': 'picked', 'agent_name': 'Pick',
+                              'envelope': {'text': 'picked', 'data': {'k': 1}, 'files': files}}}
+    out = runner._executePassthroughNode(entry, [{'from_node_id': 5, 'to_node_id': 500000001}], [5], 'A-PROMPT')
+    assert out['output'] == 'picked'
+    assert out.get('envelope') == {'text': 'picked', 'data': {'k': 1}, 'files': files}

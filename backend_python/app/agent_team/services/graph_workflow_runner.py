@@ -1126,15 +1126,15 @@ class GraphWorkflowRunner:
                   'agent_name': php_strval(_coalesce(cfg.get('name'), 'Workflow')), 'success': True}
         if out.get('prompt') is not None:
             result['prompt'] = out['prompt']
-        # The exit passes on its lone parent's envelope (its files and data too), as the Output rule passes its text.
-        if _coalesce(cfg.get('role'), '') == 'exit':
-            from_ = list(dict.fromkeys(php_intval(e.get('from_node_id')) for e in edges
-                                       if php_intval(e.get('to_node_id')) == php_intval(node.get('id'))))
-            parent = self.nodeOutputs.get(from_[0]) if len(from_) == 1 else None
-            env = parent.get('envelope') if isinstance(parent, dict) else None
-            if isinstance(env, dict):
-                result['envelope'] = {'text': php_strval(_coalesce(out.get('output'), '')), 'data': env.get('data'),
-                                      'files': _listOf(env.get('files'))}
+        # Entry and exit pass on their lone parent's envelope (its files and data too) with their own text: the entry
+        # what the Workflow node received, the exit what the used workflow's Output produced.
+        from_ = list(dict.fromkeys(php_intval(e.get('from_node_id')) for e in edges
+                                   if php_intval(e.get('to_node_id')) == php_intval(node.get('id'))))
+        parent = self.nodeOutputs.get(from_[0]) if len(from_) == 1 else None
+        env = parent.get('envelope') if isinstance(parent, dict) else None
+        if isinstance(env, dict):
+            result['envelope'] = {'text': php_strval(_coalesce(out.get('output'), '')), 'data': env.get('data'),
+                                  'files': _listOf(env.get('files'))}
         return result
 
     @staticmethod
@@ -1333,7 +1333,7 @@ class GraphWorkflowRunner:
         extraTools: list = []
         skillMetadata = None
         skillScripts = self._getBoundSkillScripts(config)
-        skillDirName = boundSkill.get('dir_name') if isinstance(boundSkill, dict) else None
+        skillDirName = (self._primarySkill(config) or {}).get('dir_name')
         if not php_empty(skillScripts) and isinstance(skillDirName, str) and skillDirName != '':
             skillMetadata = {'dir_name': skillDirName, 'scripts': skillScripts}
             extraTools.append(self._buildRunSkillScriptTool(skillMetadata))

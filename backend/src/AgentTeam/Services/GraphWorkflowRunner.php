@@ -1086,16 +1086,15 @@ class GraphWorkflowRunner
             $docs = $this->buildDocumentsContext($node);
             $out = ['output' => $docs !== '' ? $docs . "\n\n---\n\n" . $text : $text, 'prompt' => $text];
         }
-        // The exit passes on its lone parent's envelope (its files and data too), as the Output rule passes its text.
+        // Entry and exit pass on their lone parent's envelope (its files and data too) with their own text: the entry
+        // what the Workflow node received, the exit what the used workflow's Output produced.
         $envelope = [];
-        if (($cfg['role'] ?? '') === 'exit') {
-            $from = array_values(array_unique(array_map(fn($e) => (int) $e['from_node_id'],
-                array_filter($edges, fn($e) => (int) $e['to_node_id'] === (int) $node['id']))));
-            $env = count($from) === 1 ? ($this->nodeOutputs[$from[0]]['envelope'] ?? null) : null;
-            if (is_array($env)) {
-                $envelope = ['envelope' => ['text' => (string) ($out['output'] ?? ''), 'data' => $env['data'] ?? null,
-                    'files' => is_array($env['files'] ?? null) ? array_values($env['files']) : []]];
-            }
+        $from = array_values(array_unique(array_map(fn($e) => (int) $e['from_node_id'],
+            array_filter($edges, fn($e) => (int) $e['to_node_id'] === (int) $node['id']))));
+        $env = count($from) === 1 ? ($this->nodeOutputs[$from[0]]['envelope'] ?? null) : null;
+        if (is_array($env)) {
+            $envelope = ['envelope' => ['text' => (string) ($out['output'] ?? ''), 'data' => $env['data'] ?? null,
+                'files' => is_array($env['files'] ?? null) ? array_values($env['files']) : []]];
         }
         return ['type' => 'passthrough', 'output' => $out['output'] ?? '', 'agent_name' => (string) ($cfg['name'] ?? 'Workflow'),
             'success' => true] + (isset($out['prompt']) ? ['prompt' => $out['prompt']] : []) + $envelope;

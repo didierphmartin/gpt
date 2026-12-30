@@ -1256,14 +1256,13 @@ export class GraphWorkflowRunner {
       const docs = this.buildDocumentsContext(node);
       out = { output: docs !== '' ? docs + '\n\n---\n\n' + text : text, prompt: text };
     }
-    // The exit passes on its lone parent's envelope (its files and data too), as the Output rule passes its text.
+    // Entry and exit pass on their lone parent's envelope (its files and data too) with their own text: the entry
+    // what the Workflow node received, the exit what the used workflow's Output produced.
     let envelope: Record<string, any> = {};
-    if ((cfg.role ?? '') === 'exit') {
-      const from = [...new Set(edges.filter((e) => phpIntval(e.to_node_id) === phpIntval(node.id)).map((e) => phpIntval(e.from_node_id)))];
-      const env = from.length === 1 ? (this.nodeOutputs[from[0]]?.envelope ?? null) : null;
-      if (env !== null && typeof env === 'object' && !Array.isArray(env)) {
-        envelope = { envelope: { text: String(out.output ?? ''), data: env.data ?? null, files: listOf(env.files) } };
-      }
+    const from = [...new Set(edges.filter((e) => phpIntval(e.to_node_id) === phpIntval(node.id)).map((e) => phpIntval(e.from_node_id)))];
+    const env = from.length === 1 ? (this.nodeOutputs[from[0]]?.envelope ?? null) : null;
+    if (env !== null && typeof env === 'object' && !Array.isArray(env)) {
+      envelope = { envelope: { text: String(out.output ?? ''), data: env.data ?? null, files: listOf(env.files) } };
     }
     return {
       type: 'passthrough', output: out.output ?? '', agent_name: String(cfg.name ?? 'Workflow'), success: true,

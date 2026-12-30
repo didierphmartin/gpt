@@ -243,3 +243,16 @@ test('testParallelNodesInBSeeTheEntryInputAndAGetsItsPromptBack', async () => {
   assert.ok(call(calls, 'b2').instructions.includes('Q=FROM-A1'));
   assert.ok(call(calls, 'a4').instructions.startsWith('A=A-PROMPT'));
 });
+
+test('the entry passes on its lone sender\u2019s data and files', () => {
+  // Spec "The node passes on" / entry: what the Workflow node received, data and files too, not only its text.
+  const { runner } = makeRunnerHarness({ nodes: [], edges: [] }) as any;
+  const entry = { id: 500000001, node_type: 'passthrough', config: { role: 'entry', name: 'W' } };
+  const files = [{ name: 'a.pdf', ref: 'node-output:/r/a.pdf', type: 'application/pdf' }];
+  runner.graphNodes = { 5: { id: 5, node_type: 'code', config: { name: 'Pick' } }, 500000001: entry };
+  runner.nodeOutputs = { 5: { output: 'picked', agent_name: 'Pick', envelope: { text: 'picked', data: { k: 1 }, files } } };
+  const out = runner.executePassthroughNode(entry, [{ from_node_id: 5, to_node_id: 500000001 }], 'A-PROMPT');
+  assert.equal(out.output, 'picked');
+  assert.deepEqual(out.envelope, { text: 'picked', data: { k: 1 }, files });
+});
+

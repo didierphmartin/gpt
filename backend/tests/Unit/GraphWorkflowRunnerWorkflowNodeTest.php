@@ -339,4 +339,26 @@ final class GraphWorkflowRunnerWorkflowNodeTest extends TestCase
         self::assertStringContainsString('Q=FROM-A1', $this->call('b2')['instructions']);
         self::assertStringStartsWith('A=A-PROMPT', $this->call('a4')['instructions']);
     }
+
+    /** Spec "The node passes on" / entry: what the Workflow node received, data and files too, not only its text. */
+    public function testTheEntryPassesOnItsLoneSendersDataAndFiles(): void
+    {
+        $runner = new GraphWorkflowRunner($this->pdo, Mockery::mock(AgentRepository::class), Mockery::mock(AgentRunner::class),
+            Mockery::mock(WorkflowGraphRepository::class), ['workflow_runs_dir' => $this->runsDir]);
+        $entry = ['id' => 500000001, 'node_type' => 'passthrough', 'config' => ['role' => 'entry', 'name' => 'W']];
+        $set = function (string $prop, array $value) use ($runner) {
+            $r = new \ReflectionProperty(GraphWorkflowRunner::class, $prop);
+            $r->setAccessible(true);
+            $r->setValue($runner, $value);
+        };
+        $set('graphNodes', [5 => ['id' => 5, 'node_type' => 'code', 'config' => ['name' => 'Pick']], 500000001 => $entry]);
+        $files = [['name' => 'a.pdf', 'ref' => 'node-output:/r/a.pdf', 'type' => 'application/pdf']];
+        $set('nodeOutputs', [5 => ['output' => 'picked', 'agent_name' => 'Pick',
+            'envelope' => ['text' => 'picked', 'data' => ['k' => 1], 'files' => $files]]]);
+        $m = new \ReflectionMethod(GraphWorkflowRunner::class, 'executePassthroughNode');
+        $m->setAccessible(true);
+        $out = $m->invoke($runner, $entry, [['from_node_id' => 5, 'to_node_id' => 500000001]], [5], 'A-PROMPT');
+        self::assertSame('picked', $out['output']);
+        self::assertSame(['text' => 'picked', 'data' => ['k' => 1], 'files' => $files], $out['envelope'] ?? null);
+    }
 }
