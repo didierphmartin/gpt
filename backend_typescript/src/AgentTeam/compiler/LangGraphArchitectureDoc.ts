@@ -195,7 +195,7 @@ export class LangGraphArchitectureDoc {
   private static packageRows(facts: any): Array<[string, string]> {
     const rows: Array<[string, string]> = [];
     if (!isEmptyArr(coalesce(dig(facts, 'codeData'), []))) {
-      rows.push(['code_harness.py', 'The code-node sandbox, the same file the editor runs: standard library only, '
+      rows.push(['code_harness.py', 'The code-node runner, the same file the editor runs (not a sandbox: the code runs in the same Python process as the program): standard library only, '
         + 'network only through `call_tool`, one of the node\'s exits, its timeout.']);
       for (const [nid, cd] of entries(facts['codeData'])) {
         if (has(cd, 'source_file')) {

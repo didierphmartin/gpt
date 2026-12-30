@@ -208,7 +208,7 @@ final class LangGraphArchitectureDoc
     {
         $rows = [];
         if (($facts['codeData'] ?? []) !== []) {
-            $rows[] = ['code_harness.py', 'The code-node sandbox, the same file the editor runs: standard library only, '
+            $rows[] = ['code_harness.py', 'The code-node runner, the same file the editor runs (not a sandbox: the code runs in the same Python process as the program): standard library only, '
                 . 'network only through `call_tool`, one of the node\'s exits, its timeout.'];
             foreach ($facts['codeData'] as $nid => $cd) {
                 if (isset($cd['source_file'])) {
