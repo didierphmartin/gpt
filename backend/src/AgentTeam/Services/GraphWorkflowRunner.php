@@ -436,6 +436,7 @@ class GraphWorkflowRunner
             $executedNodes = [$startNode['id']];
             $queue = $this->getNextNodeIds($startNode['id'], $edges);
             $finalOutput = null;
+            $outputsReached = [];   // Output node id => its answer
             $runFailure = null;
             $thrownMessage = null; // the raw message of the first node that threw (callers read 'error')
 
@@ -603,7 +604,9 @@ class GraphWorkflowRunner
 
                 // If output node, capture final output
                 if ($node['node_type'] === 'output') {
-                    $finalOutput = $this->collectFinalOutput($currentNodeId, $edges);
+                    // The answer is the first Output, by id, that ran (the editor's and every compile target's rule).
+                    $outputsReached[(int) $currentNodeId] = $this->collectFinalOutput($currentNodeId, $edges);
+                    $finalOutput = self::firstOutputThatRan($outputsReached);
                     error_log("[GraphWorkflowRunner] Output node reached, final output collected");
                     continue; // Don't queue nodes after output
                 }
@@ -1686,6 +1689,21 @@ class GraphWorkflowRunner
                 throw new \RuntimeException("Skill \"{$dir}\" can only run from the editor or in a compiled program: this run has no browser to run it.");
             }
         }
+    }
+
+    /**
+     * The run's answer among the Outputs reached (id => answer): the first by id with an answer, else the first
+     * reached by id, else null.
+     */
+    public static function firstOutputThatRan(array $outputsReached): ?string
+    {
+        ksort($outputsReached);
+        foreach ($outputsReached as $answer) {
+            if (is_string($answer) && $answer !== '') {
+                return $answer;
+            }
+        }
+        return $outputsReached === [] ? null : (string) reset($outputsReached);
     }
 
     /** The node's first skill entry (numbered steps first), or null when it has none. */

@@ -1757,15 +1757,19 @@ class WorkflowGraph:
     def _answer(self, finals: dict[str, str]) -> str:
         """The run's answer from what the Output nodes (and a dispatcher that did not route) wrote, by node id.
 
-        As the editor picks it: the first Output node by id, whether or not it ran. A dispatcher that did not
-        route leaves its message as the answer when that Output did not run.
+        As the editor and the server pick it: the first Output node, by id, that ran and answered. With none,
+        the message of a dispatcher that did not route; else the first Output that ran, even empty.
         """
         outputs = [n for n in self.plan["nodes"] if self.node_types.get(n) == "output"]
         number = lambda n: (len(n), n)   # node ids are numbers held as text
-        first = min(outputs, key=number, default=None)
-        if first in finals:
-            return finals[first]
-        return next((finals[n] for n in sorted(finals, key=number) if n not in outputs), "")
+        ran = sorted((n for n in finals if n in outputs), key=number)
+        answered = next((finals[n] for n in ran if finals[n] != ""), None)
+        if answered is not None:
+            return answered
+        halted = next((finals[n] for n in sorted(finals, key=number) if n not in outputs), None)
+        if halted is not None:
+            return halted
+        return finals[ran[0]] if ran else ""
 
     def _scheduled(self, nid: str, body):
         """The graph node of `nid`: one pass of `body`, then Flow says which nodes run next (Command goto).

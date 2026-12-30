@@ -21131,7 +21131,11 @@ class WorkflowEditor {
         // `false` here wrongly removed the re-run affordance after every run.
         // The right signal is whether a prompt still exists, not "run done".
         this.updateStartNodeIndicator(!!(this.lastUserPrompt && String(this.lastUserPrompt).trim()));
-        const outId = ids.find(id => this._wfNodeKind(id, nodes) === 'output');
+        // The answer is the first Output, by id, that ran: an Output a branch not taken cut off has no answer ('')
+        // and does not count; one a failure cut off carries the failure summary. Same rule as GraphWorkflowRunner
+        // and every compile target.
+        const outIds = ids.filter(id => this._wfNodeKind(id, nodes) === 'output');
+        const outId = outIds.find(id => typeof this._wfOutputs[id] === 'string' && this._wfOutputs[id] !== '') ?? outIds[0];
         // A used workflow that started but never reached its Output (GraphWorkflowRunner::unreachedExit).
         let unreached = '';
         if (!refused && !_wfHadError) for (const id of ids) {

@@ -543,6 +543,7 @@ class GraphWorkflowRunner:
             executedNodes = [startNode['id']]
             queue = self._getNextNodeIds(startNode['id'], edges)
             finalOutput = None
+            outputsReached: dict = {}   # Output node id => its answer
             runFailure = None
             thrownMessage = None  # the raw message of the first node that threw (callers read 'error')
 
@@ -698,7 +699,9 @@ class GraphWorkflowRunner:
 
                 # If output node, capture final output
                 if node.get('node_type') == 'output':
-                    finalOutput = self._collectFinalOutput(currentNodeId, edges)
+                    # The answer is the first Output, by id, that ran (the editor's and every compile target's rule).
+                    outputsReached[int(currentNodeId)] = self._collectFinalOutput(currentNodeId, edges)
+                    finalOutput = self.firstOutputThatRan(outputsReached)
                     error_log("[GraphWorkflowRunner] Output node reached, final output collected")
                     continue  # Don't queue nodes after output
 
@@ -1581,6 +1584,15 @@ class GraphWorkflowRunner:
             d = e['dir_name']
             if not isinstance((clientSkills or {}).get(d), dict):
                 raise RuntimeError(f'Skill "{d}" can only run from the editor or in a compiled program: this run has no browser to run it.')
+
+    @staticmethod
+    def firstOutputThatRan(outputsReached: dict) -> str | None:
+        """The run's answer among the Outputs reached (id => answer): the first by id with an answer, else the first
+        reached by id, else None."""
+        for i in sorted(outputsReached):
+            if isinstance(outputsReached[i], str) and outputsReached[i] != '':
+                return outputsReached[i]
+        return str(outputsReached[min(outputsReached)]) if outputsReached else None
 
     @staticmethod
     def _primarySkill(config: dict) -> dict | None:

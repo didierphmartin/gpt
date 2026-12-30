@@ -1181,3 +1181,30 @@ test('a code node passes on a file its MCP call declared; one that cannot be rea
     assert.equal(bad.ok, false);
     assert.match(bad.error, /cases\.json.*my_map.*unknown resource/);
 });
+
+// The run's answer is the first Output node, by id, that ran (the server's and every compile target's rule).
+test('a dispatcher that routes to the later Output answers with it: the Output of the branch not taken does not count', async () => {
+    const nodes = dispGraph();
+    nodes[3].outputs = { output_1: conn(5) };
+    nodes[4].outputs = { output_1: conn(6) };
+    nodes[5] = { id: 5, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(3) }, outputs: {} };
+    nodes[6] = { id: 6, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(4) }, outputs: {} };
+    const reply = byNode({ INSTR_D: call('r', 'route_to', { target: 'Y' }), INSTR_Y: done('Y ok') });
+    const r = makeRunner({ replies: [reply, reply] });
+    const out = await runGraph(r, nodes);
+    assert.match(out.output, /Y ok/);
+});
+
+test('two Outputs that both ran: the first by id answers, whichever finished last', async () => {
+    const nodes = {
+        1: { id: 1, name: 'start', data: { type: 'start' }, inputs: {}, outputs: { output_1: { connections: [{ node: '2' }, { node: '3' }] } } },
+        2: { id: 2, name: 'agent', data: { agent_name: 'A', instructions: 'INSTR_A', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(5) } },
+        3: { id: 3, name: 'agent', data: { agent_name: 'B', instructions: 'INSTR_B', provider: 'openai' }, inputs: { input_1: conn(1) }, outputs: { output_1: conn(4) } },
+        4: { id: 4, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(3) }, outputs: {} },
+        5: { id: 5, name: 'output', data: { type: 'output' }, inputs: { input_1: conn(2) }, outputs: {} },
+    };
+    const reply = byNode({ INSTR_A: done('from A'), INSTR_B: done('from B') });
+    const out = await runGraph(makeRunner({ replies: [reply, reply] }), nodes);
+    assert.match(out.output, /from B/);
+    assert.doesNotMatch(out.output, /from A/);
+});

@@ -1,6 +1,6 @@
 """Port of backend/tests/Unit/LangGraphAnswerTest.php.
 
-The answer of a compiled run with several Output nodes is the editor's (the first Output node by id), and two of
+The answer of a compiled run with several Output nodes is the first Output node, by id, that ran (the editor's and the server's rule), and two of
 them finishing in the same step do not crash the program. The programs run in the runner venv
 (LANGGRAPH_TEST_PYTHON overrides) with every agent stubbed (backend/tests/fixtures/lg_answer_probe.py).
 """
@@ -60,10 +60,10 @@ def test_a_later_output_does_not_replace_the_first_by_id(tmp_path, form):
 
 
 @pytest.mark.parametrize('form', FORMS)
-def test_the_answer_is_empty_when_the_first_output_was_not_reached(tmp_path, form):
+def test_when_the_first_outputs_branch_is_not_taken_the_output_that_ran_answers(tmp_path, form):
     graph = _graph({2: 'Triage', 3: 'Alice', 4: 'Bob'}, [8, 9], '1>2 2>3 2>4 3>8 4>9')
     assert _answer(tmp_path / 'a', graph, form, 'Alice') == 'from Alice'
-    assert _answer(tmp_path / 'b', graph, form, 'Bob') == ''
+    assert _answer(tmp_path / 'b', graph, form, 'Bob') == 'from Bob'
 
 
 @pytest.mark.parametrize('form', FORMS)

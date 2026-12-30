@@ -102,11 +102,11 @@ class LangGraphAnswerTest extends TestCase
     }
 
     /** @dataProvider forms */
-    public function testTheAnswerIsEmptyWhenTheFirstOutputsBranchWasNotTaken(string $form): void
+    public function testWhenTheFirstOutputsBranchIsNotTakenTheOutputThatRanAnswers(string $form): void
     {
         $g = self::graph([2 => 'Triage', 3 => 'Alice', 4 => 'Bob'], [8, 9], '1>2 2>3 2>4 3>8 4>9');
         self::assertSame('from Alice', $this->answer($g, $form, 'Alice'));
-        self::assertSame('', $this->answer($g, $form, 'Bob'));
+        self::assertSame('from Bob', $this->answer($g, $form, 'Bob'));
     }
 
     /** @dataProvider forms */

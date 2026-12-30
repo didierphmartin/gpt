@@ -529,6 +529,7 @@ export class GraphWorkflowRunner {
       const executedNodes: number[] = [phpIntval(startNode.id)];
       let queue: number[] = this.getNextNodeIds(phpIntval(startNode.id), edges);
       let finalOutput: string | null = null;
+      const outputsReached = new Map<number, string>();   // Output node id => its answer
       let runFailure: string | null = null;
       let thrownMessage: string | null = null; // the raw message of the first node that threw (callers read 'error')
 
@@ -656,7 +657,9 @@ export class GraphWorkflowRunner {
         }
 
         if (node.node_type === 'output') {
-          finalOutput = this.collectFinalOutput(currentNodeId);
+          // The answer is the first Output, by id, that ran (the editor's and every compile target's rule).
+          outputsReached.set(Number(currentNodeId), this.collectFinalOutput(currentNodeId));
+          finalOutput = GraphWorkflowRunner.firstOutputThatRan(outputsReached);
           continue; // don't queue nodes after output
         }
 
@@ -1283,6 +1286,16 @@ export class GraphWorkflowRunner {
         throw new Error(`Skill "${dir}" can only run from the editor or in a compiled program: this run has no browser to run it.`);
       }
     }
+  }
+
+  /** The run's answer among the Outputs reached (id => answer): the first by id with an answer, else the first reached. */
+  static firstOutputThatRan(outputsReached: Map<number, string>): string | null {
+    const ids = [...outputsReached.keys()].sort((a, b) => a - b);
+    for (const id of ids) {
+      const answer = outputsReached.get(id);
+      if (typeof answer === 'string' && answer !== '') return answer;
+    }
+    return ids.length ? String(outputsReached.get(ids[0]) ?? '') : null;
   }
 
   /** The node's first skill entry (numbered steps first), or null when it has none. */

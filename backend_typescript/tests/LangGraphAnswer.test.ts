@@ -61,10 +61,10 @@ for (const form of ['single', 'modular', 'a2a']) {
   t('a later output does not replace the first by id', async () => {
     assert.equal(await answer(graph([[2, 'Alice'], [3, 'Bob']], [8, 9], '1>2 2>8 2>3 3>9'), form), 'from Alice');
   });
-  t('the answer is empty when the first output was not reached', async () => {
+  t('when the first output branch is not taken the output that ran answers', async () => {
     const g = graph([[2, 'Triage'], [3, 'Alice'], [4, 'Bob']], [8, 9], '1>2 2>3 2>4 3>8 4>9');
     assert.equal(await answer(g, form, 'Alice'), 'from Alice');
-    assert.equal(await answer(g, form, 'Bob'), '');
+    assert.equal(await answer(g, form, 'Bob'), 'from Bob');
   });
   t('two dispatchers that do not route leave the first message', async () => {
     const g = graph([[2, 'Triage'], [3, 'Sorter'], [4, 'Alice'], [5, 'Bob'], [6, 'Carol'], [7, 'Dan']], [8, 9], '1>2 1>3 2>4 2>5 3>6 3>7 4>8 5>8 6>9 7>9');
