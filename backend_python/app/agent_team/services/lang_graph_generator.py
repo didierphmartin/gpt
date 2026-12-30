@@ -344,7 +344,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
                   '# - node_outputs: dict of node_id -> {source, text, data?, files?} -- each node',
                   '#   writes its output here. Uses a merge reducer so parallel',
                   '#   branches can both contribute without conflicts.',
-                  '# - final_output: set by the output node as the workflow result', sep, '']
+                  '# - final_outputs: what each output node answered, by node id', sep, '']
         lines.append(self._stateBlock())
 
         # ---------- datetime injector ----------

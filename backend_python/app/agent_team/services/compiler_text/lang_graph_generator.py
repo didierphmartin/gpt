@@ -796,12 +796,14 @@ class WFState(TypedDict, total=False):
         node_outputs: Each node stores its last pass's output as {source, text, data?, files?}:
                       its name, its text, and the data and files it passed on.
                       Annotated with _merge so parallel nodes don't conflict.
-        final_output: The final text result, set by the output node.
+        final_outputs: What each Output node answered, and the message of a dispatcher that did not
+                       route, by node id. Merged, so two Output nodes can finish in the same step;
+                       WorkflowGraph picks the run's answer.
     """
     user_prompt: str
     node_outputs: Annotated[dict[str, dict], _merge]
     routes: Annotated[dict[str, str], _merge]
-    final_output: str
+    final_outputs: Annotated[dict[str, str], _merge]
 '''
 
 # backend/src/AgentTeam/Services/LangGraphGenerator.php:4576

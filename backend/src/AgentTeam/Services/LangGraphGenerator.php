@@ -502,7 +502,7 @@ class LangGraphGenerator
         $lines[] = "# - node_outputs: dict of node_id -> {source, text, data?, files?} -- each node";
         $lines[] = '#   writes its output here. Uses a merge reducer so parallel';
         $lines[] = '#   branches can both contribute without conflicts.';
-        $lines[] = '# - final_output: set by the output node as the workflow result';
+        $lines[] = '# - final_outputs: what each output node answered, by node id';
         $lines[] = $sep;
         $lines[] = '';
         $lines[] = self::stateBlock();
@@ -4561,12 +4561,14 @@ class WFState(TypedDict, total=False):
         node_outputs: Each node stores its last pass's output as {source, text, data?, files?}:
                       its name, its text, and the data and files it passed on.
                       Annotated with _merge so parallel nodes don't conflict.
-        final_output: The final text result, set by the output node.
+        final_outputs: What each Output node answered, and the message of a dispatcher that did not
+                       route, by node id. Merged, so two Output nodes can finish in the same step;
+                       WorkflowGraph picks the run's answer.
     """
     user_prompt: str
     node_outputs: Annotated[dict[str, dict], _merge]
     routes: Annotated[dict[str, str], _merge]
-    final_output: str
+    final_outputs: Annotated[dict[str, str], _merge]
 
 PY;
     }

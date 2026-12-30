@@ -1720,7 +1720,7 @@ class WorkflowGraph:
                 route = out["route"] if out["route"] in {t["id"] for t in ad["dispatch"]} else END
                 if route == END:
                     RUN_OUT(f"[node] [{nid}] ⚠ dispatcher did not route; ending the run")
-                    result["final_output"] = out["text"]
+                    result["final_outputs"] = {nid: out["text"]}
                 result["routes"] = {nid: route}
                 chosen_ids = [] if route == END else [route]
             return result, chosen_ids, envelope, out.get("contents") or {}
@@ -1751,8 +1751,21 @@ class WorkflowGraph:
             self.ran.append(nid)
             self.recorder.node_start(nid, "Output", "output", input="\n\n".join(outs[p]["text"] for p in pids))
             self.recorder.node_complete(nid, "Output", "output", output=final)
-            return {"final_output": final}, None, {"text": final}, {}
+            return {"final_outputs": {nid: final}}, None, {"text": final}, {}
         return _run
+
+    def _answer(self, finals: dict[str, str]) -> str:
+        """The run's answer from what the Output nodes (and a dispatcher that did not route) wrote, by node id.
+
+        As the editor picks it: the first Output node by id, whether or not it ran. A dispatcher that did not
+        route leaves its message as the answer when that Output did not run.
+        """
+        outputs = [n for n in self.plan["nodes"] if self.node_types.get(n) == "output"]
+        number = lambda n: (len(n), n)   # node ids are numbers held as text
+        first = min(outputs, key=number, default=None)
+        if first in finals:
+            return finals[first]
+        return next((finals[n] for n in sorted(finals, key=number) if n not in outputs), "")
 
     def _scheduled(self, nid: str, body):
         """The graph node of `nid`: one pass of `body`, then Flow says which nodes run next (Command goto).
@@ -1838,7 +1851,7 @@ class WorkflowGraph:
             # This text is the compiled programs' own: the editor has none (runSucceeded just marks the run unfinished).
             raise RuntimeError("the run ended before these nodes could run: "
                                + ", ".join(self.plan["nodes"][n]["name"] for n in stuck))
-        return result.get("final_output", "")
+        return self._answer(result.get("final_outputs", {}))
 
     def check_error_exits(self) -> None:
         """Raise ErrorExitTaken when a code node of the last run took its `error` exit: that
