@@ -142,6 +142,10 @@ class MAFGenerator
             self::TARGET, 'a2a');
         $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
             preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_maf_a2a', 'Microsoft Agent Framework');
+        if (count(self::outputIds($analyzed)) > 1) {
+            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
+                ? ['code' => self::withSeveralOutputsA2A($f['code'], $analyzed)] + $f : $f, $pkg['files']);
+        }
         if (CopilotCompile::isCopilot($analyzed)) {
             // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
             // agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
@@ -2236,8 +2240,8 @@ PY;
             Buffers its parents' messages (same barrier as AgentNodeExecutor),
             then merges their text verbatim -- a single parent's document passes
             through byte-identical; multiple parents are joined with a plain
-            separator -- and yields it as the workflow output, which the caller
-            reads via WorkflowRunResult.get_outputs().
+            separator. A canvas may have several: each one a branch reached yields
+            (node id, merge), and run_workflow picks the run's answer among them.
             """
 
             def __init__(self, parents: list, id: str = "output", node_id: str = ""):
@@ -2247,7 +2251,7 @@ PY;
                 self._inbox = {}
 
             @handler
-            async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[Never, str]) -> None:
+            async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[Never, tuple]) -> None:
                 """Collect parent outputs; yield the merged deliverable when complete."""
                 self._inbox[msg.source_id] = msg
                 if len(self._inbox) < max(1, len(self.parents)):
@@ -2259,8 +2263,7 @@ PY;
                 if any(_delivers(m, self.node_id) for m in self._inbox.values()):   # a branch reached the Output: it ran
                     _rec_start(self.node_id)
                     _rec_done(self.node_id, merged)
-                ProgressReporter.end(len(merged))
-                await ctx.yield_output(merged)   # nothing reached the Output (no work to do): the answer is empty
+                    await ctx.yield_output((self.node_id, merged))   # an Output no branch reached yields nothing
         PY;
         if (empty($analyzed['code'])) {
             // No code node: no CodeNodeExecutor (it reads CODE_NODES and CODE_HARNESS, emitted with code nodes only).
@@ -2273,6 +2276,60 @@ PY;
             . "# selection, bound skills, and the node form's sampling settings.\n"
             . "# AgentNodeExecutor reads this by node_id; Start/Output have no entry.";
         return $agentsDoc . "\n" . $agents . "\n\n\n" . $runner;
+    }
+
+    /** The Output nodes' ids, in canvas order. */
+    private static function outputIds(array $analyzed): array
+    {
+        $ids = [];
+        foreach ($analyzed['byId'] as $id => $node) {
+            if (WorkflowGraphAnalyzer::typeOf($node) === 'output') {
+                $ids[] = (string) $id;
+            }
+        }
+        return $ids;
+    }
+
+    /**
+     * The A2A orchestrator (shared by three targets) merges one Output: with several, MAF's copy gets every
+     * Output's parents and the editor's rule for the run's answer.
+     */
+    private static function withSeveralOutputsA2A(string $code, array $analyzed): string
+    {
+        $startId = (string) ($analyzed['startNodeId'] ?? '');
+        $layout = CompiledA2AEmit::layout($analyzed);
+        $outputs = [];
+        foreach (self::outputIds($analyzed) as $id) {
+            $parents = array_values(array_filter(array_map('strval', (array) ($analyzed['parents'][$id] ?? [])),
+                fn($p) => $p === $startId || isset($layout[$p])));
+            $outputs[$id] = $parents ?: [$startId];
+        }
+        $graphLine = "   # the canvas: layers, each node's kind and parents\n";
+        $from = strpos($code, '    if GRAPH["output"]:' . "\n");
+        $last = '    return merged or unrouted' . "\n";
+        $to = strpos($code, $last);
+        if ($from === false || $to === false || substr_count($code, $graphLine) !== 1) {
+            throw new \LogicException('MAF: the A2A orchestrator no longer matches its Output merge');
+        }
+        $code = substr($code, 0, $from) . self::severalOutputsPick() . "\n" . substr($code, $to + strlen($last));
+        return str_replace($graphLine, $graphLine . 'OUTPUTS = ' . PythonEmitHelpers::jsonToPython((object) $outputs)
+            . '   # every Output node -> its parents' . "\n", $code);
+    }
+
+    private static function severalOutputsPick(): string
+    {
+        return <<<'PY'
+    answers = []   # the merge of each Output a branch reached, by node id (numbers held as text)
+    for oid, parents in sorted(OUTPUTS.items(), key=lambda kv: (len(kv[0]), kv[0])):
+        live = [p for p in parents if (p == GRAPH["start"] or p in out) and (p not in routes or oid in routes[p])]
+        if live:
+            parts = [out[p]["text"] for p in live if p in out and out[p]["text"]]
+            answers.append(parts[0] if len(parts) == 1 else "\n\n---\n\n".join(parts))
+    answered = next((a for a in answers if a), None)
+    if answered is not None:
+        return answered
+    return unrouted or (answers[0] if answers else "")
+PY;
     }
 
     /** DEFAULT_PROMPT + workflow/storage globals.
@@ -2308,11 +2365,9 @@ PY;
     {
         $menus   = WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'];
         $startId = (string) ($analyzed['startNodeId'] ?? '');
-        // First node of type 'output' is the fan-in sink.
-        $outId = '';
-        foreach ($analyzed['byId'] as $id => $node) {
-            if (WorkflowGraphAnalyzer::typeOf($node) === 'output') { $outId = (string) $id; break; }
-        }
+        // Every Output node is a fan-in sink; the first keeps the plain name.
+        $outIds = self::outputIds($analyzed);
+        $outId = $outIds[0] ?? '';
         if ($outId === '') {
             // As the editor, which does not run such a workflow.
             throw new RuntimeException('Workflow must have an Output node: add one, connect the last step to it '
@@ -2324,6 +2379,11 @@ PY;
         $vars = [$startId => 'start_node', $outId => 'output_node'];
         $used = ['start_node' => true, 'output_node' => true];
         $displayName = [$startId => 'Start', $outId => 'Output'];
+        foreach (array_slice($outIds, 1) as $id) {
+            $vars[$id] = 'output_node_' . $id;
+            $used[$vars[$id]] = true;
+            $displayName[$id] = 'Output ' . $id;
+        }
         // Playbook nodes are executors too, so they need variables and display
         // names alongside the agents -- a node missing from $vars is skipped by
         // both the instantiation loop and the edge loop below.
@@ -2368,8 +2428,9 @@ PY;
                     fn($p) => (string) $p === $startId || isset($vars[(string) $p])));
                 $pList = array_map(fn($p) => PythonEmitHelpers::pyStr((string) $p), $pKept);
                 $pPy = '[' . implode(', ', $pList) . ']';
-                if ($key === $outId) {
-                    $inst[] = '    output_node = OutputNodeExecutor(parents=' . $pPy . ', node_id=' . PythonEmitHelpers::pyStr($key) . ')';
+                if (in_array($key, $outIds, true)) {
+                    $inst[] = '    ' . $vars[$key] . ' = OutputNodeExecutor(parents=' . $pPy . ', node_id=' . PythonEmitHelpers::pyStr($key)
+                        . ($key === $outId ? '' : ', id=' . PythonEmitHelpers::pyStr($vars[$key])) . ')';
                 } else {
                     // A dispatcher gets the routing executor and its menu; every
                     // other agent node stays an ordinary AgentNodeExecutor. The
@@ -2414,10 +2475,11 @@ PY;
             }
         }
 
+        $sinks = implode(', ', array_map(fn($id) => $vars[$id], $outIds));
         $body = implode("\n", $inst)
             . "\n\n    # -- graph assembly: Start is the entry executor; the Output executor is"
             . "\n    # -- explicitly declared as the workflow's output source (output_from)."
-            . "\n    builder = WorkflowBuilder(start_executor=start_node, output_from=[output_node])\n"
+            . "\n    builder = WorkflowBuilder(start_executor=start_node, output_from=[" . $sinks . "])\n"
             . implode("\n", $edges);
         return <<<PY
         def create_workflow():
@@ -2479,11 +2541,15 @@ PY;
                 for _nid, (_name, _type) in list(_RUN["open"].items()):   # a node that failed mid-run ends as failed
                     _rec_node_complete(_nid, _name, _type, success=False, error=f"{type(e).__name__}: {e}")
                 raise
-            # agent-framework's WorkflowRunResult exposes terminal outputs via
-            # get_outputs() (a list), NOT a .text attribute.
+            # get_outputs(): (node id, merge) of each Output a branch reached. The answer, as the editor and the
+            # server pick it: the first Output by id that answered; else why a dispatcher did not route; else the
+            # first Output that ran, even empty.
             _outputs = _result.get_outputs()
-            _text = str(_outputs[0]) if _outputs else ""
-            _text = _text or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
+            _ran = sorted(_outputs, key=lambda o: (len(o[0]), o[0]))   # node ids are numbers held as text
+            _text = next((t for _, t in _ran if t), None)
+            if _text is None:
+                _text = _RUN["unrouted"] or (_ran[0][1] if _ran else "")
+            ProgressReporter.end(len(_text))
             return _text
         PY;
     }

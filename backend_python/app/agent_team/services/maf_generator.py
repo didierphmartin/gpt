@@ -154,7 +154,37 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             pkg['files'] = [{'code': cls._withCopilotBridgeStart(f['code'], 'the A2A orchestrator'),
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+        if len(cls._outputIds(analyzed)) > 1:
+            pkg['files'] = [{**f, 'code': cls._withSeveralOutputsA2A(f['code'], analyzed)}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a')
+
+    @staticmethod
+    def _outputIds(analyzed: dict) -> list:
+        """The Output nodes' ids, in canvas order."""
+        return [php_strval(i) for i, node in dict(analyzed['byId']).items() if WorkflowGraphAnalyzer.typeOf(node) == 'output']
+
+    @classmethod
+    def _withSeveralOutputsA2A(cls, code: str, analyzed: dict) -> str:
+        """The A2A orchestrator (shared by three targets) merges one Output: with several, MAF's copy gets every
+        Output's parents and the editor's rule for the run's answer."""
+        startId = php_strval(_first(analyzed.get('startNodeId'), ''))
+        layout = CompiledA2AEmit.layout(analyzed)
+        allParents = {php_strval(k): v for k, v in dict(analyzed.get('parents') or {}).items()}
+        outputs = {}
+        for id_ in cls._outputIds(analyzed):
+            parents = [php_strval(p) for p in allParents.get(id_) or []]
+            parents = [p for p in parents if p == startId or p in layout]
+            outputs[id_] = parents or [startId]
+        graphLine = "   # the canvas: layers, each node's kind and parents\n"
+        frm = code.find('    if GRAPH["output"]:\n')
+        last = '    return merged or unrouted\n'
+        to = code.find(last)
+        if frm == -1 or to == -1 or code.count(graphLine) != 1:
+            raise RuntimeError('MAF: the A2A orchestrator no longer matches its Output merge')
+        code = code[:frm] + T.severalOutputsPick__ret + '\n' + code[to + len(last):]
+        return code.replace(graphLine, graphLine + 'OUTPUTS = ' + json_to_python(obj(outputs))
+                            + '   # every Output node -> its parents\n')
 
     @staticmethod
     def _schemaNodes(analyzed: dict) -> dict:
@@ -688,11 +718,9 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         """create_workflow(): the editor canvas reconstructed 1:1 on MAF's graph API."""
         menus = WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']
         startId = php_strval(_first(analyzed.get('startNodeId'), ''))
-        outId = ''
-        for id_, node in dict(analyzed['byId']).items():
-            if WorkflowGraphAnalyzer.typeOf(node) == 'output':
-                outId = php_strval(id_)
-                break
+        # Every Output node is a fan-in sink; the first keeps the plain name.
+        outIds = MAFGenerator._outputIds(analyzed)
+        outId = outIds[0] if outIds else ''
         if outId == '':
             # As the editor, which does not run such a workflow.
             raise RuntimeError('Workflow must have an Output node: add one, connect the last step to it '
@@ -703,6 +731,10 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         used = {'start_node': True, 'output_node': True}
         displayName = {startId: 'Start'}
         displayName[outId] = 'Output'
+        for id_ in outIds[1:]:
+            vars_[id_] = 'output_node_' + id_
+            used[vars_[id_]] = True
+            displayName[id_] = 'Output ' + id_
         pbLabels: dict = {}
         for pid, pd in dict(analyzed.get('playbooks') or {}).items():
             pbLabels[str(pid)] = {'name': php_strval(_first(pd.get('display'), 'playbook ' + str(pid)))}
@@ -744,8 +776,9 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 pKept = [p for p in parents_of(key, nid) if php_strval(p) == startId or php_strval(p) in vars_]
                 pPy = '[' + ', '.join(py_str(php_strval(p)) for p in pKept) + ']'
                 dn = displayName[key].replace('"', "'")
-                if key == outId:
-                    inst.append('    output_node = OutputNodeExecutor(parents=' + pPy + ', node_id=' + py_str(key) + ')')
+                if key in outIds:
+                    inst.append('    ' + vars_[key] + ' = OutputNodeExecutor(parents=' + pPy + ', node_id=' + py_str(key)
+                                + ('' if key == outId else ', id=' + py_str(vars_[key])) + ')')
                 elif key in code:
                     inst.append('    ' + vars_[key] + ' = CodeNodeExecutor(node_id=' + py_str(key)
                                 + ', parents=' + pPy + ', id=' + py_str(vars_[key]) + ')' + '  # "' + dn + '" -- CODE')
@@ -775,10 +808,11 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                                  + '  # ' + displayName.get(pKey, pKey).replace('"', "'")
                                  + ' -> ' + displayName.get(key, key).replace('"', "'"))
 
+        sinks = ', '.join(vars_[i] for i in outIds)
         body = ('\n'.join(inst)
                 + "\n\n    # -- graph assembly: Start is the entry executor; the Output executor is"
                 + "\n    # -- explicitly declared as the workflow's output source (output_from)."
-                + '\n    builder = WorkflowBuilder(start_executor=start_node, output_from=[output_node])\n'
+                + '\n    builder = WorkflowBuilder(start_executor=start_node, output_from=[' + sinks + '])\n'
                 + '\n'.join(edges))
         return ('def create_workflow():\n'
                 '    """Reconstruct the visual editor canvas on MAF\'s graph API, 1:1.\n'

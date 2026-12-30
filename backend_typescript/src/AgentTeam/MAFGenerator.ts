@@ -196,6 +196,10 @@ export class MAFGenerator {
       MAFGenerator.TARGET, 'a2a');
     const pkg: any = CompiledA2AEmit.package(analyzed, MAFGenerator.packageFiles(analyzed), runNodes, files,
       preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_maf_a2a', 'Microsoft Agent Framework');
+    if (MAFGenerator.outputIds(analyzed).length > 1) {
+      pkg['files'] = values(pkg['files']).map((f: any) => (f['path'] === 'orchestrator.py'
+        ? { ...f, code: MAFGenerator.withSeveralOutputsA2A(f['code'], analyzed) } : f));
+    }
     if (CopilotCompile.isCopilot(analyzed)) {
       // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
       // agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
@@ -732,6 +736,49 @@ def _cli_end(output: str) -> None:
       ['DECISION', ['DECISIONS', array_map((d: any) => PythonEmitHelpers.jsonToPython(d), toArr(analyzed['decisions'] ?? []))]],
       ['PLAYBOOK', ['PLAYBOOKS', array_map((pd: any) => PythonEmitHelpers.jsonToPython(pd, true), toArr(analyzed['playbooks'] ?? []))]],
     ]), [], 'Microsoft Agent Framework', 'its settings for the MAF executors', 'the executor classes');
+  }
+
+  /** The Output nodes' ids, in canvas order. */
+  private static outputIds(analyzed: any): string[] {
+    return entries(analyzed['byId']).filter(([, node]) => GraphAnalyzer.typeOf(node) === 'output').map(([id]) => strval(id));
+  }
+
+  /**
+   * The A2A orchestrator (shared by three targets) merges one Output: with several, MAF's copy gets every
+   * Output's parents and the editor's rule for the run's answer.
+   */
+  private static withSeveralOutputsA2A(code: string, analyzed: any): string {
+    const startId = strval(analyzed['startNodeId'] ?? '');
+    const layout = CompiledA2AEmit.layout(analyzed);
+    const outputs: any = oarr();
+    for (const id of MAFGenerator.outputIds(analyzed)) {
+      const parents = values<any>(toArr(analyzed['parents']?.[id] ?? [])).map((p: any) => strval(p))
+        .filter((p: string) => p === startId || has(layout, p));
+      outputs[id] = parents.length ? parents : [startId];
+    }
+    const graphLine = "   # the canvas: layers, each node's kind and parents\n";
+    const from = code.indexOf('    if GRAPH["output"]:\n');
+    const last = '    return merged or unrouted\n';
+    const to = code.indexOf(last);
+    if (from === -1 || to === -1 || code.split(graphLine).length !== 2) {
+      throw new Error('MAF: the A2A orchestrator no longer matches its Output merge');
+    }
+    code = code.substring(0, from) + MAFGenerator.severalOutputsPick() + '\n' + code.substring(to + last.length);
+    return code.split(graphLine).join(graphLine + 'OUTPUTS = ' + PythonEmitHelpers.jsonToPython(toObject(outputs))
+      + '   # every Output node -> its parents\n');
+  }
+
+  private static severalOutputsPick(): string {
+    return `    answers = []   # the merge of each Output a branch reached, by node id (numbers held as text)
+    for oid, parents in sorted(OUTPUTS.items(), key=lambda kv: (len(kv[0]), kv[0])):
+        live = [p for p in parents if (p == GRAPH["start"] or p in out) and (p not in routes or oid in routes[p])]
+        if live:
+            parts = [out[p]["text"] for p in live if p in out and out[p]["text"]]
+            answers.append(parts[0] if len(parts) == 1 else "\\n\\n---\\n\\n".join(parts))
+    answered = next((a for a in answers if a), None)
+    if answered is not None:
+        return answered
+    return unrouted or (answers[0] if answers else "")`;
   }
 
   /** playbook_outcome(): what a playbook run means for the graph, by the editor's and the server's rule. */
@@ -2155,8 +2202,8 @@ class OutputNodeExecutor(Executor):
     Buffers its parents' messages (same barrier as AgentNodeExecutor),
     then merges their text verbatim -- a single parent's document passes
     through byte-identical; multiple parents are joined with a plain
-    separator -- and yields it as the workflow output, which the caller
-    reads via WorkflowRunResult.get_outputs().
+    separator. A canvas may have several: each one a branch reached yields
+    (node id, merge), and run_workflow picks the run's answer among them.
     """
 
     def __init__(self, parents: list, id: str = "output", node_id: str = ""):
@@ -2166,7 +2213,7 @@ class OutputNodeExecutor(Executor):
         self._inbox = {}
 
     @handler
-    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[Never, str]) -> None:
+    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[Never, tuple]) -> None:
         """Collect parent outputs; yield the merged deliverable when complete."""
         self._inbox[msg.source_id] = msg
         if len(self._inbox) < max(1, len(self.parents)):
@@ -2178,8 +2225,7 @@ class OutputNodeExecutor(Executor):
         if any(_delivers(m, self.node_id) for m in self._inbox.values()):   # a branch reached the Output: it ran
             _rec_start(self.node_id)
             _rec_done(self.node_id, merged)
-        ProgressReporter.end(len(merged))
-        await ctx.yield_output(merged)   # nothing reached the Output (no work to do): the answer is empty`;
+            await ctx.yield_output((self.node_id, merged))   # an Output no branch reached yields nothing`;
     if (empty(analyzed['code'])) {
       // No code node: no CodeNodeExecutor (it reads CODE_NODES and CODE_HARNESS, emitted with code nodes only).
       const from = runner.indexOf('class CodeNodeExecutor(Executor):');
@@ -2228,11 +2274,9 @@ class OutputNodeExecutor(Executor):
     const q = (s: any): string => str_replace('"', "'", strval(s));
     const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
     const startId = strval(analyzed['startNodeId'] ?? '');
-    // First node of type 'output' is the fan-in sink.
-    let outId = '';
-    for (const [id, node] of entries(analyzed['byId'])) {
-      if (GraphAnalyzer.typeOf(node) === 'output') { outId = strval(id); break; }
-    }
+    // Every Output node is a fan-in sink; the first keeps the plain name.
+    const outIds = MAFGenerator.outputIds(analyzed);
+    const outId = outIds[0] ?? '';
     if (outId === '') {
       // As the editor, which does not run such a workflow.
       throw new Error('Workflow must have an Output node: add one, connect the last step to it '
@@ -2244,6 +2288,11 @@ class OutputNodeExecutor(Executor):
     const vars: any = oarr<string>([[startId, 'start_node'], [outId, 'output_node']]);
     const used: Record<string, boolean> = { start_node: true, output_node: true };
     const displayName: any = oarr<string>([[startId, 'Start'], [outId, 'Output']]);
+    for (const id of outIds.slice(1)) {
+      vars[id] = 'output_node_' + id;
+      used[vars[id]] = true;
+      displayName[id] = 'Output ' + id;
+    }
     // Playbook nodes are executors too, so they need variables and display
     // names alongside the agents -- a node missing from vars is skipped by
     // both the instantiation loop and the edge loop below.
@@ -2286,8 +2335,9 @@ class OutputNodeExecutor(Executor):
         const pAll = values(toArr(dig(parents, key) ?? []));
         const pKept = pAll.filter((p: any) => strval(p) === startId || has(vars, strval(p)));
         const pPy = '[' + pKept.map((p: any) => P(strval(p))).join(', ') + ']';
-        if (key === outId) {
-          inst.push('    output_node = OutputNodeExecutor(parents=' + pPy + ', node_id=' + P(key) + ')');
+        if (outIds.includes(key)) {
+          inst.push('    ' + vars[key] + ' = OutputNodeExecutor(parents=' + pPy + ', node_id=' + P(key)
+            + (key === outId ? '' : ', id=' + P(vars[key])) + ')');
         } else {
           // A dispatcher gets the routing executor and its menu; every
           // other agent node stays an ordinary AgentNodeExecutor. The
@@ -2334,7 +2384,7 @@ class OutputNodeExecutor(Executor):
     const body = inst.join('\n')
       + '\n\n    # -- graph assembly: Start is the entry executor; the Output executor is'
       + '\n    # -- explicitly declared as the workflow\'s output source (output_from).'
-      + '\n    builder = WorkflowBuilder(start_executor=start_node, output_from=[output_node])\n'
+      + '\n    builder = WorkflowBuilder(start_executor=start_node, output_from=[' + outIds.map((id) => vars[id]).join(', ') + '])\n'
       + edges.join('\n');
     return `def create_workflow():
     """Reconstruct the visual editor canvas on MAF's graph API, 1:1.
@@ -2392,11 +2442,15 @@ ${body}
         for _nid, (_name, _type) in list(_RUN["open"].items()):   # a node that failed mid-run ends as failed
             _rec_node_complete(_nid, _name, _type, success=False, error=f"{type(e).__name__}: {e}")
         raise
-    # agent-framework's WorkflowRunResult exposes terminal outputs via
-    # get_outputs() (a list), NOT a .text attribute.
+    # get_outputs(): (node id, merge) of each Output a branch reached. The answer, as the editor and the
+    # server pick it: the first Output by id that answered; else why a dispatcher did not route; else the
+    # first Output that ran, even empty.
     _outputs = _result.get_outputs()
-    _text = str(_outputs[0]) if _outputs else ""
-    _text = _text or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
+    _ran = sorted(_outputs, key=lambda o: (len(o[0]), o[0]))   # node ids are numbers held as text
+    _text = next((t for _, t in _ran if t), None)
+    if _text is None:
+        _text = _RUN["unrouted"] or (_ran[0][1] if _ran else "")
+    ProgressReporter.end(len(_text))
     return _text`;
   }
 

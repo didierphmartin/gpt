@@ -125,3 +125,95 @@ def test_the_playbook_exit_bytes_are_phps():
     for name in ('orchestrator.py', 'common.py', 'workflow.py', 'servers/2_leave.py'):
         assert same(ours[name]) == same(theirs[name]), name
     assert 'if "exit_targets" in node:' in ours['orchestrator.py']
+
+
+# ---- several Output nodes: the first by id that ran and answered ----
+
+def two_outputs(dispatched: bool) -> dict:
+    """Start -> A -> Output 9 and Start -> B -> Output 10; with a dispatcher D, only the one it names runs."""
+    def agent(id_, name, extra=None):
+        return {'id': id_, 'node_type': 'agent', 'config': {
+            'type': 'agent', 'agent_name': name, 'name': name, 'systemPrompt': f'PROMPT-{name}', 'provider': 'claude',
+            'model': 'm', 'selectedTools': [], **(extra or {})}}
+
+    def edge(f, t):
+        return {'from': f, 'to': t, 'from_port': 'output_1'}
+
+    def out(id_):
+        return {'id': id_, 'node_type': 'output', 'config': {'type': 'output'}}
+    nodes = [{'id': '1', 'node_type': 'start', 'config': {'type': 'start', 'prompt': 'go'}},
+             out('10'), agent('3', 'A'), agent('4', 'B'), out('9')]
+    edges = [edge('3', '9'), edge('4', '10')]
+    if dispatched:
+        nodes.append(agent('2', 'D', {'agent_type': 'dispatcher'}))
+        edges += [edge('1', '2'), edge('2', '3'), edge('2', '4')]
+    else:
+        edges += [edge('1', '3'), edge('1', '4')]
+    return {'nodes': nodes, 'edges': edges}
+
+
+def answer(method: str, dispatched: bool, replies: dict) -> str:
+    """The answer of the compiled program, its models replaced by `replies`."""
+    result = getattr(generator(two_outputs(dispatched)), method)(9, '3')
+    if method == 'generate':
+        folder = tempfile.mkdtemp(prefix='mafout_')
+        Path(folder, 'workflow.py').write_text(result['code'])
+    else:
+        folder = S.write_package(result)
+    data = repr(json.dumps(replies))
+    if method == 'generateA2A':
+        probe = (f"import asyncio, json, orchestrator as o\nR = json.loads({data})\n\nasync def fake(nid, request):\n"
+                 "    name = {'2': 'D', '3': 'A', '4': 'B'}[nid]\n"
+                 "    route = {'A': '3', 'B': '4'}.get(R[name], '') if name == 'D' else ''\n"
+                 "    return {'text': 'did not route' if name == 'D' and not route else R[name], 'route': route, 'notes': '', 'status': 'ok'}\n\n"
+                 "o._run_remote_node = fake\nprint('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n")
+    else:
+        patched = 'workflow' if method == 'generate' else 'common'
+        probe = (f"import asyncio, json, types, workflow, {patched} as M\nR = json.loads({data})\n\nclass Fake:\n"
+                 "    def __init__(self, client, instructions='', **kw):\n        self.i = instructions\n\n"
+                 "    async def run(self, text, **kw):\n"
+                 "        return types.SimpleNamespace(text=next(v for k, v in R.items() if 'PROMPT-' + k in self.i))\n\n"
+                 "M.Agent = Fake\nprint('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n")
+    Path(folder, 't.py').write_text(probe)
+    rc, out = run_python(folder)
+    assert rc == 0, out
+    return json.loads(next(line for line in out.splitlines() if line.startswith('ANSWER='))[7:])
+
+
+LAYOUTS = ['generate', 'generatePackage', 'generateA2A']
+
+
+@pytest.mark.parametrize('method', LAYOUTS)
+def test_of_two_outputs_reached_the_lowest_id_that_answered_wins(method):
+    assert answer(method, False, {'A': 'a', 'B': 'b'}) == 'a', '9 is before 10'
+    assert answer(method, False, {'A': '', 'B': 'b'}) == 'b'
+    assert answer(method, False, {'A': '', 'B': ''}) == ''
+
+
+@pytest.mark.parametrize('method', LAYOUTS)
+def test_an_output_on_a_branch_not_taken_does_not_count(method):
+    assert answer(method, True, {'D': 'B', 'A': 'a', 'B': 'b'}) == 'b'
+    assert answer(method, True, {'D': 'A', 'A': 'a', 'B': 'b'}) == 'a'
+    assert answer(method, True, {'D': 'B', 'A': 'a', 'B': ''}) == ''
+    assert 'did not route' in answer(method, True, {'D': '???', 'A': 'a', 'B': 'b'})
+
+
+@pytest.mark.skipif(php_binary() is None, reason='no PHP binary')
+@pytest.mark.parametrize('method', LAYOUTS)
+def test_the_two_output_bytes_are_phps(method):
+    graph_ = two_outputs(True)
+    php = ('require "vendor/autoload.php"; require "tests/Unit/MafPlaybookAndOutputTest.php";'
+           ' $c = new ReflectionClass("Quantis\\\\AIPortfolioAssistant\\\\Tests\\\\Unit\\\\MafPlaybookAndOutputTest");'
+           ' $t = $c->newInstance("x"); $m = $c->getMethod("generator"); $m->setAccessible(true);'
+           ' $method = $argv[1]; echo json_encode($m->invoke($t, json_decode(stream_get_contents(STDIN), true))->$method(9, "3"));')
+    r = subprocess.run([php_binary(), '-r', php, '--', method], input=json.dumps(graph_), capture_output=True, text=True,
+                       cwd=S.REPO / 'backend', env=dict(os.environ, XDEBUG_MODE='off'), timeout=600)
+    assert r.returncode == 0, r.stderr + r.stdout
+    theirs = json.loads(r.stdout)
+    ours = getattr(generator(two_outputs(True)), method)(9, '3')
+
+    def files(p):
+        pairs = {'code': p['code']} if method == 'generate' else S.files_of(p)
+        return {n: re.sub(r'Generated:  [^\n]*?by the', 'Generated:  <time> by the', c)
+                for n, c in pairs.items() if n.endswith('.py') or n == 'code'}
+    assert files(ours) == files(theirs)

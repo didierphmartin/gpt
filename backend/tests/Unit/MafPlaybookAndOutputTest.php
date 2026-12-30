@@ -125,4 +125,78 @@ final class MafPlaybookAndOutputTest extends TestCase
         $this->assertStringContainsString("done='T'", $out);
         $this->assertStringContainsString("failed=''", $out);
     }
+
+    // ---- several Output nodes: the first by id that ran and answered ----
+
+    /** Start -> A -> Output 9 and Start -> B -> Output 10; with a dispatcher D, only the one it names runs. */
+    private function twoOutputs(bool $dispatched): array
+    {
+        $agent = fn(string $id, string $name, array $extra = []) => ['id' => $id, 'node_type' => 'agent', 'config' => ['type' => 'agent',
+            'agent_name' => $name, 'name' => $name, 'systemPrompt' => "PROMPT-{$name}", 'provider' => 'claude', 'model' => 'm',
+            'selectedTools' => []] + $extra];
+        $edge = fn(string $f, string $t) => ['from' => $f, 'to' => $t, 'from_port' => 'output_1'];
+        $out = fn(string $id) => ['id' => $id, 'node_type' => 'output', 'config' => ['type' => 'output']];
+        $nodes = [['id' => '1', 'node_type' => 'start', 'config' => ['type' => 'start', 'prompt' => 'go']],
+            $out('10'), $agent('3', 'A'), $agent('4', 'B'), $out('9')];
+        $edges = [$edge('3', '9'), $edge('4', '10')];
+        if ($dispatched) {
+            $nodes[] = $agent('2', 'D', ['agent_type' => 'dispatcher']);
+            array_push($edges, $edge('1', '2'), $edge('2', '3'), $edge('2', '4'));
+        } else {
+            array_push($edges, $edge('1', '3'), $edge('1', '4'));
+        }
+        return ['nodes' => $nodes, 'edges' => $edges];
+    }
+
+    /** The answer of the compiled program (single file or separate files), its models replaced by $replies. */
+    private function answer(string $method, bool $dispatched, array $replies): string
+    {
+        if (!is_file(self::RUNNER_PY)) {
+            $this->markTestSkipped('runner venv missing');
+        }
+        $result = $this->generator($this->twoOutputs($dispatched))->$method(9, '3');
+        $dir = sys_get_temp_dir() . '/mafout_' . bin2hex(random_bytes(4));
+        foreach ($method === 'generate' ? [['path' => 'workflow.py', 'code' => $result['code']]] : $result['files'] as $f) {
+            @mkdir(dirname("$dir/{$f['path']}"), 0777, true);
+            file_put_contents("$dir/{$f['path']}", $f['code']);
+        }
+        $json = var_export(json_encode($replies), true);
+        if ($method === 'generateA2A') {
+            $probe = "import asyncio, json, orchestrator as o\nR = json.loads({$json})\n\nasync def fake(nid, request):\n"
+                . "    name = {'2': 'D', '3': 'A', '4': 'B'}[nid]\n"
+                . "    route = {'A': '3', 'B': '4'}.get(R[name], '') if name == 'D' else ''\n"
+                . "    return {'text': 'unrouted' if name == 'D' and not route else R[name], 'route': route, 'notes': '', 'status': 'ok'}\n\n"
+                . "o._run_remote_node = fake\nprint('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n";
+        } else {
+            $patched = $method === 'generate' ? 'workflow' : 'common';
+            $probe = "import asyncio, json, types, workflow, {$patched} as M\nR = json.loads({$json})\n\nclass Fake:\n"
+                . "    def __init__(self, client, instructions='', **kw):\n        self.i = instructions\n\n"
+                . "    async def run(self, text, **kw):\n"
+                . "        return types.SimpleNamespace(text=next(v for k, v in R.items() if 'PROMPT-' + k in self.i))\n\n"
+                . "M.Agent = Fake\nprint('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n";
+        }
+        file_put_contents("$dir/t.py", $probe);
+        exec('cd ' . escapeshellarg($dir) . ' && ANTHROPIC_API_KEY=x ' . escapeshellarg(self::RUNNER_PY) . ' t.py 2>&1', $out, $rc);
+        $this->assertSame(0, $rc, implode("\n", $out));
+        $line = array_values(array_filter($out, fn($l) => str_starts_with($l, 'ANSWER=')))[0];
+        return json_decode(substr($line, 7));
+    }
+
+    /** @dataProvider layouts */
+    public function testOfTwoOutputsReachedTheLowestIdThatAnsweredWins(string $method): void
+    {
+        $this->assertSame('a', $this->answer($method, false, ['A' => 'a', 'B' => 'b']), '9 is before 10');
+        $this->assertSame('b', $this->answer($method, false, ['A' => '', 'B' => 'b']));
+        $this->assertSame('', $this->answer($method, false, ['A' => '', 'B' => '']));
+    }
+
+    /** @dataProvider layouts */
+    public function testAnOutputOnABranchNotTakenDoesNotCount(string $method): void
+    {
+        $this->assertSame('b', $this->answer($method, true, ['D' => 'B', 'A' => 'a', 'B' => 'b']));
+        $this->assertSame('a', $this->answer($method, true, ['D' => 'A', 'A' => 'a', 'B' => 'b']));
+        $this->assertSame('', $this->answer($method, true, ['D' => 'B', 'A' => 'a', 'B' => '']));
+        $this->assertStringContainsString('unrouted', str_replace('did not route', 'unrouted',
+            $this->answer($method, true, ['D' => '???', 'A' => 'a', 'B' => 'b'])));
+    }
 }

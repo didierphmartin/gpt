@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { MAFGenerator } from '../src/AgentTeam/MAFGenerator';
 import { PlaybookEmit } from '../src/AgentTeam/compiler/PlaybookEmit';
 import { WorkflowView } from '../src/AgentTeam/compiler/WorkflowView';
-import { phpSkipReason } from './support/phpCompiler';
+import { phpBin, phpSkipReason } from './support/phpCompiler';
 import { asPhpArg, cmpBatch } from './support/phpCmp';
 import { emitAnalyzed } from './support/mafAnalyses';
 import { lgDb } from './support/lgFixtures';   // sets the DB env vars the pools read
@@ -133,3 +133,76 @@ test('the playbook exit bytes are PHP\'s (single file, separate files, A2A)', { 
   }
   assert.ok(code(ts[2], 'orchestrator.py').includes('if "exit_targets" in node:'));
 });
+
+// ---- several Output nodes: the first by id that ran and answered ----
+
+/** Start -> A -> Output 9 and Start -> B -> Output 10; with a dispatcher D, only the one it names runs. */
+function twoOutputs(dispatched: boolean): any {
+  const agent = (id: string, name: string, extra: any = {}) => ({ id, node_type: 'agent', config: { type: 'agent',
+    agent_name: name, name, systemPrompt: `PROMPT-${name}`, provider: 'claude', model: 'm', selectedTools: [], ...extra } });
+  const edge = (f: string, t: string) => ({ from: f, to: t, from_port: 'output_1' });
+  const out = (id: string) => ({ id, node_type: 'output', config: { type: 'output' } });
+  const nodes: any[] = [{ id: '1', node_type: 'start', config: { type: 'start', prompt: 'go' } }, out('10'), agent('3', 'A'), agent('4', 'B'), out('9')];
+  const edges: any[] = [edge('3', '9'), edge('4', '10')];
+  if (dispatched) {
+    nodes.push(agent('2', 'D', { agent_type: 'dispatcher' }));
+    edges.push(edge('1', '2'), edge('2', '3'), edge('2', '4'));
+  } else {
+    edges.push(edge('1', '3'), edge('1', '4'));
+  }
+  return { nodes, edges };
+}
+
+/** The answer of the compiled program, its models replaced by `replies`. */
+async function answer(method: string, dispatched: boolean, replies: any): Promise<string> {
+  const result = await generator(twoOutputs(dispatched))[method](9, '3');
+  const data = JSON.stringify(JSON.stringify(replies));
+  let probe: string;
+  if (method === 'generateA2A') {
+    probe = `import asyncio, json, orchestrator as o\nR = json.loads(${data})\n\nasync def fake(nid, request):\n`
+      + "    name = {'2': 'D', '3': 'A', '4': 'B'}[nid]\n"
+      + "    route = {'A': '3', 'B': '4'}.get(R[name], '') if name == 'D' else ''\n"
+      + "    return {'text': 'did not route' if name == 'D' and not route else R[name], 'route': route, 'notes': '', 'status': 'ok'}\n\n"
+      + "o._run_remote_node = fake\nprint('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n";
+  } else {
+    const patched = method === 'generate' ? 'workflow' : 'common';
+    probe = `import asyncio, json, types, workflow, ${patched} as M\nR = json.loads(${data})\n\nclass Fake:\n`
+      + "    def __init__(self, client, instructions='', **kw):\n        self.i = instructions\n\n"
+      + "    async def run(self, text, **kw):\n"
+      + "        return types.SimpleNamespace(text=next(v for k, v in R.items() if 'PROMPT-' + k in self.i))\n\n"
+      + "M.Agent = Fake\nprint('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n";
+  }
+  const files = method === 'generate' ? [{ path: 'workflow.py', code: result['code'] }] : Object.values<any>(result['files']);
+  const [rc, out] = python(writeFiles([...files, { path: 't.py', code: probe }]));
+  assert.equal(rc, 0, out);
+  return JSON.parse(out.split('\n').find((l) => l.startsWith('ANSWER='))!.slice(7));
+}
+
+for (const method of ['generate', 'generatePackage', 'generateA2A']) {
+  test(`testOfTwoOutputsReachedTheLowestIdThatAnsweredWins (${method})`, { skip: NO_RUNNER }, async () => {
+    assert.equal(await answer(method, false, { A: 'a', B: 'b' }), 'a', '9 is before 10');
+    assert.equal(await answer(method, false, { A: '', B: 'b' }), 'b');
+    assert.equal(await answer(method, false, { A: '', B: '' }), '');
+  });
+
+  test(`testAnOutputOnABranchNotTakenDoesNotCount (${method})`, { skip: NO_RUNNER }, async () => {
+    assert.equal(await answer(method, true, { D: 'B', A: 'a', B: 'b' }), 'b');
+    assert.equal(await answer(method, true, { D: 'A', A: 'a', B: 'b' }), 'a');
+    assert.equal(await answer(method, true, { D: 'B', A: 'a', B: '' }), '');
+    assert.ok((await answer(method, true, { D: '???', A: 'a', B: 'b' })).includes('did not route'));
+  });
+
+  test(`the two-Output bytes are PHP's (${method})`, { skip: phpSkipReason() || false }, async () => {
+    const php = 'require "vendor/autoload.php"; require "tests/Unit/MafPlaybookAndOutputTest.php";'
+      + ' $c = new ReflectionClass("Quantis\\\\AIPortfolioAssistant\\\\Tests\\\\Unit\\\\MafPlaybookAndOutputTest");'
+      + ' $t = $c->newInstance("x"); $m = $c->getMethod("generator"); $m->setAccessible(true);'
+      + ' $method = $argv[1]; echo json_encode($m->invoke($t, json_decode(stream_get_contents(STDIN), true))->$method(9, "3"));';
+    const r = spawnSync(phpBin()!, ['-r', php, '--', method], { input: JSON.stringify(twoOutputs(true)), encoding: 'utf8',
+      maxBuffer: 1024 * 1024 * 64, cwd: path.join(__dirname, '../../backend'), env: { ...process.env, XDEBUG_MODE: 'off' } });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    const files = (p: any): Record<string, string> => Object.fromEntries((method === 'generate' ? [{ path: 'code', code: p['code'] }] : Object.values<any>(p['files']))
+      .filter((f) => f.path === 'code' || f.path.endsWith('.py'))
+      .map((f) => [f.path, f.code.replace(/Generated:  [^\n]*?by the/g, 'Generated:  <time> by the')]));
+    assert.deepEqual(files(await generator(twoOutputs(true))[method](9, '3')), files(JSON.parse(r.stdout)));
+  });
+}
