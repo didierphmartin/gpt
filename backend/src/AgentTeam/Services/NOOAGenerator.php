@@ -161,6 +161,13 @@ class NOOAGenerator
             $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
                 ? ['code' => self::withPlaybookFailure($f['code'])] + $f : $f, $pkg['files']);
         }
+        $layout = CompiledA2AEmit::layout($analyzed);
+        $startId = (string) ($analyzed['startNodeId'] ?? '');
+        $outputs = self::severalOutputs($analyzed, fn(string $p): bool => $p === $startId || isset($layout[$p]));
+        if ($outputs !== []) {
+            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
+                ? ['code' => self::withSeveralOutputs($f['code'], $outputs)] + $f : $f, $pkg['files']);
+        }
         if (CopilotCompile::isCopilot($analyzed)) {
             // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
             // agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
@@ -182,10 +189,56 @@ class NOOAGenerator
                 unrouted = res["text"]
         if res["status"] == "failed":   # a playbook took "failed", which nothing here is wired to
             routes[nid] = set()
-            unrouted = f"Playbook {node['name']!r} failed, so the nodes after it did not run.\n\n{res['text']}"
+            print(f"[orchestrator] Playbook {node['name']!r} failed, so the nodes after it did not run.", flush=True)
         return res["text"]
 
 PY, $code);
+    }
+
+    /**
+     * A workflow with several Output nodes: [[id, its parents that run], ...], by id (node ids are numbers held
+     * as text). With one Output or none, [] (the program is then the single-Output one). An Output with no such
+     * parent never runs: it does not fall back to the Start.
+     */
+    private static function severalOutputs(array $analyzed, \Closure $runs): array
+    {
+        $ids = [];
+        foreach ((array) $analyzed['byId'] as $id => $node) {
+            if (WorkflowGraphAnalyzer::typeOf($node) === 'output') { $ids[] = (string) $id; }
+        }
+        if (count($ids) < 2) {
+            return [];
+        }
+        usort($ids, fn(string $a, string $b): int => [strlen($a), $a] <=> [strlen($b), $b]);
+        return array_map(fn(string $id): array => [$id, array_values(array_filter(
+            array_map('strval', array_values((array) ($analyzed['parents'][$id] ?? []))), $runs))], $ids);
+    }
+
+    /** The A2A orchestrator of a workflow with several Output nodes: the driver's rule for the run's answer. */
+    private static function withSeveralOutputs(string $code, array $outputs): string
+    {
+        $from = strpos($code, "    if GRAPH[\"output\"]:\n");
+        $last = "    return merged or unrouted\n";
+        $to = strpos($code, $last);
+        if ($from === false || $to === false || $to < $from) {
+            throw new \LogicException('NOOA: the Output merge of the A2A orchestrator no longer matches');
+        }
+        $literal = implode(', ', array_map(fn(array $o): string => '[' . PythonEmitHelpers::pyStr($o[0]) . ', ['
+            . implode(', ', array_map([PythonEmitHelpers::class, 'pyStr'], $o[1])) . ']]', $outputs));
+        $pick = <<<'PY'
+    answers = []
+    for oid, parents in outputs:
+        merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
+        if merge:   # a branch reached this Output: it ran
+            parts = [out[p]["text"] for p in merge if out[p]["text"]]
+            answers.append(parts[0] if len(parts) == 1 else "\n\n---\n\n".join(parts))
+    return next((a for a in answers if a), "") or unrouted
+
+PY;
+        return substr($code, 0, $from)
+            . "    # Several Output nodes, by id: the run's answer is the first one that ran and gave a non-empty answer;\n"
+            . "    # with none, why a dispatcher did not route; else empty.\n"
+            . "    outputs = [{$literal}]\n" . $pick . substr($code, $to + strlen($last));
     }
 
     /**
@@ -1577,8 +1630,11 @@ PY . $skillStep;
                 $layers[] = $ids;
             }
         }
-        $graph = ['start' => $startId, 'output' => $outId, 'output_parents' => $outId !== '' ? $eff($outId) : [],
-            'sinks' => $outId === '' && $layers ? end($layers) : [], 'layers' => $layers, 'nodes' => (object) $nodes];
+        $outputs = self::severalOutputs($analyzed, fn(string $p): bool => $p === $startId || $kind($p) !== null);
+        $graph = ['start' => $startId]
+            + ($outputs !== [] ? ['outputs' => $outputs]
+                : ['output' => $outId, 'output_parents' => $outId !== '' ? $eff($outId) : []])
+            + ['sinks' => $outId === '' && $layers ? end($layers) : [], 'layers' => $layers, 'nodes' => (object) $nodes];
 
         $body   = [];
         if ($hasDocs) {
@@ -1604,12 +1660,12 @@ PY . $skillStep;
         }
         $body[] = '    return await _run_graph(prompt)';
 
-        return 'GRAPH = ' . PythonEmitHelpers::jsonToPython($graph) . "\n\n\n" . self::driverBlock($code !== [], $menus !== []) . "\n\n\n"
+        return 'GRAPH = ' . PythonEmitHelpers::jsonToPython($graph) . "\n\n\n" . self::driverBlock($code !== [], $menus !== [], $outputs !== []) . "\n\n\n"
             . "async def run_workflow(prompt: str, session: str | None = None) -> str:\n" . implode("\n", $body);
     }
 
     /** _run_graph(): walk GRAPH's layers, running the reached nodes of each together; the Output's merge is the answer. */
-    private static function driverBlock(bool $hasCode, bool $hasDispatch): string
+    private static function driverBlock(bool $hasCode, bool $hasDispatch, bool $severalOutputs): string
     {
         $py = <<<'PY'
 async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
@@ -1690,7 +1746,7 @@ async def _run_graph(prompt: str) -> str:
                     _rec_done(nid, text)
                 else:   # it took "failed", which nothing here is wired to: the nodes after it do not run
                     routes[nid] = set()
-                    _RUN["unrouted"] = f"Playbook {name!r} failed, so the nodes after it did not run.\n\n{text}"
+                    Progress.note(f"Playbook {name!r} failed, so the nodes after it did not run.")
                     _rec_done(nid, text, exit="failed")
             #--DISPATCH--
             case "dispatcher":
@@ -1753,6 +1809,7 @@ async def _run_graph(prompt: str) -> str:
         for _nid, (_name, _type) in list(_RUN["open"].items()):   # a node that failed mid-run ends as failed
             _rec_node_complete(_nid, _name, _type, success=False, error=f"{type(e).__name__}: {e}")
         raise
+    #--ONE-OUTPUT--
     if GRAPH["output"]:
         merge = [p for p in GRAPH["output_parents"] if p in out and (p not in routes or GRAPH["output"] in routes[p])]
     else:
@@ -1762,7 +1819,21 @@ async def _run_graph(prompt: str) -> str:
     if GRAPH["output"] and merge:   # a branch reached the Output: it ran
         _rec_start(GRAPH["output"])
         _rec_done(GRAPH["output"], merged)
-    return merged or _RUN["unrouted"]   # nothing reached the Output: why (dispatcher not routed, playbook failed)
+    return merged or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
+    #--END-ONE-OUTPUT--
+    #--SEVERAL-OUTPUTS--
+    # Several Output nodes (GRAPH["outputs"], by id): the run's answer is the first one that ran and gave a
+    # non-empty answer; with none, why a dispatcher did not route; else empty.
+    answers = []
+    for oid, parents in GRAPH["outputs"]:
+        merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
+        if merge:   # a branch reached this Output: it ran
+            parts = [out[p][1] for p in merge if out[p][1]]
+            answers.append(parts[0] if len(parts) == 1 else "\n\n---\n\n".join(parts))
+            _rec_start(oid)
+            _rec_done(oid, answers[-1])
+    return next((a for a in answers if a), "") or _RUN["unrouted"]
+    #--END-SEVERAL-OUTPUTS--
 PY;
         // A workflow without dispatchers or code nodes gets no branch for them (and so no reference to
         // run_dispatcher, DECISIONS, CODE_HARNESS or CODE_NODES, which it does not define).
@@ -1777,6 +1848,8 @@ PY;
         $py = substr($py, $head + strlen("#--END-DISPATCH--\n\n\n"));
         $py = $cut($py, '            #--DISPATCH--', '            #--END-DISPATCH-CASE--', $hasDispatch);
         $py = $cut($py, '            #--CODE--', '            #--END-CODE--', $hasCode);
+        $py = $cut($py, '    #--ONE-OUTPUT--', '    #--END-ONE-OUTPUT--', !$severalOutputs);
+        $py = $cut($py, '    #--SEVERAL-OUTPUTS--', '    #--END-SEVERAL-OUTPUTS--', $severalOutputs);
         return ($hasDispatch ? $route . "\n\n" : '') . $py;
     }
 

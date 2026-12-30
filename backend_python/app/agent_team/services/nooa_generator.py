@@ -162,6 +162,13 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             pkg['files'] = [{'code': cls._withPlaybookFailure(f['code']),
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+        layout = CompiledA2AEmit.layout(analyzed)
+        startId = php_strval(_first(analyzed.get('startNodeId'), ''))
+        outputs = cls._severalOutputs(analyzed, lambda p: p == startId or p in layout)
+        if outputs:
+            pkg['files'] = [{'code': cls._withSeveralOutputs(f['code'], outputs),
+                             **{k: v for k, v in f.items() if k != 'code'}}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         if CopilotCompile.isCopilot(analyzed):
             # The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
             # agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
@@ -178,6 +185,34 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         if code.count(anchor) != 1:
             raise RuntimeError('NOOA: the run_node of the A2A orchestrator no longer matches')
         return code.replace(anchor, T.withPlaybookFailure__ret)
+
+    @staticmethod
+    def _severalOutputs(analyzed: dict, runs) -> list:
+        """A workflow with several Output nodes: [[id, its parents that run], ...], by id (node ids are numbers
+        held as text). With one Output or none, [] (the program is then the single-Output one). An Output with no
+        such parent never runs: it does not fall back to the Start."""
+        ids = [php_strval(i) for i, node in analyzed['byId'].items()
+               if WorkflowGraphAnalyzer.typeOf(node) == 'output']
+        if len(ids) < 2:
+            return []
+        ids.sort(key=lambda i: (len(i), i))
+        parents = analyzed.get('parents') or {}
+
+        return [[i, [p for p in (php_strval(p) for p in (parents.get(i) or [])) if runs(p)]] for i in ids]
+
+    @staticmethod
+    def _withSeveralOutputs(code: str, outputs: list) -> str:
+        """The A2A orchestrator of a workflow with several Output nodes: the driver's rule for the run's answer."""
+        start = code.find('    if GRAPH["output"]:\n')
+        last = '    return merged or unrouted\n'
+        end = code.find(last)
+        if start == -1 or end == -1 or end < start:
+            raise RuntimeError('NOOA: the Output merge of the A2A orchestrator no longer matches')
+        literal = ', '.join('[' + py_str(i) + ', [' + ', '.join(py_str(p) for p in ps) + ']]' for i, ps in outputs)
+        return (code[:start]
+                + "    # Several Output nodes, by id: the run's answer is the first one that ran and gave a non-empty answer;\n"
+                + "    # with none, why a dispatcher did not route; else empty.\n"
+                + f"    outputs = [{literal}]\n" + T.withSeveralOutputs__pick + code[end + len(last):])
 
     @staticmethod
     def _withCopilotPlaybookArm(support: str) -> str:
@@ -841,7 +876,10 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                 ids.append(nid)
             if ids:
                 layers.append(ids)
-        graph = {'start': startId, 'output': outId, 'output_parents': eff(outId) if outId != '' else [],
+        outputs = cls._severalOutputs(analyzed, lambda p: p == startId or kind(p) is not None)
+        graph = {'start': startId,
+                 **({'outputs': outputs} if outputs
+                    else {'output': outId, 'output_parents': eff(outId) if outId != '' else []}),
                  'sinks': layers[-1] if outId == '' and layers else [], 'layers': layers, 'nodes': PhpObj(nodes)}
 
         body = []
@@ -868,11 +906,11 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
             ]
         body.append('    return await _run_graph(prompt)')
 
-        return ('GRAPH = ' + json_to_python(graph) + '\n\n\n' + cls._driverBlock(bool(code), bool(menus)) + '\n\n\n'
+        return ('GRAPH = ' + json_to_python(graph) + '\n\n\n' + cls._driverBlock(bool(code), bool(menus), bool(outputs)) + '\n\n\n'
                 + 'async def run_workflow(prompt: str, session: str | None = None) -> str:\n' + '\n'.join(body))
 
     @staticmethod
-    def _driverBlock(hasCode: bool, hasDispatch: bool) -> str:
+    def _driverBlock(hasCode: bool, hasDispatch: bool, severalOutputs: bool) -> str:
         """_run_graph(): walk GRAPH's layers, running the reached nodes of each together; the Output's merge is the answer."""
         py = T.driverBlock__py
 
@@ -889,4 +927,6 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         py = py[head + len('#--END-DISPATCH--\n\n\n'):]
         py = cut(py, '            #--DISPATCH--', '            #--END-DISPATCH-CASE--', hasDispatch)
         py = cut(py, '            #--CODE--', '            #--END-CODE--', hasCode)
+        py = cut(py, '    #--ONE-OUTPUT--', '    #--END-ONE-OUTPUT--', not severalOutputs)
+        py = cut(py, '    #--SEVERAL-OUTPUTS--', '    #--END-SEVERAL-OUTPUTS--', severalOutputs)
         return (route + '\n\n' if hasDispatch else '') + py

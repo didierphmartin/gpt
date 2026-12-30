@@ -1,6 +1,6 @@
 /**
  * Port of backend/tests/Unit/NooaPromptAndPlaybookTest.php: a node's prompt reaches the model as written; a failed
- * playbook runs nothing after it.
+ * playbook runs nothing after it; several Outputs.
  */
 import './support/fakeDb';
 import { test } from 'node:test';
@@ -72,7 +72,7 @@ test('testFailedPlaybookRunsNothingAfterIt', { skip: PY_SKIP }, () => {
     const res = check('run', code, status);
     assert.deepEqual(res.ran, ['2']);
     assert.deepEqual(res.exits, { '2': 'failed' });
-    assert.ok(res.answer.startsWith("Playbook 'PB' failed, so the nodes after it did not run."));
+    assert.equal(res.answer, '');
   }
   const res = check('run', code, 'resolved');
   assert.deepEqual(res.ran, ['2', '3']);
@@ -84,6 +84,60 @@ test('testFailedPlaybookRunsNothingAfterItInA2A', { skip: PY_SKIP }, async () =>
   const orchestrator = fileMap(pkg)['orchestrator.py'];
   const res = check('run', orchestrator, 'failed');
   assert.deepEqual(res.ran, ['2']);
-  assert.ok(res.answer.startsWith("Playbook 'PB' failed"));
+  assert.equal(res.answer, '');
   assert.deepEqual(check('run', orchestrator, 'resolved').ran, ['2', '3']);
+});
+
+/**
+ * start -> A (3) -> Output 10, start -> B (4) -> Output 9; with dispatch, a dispatcher (2) picks A or B.
+ * The Output first by number (9) is not the first as text.
+ */
+function twoOutputs(dispatch: boolean): any {
+  const a = promptAnalyzed('p');
+  const node = (id: string, type: string, config: any = []) => ({ id, type, config });
+  a.byId = { '1': node('1', 'start'), '3': node('3', 'agent'), '4': node('4', 'agent'),
+    '10': node('10', 'output'), '9': node('9', 'output') };
+  a.agents = { '3': agent('A', 'A'), '4': agent('B', 'B') };
+  let from = '1';
+  a.edges = [];
+  a.parents = { '10': ['3'], '9': ['4'] };
+  if (dispatch) {
+    a.byId['2'] = node('2', 'agent', { agent_type: 'dispatcher' });
+    a.agents['2'] = agent('D', 'D');
+    a.parents['2'] = ['1'];
+    a.edges.push({ from: '1', to: '2' });
+    from = '2';
+  }
+  for (const [f, t] of [[from, '3'], [from, '4'], ['3', '10'], ['4', '9']]) a.edges.push({ from: f, to: t });
+  a.parents['3'] = [from];
+  a.parents['4'] = [from];
+  a.layers = dispatch ? [['1'], ['2'], ['3', '4'], ['10', '9']] : [['1'], ['3', '4'], ['10', '9']];
+  a.order = a.layers.flat();
+  return a;
+}
+
+/** The single file and the A2A orchestrator of an analysis. */
+async function programs(an: any): Promise<Array<[string, string]>> {
+  const single = NOOAGenerator.emitNooa(an);
+  const pkg: any = await NOOAGenerator.a2aPackage({ ...an, mlflowTracing: false }, [], '/nonexistent');
+  return [['single', single], ['a2a', fileMap(pkg)['orchestrator.py']]];
+}
+
+const answer = (code: string, options: any): string => check('run', code, 'resolved', JSON.stringify(options)).answer;
+
+test('testTwoOutputsBothReached', { skip: PY_SKIP }, async () => {
+  for (const [layout, code] of await programs(twoOutputs(false))) {
+    assert.equal(answer(code, {}), 'answer of 4', layout);
+    assert.equal(answer(code, { texts: { '4': '' } }), 'answer of 3', layout);
+    assert.equal(answer(code, { texts: { '3': '', '4': '' } }), '', layout);
+  }
+});
+
+test('testTwoOutputsOnAlternativeBranches', { skip: PY_SKIP }, async () => {
+  for (const [layout, code] of await programs(twoOutputs(true))) {
+    assert.equal(answer(code, { route: '3' }), 'answer of 3', layout);
+    assert.equal(answer(code, { route: '4' }), 'answer of 4', layout);
+    assert.equal(answer(code, { route: '3', texts: { '3': '' } }), '', layout);
+    assert.equal(answer(code, {}), 'Error: not routed', layout);
+  }
 });

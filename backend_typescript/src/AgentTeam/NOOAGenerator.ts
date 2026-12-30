@@ -559,7 +559,7 @@ async def _run_graph(prompt: str) -> str:
                     _rec_done(nid, text)
                 else:   # it took "failed", which nothing here is wired to: the nodes after it do not run
                     routes[nid] = set()
-                    _RUN["unrouted"] = f"Playbook {name!r} failed, so the nodes after it did not run.\\n\\n{text}"
+                    Progress.note(f"Playbook {name!r} failed, so the nodes after it did not run.")
                     _rec_done(nid, text, exit="failed")
             #--DISPATCH--
             case "dispatcher":
@@ -622,6 +622,7 @@ async def _run_graph(prompt: str) -> str:
         for _nid, (_name, _type) in list(_RUN["open"].items()):   # a node that failed mid-run ends as failed
             _rec_node_complete(_nid, _name, _type, success=False, error=f"{type(e).__name__}: {e}")
         raise
+    #--ONE-OUTPUT--
     if GRAPH["output"]:
         merge = [p for p in GRAPH["output_parents"] if p in out and (p not in routes or GRAPH["output"] in routes[p])]
     else:
@@ -631,7 +632,21 @@ async def _run_graph(prompt: str) -> str:
     if GRAPH["output"] and merge:   # a branch reached the Output: it ran
         _rec_start(GRAPH["output"])
         _rec_done(GRAPH["output"], merged)
-    return merged or _RUN["unrouted"]   # nothing reached the Output: why (dispatcher not routed, playbook failed)`;
+    return merged or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
+    #--END-ONE-OUTPUT--
+    #--SEVERAL-OUTPUTS--
+    # Several Output nodes (GRAPH["outputs"], by id): the run's answer is the first one that ran and gave a
+    # non-empty answer; with none, why a dispatcher did not route; else empty.
+    answers = []
+    for oid, parents in GRAPH["outputs"]:
+        merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
+        if merge:   # a branch reached this Output: it ran
+            parts = [out[p][1] for p in merge if out[p][1]]
+            answers.append(parts[0] if len(parts) == 1 else "\\n\\n---\\n\\n".join(parts))
+            _rec_start(oid)
+            _rec_done(oid, answers[-1])
+    return next((a for a in answers if a), "") or _RUN["unrouted"]
+    #--END-SEVERAL-OUTPUTS--`;
 
 const ENTRY_BLOCK = `# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
@@ -830,6 +845,16 @@ export class NOOAGenerator {
         return { code: NOOAGenerator.withPlaybookFailure(code), ...rest };
       });
     }
+    const layout = CompiledA2AEmit.layout(analyzed);
+    const startId = strval(analyzed['startNodeId'] ?? '');
+    const outputs = NOOAGenerator.severalOutputs(analyzed, (p) => p === startId || has(layout, p));
+    if (outputs.length > 0) {
+      pkg['files'] = values(pkg['files']).map((f: any) => {
+        if (f['path'] !== 'orchestrator.py') return f;
+        const { code, ...rest } = f;
+        return { code: NOOAGenerator.withSeveralOutputs(code, outputs), ...rest };
+      });
+    }
     if (CopilotCompile.isCopilot(analyzed)) {
       // The launcher (orchestrator.py; api.py imports it) starts the bridge once. AgentSupervisor spawns the
       // agent servers with this process's environment, COPILOT_BASE_URL included, so their common.py skips
@@ -859,10 +884,52 @@ export class NOOAGenerator {
       '                unrouted = res["text"]',
       '        if res["status"] == "failed":   # a playbook took "failed", which nothing here is wired to',
       '            routes[nid] = set()',
-      '            unrouted = f"Playbook {node[\'name\']!r} failed, so the nodes after it did not run.\\n\\n{res[\'text\']}"',
+      '            print(f"[orchestrator] Playbook {node[\'name\']!r} failed, so the nodes after it did not run.", flush=True)',
       '        return res["text"]',
       '',
     ].join('\n'), 'NOOA: the run_node of the A2A orchestrator no longer matches');
+  }
+
+  /**
+   * A workflow with several Output nodes: [[id, its parents that run], ...], by id (node ids are numbers held
+   * as text). With one Output or none, [] (the program is then the single-Output one). An Output with no such
+   * parent never runs: it does not fall back to the Start.
+   */
+  private static severalOutputs(analyzed: any, runs: (p: string) => boolean): Array<[string, string[]]> {
+    const ids: string[] = [];
+    for (const [id, node] of entries(analyzed['byId'])) {
+      if (GraphAnalyzer.typeOf(node) === 'output') ids.push(strval(id));
+    }
+    if (ids.length < 2) {
+      return [];
+    }
+    ids.sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+    return ids.map((id) => [id, values(toArr(dig(analyzed, 'parents', id) ?? [])).map((p: any) => strval(p)).filter(runs)]);
+  }
+
+  /** The A2A orchestrator of a workflow with several Output nodes: the driver's rule for the run's answer. */
+  private static withSeveralOutputs(code: string, outputs: Array<[string, string[]]>): string {
+    const from = code.indexOf('    if GRAPH["output"]:\n');
+    const last = '    return merged or unrouted\n';
+    const to = code.indexOf(last);
+    if (from === -1 || to === -1 || to < from) {
+      throw new Error('NOOA: the Output merge of the A2A orchestrator no longer matches');
+    }
+    const literal = outputs.map(([id, parents]) => '[' + PythonEmitHelpers.pyStr(id) + ', ['
+      + parents.map((p) => PythonEmitHelpers.pyStr(p)).join(', ') + ']]').join(', ');
+    return code.slice(0, from) + [
+      "    # Several Output nodes, by id: the run's answer is the first one that ran and gave a non-empty answer;",
+      '    # with none, why a dispatcher did not route; else empty.',
+      `    outputs = [${literal}]`,
+      '    answers = []',
+      '    for oid, parents in outputs:',
+      '        merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]',
+      '        if merge:   # a branch reached this Output: it ran',
+      '            parts = [out[p]["text"] for p in merge if out[p]["text"]]',
+      '            answers.append(parts[0] if len(parts) == 1 else "\\n\\n---\\n\\n".join(parts))',
+      '    return next((a for a in answers if a), "") or unrouted',
+      '',
+    ].join('\n') + code.slice(to + last.length);
   }
 
   /**
@@ -1739,7 +1806,9 @@ class OutputSchema:
         layers.push(ids);
       }
     }
-    const graph = { start: startId, output: outId, output_parents: outId !== '' ? eff(outId) : [],
+    const outputs = NOOAGenerator.severalOutputs(analyzed, (p) => p === startId || kind(p) !== null);
+    const graph = { start: startId,
+      ...(outputs.length > 0 ? { outputs: outputs } : { output: outId, output_parents: outId !== '' ? eff(outId) : [] }),
       sinks: outId === '' && layers.length > 0 ? layers[layers.length - 1] : [], layers: layers, nodes: toObject(nodes) };
 
     const body: string[] = [];
@@ -1766,12 +1835,12 @@ class OutputSchema:
     }
     body.push('    return await _run_graph(prompt)');
 
-    return 'GRAPH = ' + PythonEmitHelpers.jsonToPython(graph) + '\n\n\n' + NOOAGenerator.driverBlock(count(code) !== 0, count(menus) !== 0) + '\n\n\n'
+    return 'GRAPH = ' + PythonEmitHelpers.jsonToPython(graph) + '\n\n\n' + NOOAGenerator.driverBlock(count(code) !== 0, count(menus) !== 0, outputs.length > 0) + '\n\n\n'
       + 'async def run_workflow(prompt: str, session: str | None = None) -> str:\n' + body.join('\n');
   }
 
   /** _run_graph(): walk GRAPH's layers, running the reached nodes of each together; the Output's merge is the answer. */
-  private static driverBlock(hasCode: boolean, hasDispatch: boolean): string {
+  private static driverBlock(hasCode: boolean, hasDispatch: boolean, severalOutputs: boolean): string {
     let py = DRIVER_PY;
     // A workflow without dispatchers or code nodes gets no branch for them (and so no reference to
     // run_dispatcher, DECISIONS, CODE_HARNESS or CODE_NODES, which it does not define).
@@ -1786,6 +1855,8 @@ class OutputSchema:
     py = py.slice(head + '#--END-DISPATCH--\n\n\n'.length);
     py = cut(py, '            #--DISPATCH--', '            #--END-DISPATCH-CASE--', hasDispatch);
     py = cut(py, '            #--CODE--', '            #--END-CODE--', hasCode);
+    py = cut(py, '    #--ONE-OUTPUT--', '    #--END-ONE-OUTPUT--', !severalOutputs);
+    py = cut(py, '    #--SEVERAL-OUTPUTS--', '    #--END-SEVERAL-OUTPUTS--', severalOutputs);
     return (hasDispatch ? route + '\n\n' : '') + py;
   }
 

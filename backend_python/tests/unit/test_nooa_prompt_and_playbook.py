@@ -1,5 +1,5 @@
 """Port of backend/tests/Unit/NooaPromptAndPlaybookTest.php: a node's prompt reaches the model as written; a failed
-playbook runs nothing after it."""
+playbook runs nothing after it; several Outputs."""
 from __future__ import annotations
 
 import json
@@ -67,7 +67,7 @@ def test_failed_playbook_runs_nothing_after_it(tmp_path):
         res = _check(tmp_path, 'run', code, status)
         assert res['ran'] == ['2']
         assert res['exits'] == {'2': 'failed'}
-        assert res['answer'].startswith("Playbook 'PB' failed, so the nodes after it did not run.")
+        assert res['answer'] == ''
     res = _check(tmp_path, 'run', code, 'resolved')
     assert res['ran'] == ['2', '3']
     assert res['answer'] == 'answer of 3'
@@ -78,5 +78,60 @@ def test_failed_playbook_runs_nothing_after_it_in_a2a(tmp_path):
     orchestrator = {f['path']: f['code'] for f in pkg['files']}['orchestrator.py']
     res = _check(tmp_path, 'run', orchestrator, 'failed')
     assert res['ran'] == ['2']
-    assert res['answer'].startswith("Playbook 'PB' failed")
+    assert res['answer'] == ''
     assert _check(tmp_path, 'run', orchestrator, 'resolved')['ran'] == ['2', '3']
+
+
+def _two_outputs(dispatch: bool) -> dict:
+    """start -> A (3) -> Output 10, start -> B (4) -> Output 9; with dispatch, a dispatcher (2) picks A or B.
+    The Output first by number (9) is not the first as text."""
+    a = _prompt_analyzed('p')
+
+    def node(i: str, kind: str, config: dict | None = None) -> dict:
+        return {'id': i, 'type': kind, 'config': config or {}}
+
+    a['byId'] = {'1': node('1', 'start'), '3': node('3', 'agent'), '4': node('4', 'agent'),
+                 '10': node('10', 'output'), '9': node('9', 'output')}
+    a['agents'] = {'3': _agent('A', 'A'), '4': _agent('B', 'B')}
+    source = '1'
+    a['edges'] = []
+    a['parents'] = {'10': ['3'], '9': ['4']}
+    if dispatch:
+        a['byId']['2'] = node('2', 'agent', {'agent_type': 'dispatcher'})
+        a['agents']['2'] = _agent('D', 'D')
+        a['parents']['2'] = ['1']
+        a['edges'].append({'from': '1', 'to': '2'})
+        source = '2'
+    for f, t in ((source, '3'), (source, '4'), ('3', '10'), ('4', '9')):
+        a['edges'].append({'from': f, 'to': t})
+    a['parents']['3'] = [source]
+    a['parents']['4'] = [source]
+    a['layers'] = [['1'], ['2'], ['3', '4'], ['10', '9']] if dispatch else [['1'], ['3', '4'], ['10', '9']]
+    a['order'] = [i for layer in a['layers'] for i in layer]
+    return a
+
+
+def _programs(analyzed: dict) -> dict:
+    """The single file and the A2A orchestrator of an analysis."""
+    single = NOOAGenerator.emitNooa(dict(analyzed))
+    pkg = NOOAGenerator.a2aPackage({**analyzed, 'mlflowTracing': False}, [], '/nonexistent')
+    return {'single': single, 'a2a': {f['path']: f['code'] for f in pkg['files']}['orchestrator.py']}
+
+
+def _answer(tmp_path, code: str, options: dict) -> str:
+    return _check(tmp_path, 'run', code, 'resolved', json.dumps(options))['answer']
+
+
+def test_two_outputs_both_reached(tmp_path):
+    for layout, code in _programs(_two_outputs(False)).items():
+        assert _answer(tmp_path, code, {}) == 'answer of 4', layout
+        assert _answer(tmp_path, code, {'texts': {'4': ''}}) == 'answer of 3', layout
+        assert _answer(tmp_path, code, {'texts': {'3': '', '4': ''}}) == '', layout
+
+
+def test_two_outputs_on_alternative_branches(tmp_path):
+    for layout, code in _programs(_two_outputs(True)).items():
+        assert _answer(tmp_path, code, {'route': '3'}) == 'answer of 3', layout
+        assert _answer(tmp_path, code, {'route': '4'}) == 'answer of 4', layout
+        assert _answer(tmp_path, code, {'route': '3', 'texts': {'3': ''}}) == '', layout
+        assert _answer(tmp_path, code, {}) == 'Error: not routed', layout

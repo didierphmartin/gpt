@@ -4,8 +4,10 @@
       {class name: the system prompt NOOA would send} for every agent class. The class is really executed (so
       Python's own docstring dedent applies), then NOOA 0.0.8's Agent._resolve_system_prompt rule is applied.
 
-  nooa_checks.py run <program.py or orchestrator.py> <playbook status>
+  nooa_checks.py run <program.py or orchestrator.py> <playbook status> [options]
       runs the emitted driver; every playbook ends with that status. {"ran": [...], "exits": {...}, "answer": ...}
+      options (JSON): {"route": the child every dispatcher picks (none: it does not route), "texts": {node id: the
+      agent's answer}}
 """
 import ast
 import asyncio
@@ -47,16 +49,26 @@ class Quiet:
         return lambda *a, **k: None
 
 
-def run(tree, status: str) -> dict:
+def run(tree, status: str, options: dict) -> dict:
     graph = next(ast.literal_eval(n.value) for n in tree.body
                  if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "GRAPH")
     driver = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name in ("_run_graph", "run"))
     ran, exits = [], {}
     transcript = f"# Playbook: PB ({status})\n\n[playbook run: {status}]"
 
+    chosen = options.get("route")
+    unrouted = "Error: not routed"
+
+    def text_of(nid):
+        return options.get("texts", {}).get(nid, "answer of " + nid)
+
     async def run_agent(nid, parent_texts, request):
         ran.append(nid)
-        return "answer of " + nid
+        return text_of(nid)
+
+    async def route_dispatcher(nid, parent_texts, request, menu):
+        ran.append(nid)
+        return (chosen, "to " + chosen, False) if chosen else (None, unrouted, False)
 
     async def run_playbook_node(pb, request):
         ran.append(pb["nid"])
@@ -64,8 +76,12 @@ def run(tree, status: str) -> dict:
 
     async def run_remote_node(nid, request):
         ran.append(nid)
-        if graph["nodes"][nid]["kind"] != "playbook":
-            return {"text": "answer of " + nid, "route": "", "status": "ok"}
+        match graph["nodes"][nid]["kind"]:
+            case "dispatcher":
+                return {"text": "to " + chosen if chosen else unrouted, "route": chosen or "",
+                        "status": "ok" if chosen else "unrouted"}
+            case "agent":
+                return {"text": text_of(nid), "route": "", "status": "ok"}
         return {"text": transcript, "route": "", "status": "ok" if status == "resolved" else "failed"}
 
     def rec_done(nid, output, **extra):
@@ -78,6 +94,7 @@ def run(tree, status: str) -> dict:
           "_rec_node_start": lambda *a, **k: None, "_rec_node_complete": lambda *a, **k: None,
           "_pb_request_text": lambda parent_texts, request: request, "run_agent": run_agent,
           "run_playbook_node": run_playbook_node, "_run_remote_node": run_remote_node,
+          "_route_dispatcher": route_dispatcher,
           "_with_documents": lambda prompt: prompt, "build_context": lambda *a: ""}
     exec(compile(ast.Module(body=[driver], type_ignores=[]), "program", "exec"), ns)
     answer = asyncio.run(ns[driver.name]("go"))
@@ -87,4 +104,4 @@ def run(tree, status: str) -> dict:
 if __name__ == "__main__":
     with open(sys.argv[2], encoding="utf-8") as fh:
         program = ast.parse(fh.read())
-    print(json.dumps(prompts(program) if sys.argv[1] == "prompts" else run(program, sys.argv[3])))
+    print(json.dumps(prompts(program) if sys.argv[1] == "prompts" else run(program, sys.argv[3], json.loads(sys.argv[4]) if len(sys.argv) > 4 else {})))
