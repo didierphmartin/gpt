@@ -410,6 +410,11 @@ export class ADKGenerator {
         return { code: ADKGenerator.withCopilotLauncher(code), ...rest };
       });
     }
+    pkg['files'] = values(pkg['files']).map((f: any) => {
+      if (f['path'] !== 'orchestrator.py') return f;
+      const { code, ...rest } = f;
+      return { code: ADKGenerator.withFirstOutputAnswer(code, analyzed), ...rest };
+    });
     return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'a2a');
   }
 
@@ -574,6 +579,43 @@ async def run_node(request_text: str, trace) -> dict:
   // -------------------------------------------------------------------------
 
   /** Emit the file header: module docstring + all top-level imports. */
+  /**
+   * The orchestrator's answer under the run's rule (mainBlock's): the first Output node, by id, that was reached
+   * and answered; else why a dispatcher did not route. The shared orchestrator merges one Output only.
+   */
+  private static withFirstOutputAnswer(code: string, analyzed: any): string {
+    const start = strval(analyzed['startNodeId'] ?? '');
+    const layout = CompiledA2AEmit.layout(analyzed);
+    const outputs: string[] = [];
+    for (const [id0, node] of entries(analyzed['byId'])) {
+      const id = strval(id0);
+      if (GraphAnalyzer.typeOf(node) === 'output') {
+        const parents = values(dig(analyzed, 'parents', id) ?? []).map(strval)
+          .filter((p: string) => p === start || has(layout, p));
+        outputs.push('[' + PythonEmitHelpers.pyStr(id) + ', ['
+          + parents.map((p: string) => PythonEmitHelpers.pyStr(p)).join(', ') + ']]');
+      }
+    }
+    if (outputs.length === 0) {
+      return code;
+    }
+    const from = code.indexOf('    if GRAPH["output"]:\n');
+    const tail = '    return merged or unrouted\n';
+    const to = code.indexOf(tail);
+    if (from < 0 || to < 0 || to < from) {
+      throw new Error('ADK A2A: the orchestrator\'s merge no longer matches');
+    }
+    const answer = '    outputs = [' + outputs.join(', ') + ']   # [Output node id, its parents]\n'
+      + String.raw`    for oid, parents in sorted(outputs, key=lambda o: (len(o[0]), o[0])):   # the first by node id that answers
+        parts = [out[p]["text"] for p in parents
+                 if p in out and out[p]["text"] and (p not in routes or oid in routes[p])]
+        if parts:
+            return "\n\n---\n\n".join(parts)
+    return unrouted
+`;
+    return code.slice(0, from) + answer + code.slice(to + tail.length);
+  }
+
   private static headerBlock(analyzed: any): string {
     // A dispatcher's chosen child is told who routed the request to it (the editor's routedPrompt).
     const routed = count(ADKGenerator.menus(analyzed)) === 0 ? ''
@@ -789,6 +831,11 @@ def _agent_instruction(prompt: str, parent_keys: list):
     return dig(analyzed, 'playbookExits', id);
   }
 
+  /** A dispatcher's child no route leads to: a playbook or an Output on its link is not a branch. */
+  private static isNeverRouted(analyzed: any, id: string): boolean {
+    return isset(analyzed, 'playbooks', id) || GraphAnalyzer.typeOf(dig(analyzed, 'byId', id) ?? []) === 'output';
+  }
+
   /**
    * The nodes downstream of a choice: a child of a node with exits, a dispatcher's child, or a node
    * already downstream of one. Only these get a _Gate (a child nested in its dispatcher needs none).
@@ -812,7 +859,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
       for (const p0 of values(dig(analyzed, 'parents', n) ?? [])) {
         const p = strval(p0);
         if (ADKGenerator.takenExits(analyzed, p) !== null || p in nested || has(cond, p)
-          || (has(menus, p) && isset(analyzed, 'playbooks', n))) {
+          || (has(menus, p) && ADKGenerator.isNeverRouted(analyzed, n))) {
           cond[n] = true;
           break;
         }
@@ -824,8 +871,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
   /**
    * A conditional node's _Gate rules [parent_key, route_key, exit] (any one holding runs it), or null:
    * Start -> ["user_prompt", "", ""]; a node with exits -> one rule per exit leading here; a
-   * dispatcher -> it chose this node (never, for a playbook: it is not a branch, so it is skipped
-   * once a route is taken); any other parent -> it ran.
+   * dispatcher -> it chose this node (never, for a playbook or an Output: they are not branches, so
+   * they are skipped once a route is taken); any other parent -> it ran.
    */
   static gateRules(analyzed: any, id: string): string[][] | null {
     if (!has(ADKGenerator.conditionalNodes(analyzed), id)) {
@@ -845,7 +892,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
             rules.push([`node_${p}`, `route_${p}`, strval(exit)]);
           }
         }
-      } else if (isTarget || (has(menus, p) && isset(analyzed, 'playbooks', id))) {
+      } else if (isTarget || (has(menus, p) && ADKGenerator.isNeverRouted(analyzed, id))) {
         rules.push([`node_${p}`, `route_${p}`, id]);
       } else {
         rules.push([`node_${p}`, '', '']);
@@ -2244,8 +2291,8 @@ class _SchemaLlmAgent(LlmAgent):
                 final = event.content.parts[0].text or final
                 if author in OUTPUT_NODE_KEYS:
                     outputs[author] = event.content.parts[0].text or ""
-        if OUTPUT_NODE_KEYS:   # the answer is what the Output nodes gave: none ran (nothing to do) = ""
-            final = "\n\n---\n\n".join(v for v in outputs.values() if v)
+        if OUTPUT_NODE_KEYS:   # the answer: the first Output by node id that answered (the editor's and server's rule)
+            final = next((outputs[k] for k in sorted(outputs, key=lambda k: (len(k), k)) if outputs[k]), "")
         final = final or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
         print(f"[workflow] done in {time.monotonic() - t0:.1f}s, {len(final)} chars", flush=True)
     except Exception as e:

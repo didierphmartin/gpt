@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { ADKGenerator } from '../src/AgentTeam/ADKGenerator';
@@ -14,6 +14,7 @@ import { CodeNodeEmit } from '../src/AgentTeam/CodeNodeEmit';
 import { PlaybookEmit } from '../src/AgentTeam/compiler/PlaybookEmit';
 import { oarr } from '../src/AgentTeam/compiler/php';
 import { asPhpArg } from './support/phpCmp';
+import { maskStamps, phpCall, phpSkipReason } from './support/phpCompiler';
 import { agentRecord, analyzedOf, assertSameAsPhp } from './support/adkAnalyses';
 
 const DRIVER = path.resolve(__dirname, '../../backend/tests/fixtures/adk_fake_llm_run.py');
@@ -60,9 +61,23 @@ function analyzed(nodes: Array<[string, string]>, edges: number[][]): any {
 function run(a: any, replies: Record<string, string> = {}, playbooks = 'resolved'): any {
   const dir = mkdtempSync(path.join(tmpdir(), 'adkdp_'));
   writeFileSync(path.join(dir, 'main.py'), ADKGenerator.emitAdk(a));
-  const r = spawnSync(PY, [DRIVER, 'main.py', JSON.stringify({ replies, playbooks })], { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return runFile(dir, 'main.py', replies, playbooks);
+}
+
+function runFile(dir: string, script: string, replies: Record<string, string>, playbooks: string): any {
+  const r = spawnSync(PY, [DRIVER, script, JSON.stringify({ replies, playbooks })], { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return JSON.parse(r.stdout.split('\n').filter((l) => l.startsWith('RESULT ')).pop()!.slice(7));
+}
+
+async function runA2A(a: any, replies: Record<string, string> = {}): Promise<string> {
+  const pkg = await ADKGenerator.a2aPackage(a);
+  const dir = mkdtempSync(path.join(tmpdir(), 'adkdpa_'));
+  for (const f of Object.values<any>(pkg.files)) {
+    mkdirSync(path.dirname(path.join(dir, f.path)), { recursive: true });
+    writeFileSync(path.join(dir, f.path), f.code);
+  }
+  return runFile(dir, 'orchestrator.py', replies, 'resolved').final;
 }
 
 const called = (r: any): string[] => r.calls.map((c: any) => String(c.node));
@@ -79,6 +94,48 @@ const mixed = () => analyzed([['1', 'start'], ['2', 'dispatcher'], ['3', 'agent'
   [[1, 2], [2, 3], [2, 4], [3, 9], [4, 9]]);
 const pbDone = () => analyzed([['1', 'start'], ['3', 'playbook-exits'], ['4', 'agent'], ['9', 'output']], [[1, 3], [3, 4, 1], [4, 9]]);
 const pbOutput = () => analyzed([['1', 'start'], ['3', 'playbook-exits'], ['9', 'output']], [[1, 3], [3, 9, 1]]);
+
+const alternativeOutputs = () => analyzed([['1', 'start'], ['2', 'dispatcher'], ['3', 'agent'], ['4', 'agent'], ['8', 'output'], ['9', 'output']],
+  [[1, 2], [2, 3], [2, 4], [3, 8], [4, 9]]);
+const bothOutputs = () => analyzed([['1', 'start'], ['2', 'agent'], ['3', 'agent'], ['10', 'output'], ['9', 'output']],
+  [[1, 2], [1, 3], [2, 10], [3, 9]]);
+const outputOnTheDispatcher = () => analyzed([['1', 'start'], ['2', 'dispatcher'], ['3', 'agent'], ['7', 'output'], ['8', 'output']],
+  [[1, 2], [2, 7], [2, 3], [3, 8]]);
+
+test('testTwoOutputsOnAlternativeBranches', { skip: RUN_SKIP }, () => {
+  assert.equal(run(alternativeOutputs(), { 2: 'Agent4' }).final, 'answer of 4');
+  assert.equal(run(alternativeOutputs(), { 2: 'Agent3' }).final, 'answer of 3');
+  assert.ok(run(alternativeOutputs(), { 2: 'nobody' }).final.includes('did not route'));
+});
+
+test('testTwoOutputsBothReachedAnswerTheFirstByIdThatAnswered', { skip: RUN_SKIP }, () => {
+  assert.equal(run(bothOutputs()).final, 'answer of 3');
+  assert.equal(run(bothOutputs(), { 3: '' }).final, 'answer of 2');
+  assert.equal(run(bothOutputs(), { 2: '', 3: '' }).final, '');
+});
+
+test('testAnOutputOnADispatchersLinkDoesNotCountOnceARouteIsTaken', { skip: RUN_SKIP }, () => {
+  assert.equal(run(outputOnTheDispatcher(), { 2: 'Agent3' }).final, 'answer of 3');
+});
+
+test('testA2AAnswerFollowsTheSameRule', { skip: RUN_SKIP }, async () => {
+  assert.equal(await runA2A(alternativeOutputs(), { 2: '4' }), 'answer of 4');
+  assert.equal(await runA2A(alternativeOutputs(), { 2: '3' }), 'answer of 3');
+  assert.equal(await runA2A(alternativeOutputs(), { 2: '' }), 'not routed');
+  assert.equal(await runA2A(bothOutputs()), 'answer of 3');
+  assert.equal(await runA2A(bothOutputs(), { 3: '' }), 'answer of 2');
+  assert.equal(await runA2A(outputOnTheDispatcher(), { 2: '3' }), 'answer of 3');
+});
+
+test("the answer's scripts and packages are PHP's", async () => {
+  for (const a of [alternativeOutputs(), bothOutputs(), outputOnTheDispatcher()]) {
+    assertSameAsPhp(a);
+    if (!phpSkipReason()) {
+      const orch = (pkg: any) => Object.values<any>(pkg.files).find((f) => f.path === 'orchestrator.py').code;
+      assert.equal(maskStamps(orch(await ADKGenerator.a2aPackage(a))), maskStamps(orch(phpCall('ADKGenerator', 'a2aPackage', [a]))));
+    }
+  }
+});
 
 test("the scripts are PHP's", () => {
   for (const a of [plain(), nested(), shared(), onlyPlaybooks(), mixed(), pbDone(), pbOutput()]) assertSameAsPhp(a);

@@ -765,8 +765,8 @@ async def run_workflow(prompt: str, session: str | None = None) -> str:
                 final = event.content.parts[0].text or final
                 if author in OUTPUT_NODE_KEYS:
                     outputs[author] = event.content.parts[0].text or ""
-        if OUTPUT_NODE_KEYS:   # the answer is what the Output nodes gave: none ran (nothing to do) = ""
-            final = "\n\n---\n\n".join(v for v in outputs.values() if v)
+        if OUTPUT_NODE_KEYS:   # the answer: the first Output by node id that answered (the editor's and server's rule)
+            final = next((outputs[k] for k in sorted(outputs, key=lambda k: (len(k), k)) if outputs[k]), "")
         final = final or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route
         print(f"[workflow] done in {time.monotonic() - t0:.1f}s, {len(final)} chars", flush=True)
     except Exception as e:

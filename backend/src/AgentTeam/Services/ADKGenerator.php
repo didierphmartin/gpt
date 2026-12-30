@@ -358,7 +358,48 @@ class ADKGenerator
             $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
                 ? ['code' => self::withCopilotLauncher($f['code'])] + $f : $f, $pkg['files']);
         }
+        $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
+            ? ['code' => self::withFirstOutputAnswer($f['code'], $analyzed)] + $f : $f, $pkg['files']);
         return CompiledArchitectureDoc::attach($pkg, $analyzed, 'adk', 'a2a');
+    }
+
+    /**
+     * The orchestrator's answer under the run's rule (mainBlock's): the first Output node, by id, that was reached
+     * and answered; else why a dispatcher did not route. The shared orchestrator merges one Output only.
+     */
+    private static function withFirstOutputAnswer(string $code, array $analyzed): string
+    {
+        $start = (string) ($analyzed['startNodeId'] ?? '');
+        $layout = CompiledA2AEmit::layout($analyzed);
+        $outputs = [];
+        foreach ((array) $analyzed['byId'] as $id => $node) {
+            if (WorkflowGraphAnalyzer::typeOf($node) === 'output') {
+                $parents = array_values(array_filter(array_map('strval', (array) ($analyzed['parents'][$id] ?? [])),
+                    fn($p) => $p === $start || isset($layout[$p])));
+                $outputs[] = '[' . PythonEmitHelpers::pyStr((string) $id) . ', ['
+                    . implode(', ', array_map([PythonEmitHelpers::class, 'pyStr'], $parents)) . ']]';
+            }
+        }
+        if ($outputs === []) {
+            return $code;
+        }
+        $from = strpos($code, "    if GRAPH[\"output\"]:\n");
+        $tail = "    return merged or unrouted\n";
+        $to = strpos($code, $tail);
+        if ($from === false || $to === false || $to < $from) {
+            throw new \LogicException('ADK A2A: the orchestrator\'s merge no longer matches');
+        }
+        $answer = '    outputs = [' . implode(', ', $outputs) . "]   # [Output node id, its parents]\n"
+            . <<<'PY'
+    for oid, parents in sorted(outputs, key=lambda o: (len(o[0]), o[0])):   # the first by node id that answers
+        parts = [out[p]["text"] for p in parents
+                 if p in out and out[p]["text"] and (p not in routes or oid in routes[p])]
+        if parts:
+            return "\n\n---\n\n".join(parts)
+    return unrouted
+
+PY;
+        return substr($code, 0, $from) . $answer . substr($code, $to + strlen($tail));
     }
 
     /**
@@ -826,6 +867,12 @@ PY;
         return $analyzed['playbookExits'][$id] ?? null;
     }
 
+    /** A dispatcher's child no route leads to: a playbook or an Output on its link is not a branch. */
+    private static function isNeverRouted(array $analyzed, string $id): bool
+    {
+        return isset($analyzed['playbooks'][$id]) || WorkflowGraphAnalyzer::typeOf($analyzed['byId'][$id] ?? []) === 'output';
+    }
+
     /**
      * The nodes downstream of a choice: a child of a node with exits, a dispatcher's child, or a node
      * already downstream of one. Only these get a _Gate (a child nested in its dispatcher needs none).
@@ -850,7 +897,7 @@ PY;
             foreach ((array) ($analyzed['parents'][$n] ?? []) as $p) {
                 $p = (string) $p;
                 if (self::takenExits($analyzed, $p) !== null || isset($nested[$p]) || isset($cond[$p])
-                    || (isset($menus[$p]) && isset($analyzed['playbooks'][$n]))) {
+                    || (isset($menus[$p]) && self::isNeverRouted($analyzed, $n))) {
                     $cond[$n] = true;
                     break;
                 }
@@ -862,8 +909,8 @@ PY;
     /**
      * A conditional node's _Gate rules [parent_key, route_key, exit] (any one holding runs it), or null:
      * Start -> ["user_prompt", "", ""]; a node with exits -> one rule per exit leading here; a
-     * dispatcher -> it chose this node (never, for a playbook: it is not a branch, so it is skipped
-     * once a route is taken); any other parent -> it ran.
+     * dispatcher -> it chose this node (never, for a playbook or an Output: they are not branches, so
+     * they are skipped once a route is taken); any other parent -> it ran.
      */
     public static function gateRules(array $analyzed, string $id): ?array
     {
@@ -884,7 +931,7 @@ PY;
                         $rules[] = ["node_{$p}", "route_{$p}", (string) $exit];
                     }
                 }
-            } elseif ($isTarget || (isset($menus[$p]) && isset($analyzed['playbooks'][$id]))) {
+            } elseif ($isTarget || (isset($menus[$p]) && self::isNeverRouted($analyzed, $id))) {
                 $rules[] = ["node_{$p}", "route_{$p}", $id];
             } else {
                 $rules[] = ["node_{$p}", '', ''];
@@ -2338,8 +2385,8 @@ PY;
             "                final = event.content.parts[0].text or final\n" .
             "                if author in OUTPUT_NODE_KEYS:\n" .
             "                    outputs[author] = event.content.parts[0].text or \"\"\n" .
-            "        if OUTPUT_NODE_KEYS:   # the answer is what the Output nodes gave: none ran (nothing to do) = \"\"\n" .
-            "            final = \"\\n\\n---\\n\\n\".join(v for v in outputs.values() if v)\n" .
+            "        if OUTPUT_NODE_KEYS:   # the answer: the first Output by node id that answered (the editor's and server's rule)\n" .
+            "            final = next((outputs[k] for k in sorted(outputs, key=lambda k: (len(k), k)) if outputs[k]), \"\")\n" .
             "        final = final or _RUN[\"unrouted\"]   # nothing reached the Output: why the dispatcher did not route\n" .
             "        print(f\"[workflow] done in {time.monotonic() - t0:.1f}s, {len(final)} chars\", flush=True)\n" .
             "    except Exception as e:\n" .

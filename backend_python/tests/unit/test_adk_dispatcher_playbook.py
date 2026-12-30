@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -65,7 +66,18 @@ def analyzed(nodes: list, edges: list) -> dict:
 def run(tmp_path, a: dict, replies: dict | None = None, playbooks: str = 'resolved') -> dict:
     """Runs the compiled program: replies by node id, playbooks "resolved" | "failed"."""
     (tmp_path / 'main.py').write_text(ADKGenerator.emitAdk(a))
-    r = subprocess.run([str(PY), str(DRIVER), 'main.py', json.dumps({'replies': replies or {}, 'playbooks': playbooks})],
+    return run_file(tmp_path, 'main.py', replies, playbooks)
+
+
+def run_a2a(tmp_path, a: dict, replies: dict | None = None) -> str:
+    for f in ADKGenerator.a2aPackage(a)['files']:
+        (tmp_path / f['path']).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f['path']).write_text(f['code'])
+    return run_file(tmp_path, 'orchestrator.py', replies)['final']
+
+
+def run_file(tmp_path, script: str, replies: dict | None = None, playbooks: str = 'resolved') -> dict:
+    r = subprocess.run([str(PY), str(DRIVER), script, json.dumps({'replies': replies or {}, 'playbooks': playbooks})],
                        cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return json.loads([l for l in r.stdout.splitlines() if l.startswith('RESULT ')][-1][7:])
@@ -111,20 +123,70 @@ def pb_output():
     return analyzed([('1', 'start'), ('3', 'playbook-exits'), ('9', 'output')], [(1, 3), (3, 9, 1)])
 
 
+def alternative_outputs():
+    return analyzed([('1', 'start'), ('2', 'dispatcher'), ('3', 'agent'), ('4', 'agent'), ('8', 'output'), ('9', 'output')],
+                    [(1, 2), (2, 3), (2, 4), (3, 8), (4, 9)])
+
+
+def both_outputs():
+    return analyzed([('1', 'start'), ('2', 'agent'), ('3', 'agent'), ('10', 'output'), ('9', 'output')],
+                    [(1, 2), (1, 3), (2, 10), (3, 9)])
+
+
+def output_on_the_dispatcher():
+    return analyzed([('1', 'start'), ('2', 'dispatcher'), ('3', 'agent'), ('7', 'output'), ('8', 'output')],
+                    [(1, 2), (2, 7), (2, 3), (3, 8)])
+
+
+@needs_adk
+def test_two_outputs_on_alternative_branches(tmp_path):
+    assert run(tmp_path, alternative_outputs(), {'2': 'Agent4'})['final'] == 'answer of 4'
+    assert run(tmp_path, alternative_outputs(), {'2': 'Agent3'})['final'] == 'answer of 3'
+    assert 'did not route' in run(tmp_path, alternative_outputs(), {'2': 'nobody'})['final']
+
+
+@needs_adk
+def test_two_outputs_both_reached_answer_the_first_by_id_that_answered(tmp_path):
+    assert run(tmp_path, both_outputs())['final'] == 'answer of 3'
+    assert run(tmp_path, both_outputs(), {'3': ''})['final'] == 'answer of 2'
+    assert run(tmp_path, both_outputs(), {'2': '', '3': ''})['final'] == ''
+
+
+@needs_adk
+def test_an_output_on_a_dispatchers_link_does_not_count_once_a_route_is_taken(tmp_path):
+    assert run(tmp_path, output_on_the_dispatcher(), {'2': 'Agent3'})['final'] == 'answer of 3'
+
+
+@needs_adk
+def test_a2a_answer_follows_the_same_rule(tmp_path):
+    for n, (a, replies, want) in enumerate([
+            (alternative_outputs(), {'2': '4'}, 'answer of 4'), (alternative_outputs(), {'2': '3'}, 'answer of 3'),
+            (alternative_outputs(), {'2': ''}, 'not routed'), (both_outputs(), {}, 'answer of 3'),
+            (both_outputs(), {'3': ''}, 'answer of 2'), (output_on_the_dispatcher(), {'2': '3'}, 'answer of 3')]):
+        assert run_a2a(tmp_path / str(n), a, replies) == want
+
+
 def test_the_scripts_are_phps(tmp_path):
     php = cf.php_binary()
     if php is None:
         pytest.skip('no PHP')
-    cases = [f() for f in (plain, nested, shared, only_playbooks, mixed, pb_done, pb_output)]
+    cases = [f() for f in (plain, nested, shared, only_playbooks, mixed, pb_done, pb_output,
+                                alternative_outputs, both_outputs, output_on_the_dispatcher)]
     (tmp_path / 'cases.json').write_text(json.dumps(cases))
     script = (f"require '{BACKEND}/vendor/autoload.php';"
-              "$o = []; foreach (json_decode(file_get_contents($argv[1]), true) as $a) "
-              "$o[] = \\AgentTeam\\Services\\ADKGenerator::emitAdk($a); echo json_encode($o);")
+              "$o = []; foreach (json_decode(file_get_contents($argv[1]), true) as $i => $a) { "
+              "$A = '\\AgentTeam\\Services\\ADKGenerator'; $orch = null; "
+              "if ($i >= 7) { $orch = array_column($A::a2aPackage($a)['files'], 'code', 'path')['orchestrator.py']; } "
+              "$o[] = [$A::emitAdk($a), $orch]; } echo json_encode($o);")
     r = subprocess.run([php, '-r', script, str(tmp_path / 'cases.json')], capture_output=True, text=True,
                        env={**os.environ, 'XDEBUG_MODE': 'off'})
     assert r.returncode == 0, r.stdout + r.stderr
-    for a, want in zip(cases, json.loads(r.stdout)):
-        assert ADKGenerator.emitAdk(a) == want
+    stamp = lambda s: re.sub(r'(WORKFLOW_VERSION = "\d+-)\d{8}"', r'\1"', s)
+    for i, (a, (script_, orch)) in enumerate(zip(cases, json.loads(r.stdout))):
+        assert ADKGenerator.emitAdk(a) == script_
+        if i >= 7:   # the cases with two Outputs
+            files = ADKGenerator.a2aPackage(a)['files']
+            assert stamp(next(f['code'] for f in files if f['path'] == 'orchestrator.py')) == stamp(orch)
 
 
 @needs_adk

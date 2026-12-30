@@ -1,4 +1,4 @@
-"""Runs a compiled ADK script (or a package's workflow.py) on the real google-adk with a fake model:
+"""Runs a compiled ADK script (or a package's workflow.py, or an A2A orchestrator.py) on the real google-adk with a fake model:
 `python adk_fake_llm_run.py <script> <json>`.
 
 json: {"replies": {node id: text}, "playbooks": "resolved" | "failed", "prompt": text}. Every LlmAgent's model is
@@ -47,6 +47,22 @@ async def run_playbook_node(pb, request_text):
     return f"# Playbook: {pb['display']} ({status})\n\n[playbook run: {status}]"
 
 
+
+
+async def run_remote_node(nid, request):
+    """An A2A node server's answer: replies[nid] is its text, or for a dispatcher the child id it routes to."""
+    calls.append({"node": nid, "instruction": "", "contents": request})
+    text = opts.get("replies", {}).get(nid, f"answer of {nid}")
+    if W.GRAPH["nodes"][nid]["kind"] == "dispatcher":
+        return {"text": request if text else "not routed", "route": text}
+    return {"text": text, "route": ""}
+
+
+if hasattr(W, "GRAPH"):   # an A2A package's orchestrator.py: its node servers are replaced
+    W._run_remote_node = run_remote_node
+    final = asyncio.run(W.run(opts.get("prompt", "THE REQUEST")))
+    print("RESULT " + json.dumps({"calls": calls, "playbooks": playbooks, "final": final}))
+    sys.exit(0)
 for module in (W, sys.modules.get("common")):   # the package keeps _PlaybookAgent in common.py
     if module is not None:
         module.run_playbook_node = run_playbook_node

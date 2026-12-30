@@ -3,7 +3,16 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:385
+# backend/src/AgentTeam/Services/ADKGenerator.php:393
+withFirstOutputAnswer__ret = r'''    for oid, parents in sorted(outputs, key=lambda o: (len(o[0]), o[0])):   # the first by node id that answers
+        parts = [out[p]["text"] for p in parents
+                 if p in out and out[p]["text"] and (p not in routes or oid in routes[p])]
+        if parts:
+            return "\n\n---\n\n".join(parts)
+    return unrouted
+'''
+
+# backend/src/AgentTeam/Services/ADKGenerator.php:426
 copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model call goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util
@@ -12,7 +21,7 @@ copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     _copilot_spec.loader.exec_module(copilot_bridge)
     os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:403
+# backend/src/AgentTeam/Services/ADKGenerator.php:444
 withCopilotPlaybookArm__ret = r'''    match p:
         case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
@@ -26,7 +35,7 @@ withCopilotPlaybookArm__ret = r'''    match p:
         case "claude":
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:420
+# backend/src/AgentTeam/Services/ADKGenerator.php:461
 _class__A2A_RUN_NODE = r'''async def _adk_state(agent, text: str) -> dict:
     """Run one ADK agent on `text` in a session of its own; returns the session state after the run (the
     node's answer is state["node_<id>"])."""
@@ -61,7 +70,7 @@ async def run_node(request_text: str, trace) -> dict:
     state = await _adk_state(getattr(W, f"node_{nid}"), request_text)
     return {"text": str(state.get(f"node_{nid}", "")), "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:541
+# backend/src/AgentTeam/Services/ADKGenerator.php:582
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's ADK agent runs, their LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -107,7 +116,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:701
+# backend/src/AgentTeam/Services/ADKGenerator.php:742
 codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -154,7 +163,7 @@ codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:904
+# backend/src/AgentTeam/Services/ADKGenerator.php:951
 gateAgentBlock__ret = r'''class _Gate(BaseAgent):
     """Runs its node only when the workflow reached it: a parent ran (its state key exists) and,
     for a code node with several exits, the exit it took leads here. A node after a choice that
@@ -169,7 +178,7 @@ gateAgentBlock__ret = r'''class _Gate(BaseAgent):
         async for ev in self.sub_agents[0].run_async(ctx):
             yield ev'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:945
+# backend/src/AgentTeam/Services/ADKGenerator.php:992
 modelFactoryBlock__ret = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -187,7 +196,7 @@ modelFactoryBlock__ret = r'''        case "copilot":
         case _:
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:967
+# backend/src/AgentTeam/Services/ADKGenerator.php:1014
 keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thinking: str | None = None):
     """Resolve a (provider, model) pair to an ADK model.
 
@@ -255,7 +264,7 @@ keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thin
             # Fallback: best-effort litellm prefixed spec.
             return LiteLlm(model=model if "/" in model else p + "/" + model)'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1071
+# backend/src/AgentTeam/Services/ADKGenerator.php:1118
 skillRunnerBlock__py = (
     '# Skills use the same virtual dirs the browser interpreter provides: "/outputs"\n'
     '# (persisted, mounted to the host outputs folder, bucketed per skill group) and\n'
@@ -367,7 +376,7 @@ skillRunnerBlock__py = (
     'RUN_SKILL_SCRIPT_TOOL = FunctionTool(_run_skill_script)'
 )
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1181
+# backend/src/AgentTeam/Services/ADKGenerator.php:1228
 skillRunnerBlock__ret = r'''
 
 def _read_skill_md(dir_name: str) -> str:
@@ -440,7 +449,7 @@ class _SkillCaptureAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1292
+# backend/src/AgentTeam/Services/ADKGenerator.php:1339
 dataFlowDoc__ret = r'''HOW THIS FILE IS ORGANISED (top to bottom):
   1. _make_model(provider, model)  -- maps a node's provider+model to an ADK model
                                       (Gemini = native string; every other provider goes
@@ -480,7 +489,7 @@ A PLAYBOOK node is an interpreter, not an agent: the model re-decides each
 round from the running transcript of tool calls, and that transcript IS the
 node output, published to session.state like any other node's result.'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1631
+# backend/src/AgentTeam/Services/ADKGenerator.php:1678
 outputSchemaBlock__ret = r'''
 
 class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
@@ -497,7 +506,7 @@ class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
         async for event in self.sub_agents[0].run_async(ctx):
             yield event'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1648
+# backend/src/AgentTeam/Services/ADKGenerator.php:1695
 outputSchemaBlock__ret_2 = r'''class _StructuredAnswer:
     """A node's output schema, applied through ADK's LlmAgent(output_schema=...): ADK sends the JSON Schema to the
     provider (Gemini: response schema; Claude / OpenAI through LiteLLM: response_format json_schema) and parses the
@@ -586,7 +595,7 @@ class _SchemaLlmAgent(LlmAgent):
                 raise
             raise RuntimeError(f"{self.name}: the answer is not the JSON its output schema asks for ({e})") from e'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1747
+# backend/src/AgentTeam/Services/ADKGenerator.php:1794
 passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
     """Output (fan-in) node: emit the parent(s) result VERBATIM -- no LLM -- so
     formatting such as HTML is preserved. A single parent is passed through
@@ -610,7 +619,7 @@ passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1784
+# backend/src/AgentTeam/Services/ADKGenerator.php:1831
 playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
     """Runs one playbook node and publishes its transcript as the node output."""
     node_id: str = ""
@@ -630,7 +639,7 @@ playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1853
+# backend/src/AgentTeam/Services/ADKGenerator.php:1900
 dispatcherAgentBlock__ret = (
     'class _DispatcherAgent(BaseAgent):\n'
     '    """DISPATCHER node: run the chooser, then run ONLY the child it named.\n'
@@ -800,6 +809,7 @@ dispatcherAgentBlock__ret = (
 )
 
 SHA256 = {
+    'withFirstOutputAnswer__ret': '6462f9ea273fa51789af4ce51aa427d3698f1d435da83e5a27c924a3799ae7ab',
     'copilotBridgeStart__ret': '21fd95c518601603900a470b2e8a83f8007ddbd16ca05f4e9c5cf211830aeaa4',
     'withCopilotPlaybookArm__ret': '63ec3d8558c2b437ce2cc61eeeb2d92ce573779990a984c2788fa0e0fa1cc8c3',
     '_class__A2A_RUN_NODE': '1176c0e25d0c26316e19b709fe261c56de2969e5616ba896bbd21c45772e9f83',

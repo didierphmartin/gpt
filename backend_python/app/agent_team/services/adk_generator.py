@@ -348,7 +348,39 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         if CopilotCompile.isCopilot(analyzed):
             pkg['files'] = [{'code': cls._withCopilotLauncher(f['code']), **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+        pkg['files'] = [{'code': cls._withFirstOutputAnswer(f['code'], analyzed), **{k: v for k, v in f.items() if k != 'code'}}
+                        if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
         return CompiledArchitectureDoc.attach(pkg, analyzed, 'adk', 'a2a')
+
+    @staticmethod
+    def _withFirstOutputAnswer(code: str, analyzed: dict) -> str:
+        """The orchestrator's answer under the run's rule (mainBlock's): the first Output node, by id, that was
+        reached and answered; else why a dispatcher did not route. The shared orchestrator merges one Output only."""
+        start = php_strval(analyzed.get('startNodeId') if analyzed.get('startNodeId') is not None else '')
+        layout = CompiledA2AEmit.layout(analyzed)
+        outputs = []
+        for id_, node in _d(analyzed.get('byId')).items():
+            id_ = php_strval(id_)
+            if WorkflowGraphAnalyzer.typeOf(node) == 'output':
+                parents = [php_strval(p) for p in _l(_d(analyzed.get('parents')).get(id_))]
+                parents = [p for p in parents if p == start or p in layout]
+                outputs.append('[' + py_str(id_) + ', [' + ', '.join(py_str(p) for p in parents) + ']]')
+        if not outputs:
+            return code
+        tail = '    return merged or unrouted\n'
+        first = code.find('    if GRAPH["output"]:\n')
+        last = code.find(tail)
+        if first < 0 or last < 0 or last < first:
+            raise RuntimeError("ADK A2A: the orchestrator's merge no longer matches")
+        answer = ('    outputs = [' + ', '.join(outputs) + ']   # [Output node id, its parents]\n'
+                  + r'''    for oid, parents in sorted(outputs, key=lambda o: (len(o[0]), o[0])):   # the first by node id that answers
+        parts = [out[p]["text"] for p in parents
+                 if p in out and out[p]["text"] and (p not in routes or oid in routes[p])]
+        if parts:
+            return "\n\n---\n\n".join(parts)
+    return unrouted
+''')
+        return code[:first] + answer + code[last + len(tail):]
 
     @staticmethod
     def _withCopilotLauncher(code: str) -> str:
@@ -591,6 +623,12 @@ def _agent_instruction(prompt: str, parent_keys: list):
             return analyzed['code'][id_]['exit_targets']
         return _d(analyzed.get('playbookExits')).get(id_)
 
+    @staticmethod
+    def _isNeverRouted(analyzed: dict, id_: str) -> bool:
+        """A dispatcher's child no route leads to: a playbook or an Output on its link is not a branch."""
+        return (id_ in _d(analyzed.get('playbooks'))
+                or WorkflowGraphAnalyzer.typeOf(_d(analyzed.get('byId')).get(id_) or {}) == 'output')
+
     @classmethod
     def _conditionalNodes(cls, analyzed: dict) -> dict:
         """The nodes downstream of a choice: a child of a node with exits, a dispatcher's child, or a node
@@ -598,7 +636,6 @@ def _agent_instruction(prompt: str, parent_keys: list):
         menus = cls.menus(analyzed)
         nested = cls.nestedTargets(analyzed)
         targets = {php_strval(t['id']) for menu in menus.values() for t in menu}
-        playbooks = _d(analyzed.get('playbooks'))
         cond: dict = {}
         for n in _l(analyzed.get('order')):
             n = php_strval(n)
@@ -608,7 +645,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
             for p in _l(_d(analyzed.get('parents')).get(n)):
                 p = php_strval(p)
                 if (cls._takenExits(analyzed, p) is not None or p in nested or p in cond
-                        or (p in menus and n in playbooks)):
+                        or (p in menus and cls._isNeverRouted(analyzed, n))):
                     cond[n] = True
                     break
         return cond
@@ -617,8 +654,8 @@ def _agent_instruction(prompt: str, parent_keys: list):
     def gateRules(cls, analyzed: dict, id_: str):
         """A conditional node's _Gate rules [parent_key, route_key, exit] (any one holding runs it), or None:
         Start -> ["user_prompt", "", ""]; a node with exits -> one rule per exit leading here; a
-        dispatcher -> it chose this node (never, for a playbook: it is not a branch, so it is skipped
-        once a route is taken); any other parent -> it ran."""
+        dispatcher -> it chose this node (never, for a playbook or an Output: they are not branches, so
+        they are skipped once a route is taken); any other parent -> it ran."""
         if id_ not in cls._conditionalNodes(analyzed):
             return None
         menus = cls.menus(analyzed)
@@ -633,7 +670,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
                 for exit_, children in _d(exits).items():
                     if id_ in [php_strval(c) for c in _l(children)]:
                         rules.append([f'node_{p}', f'route_{p}', php_strval(exit_)])
-            elif isTarget or (p in menus and id_ in _d(analyzed.get('playbooks'))):
+            elif isTarget or (p in menus and cls._isNeverRouted(analyzed, id_)):
                 rules.append([f'node_{p}', f'route_{p}', id_])
             else:
                 rules.append([f'node_{p}', '', ''])
@@ -1252,8 +1289,8 @@ _MAIN_BODY = (
     '                final = event.content.parts[0].text or final\n'
     '                if author in OUTPUT_NODE_KEYS:\n'
     '                    outputs[author] = event.content.parts[0].text or ""\n'
-    '        if OUTPUT_NODE_KEYS:   # the answer is what the Output nodes gave: none ran (nothing to do) = ""\n'
-    '            final = "\\n\\n---\\n\\n".join(v for v in outputs.values() if v)\n'
+    '        if OUTPUT_NODE_KEYS:   # the answer: the first Output by node id that answered (the editor\'s and server\'s rule)\n'
+    '            final = next((outputs[k] for k in sorted(outputs, key=lambda k: (len(k), k)) if outputs[k]), "")\n'
     '        final = final or _RUN["unrouted"]   # nothing reached the Output: why the dispatcher did not route\n'
     '        print(f"[workflow] done in {time.monotonic() - t0:.1f}s, {len(final)} chars", flush=True)\n'
     '    except Exception as e:\n'

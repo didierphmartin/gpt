@@ -56,20 +56,35 @@ class AdkDispatcherPlaybookTest extends TestCase
     /** Runs the compiled program: replies by node id, playbooks "resolved" | "failed". */
     private function runCompiled(array $analyzed, array $replies = [], string $playbooks = 'resolved'): array
     {
+        $dir = sys_get_temp_dir() . '/adkdp_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        file_put_contents("$dir/main.py", ADKGenerator::emitAdk($analyzed));
+        return $this->runFile($dir, 'main.py', $replies, $playbooks);
+    }
+
+    private function runFile(string $dir, string $script, array $replies, string $playbooks): array
+    {
         $py = (getenv('HOME') ?: '') . '/Documents/synergyAI/python/.venv/bin/python';
         if (!is_file($py) || (exec(escapeshellarg($py) . ' -c "import google.adk" 2>&1', $o, $rc) !== false && $rc !== 0)) {
             self::markTestSkipped('no runner venv with google-adk');
         }
-        $dir = sys_get_temp_dir() . '/adkdp_' . bin2hex(random_bytes(4));
-        mkdir($dir);
-        file_put_contents("$dir/main.py", ADKGenerator::emitAdk($analyzed));
         $opts = json_encode(['replies' => (object) $replies, 'playbooks' => $playbooks]);
-        exec('cd ' . escapeshellarg($dir) . ' && ' . escapeshellarg($py) . ' ' . escapeshellarg(self::DRIVER) . ' main.py '
+        exec('cd ' . escapeshellarg($dir) . ' && ' . escapeshellarg($py) . ' ' . escapeshellarg(self::DRIVER) . ' ' . $script . ' '
             . escapeshellarg($opts) . ' 2>&1', $out, $code);
-        @unlink("$dir/main.py");
         $line = preg_grep('/^RESULT /', $out);
         self::assertSame(0, $code, implode("\n", $out));
         return json_decode(substr((string) end($line), 7), true);
+    }
+
+    private function runA2A(array $analyzed, array $replies): string
+    {
+        $pkg = ADKGenerator::a2aPackage($analyzed);
+        $dir = sys_get_temp_dir() . '/adkdpa_' . bin2hex(random_bytes(4));
+        foreach ($pkg['files'] as $f) {
+            is_dir(dirname("$dir/{$f['path']}")) || mkdir(dirname("$dir/{$f['path']}"), 0777, true);
+            file_put_contents("$dir/{$f['path']}", $f['code']);
+        }
+        return $this->runFile($dir, 'orchestrator.py', $replies, 'resolved')['final'];
     }
 
     private static function called(array $run): array
@@ -169,6 +184,58 @@ class AdkDispatcherPlaybookTest extends TestCase
         $a = self::analyzed([1 => 'start', 3 => 'playbook-exits', 9 => 'output'], [[1, 3], [3, 9, 1]]);
         self::assertSame('', $this->runCompiled($a, [], 'failed')['final']);
         self::assertStringContainsString('# Playbook: PB3', $this->runCompiled($a)['final']);
+    }
+
+    /** Start -> Disp2 -> Agent3 -> Output8 | Agent4 -> Output9 */
+    private static function alternativeOutputs(): array
+    {
+        return self::analyzed([1 => 'start', 2 => 'dispatcher', 3 => 'agent', 4 => 'agent', 8 => 'output', 9 => 'output'],
+            [[1, 2], [2, 3], [2, 4], [3, 8], [4, 9]]);
+    }
+
+    /** Start -> Agent2 -> Output10; Start -> Agent3 -> Output9: both reached, 9 comes before 10. */
+    private static function bothOutputs(): array
+    {
+        return self::analyzed([1 => 'start', 2 => 'agent', 3 => 'agent', 10 => 'output', 9 => 'output'],
+            [[1, 2], [1, 3], [2, 10], [3, 9]]);
+    }
+
+    /** Start -> Disp2 -> Output7 directly, and -> Agent3 -> Output8 */
+    private static function outputOnTheDispatcher(): array
+    {
+        return self::analyzed([1 => 'start', 2 => 'dispatcher', 3 => 'agent', 7 => 'output', 8 => 'output'],
+            [[1, 2], [2, 7], [2, 3], [3, 8]]);
+    }
+
+    public function testTwoOutputsOnAlternativeBranches(): void
+    {
+        self::assertSame('answer of 4', $this->runCompiled(self::alternativeOutputs(), ['2' => 'Agent4'])['final']);
+        self::assertSame('answer of 3', $this->runCompiled(self::alternativeOutputs(), ['2' => 'Agent3'])['final']);
+        self::assertStringContainsString('did not route', $this->runCompiled(self::alternativeOutputs(), ['2' => 'nobody'])['final']);
+    }
+
+    public function testTwoOutputsBothReachedAnswerTheFirstByIdThatAnswered(): void
+    {
+        self::assertSame('answer of 3', $this->runCompiled(self::bothOutputs())['final']);
+        self::assertSame('answer of 2', $this->runCompiled(self::bothOutputs(), ['3' => ''])['final']);
+        self::assertSame('', $this->runCompiled(self::bothOutputs(), ['2' => '', '3' => ''])['final']);
+    }
+
+    public function testAnOutputOnADispatchersLinkDoesNotCountOnceARouteIsTaken(): void
+    {
+        self::assertSame('answer of 3', $this->runCompiled(self::outputOnTheDispatcher(), ['2' => 'Agent3'])['final']);
+    }
+
+    /** The A2A orchestrator on canned node answers (a dispatcher's reply is the child id it routes to). */
+    public function testA2AAnswerFollowsTheSameRule(): void
+    {
+        $alt = self::alternativeOutputs();
+        self::assertSame('answer of 4', $this->runA2A($alt, ['2' => '4']));
+        self::assertSame('answer of 3', $this->runA2A($alt, ['2' => '3']));
+        self::assertSame('not routed', $this->runA2A($alt, ['2' => '']));
+        self::assertSame('answer of 3', $this->runA2A(self::bothOutputs(), []));
+        self::assertSame('answer of 2', $this->runA2A(self::bothOutputs(), ['3' => '']));
+        self::assertSame('answer of 3', $this->runA2A(self::outputOnTheDispatcher(), ['2' => '3']));
     }
 
     public function testA2ARefusesNodesAfterPlaybookExitsAndKeepsPlaybooksOffMenus(): void
