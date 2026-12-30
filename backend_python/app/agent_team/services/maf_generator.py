@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from app.agent_team.services.code_node_emit import CodeNodeEmit
 from app.agent_team.services.compiled_a2a_emit import CompiledA2AEmit
 from app.agent_team.services.compiled_architecture_doc import CompiledArchitectureDoc
 from app.agent_team.services.compiled_package import CompiledPackage
@@ -113,6 +114,12 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             PlaybookEmit.refuseLangGraphOnly(pnode, self.graphRepo.getGraph(workflowId).get('edges') or [])
             analyzed['playbooks'][str(pid)] = PlaybookEmit.nodeData(
                 pnode, analyzer.availableToolsById(userId), defaults, userId)
+            # done / failed exits: the children each one leads to (only those on the exit taken run).
+            exits = _cfg(pnode).get('exits')
+            if isinstance(exits, (list, dict)) and exits:
+                analyzed['playbooks'][str(pid)]['exit_targets'] = CodeNodeEmit.exitTargets(
+                    str(pid), [php_strval(e) for e in (exits.values() if isinstance(exits, dict) else exits)],
+                    self.graphRepo.getGraph(workflowId).get('edges') or [], [php_strval(k) for k in analyzed.get('byId') or {}])
 
         # Code nodes, MCP server slugs (headers), decision routing, the Start's mode: CompiledRuntimeEmit's rules.
         return self._withLlmAccessApplied(CompiledRuntimeEmit.analyzeRuntime(analyzed, analyzer, self.db, self.agentRepo,
@@ -384,6 +391,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             support = PlaybookEmit.supportBlock(False)   # _call_mcp_tool: the MCP client above
             parts.append(cls._withCopilotPlaybookArm(support) if copilot else support)
             parts.append(PlaybookEmit.runtimeBlock())
+            parts.append(T.playbookOutcomeBlock__ret)
             parts.append('PLAYBOOKS = {}   # node id -> playbook, filled by workflow.py from agents/'
                          if not php_empty(analyzed.get('split')) else PlaybookEmit.metadataBlock(analyzed['playbooks']))
         if not php_empty(analyzed.get('code')):
@@ -682,10 +690,13 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         startId = php_strval(_first(analyzed.get('startNodeId'), ''))
         outId = ''
         for id_, node in dict(analyzed['byId']).items():
-            t = _first(node.get('type'), _cfg(node).get('type'), '')
-            if t == 'output':
+            if WorkflowGraphAnalyzer.typeOf(node) == 'output':
                 outId = php_strval(id_)
                 break
+        if outId == '':
+            # As the editor, which does not run such a workflow.
+            raise RuntimeError('Workflow must have an Output node: add one, connect the last step to it '
+                               'and compile again.')
 
         vars_ = {startId: 'start_node'}
         vars_[outId] = 'output_node'

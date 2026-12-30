@@ -99,6 +99,9 @@ final class CompiledA2AEmit
             $ids = array_values(array_filter(array_map('strval', (array) $layer), fn($n) => isset($layout[$n])));
             foreach ($ids as $n) {
                 $nodes[$n] = ['kind' => $layout[$n]['kind'], 'name' => $layout[$n]['display'], 'parents' => $eff($n)];
+                if (isset($analyzed['playbooks'][$n]['exit_targets'])) {   // done / failed exits (MAF sets them)
+                    $nodes[$n]['exit_targets'] = $analyzed['playbooks'][$n]['exit_targets'];
+                }
             }
             if ($ids) {
                 $layers[] = $ids;
@@ -271,7 +274,14 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 PY;
-        return implode("\n", $L) . "\n";
+        $code = implode("\n", $L) . "\n";
+        if (array_filter($nodes, fn($n) => isset($n['exit_targets'])) !== []) {
+            // A playbook's exit routes like a dispatcher's choice: only the children on it run.
+            $code = str_replace('        return res["text"]' . "\n", '        if "exit_targets" in node:' . "\n"
+                . '            routes[nid] = set(node["exit_targets"].get(res["route"], []))' . "\n"
+                . '        return res["text"]' . "\n", $code);
+        }
+        return $code;
     }
 
     /** api.py: the run server over the orchestrator (LangGraph's A2A api.py: agents start with the first run). */

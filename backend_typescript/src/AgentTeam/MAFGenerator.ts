@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import { db } from '../db/pools';
 import {
-  F, array_key_exists, array_map, array_merge, array_slice, count, empty, entries, has, implode, in_array, intval,
+  F, array_key_exists, array_keys, array_map, array_merge, array_slice, count, empty, entries, has, implode, in_array, intval,
   is_array, isEmptyArr, json_encode, oarr, preg_match, preg_replace, str_repeat, str_replace, strtolower, strval, toArr,
   toObject, trim, truthy, union, values,
 } from './compiler/php';
@@ -12,6 +12,7 @@ import { CompiledA2AEmit } from './compiler/CompiledA2AEmit';
 import { CompiledArchitectureDoc } from './compiler/CompiledArchitectureDoc';
 import { CompiledPackage, CompiledTarget } from './compiler/CompiledPackage';
 import { PlaybookEmit } from './compiler/PlaybookEmit';
+import { CodeNodeEmit } from './CodeNodeEmit';
 import { CopilotCompile } from './compiler/CopilotCompile';
 import { OutputSchemaCompile } from './compiler/OutputSchemaCompile';
 import { RunServerEmitter } from './compiler/RunServerEmitter';
@@ -157,6 +158,12 @@ export class MAFGenerator {
       }
       PlaybookEmit.refuseLangGraphOnly(pnode, (await this.graphRepo.getGraph(workflowId))?.['edges'] ?? []);
       playbooks[strval(pid)] = PlaybookEmit.nodeData(pnode, await analyzer.availableToolsById(userId), defaults, userId);
+      // done / failed exits: the children each one leads to (only those on the exit taken run).
+      const exits = pnode?.['config']?.['exits'] ?? null;
+      if (is_array(exits) && !empty(exits)) {
+        playbooks[strval(pid)]['exit_targets'] = CodeNodeEmit.exitTargets(strval(pid), values<any>(exits).map((e: any) => strval(e)),
+          (await this.graphRepo.getGraph(workflowId))?.['edges'] ?? [], array_keys(toArr(analyzed['byId'])));
+      }
     }
 
     // Code nodes, MCP server slugs (headers), decision routing, the Start's mode: CompiledRuntimeEmit's rules.
@@ -495,7 +502,8 @@ async def run_node(request_text: str, trace) -> dict:
     (its decision model, else the chooser model), a playbook's interpreter."""
     nid = NODE["id"]
     if NODE["kind"] == "playbook":
-        return {"text": await run_playbook_node(PLAYBOOKS[nid], request_text), "route": "", "notes": "", "status": "ok"}
+        text, taken = await playbook_outcome(PLAYBOOKS[nid], request_text)
+        return {"text": text, "route": taken, "notes": "", "status": "ok"}
     ad = AGENTS[nid]
     if NODE["kind"] == "dispatcher":
         dec = DECISIONS.get(nid, {})
@@ -650,6 +658,7 @@ def _cli_end(output: str) -> None:
       const support = PlaybookEmit.supportBlock(false);   // _call_mcp_tool: the MCP client above
       parts.push(copilot ? MAFGenerator.withCopilotPlaybookArm(support) : support);
       parts.push(PlaybookEmit.runtimeBlock());
+      parts.push(MAFGenerator.playbookOutcomeBlock());
       parts.push(!empty(analyzed['split'])
         ? 'PLAYBOOKS = {}   # node id -> playbook, filled by workflow.py from agents/'
         : PlaybookEmit.metadataBlock(analyzed['playbooks']));
@@ -723,6 +732,27 @@ def _cli_end(output: str) -> None:
       ['DECISION', ['DECISIONS', array_map((d: any) => PythonEmitHelpers.jsonToPython(d), toArr(analyzed['decisions'] ?? []))]],
       ['PLAYBOOK', ['PLAYBOOKS', array_map((pd: any) => PythonEmitHelpers.jsonToPython(pd, true), toArr(analyzed['playbooks'] ?? []))]],
     ]), [], 'Microsoft Agent Framework', 'its settings for the MAF executors', 'the executor classes');
+  }
+
+  /** playbook_outcome(): what a playbook run means for the graph, by the editor's and the server's rule. */
+  private static playbookOutcomeBlock(): string {
+    return `async def playbook_outcome(pb: dict, request_text: str) -> tuple:
+    """(the node's output, the exit it took). A run that did not resolve takes "failed" and its output says why;
+    a node without exits takes none ("") and a run that did not resolve fails the node."""
+    try:
+        text = await run_playbook_node(pb, request_text)
+        reason = None
+        if not text.endswith("[playbook run: resolved]"):
+            reason = "status:" + text.rsplit("[playbook run: ", 1)[-1].rstrip("]")
+    except Exception as e:
+        text, reason = "", "error:" + " ".join(str(e).split())
+    if "exit_targets" not in pb:
+        if reason is not None:
+            raise RuntimeError(f"playbook node failed: {reason}")
+        return text, ""
+    if reason is None:
+        return text, "done"
+    return f"Playbook failed: {reason}\\n\\n{text}", "failed"`;
   }
 
   /** Expose skillRunnerBlock for test/inspection (test seam). */
@@ -1914,10 +1944,14 @@ class PlaybookNodeExecutor(Executor):
         ProgressReporter.node_start(name, "playbook — interpreting…")
         request = _pb_request_text([(m.source_name, m.text) for m in _msgs],
                                    RUN_STATE["user_prompt"])
-        text = await run_playbook_node(pb, request)
+        text, taken = await playbook_outcome(pb, request)
+        routes = None
+        if taken:   # done / failed: only the children on the exit taken run
+            ProgressReporter.note(f"{name}: exit {taken!r}")
+            routes = tuple(pb["exit_targets"].get(taken, []))
         ProgressReporter.node_done(name, len(text))
-        _rec_done(self.node_id, text)
-        await ctx.send_message(NodeMessage(self.node_id, name, text))
+        _rec_done(self.node_id, text, **({"exit": taken} if taken else {}))
+        await ctx.send_message(NodeMessage(self.node_id, name, text, routes=routes))
 
 
 class DispatcherNodeExecutor(AgentNodeExecutor):
@@ -2194,11 +2228,15 @@ class OutputNodeExecutor(Executor):
     const q = (s: any): string => str_replace('"', "'", strval(s));
     const menus = GraphAnalyzer.dispatchMenus(analyzed)['menus'];
     const startId = strval(analyzed['startNodeId'] ?? '');
-    // First node whose type == 'output' is the fan-in sink.
+    // First node of type 'output' is the fan-in sink.
     let outId = '';
     for (const [id, node] of entries(analyzed['byId'])) {
-      const t = node?.['type'] ?? dig(node, 'config', 'type') ?? '';
-      if (t === 'output') { outId = strval(id); break; }
+      if (GraphAnalyzer.typeOf(node) === 'output') { outId = strval(id); break; }
+    }
+    if (outId === '') {
+      // As the editor, which does not run such a workflow.
+      throw new Error('Workflow must have an Output node: add one, connect the last step to it '
+        + 'and compile again.');
     }
 
     // Python variable per node: snake_cased editor name, deduped, reserved

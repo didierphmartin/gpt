@@ -119,6 +119,8 @@ export class CompiledA2AEmit
             const ids = values(toArr(layer)).map((n: any) => strval(n)).filter((n) => has(layout, n));
             for (const n of ids) {
                 nodes[n] = { kind: layout[n]['kind'], name: layout[n]['display'], parents: eff(n) };
+                const exitTargets = analyzed['playbooks']?.[n]?.['exit_targets'];   // done / failed exits (MAF sets them)
+                if (exitTargets !== null && exitTargets !== undefined) nodes[n]['exit_targets'] = exitTargets;
             }
             if (ids.length > 0) {
                 layers.push(ids);
@@ -289,7 +291,14 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()`);
-        return implode('\n', L) + '\n';
+        let code = implode('\n', L) + '\n';
+        if (values<any>(nodes).some((n: any) => n['exit_targets'] !== undefined)) {
+            // A playbook's exit routes like a dispatcher's choice: only the children on it run.
+            code = code.split('        return res["text"]\n').join('        if "exit_targets" in node:\n'
+                + '            routes[nid] = set(node["exit_targets"].get(res["route"], []))\n'
+                + '        return res["text"]\n');
+        }
+        return code;
     }
 
     /** api.py: the run server over the orchestrator (LangGraph's A2A api.py: agents start with the first run). */

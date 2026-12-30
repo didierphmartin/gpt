@@ -89,6 +89,9 @@ class CompiledA2AEmit:
             ids = [php_strval(x) for x in layer if php_strval(x) in layout]
             for n in ids:
                 nodes[n] = {'kind': layout[n]['kind'], 'name': layout[n]['display'], 'parents': eff(n)}
+                exitTargets = ((analyzed.get('playbooks') or {}).get(n) or {}).get('exit_targets')
+                if exitTargets is not None:   # done / failed exits (MAF sets them)
+                    nodes[n]['exit_targets'] = exitTargets
             if ids:
                 layers.append(ids)
         agents = {nid: {'display': e['display'], 'file': e['file'], 'kind': e['kind'], 'port': e['port'], 'index': e['index']}
@@ -143,7 +146,13 @@ class CompiledA2AEmit:
         L += ['NODE_DURATIONS = {}   # display name -> seconds of A2A round trip', '', '']
         L.append(LangGraphGenerator.a2aRemoteBlock())
         L.append(T.orchestrator__ret)
-        return '\n'.join(L) + '\n'
+        code = '\n'.join(L) + '\n'
+        if any('exit_targets' in n for n in nodes.values()):
+            # A playbook's exit routes like a dispatcher's choice: only the children on it run.
+            code = code.replace('        return res["text"]\n', '        if "exit_targets" in node:\n'
+                                '            routes[nid] = set(node["exit_targets"].get(res["route"], []))\n'
+                                '        return res["text"]\n')
+        return code
 
     @staticmethod
     def api(analyzed: dict, title: str) -> str:
