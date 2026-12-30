@@ -87,7 +87,7 @@ class WorkflowGraphAnalyzer
      * Refuse a graph holding a workflow used as a step (WorkflowNodeGraph's entry node), for a target that cannot
      * compile Workflow nodes yet. $graph: the expanded {nodes, edges} getGraph() returns.
      */
-    public static function refuseWorkflowNodes(array $graph, string $target): void
+    public static function refuseWorkflowNodes(array $graph, string $target, bool $compilesWorkflowNodes = false): void
     {
         // A twin's documentation steps (TwinStep: twin-pause) are done by a person: no program can run them.
         $pauses = [];
@@ -135,7 +135,7 @@ class WorkflowGraphAnalyzer
         }
         foreach ($graph['nodes'] ?? [] as $n) {
             $cfg = $n['config'] ?? [];
-            if (($n['node_type'] ?? '') === 'passthrough' && ($cfg['role'] ?? '') === 'entry') {
+            if (!$compilesWorkflowNodes && ($n['node_type'] ?? '') === 'passthrough' && ($cfg['role'] ?? '') === 'entry') {
                 throw new \RuntimeException('This workflow uses workflow "' . ($cfg['workflow_name'] ?? '') . '" (node "'
                     . ($cfg['name'] ?? '') . '"). ' . $target . ' programs cannot run Workflow nodes yet: run it in the editor or on the server.');
             }

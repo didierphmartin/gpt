@@ -90,7 +90,7 @@ class WorkflowGraphAnalyzer:
         return n if n >= 1 else WorkflowGraphAnalyzer.DEFAULT_MAX_LOOP_RUNS
 
     @staticmethod
-    def refuseWorkflowNodes(graph: dict, target: str) -> None:
+    def refuseWorkflowNodes(graph: dict, target: str, compilesWorkflowNodes: bool = False) -> None:
         """Refuse a graph holding a workflow used as a step (WorkflowNodeGraph's entry node), for a target that cannot
         compile Workflow nodes yet. graph: the expanded {nodes, edges} getGraph() returns."""
         # A twin's documentation steps (TwinStep: twin-pause) are done by a person: no program can run them.
@@ -139,7 +139,7 @@ class WorkflowGraphAnalyzer:
             cfg = n.get('config') if n.get('config') is not None else {}
             if not isinstance(cfg, dict):
                 cfg = {}
-            if (n.get('node_type') if n.get('node_type') is not None else '') == 'passthrough' \
+            if not compilesWorkflowNodes and (n.get('node_type') if n.get('node_type') is not None else '') == 'passthrough' \
                     and (cfg.get('role') if cfg.get('role') is not None else '') == 'entry':
                 raise RuntimeError('This workflow uses workflow "' + php_strval(cfg.get('workflow_name') if cfg.get('workflow_name') is not None else '')
                                    + '" (node "' + php_strval(cfg.get('name') if cfg.get('name') is not None else '') + '"). ' + target

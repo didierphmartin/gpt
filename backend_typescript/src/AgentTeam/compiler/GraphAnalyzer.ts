@@ -129,7 +129,7 @@ export class GraphAnalyzer {
    * Refuse a graph holding a workflow used as a step (WorkflowNodeGraph's entry node), for a target that cannot
    * compile Workflow nodes yet. `graph` is the expanded {nodes, edges} getGraph() returns.
    */
-  static refuseWorkflowNodes(graph: any, target: string): void {
+  static refuseWorkflowNodes(graph: any, target: string, compilesWorkflowNodes = false): void {
     // A twin's documentation steps (TwinStep: twin-pause) are done by a person: no program can run them.
     const pauses: string[] = [];
     for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
@@ -175,7 +175,7 @@ export class GraphAnalyzer {
     if (tagged.length) throw new Error('Link tags are not compiled yet: ' + tagged.join(', '));
     for (const n of values(coalesce(dig(graph, 'nodes'), []))) {
       const cfg = coalesce(dig(n, 'config'), []);
-      if (coalesce(dig(n, 'node_type'), '') === 'passthrough' && coalesce(dig(cfg, 'role'), '') === 'entry') {
+      if (!compilesWorkflowNodes && coalesce(dig(n, 'node_type'), '') === 'passthrough' && coalesce(dig(cfg, 'role'), '') === 'entry') {
         throw new Error('This workflow uses workflow "' + coalesce(dig(cfg, 'workflow_name'), '') + '" (node "'
           + coalesce(dig(cfg, 'name'), '') + '"). ' + target + ' programs cannot run Workflow nodes yet: run it in the editor or on the server.');
       }
