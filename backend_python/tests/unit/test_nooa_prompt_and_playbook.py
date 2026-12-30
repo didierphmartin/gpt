@@ -67,7 +67,7 @@ def test_failed_playbook_runs_nothing_after_it(tmp_path):
         res = _check(tmp_path, 'run', code, status)
         assert res['ran'] == ['2']
         assert res['exits'] == {'2': 'failed'}
-        assert res['answer'].startswith("Playbook 'PB' failed, so the nodes after it did not run.")
+        assert res['answer'] == ''
     res = _check(tmp_path, 'run', code, 'resolved')
     assert res['ran'] == ['2', '3']
     assert res['answer'] == 'answer of 3'
@@ -78,7 +78,7 @@ def test_failed_playbook_runs_nothing_after_it_in_a2a(tmp_path):
     orchestrator = {f['path']: f['code'] for f in pkg['files']}['orchestrator.py']
     res = _check(tmp_path, 'run', orchestrator, 'failed')
     assert res['ran'] == ['2']
-    assert res['answer'].startswith("Playbook 'PB' failed")
+    assert res['answer'] == ''
     assert _check(tmp_path, 'run', orchestrator, 'resolved')['ran'] == ['2', '3']
 
 
@@ -146,25 +146,25 @@ def _playbook_and_agent(pb: str, b: str, join: bool = False) -> dict:
     if not join:
         a['byId'][b] = {'id': b, 'type': 'output', 'config': {}}
         a['parents'][b] = ['3']
-    a['edges'] = [{'from': '1', 'to': '2'}, {'from': '1', 'to': '3'}]
     outs = [pb] if join else [pb, b]
+    a['edges'] = [{'from': '1', 'to': '2'}, {'from': '1', 'to': '3'}]
     a['edges'] += [{'from': f, 'to': t} for t in outs for f in a['parents'][t]]
     a['layers'] = [['1'], ['2', '3'], outs]
     a['order'] = [i for layer in a['layers'] for i in layer]
     return a
 
 
-def test_an_output_cut_off_by_a_failure_answers_with_it(tmp_path):
-    failure = "Playbook 'PB' failed, so the nodes after it did not run."
-    for case, analyzed, fails in (('cut off first', _playbook_and_agent('9', '10'), True),
-                                  ('cut off second', _playbook_and_agent('10', '9'), False),
-                                  ('join', _playbook_and_agent('9', '10', True), True)):
+def test_a_failed_playbooks_outputs_do_not_answer(tmp_path):
+    for analyzed in (_playbook_and_agent('9', '10'), _playbook_and_agent('10', '9'),
+                     _playbook_and_agent('9', '10', True)):
         for layout, code in _programs(analyzed).items():
-            answer = _check(tmp_path, 'run', code, 'failed')['answer']
-            if fails:
-                assert answer.startswith(failure), (case, layout)
-            else:
-                assert answer == 'answer of 3', (case, layout)
-    for layout, code in _programs(_playbook_and_agent('10', '9')).items():
-        res = _check(tmp_path, 'run', code, 'failed', json.dumps({'texts': {'3': ''}}))
-        assert res['answer'].startswith(failure), layout
+            assert _check(tmp_path, 'run', code, 'failed')['answer'] == 'answer of 3', layout
+
+
+def test_a_failed_playbook_without_exits_fails_the_run(tmp_path):
+    analyzed = _playbook_and_agent('9', '10')
+    analyzed['byId']['2']['config'] = {}
+    for layout, code in _programs(analyzed).items():
+        assert _check(tmp_path, 'run', code, 'failed')['error'] == 'playbook node failed: status:failed', layout
+        assert _check(tmp_path, 'run', code, 'running')['error'] == 'playbook node failed: status:running', layout
+        assert 'error' not in _check(tmp_path, 'run', code, 'resolved'), layout

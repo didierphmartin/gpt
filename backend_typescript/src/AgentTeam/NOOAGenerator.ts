@@ -537,7 +537,6 @@ async def _run_graph(prompt: str) -> str:
     out = {GRAPH["start"]: ("Start", prompt)}   # node id -> (name, text): the nodes that ran
     routes = {}   # routing node id -> the child ids its choice lets run
     tasks = {}    # dispatcher id -> its own input: what a code branch below it receives
-    lost = {}     # node id -> the failure message of the playbook that cut it off
 
     def reached(nid: str) -> bool:
         return any(p in out and (p not in routes or nid in routes[p]) for p in nodes[nid]["parents"])
@@ -558,11 +557,12 @@ async def _run_graph(prompt: str) -> str:
                 Progress.node_done(name, len(text))
                 if text.endswith("[playbook run: resolved]"):
                     _rec_done(nid, text)
-                else:   # it took "failed", which nothing here is wired to: the nodes after it do not run
+                elif node.get("exits"):   # it took "failed", which nothing here is wired to: the branch ends
                     routes[nid] = set()
-                    lost[nid] = f"Playbook {name!r} failed, so the nodes after it did not run.\\n\\n{text}"
-                    Progress.note(f"Playbook {name!r} failed, so the nodes after it did not run.")
                     _rec_done(nid, text, exit="failed")
+                else:   # without exits, a failed playbook fails the run
+                    status = text.rsplit("[playbook run: ", 1)[-1].rstrip("]")
+                    raise RuntimeError(f"playbook node failed: status:{status}")
             #--DISPATCH--
             case "dispatcher":
                 tasks[nid] = "\\n\\n".join(t for src, t in parent_texts if t and src != "Start") or prompt
@@ -624,15 +624,7 @@ async def _run_graph(prompt: str) -> str:
         for _nid, (_name, _type) in list(_RUN["open"].items()):   # a node that failed mid-run ends as failed
             _rec_node_complete(_nid, _name, _type, success=False, error=f"{type(e).__name__}: {e}")
         raise
-    for layer in GRAPH["layers"]:   # what a failed playbook cut off: every node its links lead to
-        for nid in layer:
-            for p in nodes[nid]["parents"]:
-                if p in lost:
-                    lost.setdefault(nid, lost[p])
     #--ONE-OUTPUT--
-    cut = next((lost[p] for p in (GRAPH["output_parents"] if GRAPH["output"] else GRAPH["sinks"]) if p in lost), "")
-    if cut:   # an Output cut off by a failure answers with it
-        return cut
     if GRAPH["output"]:
         merge = [p for p in GRAPH["output_parents"] if p in out and (p not in routes or GRAPH["output"] in routes[p])]
     else:
@@ -646,14 +638,9 @@ async def _run_graph(prompt: str) -> str:
     #--END-ONE-OUTPUT--
     #--SEVERAL-OUTPUTS--
     # Several Output nodes (GRAPH["outputs"], by id): the run's answer is the first one that ran and gave a
-    # non-empty answer (an Output cut off by a failure answers with it); with none, why a dispatcher did not
-    # route; else empty.
+    # non-empty answer; with none, why a dispatcher did not route; else empty.
     answers = []
     for oid, parents in GRAPH["outputs"]:
-        cut = next((lost[p] for p in parents if p in lost), "")
-        if cut:
-            answers.append(cut)
-            continue
         merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
         if merge:   # a branch reached this Output: it ran
             parts = [out[p][1] for p in merge if out[p][1]]
@@ -853,22 +840,22 @@ export class NOOAGenerator {
       NOOAGenerator.TARGET, 'a2a');
     const pkg: any = CompiledA2AEmit.package(analyzed, NOOAGenerator.packageFiles(analyzed), runNodes, files,
       preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_nooa_a2a', 'NVIDIA NOOA');
+    if (!empty(analyzed['playbooks'] ?? null)) {
+      const withExits = Object.keys(analyzed['playbooks']).filter((id) => NOOAGenerator.hasExits(analyzed, id));
+      pkg['files'] = values(pkg['files']).map((f: any) => {
+        if (f['path'] !== 'orchestrator.py') return f;
+        const { code, ...rest } = f;
+        return { code: NOOAGenerator.withPlaybookFailure(code, withExits), ...rest };
+      });
+    }
     const layout = CompiledA2AEmit.layout(analyzed);
     const startId = strval(analyzed['startNodeId'] ?? '');
     const outputs = NOOAGenerator.severalOutputs(analyzed, (p) => p === startId || has(layout, p));
-    const several = outputs.length > 0;
-    if (!empty(analyzed['playbooks'] ?? null)) {
+    if (outputs.length > 0) {
       pkg['files'] = values(pkg['files']).map((f: any) => {
         if (f['path'] !== 'orchestrator.py') return f;
         const { code, ...rest } = f;
-        return { code: NOOAGenerator.withPlaybookFailure(code, several), ...rest };
-      });
-    }
-    if (several) {
-      pkg['files'] = values(pkg['files']).map((f: any) => {
-        if (f['path'] !== 'orchestrator.py') return f;
-        const { code, ...rest } = f;
-        return { code: NOOAGenerator.withSeveralOutputs(code, outputs, !empty(analyzed['playbooks'] ?? null)), ...rest };
+        return { code: NOOAGenerator.withSeveralOutputs(code, outputs), ...rest };
       });
     }
     if (CopilotCompile.isCopilot(analyzed)) {
@@ -893,35 +880,23 @@ export class NOOAGenerator {
     return parts.join(withText);
   }
 
-  /** The A2A orchestrator with a failed playbook's rule (run_node's "failed"): nothing after it runs. */
-  private static withPlaybookFailure(codeIn: string, severalOutputs: boolean): string {
-    const merge = '    if GRAPH["output"]:\n';
-    const start = '    unrouted = ""\n';
-    const error = 'NOOA: the run of the A2A orchestrator no longer matches';
-    const lost = [
-      '    for layer in GRAPH["layers"]:   # what a failed playbook cut off: every node its links lead to',
-      '        for nid in layer:',
-      '            for p in nodes[nid]["parents"]:',
-      '                if p in lost:',
-      '                    lost.setdefault(nid, lost[p])',
-      '',
-    ].join('\n');
-    const cut = severalOutputs ? '' : [
-      '    cut = next((lost[p] for p in (GRAPH["output_parents"] if GRAPH["output"] else GRAPH["sinks"]) if p in lost), "")',
-      '    if cut:   # an Output cut off by a failure answers with it',
-      '        return cut',
-      '',
-    ].join('\n');
-    let code = NOOAGenerator.replaceOnce(codeIn, start,
-      start + '    lost = {}       # node id -> the failure message of the playbook that cut it off\n', error);
-    code = NOOAGenerator.replaceOnce(code, merge, lost + cut + merge, error);
+  /** Does the playbook node have exits (done / failed)? Without them a failure fails the run. */
+  private static hasExits(analyzed: any, nid: string): boolean {
+    const exits = dig(analyzed, 'byId', nid, 'config', 'exits');
+    return exits !== null && typeof exits === 'object' && Object.keys(exits).length > 0;
+  }
+
+  /** The A2A orchestrator with a failed playbook's rule (run_node's "failed"), withExits the nodes with exits. */
+  private static withPlaybookFailure(code: string, withExits: string[]): string {
     const anchor = '                unrouted = res["text"]\n        return res["text"]\n';
+    const ids = '[' + withExits.map((id) => PythonEmitHelpers.pyStr(id)).join(', ') + ']';
     return NOOAGenerator.replaceOnce(code, anchor, [
       '                unrouted = res["text"]',
-      '        if res["status"] == "failed":   # a playbook took "failed", which nothing here is wired to',
-      '            routes[nid] = set()',
-      '            lost[nid] = f"Playbook {node[\'name\']!r} failed, so the nodes after it did not run.\\n\\n{res[\'text\']}"',
-      '            print(f"[orchestrator] Playbook {node[\'name\']!r} failed, so the nodes after it did not run.", flush=True)',
+      '        if res["status"] == "failed":   # a playbook did not resolve',
+      `            if nid not in ${ids}:   # without exits, it fails the run`,
+      '                status = res["text"].rsplit("[playbook run: ", 1)[-1].rstrip("]")',
+      '                raise RuntimeError(f"playbook node failed: status:{status}")',
+      '            routes[nid] = set()   # it took "failed", which nothing here is wired to',
       '        return res["text"]',
       '',
     ].join('\n'), 'NOOA: the run_node of the A2A orchestrator no longer matches');
@@ -945,7 +920,7 @@ export class NOOAGenerator {
   }
 
   /** The A2A orchestrator of a workflow with several Output nodes: the driver's rule for the run's answer. */
-  private static withSeveralOutputs(code: string, outputs: Array<[string, string[]]>, hasPlaybooks: boolean): string {
+  private static withSeveralOutputs(code: string, outputs: Array<[string, string[]]>): string {
     const from = code.indexOf('    if GRAPH["output"]:\n');
     const last = '    return merged or unrouted\n';
     const to = code.indexOf(last);
@@ -960,12 +935,6 @@ export class NOOAGenerator {
       `    outputs = [${literal}]`,
       '    answers = []',
       '    for oid, parents in outputs:',
-      ...(hasPlaybooks ? [
-        '        cut = next((lost[p] for p in parents if p in lost), "")',
-        '        if cut:   # an Output cut off by a failure answers with it',
-        '            answers.append(cut)',
-        '            continue',
-      ] : []),
       '        merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]',
       '        if merge:   # a branch reached this Output: it ran',
       '            parts = [out[p]["text"] for p in merge if out[p]["text"]]',
@@ -1842,6 +1811,9 @@ class OutputSchema:
         nodes[nid] = { kind: k, name: name, parents: eff(nid) };
         if (k === 'dispatcher') {
           nodes[nid]['menu'] = array_map((t: any) => [strval(t['id']), strval(t['name'])], menus[nid]);
+        }
+        if (k === 'playbook' && NOOAGenerator.hasExits(analyzed, nid)) {
+          nodes[nid]['exits'] = true;
         }
         ids.push(nid);
       }

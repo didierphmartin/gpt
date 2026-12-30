@@ -6,6 +6,7 @@
 
   nooa_checks.py run <program.py or orchestrator.py> <playbook status> [options]
       runs the emitted driver; every playbook ends with that status. {"ran": [...], "exits": {...}, "answer": ...}
+      (a run that fails: "answer" null and "error").
       options (JSON): {"route": the child every dispatcher picks (none: it does not route), "texts": {node id: the
       agent's answer}}
 """
@@ -97,7 +98,10 @@ def run(tree, status: str, options: dict) -> dict:
           "_route_dispatcher": route_dispatcher,
           "_with_documents": lambda prompt: prompt, "build_context": lambda *a: ""}
     exec(compile(ast.Module(body=[driver], type_ignores=[]), "program", "exec"), ns)
-    answer = asyncio.run(ns[driver.name]("go"))
+    try:
+        answer = asyncio.run(ns[driver.name]("go"))
+    except RuntimeError as e:   # the run failed
+        return {"ran": ran, "exits": exits, "answer": None, "error": str(e)}
     return {"ran": ran, "exits": exits, "answer": answer}
 
 

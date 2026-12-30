@@ -3,33 +3,19 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:190
-withPlaybookFailure__lost = r'''    for layer in GRAPH["layers"]:   # what a failed playbook cut off: every node its links lead to
-        for nid in layer:
-            for p in nodes[nid]["parents"]:
-                if p in lost:
-                    lost.setdefault(nid, lost[p])
-'''
-
-# backend/src/AgentTeam/Services/NOOAGenerator.php:198
-withPlaybookFailure__ret = r'''    cut = next((lost[p] for p in (GRAPH["output_parents"] if GRAPH["output"] else GRAPH["sinks"]) if p in lost), "")
-    if cut:   # an Output cut off by a failure answers with it
-        return cut
-'''
-
-# backend/src/AgentTeam/Services/NOOAGenerator.php:210
-withPlaybookFailure__ret_2 = r'''                unrouted = res["text"]
-        if res["status"] == "failed":   # a playbook took "failed", which nothing here is wired to
-            routes[nid] = set()
-            lost[nid] = f"Playbook {node['name']!r} failed, so the nodes after it did not run.\n\n{res['text']}"
-            print(f"[orchestrator] Playbook {node['name']!r} failed, so the nodes after it did not run.", flush=True)
+# backend/src/AgentTeam/Services/NOOAGenerator.php:197
+withPlaybookFailure__rule = r'''                unrouted = res["text"]
+        if res["status"] == "failed":   # a playbook did not resolve
+            if nid not in WITH_EXITS:   # without exits, it fails the run
+                status = res["text"].rsplit("[playbook run: ", 1)[-1].rstrip("]")
+                raise RuntimeError(f"playbook node failed: status:{status}")
+            routes[nid] = set()   # it took "failed", which nothing here is wired to
         return res["text"]
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:251
+# backend/src/AgentTeam/Services/NOOAGenerator.php:241
 withSeveralOutputs__pick = r'''    answers = []
     for oid, parents in outputs:
-        #--CUT--
         merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
         if merge:   # a branch reached this Output: it ran
             parts = [out[p]["text"] for p in merge if out[p]["text"]]
@@ -37,14 +23,7 @@ withSeveralOutputs__pick = r'''    answers = []
     return next((a for a in answers if a), "") or unrouted
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:262
-withSeveralOutputs__cut = r'''        cut = next((lost[p] for p in parents if p in lost), "")
-        if cut:   # an Output cut off by a failure answers with it
-            answers.append(cut)
-            continue
-'''
-
-# backend/src/AgentTeam/Services/NOOAGenerator.php:289
+# backend/src/AgentTeam/Services/NOOAGenerator.php:270
 withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model client goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util as _importlib_util
@@ -55,7 +34,7 @@ withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     del _importlib_util, _copilot_spec, _copilot_bridge
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:318
+# backend/src/AgentTeam/Services/NOOAGenerator.php:299
 withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n = r'''        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base
         if p == "copilot" and not base:
             # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.
@@ -68,7 +47,7 @@ withCopilotClient____________________________________api_key_os_environ_get_env_
                                   api_key="copilot" if p == "copilot" else os.environ.get(env_key), **kwargs)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:352
+# backend/src/AgentTeam/Services/NOOAGenerator.php:333
 withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_ = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -82,7 +61,7 @@ withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n______
             raise RuntimeError(
                 f"Unknown provider {provider!r}. Supported:'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:379
+# backend/src/AgentTeam/Services/NOOAGenerator.php:360
 _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on NOOA: an agent's class on the request (then its skills), a dispatcher's
     choice (its decision model, else the chooser model), a playbook's interpreter."""
@@ -101,7 +80,7 @@ _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
         text = await run_skill(skill, text, request_text, ad)
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:576
+# backend/src/AgentTeam/Services/NOOAGenerator.php:557
 nooaParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): the banner and the liveness heartbeat."""
     Progress.begin(prompt)
@@ -113,7 +92,7 @@ def _cli_end(output: str) -> None:
     Progress.summary(len(output), None)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:638
+# backend/src/AgentTeam/Services/NOOAGenerator.php:619
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -155,7 +134,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:685
+# backend/src/AgentTeam/Services/NOOAGenerator.php:666
 dataFlowDoc__ret = r'''NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents) has no graph API -- agents are
 plain Python classes and orchestration is ordinary asyncio code. Every editor
 agent node below is one `class <Node>(Agent, llm=...)`: _node_prompt
@@ -183,7 +162,7 @@ round from the running transcript of tool calls, and that transcript IS
 the node output. Its gates are answered by the host, the console, or
 PLAYBOOK_GATE_MODE (see PLAYBOOK RUNTIME).'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:776
+# backend/src/AgentTeam/Services/NOOAGenerator.php:757
 llmFactoryBlock__ret = r'''# provider -> (env var for the API key, base_url or None for the default)
 # <PREFIX>_BASE_URL in .env overrides the base_url (see make_llm);
 # litellm reads ANTHROPIC_BASE_URL for Claude itself.
@@ -251,7 +230,7 @@ def make_llm(provider, model, max_tokens, temperature, thinking=None):
         return get_llm_client(str(model), api_key=os.environ.get(env_key), **kwargs)
     raise RuntimeError(f"Unknown provider {provider!r} for model {model!r}")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:857
+# backend/src/AgentTeam/Services/NOOAGenerator.php:838
 mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
     """The MCP endpoint for a registered server: the first of _mcp_candidates(live URL)
     that answers 'initialize' with JSON-RPC; the last candidate when none does."""
@@ -269,7 +248,7 @@ mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
             pass
     return candidates[-1]'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:912
+# backend/src/AgentTeam/Services/NOOAGenerator.php:893
 skillBlock__nooaSpecific = r'''
 
 class SkillStepAgent(Agent):
@@ -349,7 +328,7 @@ async def run_skill(skill, prior, request, ad):
         return prior
     return text'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1002
+# backend/src/AgentTeam/Services/NOOAGenerator.php:983
 progressBlock__ret = r'''class Progress:
     """Console liveness for the whole run (compact ProgressReporter)."""
 
@@ -438,7 +417,7 @@ progressBlock__ret = r'''class Progress:
                   "settings) — the output is printed above.", flush=True)
         print("=" * 74, flush=True)'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1171
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1152
 outputSchemaBlock__ret = r'''    @staticmethod
     async def skill_step(skill, prior, request, ad) -> str:
         """One skill step of a node. Without a schema, or before the last step, it is run_skill. The LAST step of a
@@ -475,7 +454,7 @@ outputSchemaBlock__ret = r'''    @staticmethod
             return produced[-1]
         return answer'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1208
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1189
 outputSchemaBlock__ret_2 = r'''import contextvars
 from typing import Annotated, Any
 
@@ -531,7 +510,7 @@ class OutputSchema:
             return str(await ad["cls"]().respond(prompt) or "")
         return await OutputSchema.answer(ad, ad["cls"]().respond(prompt))'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1465
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1446
 runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         _sd = _skill.get("dir") or "inline"
         Progress.note(f"{name}: running skill {_sd!r}…")
@@ -540,7 +519,7 @@ runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         Progress.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
                       f"in {time.monotonic() - _ts0:.1f}s")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1525
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1506
 dispatcherBlock__ret = (
     'async def run_dispatcher(node_id, parent_texts, request, menu):\n'
     '    """Pick ONE child from `menu` ([(child_id, display_name), ...]).\n'
@@ -602,7 +581,7 @@ dispatcherBlock__ret = (
     '    return chosen[0], task + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")'
 )
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1702
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1686
 driverBlock__py = r'''async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
     """(chosen child id | None, this node's text, not_classified): its decision model (Jev...) when its routing
     names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified;
@@ -659,7 +638,6 @@ async def _run_graph(prompt: str) -> str:
     out = {GRAPH["start"]: ("Start", prompt)}   # node id -> (name, text): the nodes that ran
     routes = {}   # routing node id -> the child ids its choice lets run
     tasks = {}    # dispatcher id -> its own input: what a code branch below it receives
-    lost = {}     # node id -> the failure message of the playbook that cut it off
 
     def reached(nid: str) -> bool:
         return any(p in out and (p not in routes or nid in routes[p]) for p in nodes[nid]["parents"])
@@ -680,11 +658,12 @@ async def _run_graph(prompt: str) -> str:
                 Progress.node_done(name, len(text))
                 if text.endswith("[playbook run: resolved]"):
                     _rec_done(nid, text)
-                else:   # it took "failed", which nothing here is wired to: the nodes after it do not run
+                elif node.get("exits"):   # it took "failed", which nothing here is wired to: the branch ends
                     routes[nid] = set()
-                    lost[nid] = f"Playbook {name!r} failed, so the nodes after it did not run.\n\n{text}"
-                    Progress.note(f"Playbook {name!r} failed, so the nodes after it did not run.")
                     _rec_done(nid, text, exit="failed")
+                else:   # without exits, a failed playbook fails the run
+                    status = text.rsplit("[playbook run: ", 1)[-1].rstrip("]")
+                    raise RuntimeError(f"playbook node failed: status:{status}")
             #--DISPATCH--
             case "dispatcher":
                 tasks[nid] = "\n\n".join(t for src, t in parent_texts if t and src != "Start") or prompt
@@ -746,15 +725,7 @@ async def _run_graph(prompt: str) -> str:
         for _nid, (_name, _type) in list(_RUN["open"].items()):   # a node that failed mid-run ends as failed
             _rec_node_complete(_nid, _name, _type, success=False, error=f"{type(e).__name__}: {e}")
         raise
-    for layer in GRAPH["layers"]:   # what a failed playbook cut off: every node its links lead to
-        for nid in layer:
-            for p in nodes[nid]["parents"]:
-                if p in lost:
-                    lost.setdefault(nid, lost[p])
     #--ONE-OUTPUT--
-    cut = next((lost[p] for p in (GRAPH["output_parents"] if GRAPH["output"] else GRAPH["sinks"]) if p in lost), "")
-    if cut:   # an Output cut off by a failure answers with it
-        return cut
     if GRAPH["output"]:
         merge = [p for p in GRAPH["output_parents"] if p in out and (p not in routes or GRAPH["output"] in routes[p])]
     else:
@@ -768,14 +739,9 @@ async def _run_graph(prompt: str) -> str:
     #--END-ONE-OUTPUT--
     #--SEVERAL-OUTPUTS--
     # Several Output nodes (GRAPH["outputs"], by id): the run's answer is the first one that ran and gave a
-    # non-empty answer (an Output cut off by a failure answers with it); with none, why a dispatcher did not
-    # route; else empty.
+    # non-empty answer; with none, why a dispatcher did not route; else empty.
     answers = []
     for oid, parents in GRAPH["outputs"]:
-        cut = next((lost[p] for p in parents if p in lost), "")
-        if cut:
-            answers.append(cut)
-            continue
         merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
         if merge:   # a branch reached this Output: it ran
             parts = [out[p][1] for p in merge if out[p][1]]
@@ -785,7 +751,7 @@ async def _run_graph(prompt: str) -> str:
     return next((a for a in answers if a), "") or _RUN["unrouted"]
     #--END-SEVERAL-OUTPUTS--'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1909
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1880
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -823,11 +789,8 @@ if __name__ == "__main__":
     Progress.summary(len(_text), _saved_path)'''
 
 SHA256 = {
-    'withPlaybookFailure__lost': '4b0ee52d4e4fe45cb3e71a136138103769480f8dfba12d59d2e1e2d78716a811',
-    'withPlaybookFailure__ret': 'b30ab15523bfb631c87b8e71068e1cede91106a5a997c9ac57c4f51de7d8ae1a',
-    'withPlaybookFailure__ret_2': '70bee4820d14ba3c60072115b3a7e8d08abbe1861b72239a1437bfbc29c70845',
-    'withSeveralOutputs__pick': '25a176a0fa8d626358c750b5801cbde044e5732b1045da5c523296ae31952c47',
-    'withSeveralOutputs__cut': 'e79a69ad0aa3ebba123cf39e9ca5d23ef4b957368da729b563dc2a5f99497596',
+    'withPlaybookFailure__rule': '947b64f0175374ed7a303af2b1c4e5e1b157dede7db98465798678e7424a470f',
+    'withSeveralOutputs__pick': '5ecdb3ebe331439f6847f9c6cf5737507c9498a3d416d5e78f6a7775812ad25f',
     'withCopilotBridgeStart__ret': '5715dd969a3fc61739980c150a5e4ef1add681425d856a3289dd024553271854',
     'withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n': 'e9287ecf69733c7c7f773beabce0ae985c90ada6cec2ea62d4a4451a7c4266a4',
     'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': '0973d3fff1c5ac7af91f22d934945abfebf48acbd868b927558dc47dc095b389',
@@ -843,6 +806,6 @@ SHA256 = {
     'outputSchemaBlock__ret_2': '7a5bd231a69d0eca18516149d056c2c54032d3714f894fa698766d681bc0c890',
     'runnerBlock__ret': 'cd2f00e0b6eda5604ad7f258ef9b0b9cb7e4fbc1e48bcde3e78bd605bab8874e',
     'dispatcherBlock__ret': 'c17443150064eacb4aa694b5ada3f6c2f27b20b8e9d0169686d714e87a83f426',
-    'driverBlock__py': 'aad4c781316c43eb27eb1e7a61dbfafbe6b891431e516381f9832c6f17a71ca0',
+    'driverBlock__py': 'cf1ea8af31edeb42510c01b5ce5343bd736e6c2fdbce592f259660f95040452a',
     'entryBlock__ret': 'f2f03137a5633a296e6604a1068a7b4ceeefa43c877fe9e325dd4ebfda9ed386',
 }

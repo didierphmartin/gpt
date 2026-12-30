@@ -72,7 +72,7 @@ test('testFailedPlaybookRunsNothingAfterIt', { skip: PY_SKIP }, () => {
     const res = check('run', code, status);
     assert.deepEqual(res.ran, ['2']);
     assert.deepEqual(res.exits, { '2': 'failed' });
-    assert.ok(res.answer.startsWith("Playbook 'PB' failed, so the nodes after it did not run."));
+    assert.equal(res.answer, '');
   }
   const res = check('run', code, 'resolved');
   assert.deepEqual(res.ran, ['2', '3']);
@@ -84,7 +84,7 @@ test('testFailedPlaybookRunsNothingAfterItInA2A', { skip: PY_SKIP }, async () =>
   const orchestrator = fileMap(pkg)['orchestrator.py'];
   const res = check('run', orchestrator, 'failed');
   assert.deepEqual(res.ran, ['2']);
-  assert.ok(res.answer.startsWith("Playbook 'PB' failed"));
+  assert.equal(res.answer, '');
   assert.deepEqual(check('run', orchestrator, 'resolved').ran, ['2', '3']);
 });
 
@@ -151,27 +151,28 @@ function playbookAndAgent(pb: string, b: string, join = false): any {
     a.byId[b] = { id: b, type: 'output', config: [] };
     a.parents[b] = ['3'];
   }
-  a.edges = [{ from: '1', to: '2' }, { from: '1', to: '3' }];
   const outs = join ? [pb] : [pb, b];
+  a.edges = [{ from: '1', to: '2' }, { from: '1', to: '3' }];
   for (const to of outs) for (const from of a.parents[to]) a.edges.push({ from, to });
   a.layers = [['1'], ['2', '3'], outs];
   a.order = a.layers.flat();
   return a;
 }
 
-test('testAnOutputCutOffByAFailureAnswersWithIt', { skip: PY_SKIP }, async () => {
-  const failure = "Playbook 'PB' failed, so the nodes after it did not run.";
-  const cases: Array<[string, any, boolean]> = [['cut off first', playbookAndAgent('9', '10'), true],
-    ['cut off second', playbookAndAgent('10', '9'), false], ['join', playbookAndAgent('9', '10', true), true]];
-  for (const [name, an, fails] of cases) {
+test('testAFailedPlaybooksOutputsDoNotAnswer', { skip: PY_SKIP }, async () => {
+  for (const an of [playbookAndAgent('9', '10'), playbookAndAgent('10', '9'), playbookAndAgent('9', '10', true)]) {
     for (const [layout, code] of await programs(an)) {
-      const got = check('run', code, 'failed').answer;
-      if (fails) assert.ok(got.startsWith(failure), `${name} ${layout}`);
-      else assert.equal(got, 'answer of 3', `${name} ${layout}`);
+      assert.equal(check('run', code, 'failed').answer, 'answer of 3', layout);
     }
   }
-  for (const [layout, code] of await programs(playbookAndAgent('10', '9'))) {
-    const res = check('run', code, 'failed', JSON.stringify({ texts: { '3': '' } }));
-    assert.ok(res.answer.startsWith(failure), layout);
+});
+
+test('testAFailedPlaybookWithoutExitsFailsTheRun', { skip: PY_SKIP }, async () => {
+  const an = playbookAndAgent('9', '10');
+  an.byId['2'].config = [];
+  for (const [layout, code] of await programs(an)) {
+    assert.equal(check('run', code, 'failed').error, 'playbook node failed: status:failed', layout);
+    assert.equal(check('run', code, 'running').error, 'playbook node failed: status:running', layout);
+    assert.equal(check('run', code, 'resolved').error, undefined, layout);
   }
 });
