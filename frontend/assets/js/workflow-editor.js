@@ -16443,6 +16443,30 @@ class WorkflowEditor {
         return false;
     }
 
+    /**
+     * A node's output schema for an editor run: { schema } (null when it has none) or { error }. The schema stored
+     * in the node wins; else output_schema_id names one of the user's saved schemas, read from /workflow-schemas
+     * and shaped as WorkflowSchema::toOutputSchema ({ name, description, strict, schema }). A dispatcher's answer
+     * is its route, so it has none (OutputSchema::ofNode).
+     */
+    async _wfNodeOutputSchema(data) {
+        if (data.agent_type === 'dispatcher') return { schema: null };
+        if (data.output_schema) return { schema: data.output_schema };
+        const id = data.output_schema_id;
+        if (id === null || id === undefined || id === '' || id === 0 || id === '0') return { schema: null };
+        const notFound = `saved output schema #${id} was not found among your schemas. Pick another one in the node's form, or remove it.`;
+        try {
+            const res = await fetch(`${this.apiBase}/workflow-schemas/${encodeURIComponent(String(id))}`, { headers: this.getAuthHeaders() });
+            if (res.status === 404) return { error: notFound };
+            if (!res.ok) return { error: `could not read saved output schema #${id} (HTTP ${res.status}).` };
+            const row = (await res.json())?.data;
+            if (!row || !row.schema_json) return { error: notFound };
+            return { schema: { name: row.name, description: row.description ?? '', strict: row.strict !== false, schema: row.schema_json } };
+        } catch (err) {
+            return { error: `could not read saved output schema #${id} (${err?.message || err}).` };
+        }
+    }
+
     // handoffStyle: 'dispatch' (default, a DAG Dispatcher node — must route) or
     // 'swarm' (a mesh member — MAY route, answering ends the run). preserveLog:
     // keep the node's activity/logs/context from an earlier turn instead of
@@ -16592,8 +16616,13 @@ class WorkflowEditor {
             try { steps.push(await this._wfLoadSkill(e.dir_name, { asRobot })); }
             catch (err) { skillLoadError = String(err?.message || err); break; }
         }
+        // The node's output schema: stored in the node, or a saved one it names by number (as a server run and
+        // the compilers read it). A saved one that cannot be read fails the node: it never runs without it.
+        const schemaRes = skillLoadError ? { schema: null } : await this._wfNodeOutputSchema(data);
+        if (schemaRes.error) skillLoadError = schemaRes.error;
+        const nodeOutputSchema = schemaRes.schema;
 
-        // Fail fast: don't call the LLM without the tool it depends on.
+        // Fail fast: don't call the LLM without the tool or the schema it depends on.
         if (skillLoadError) {
             const nd = this.nodeExecutionData[dfId];
             nd.output = 'Error: ' + skillLoadError;
@@ -16667,7 +16696,7 @@ class WorkflowEditor {
                     // Every step keeps its message in the conversation after round 0 (sent as `message` on round 0 only).
                     carryInput: true,
                     // The node's output schema shapes its final answer: the last step only.
-                    outputSchema: k === Math.max(n, 1) ? (data.output_schema || null) : null,
+                    outputSchema: k === Math.max(n, 1) ? nodeOutputSchema : null,
                 });
 
                 if (res.route !== undefined) {

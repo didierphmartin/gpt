@@ -322,3 +322,60 @@ test('a provider that cannot force the schema fails the node with the backend\'s
     assert.equal(res.success, false);
     assert.match(res.output, /^Error: Kimi can't apply an output schema\. Pick Claude, OpenAI or Gemini for this node, or remove its output schema\. \(HTTP 400\)$/);
 });
+
+// ---- a saved output schema named by number (output_schema_id), as a server run and the compilers read it ----
+const withSchemaRoute = (r, answer) => {
+    const chat = r.ctx.fetch;
+    const gets = [];
+    r.ctx.fetch = async (url, opts) => {
+        if (String(url).includes('/workflow-schemas/')) { gets.push(String(url)); return answer(url); }
+        return chat(url, opts);
+    };
+    return gets;
+};
+
+test('a node naming a saved schema by number sends that schema', async () => {
+    const r = makeRunner(editorSrc, { skills: SKILLS, replies: [done('{"title":"Hi"}')] });
+    const gets = withSchemaRoute(r, async () => ({ ok: true, status: 200, json: async () => ({ success: true,
+        data: { id: 7, name: 'memo', description: 'A memo', strict: true, schema_json: SCHEMA.schema } }) }));
+    const n = node(undefined);
+    n.data.output_schema_id = 7;
+    const res = await r.ed._runNodeAsChatUnit(n, 'a memo');
+    assert.deepEqual(gets, ['/api/workflow-schemas/7']);
+    assert.deepEqual(JSON.parse(JSON.stringify(r.bodies[0].output_schema)),
+        { name: 'memo', description: 'A memo', strict: true, schema: SCHEMA.schema });
+    assert.equal(res.success, true);
+});
+
+test('the schema stored in the node wins over a saved one', async () => {
+    const r = makeRunner(editorSrc, { skills: SKILLS, replies: [done('{"title":"Hi"}')] });
+    const gets = withSchemaRoute(r, async () => { throw new Error('must not be read'); });
+    const n = node(undefined);
+    n.data.output_schema = SCHEMA;
+    n.data.output_schema_id = 7;
+    await r.ed._runNodeAsChatUnit(n, 'a memo');
+    assert.deepEqual(gets, []);
+    assert.deepEqual(JSON.parse(JSON.stringify(r.bodies[0].output_schema)), SCHEMA);
+});
+
+test('a saved schema that is not found fails the node before any LLM call', async () => {
+    const r = makeRunner(editorSrc, { skills: SKILLS, replies: [] });
+    withSchemaRoute(r, async () => ({ ok: false, status: 404, json: async () => ({ success: false }) }));
+    const n = node(undefined);
+    n.data.output_schema_id = 42;
+    const res = await r.ed._runNodeAsChatUnit(n, 'a memo');
+    assert.equal(res.success, false);
+    assert.equal(res.output, "Error: saved output schema #42 was not found among your schemas. Pick another one in the node's form, or remove it.");
+    assert.equal(r.bodies.length, 0);
+});
+
+test('a dispatcher never reads a saved schema', async () => {
+    const r = makeRunner(editorSrc, { skills: SKILLS, replies: [done('hi')] });
+    const gets = withSchemaRoute(r, async () => { throw new Error('must not be read'); });
+    const n = node(undefined);
+    n.data.agent_type = 'dispatcher';
+    n.data.output_schema_id = 7;
+    await r.ed._runNodeAsChatUnit(n, 'a memo');
+    assert.deepEqual(gets, []);
+    assert.equal('output_schema' in r.bodies[0], false);
+});
