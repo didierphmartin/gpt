@@ -130,7 +130,7 @@ def load_config(env_file: str | None = '__default__') -> dict:
         'code_nodes': {
             # Run workflow code nodes on this server (scheduled/server runs). 0 switches it off.
             'server_side': _e('CODE_NODES_SERVER_SIDE', '1') != '0',
-            'python': _e('CODE_NODE_PYTHON', 'python3'),   # needs Python 3.10+
+            'node': _e('CODE_NODE_NODE', 'node'),   # runs them in Pyodide; needs Node.js 22.13+
         },
         'storage': {'default_provider': 's3'},
         # Other origins allowed to call this backend from a browser (comma-separated, exact origins), on top of a

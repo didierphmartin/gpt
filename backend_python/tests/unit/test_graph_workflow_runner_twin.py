@@ -2,7 +2,7 @@
 
 A Digital Twin run on the server (spec 2026-12-14 §3-4): Steps lowered by TwinStep, envelopes on code nodes,
 link tags filtering what a step receives, and a documentation step's pause (attended: the client-tool bridge;
-unattended: the run stops). Fakes as test_graph_workflow_runner_code_node (real python3 harness, SQLite DB).
+unattended: the run stops). Fakes as test_graph_workflow_runner_code_node (real harness in the Node launcher's Pyodide, SQLite DB).
 
 Plus Review Focus 5: no run waits for nobody. The runner default, setAttended(False), the schedule path
 (ScheduleTick.workflowRunnerPerUser) and run-stream without `attended: true` all fail a documentation step at once.
@@ -13,7 +13,6 @@ import json
 import os
 import re
 import sqlite3
-import sys
 import time
 
 import pytest
@@ -60,8 +59,8 @@ class _NoAgents:
         raise AssertionError('no agent lookup expected')
 
 
-def _python() -> str:
-    return os.environ.get('CODE_NODE_PYTHON') or sys.executable
+def _node_bin() -> str:
+    return os.environ.get('CODE_NODE_NODE') or ('/usr/local/bin/node' if os.access('/usr/local/bin/node', os.X_OK) else 'node')
 
 
 @pytest.fixture
@@ -107,7 +106,7 @@ def answering(events: list, answer):
 
 def make_runner(env, nodes, edges, config=None) -> GraphWorkflowRunner:
     graph = _Graph(TwinStep.lowerGraph({'nodes': nodes, 'edges': edges}))
-    cfg = _deep_merge({'workflow_runs_dir': env['runs'], 'code_nodes': {'python': _python()}}, config or {})
+    cfg = _deep_merge({'workflow_runs_dir': env['runs'], 'code_nodes': {'node': _node_bin()}}, config or {})
     return GraphWorkflowRunner(env['db'], _NoAgents(), _NoAgentRunner(), graph, cfg)
 
 

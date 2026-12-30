@@ -43,6 +43,9 @@ RUN set -eux; \
 RUN a2enmod rewrite headers proxy proxy_http proxy_wstunnel
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+# Node runs server-side workflow code nodes in Pyodide (backend/scripts/code_node_run.mjs, Node's permission
+# model): 22.13 or later. The binary alone is enough (it needs only libc and libstdc++, both in the base image).
+COPY --from=node:22.14.0-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 COPY docker/web/apache-gpt.conf /etc/apache2/conf-available/gpt.conf
 COPY docker/web/php.ini /usr/local/etc/php/conf.d/zz-gpt.ini
 RUN a2enconf gpt

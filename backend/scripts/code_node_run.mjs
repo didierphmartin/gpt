@@ -182,9 +182,12 @@ _code_res_json = json.dumps(_res, ensure_ascii=False)
 /**
  * Start the MCP worker, which alone holds `servers` (URLs and headers), and return the synchronous bridge
  * call(server, tool, argsJson) -> answer JSON text. The call is posted on a MessageChannel; this thread sleeps in
- * Atomics.wait until the worker sets the shared flag (or timeout_s passes), then reads the answer with
- * receiveMessageOnPort. Each call has an id: a late answer to a call that timed out is dropped. The worker gets an
- * empty environment. Must run before lockDown(), which refuses new workers.
+ * Atomics.wait until the worker sets the shared flag (or the run's deadline passes), then reads the answer with
+ * receiveMessageOnPort. Each call has an id: a late answer to a call that timed out is dropped. The deadline is
+ * timeout_s from the bridge's start, or from call.begin() (runNode calls it when execute() starts, as the harness's
+ * own deadline does): every call waits only the run's remaining time. A worker that fails (it did not start, or
+ * threw) turns each later call into an {"error"} answer. The worker gets an empty environment. Must run before
+ * lockDown(), which refuses new workers.
  */
 export function mcpBridge(servers, timeoutS, { workerPath = MCP_WORKER } = {}) {
     const flag = new Int32Array(new SharedArrayBuffer(4));
@@ -193,12 +196,16 @@ export function mcpBridge(servers, timeoutS, { workerPath = MCP_WORKER } = {}) {
         workerData: { servers: servers || {}, timeout_s: timeoutS, flag, port: port2 },
         transferList: [port2], env: {}, stdout: true, stderr: true,
     });
+    let failed = null;
+    // Without a listener a worker that fails to start would crash this process with no result on stdout.
+    worker.on('error', (e) => { failed = e && e.message ? e.message : String(e); });
     worker.unref();
     port1.unref();
     let seq = 0;
-    return function call(server, tool, argsJson) {
+    let deadline = Date.now() + timeoutS * 1000;
+    function call(server, tool, argsJson) {
+        if (failed !== null) return JSON.stringify({ error: `MCP worker failed: ${failed}` });
         const id = ++seq;
-        const deadline = Date.now() + timeoutS * 1000;
         Atomics.store(flag, 0, 0);
         port1.postMessage({ id, server: String(server), tool: String(tool), args: String(argsJson) });
         for (;;) {
@@ -211,7 +218,9 @@ export function mcpBridge(servers, timeoutS, { workerPath = MCP_WORKER } = {}) {
                 return JSON.stringify({ tool_error: `${server}.${tool}: MCP server '${server}' did not answer within ${timeoutS}s` });
             }
         }
-    };
+    }
+    call.begin = () => { deadline = Date.now() + timeoutS * 1000; };
+    return call;
 }
 
 
@@ -275,10 +284,12 @@ async function runNode(req, harnessDir, pyodideDir) {
         user_prompt: req.user_prompt || '', name: req.name, args: req.args, arg_decls: req.arg_decls,
         loop: req.loop, servers: serverNames,
     }));
-    pyodide.registerJsModule(BRIDGE_MODULE, { call: bridge });
+    // A plain wrapper: Python's handle on it has no begin() to move the deadline.
+    pyodide.registerJsModule(BRIDGE_MODULE, { call: (server, tool, argsJson) => bridge(server, tool, argsJson) });
     pyodide.runPython(PREP);
     for (const name of ['pyodide_js', 'js', BRIDGE_MODULE]) pyodide.unregisterJsModule(name);
     pyodide.runPython(SCRUB);
+    bridge.begin();
     pyodide.runPython(DRIVER);
     return JSON.parse(pyodide.globals.get('_code_res_json'));
 }

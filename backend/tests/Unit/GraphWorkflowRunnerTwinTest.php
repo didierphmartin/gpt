@@ -19,7 +19,7 @@ use Quantis\AIPortfolioAssistant\Tests\Unit\Support\DispatcherDemoFixture;
 /**
  * A Digital Twin run on the server (spec 2026-12-14 §3-4): Steps lowered by TwinStep, envelopes on code nodes,
  * link tags filtering what a step receives, and a documentation step's pause (attended: the client-tool bridge;
- * unattended: the run stops). Fakes as GraphWorkflowRunnerCodeNodeTest (real python3 harness, SQLite DB).
+ * unattended: the run stops). Fakes as GraphWorkflowRunnerCodeNodeTest (real harness in the Node launcher's Pyodide, SQLite DB).
  */
 final class GraphWorkflowRunnerTwinTest extends TestCase
 {
@@ -48,12 +48,6 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
         }
         @rmdir($this->runsDir);
         Mockery::close();
-    }
-
-    private static function python(): string
-    {
-        $env = getenv('CODE_NODE_PYTHON');
-        return $env ?: (is_executable('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
     }
 
     private static function step(int $id, string $name, ?array $run, string $doc = ''): array
@@ -85,7 +79,7 @@ final class GraphWorkflowRunnerTwinTest extends TestCase
         $agentRunner = Mockery::mock(AgentRunner::class);
         $agentRunner->shouldNotReceive('run');
         $runner = new GraphWorkflowRunner($this->pdo, Mockery::mock(AgentRepository::class), $agentRunner, $graph,
-            array_replace_recursive(['workflow_runs_dir' => $this->runsDir, 'code_nodes' => ['python' => self::python()]], $config));
+            array_replace_recursive(['workflow_runs_dir' => $this->runsDir, 'code_nodes' => ['node' => CodeNodeExecutorTest::node_()]], $config));
         // The browser at the editor: it answers a twin_pause as soon as it sees the call (the bridge rendezvous).
         $runner->setStreamContext(new StreamContext(function (array $ev) use ($answer): void {
             $this->events[] = $ev;

@@ -9,13 +9,22 @@ import { CodeParent } from './CodeNodeStep';
 import { McpEndpoint } from '../Services/McpEndpoint';
 
 /**
- * Runs one code node server-side: backend/scripts/code_node_run.py in a short-lived python3
- * process, the same harness the editor and compiled LangGraph use (frontend/assets/py). The node
- * reaches the user's MCP servers it checked, with their stored headers. Switched off with
- * CODE_NODES_SERVER_SIDE=0. Mirrors backend/src/AgentTeam/Services/CodeNodeExecutor.php.
+ * Runs one code node server-side: backend/scripts/code_node_run.mjs, the harness in Pyodide (as in the editor) under
+ * a short-lived Node with its permission model on (no fs write, no child process, fs read of the launcher, harness,
+ * Pyodide and input files only), started with no backend variable in its environment. The node reaches the user's MCP
+ * servers it checked, with their stored headers (held by the launcher's MCP worker, never by Python). Switched off
+ * with CODE_NODES_SERVER_SIDE=0. Node is code_nodes.node (CODE_NODE_NODE), 22.13 or later; never python3.
+ * Mirrors backend/src/AgentTeam/Services/CodeNodeExecutor.php.
  */
-const RUNNER = path.resolve(__dirname, '../../../backend/scripts/code_node_run.py');
+const SCRIPTS_DIR = path.resolve(__dirname, '../../../backend/scripts');
+/** The launcher and its MCP worker, read by Node from SCRIPTS_DIR (code_node_run.mjs nodeFlags). */
+const SCRIPTS = ['code_node_run.mjs', 'code_node_mcp_worker.mjs'];
 const HARNESS_DIR = path.resolve(__dirname, '../../../frontend/assets/py');
+const PYODIDE_DIR = path.resolve(__dirname, '../../../frontend/vendor/pyodide/v0.27.7');
+/** The only variables the launcher gets: what Node itself needs to start. */
+const CHILD_ENV = ['PATH', 'SYSTEMROOT'];
+/** code_node_run.mjs OLD_NODE_ERROR: Node missing, or older than 22.13 (it then rejects --permission). */
+export const OLD_NODE_ERROR = 'code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)';
 /** Extra seconds beyond the node's own timeout before the process is killed. */
 const KILL_GRACE_S = 5;
 
@@ -93,8 +102,9 @@ export class CodeNodeExecutor {
     for (const [slug, s] of Object.entries(servers)) slugToUrl[slug] = s.url;
     const data = CodeNodeEmit.nodeData(node, edges, slugToUrl, nodeIds);
     const cfgArgs = node?.config?.args;
+    // PHP array_intersect_key: the node's ticked servers, in the servers' order.
     const picked: Record<string, any> = {};
-    for (const slug of data.mcp_servers) if (Object.hasOwn(servers, slug)) picked[slug] = servers[slug];
+    for (const [slug, s] of Object.entries(servers)) if (data.mcp_servers.includes(slug)) picked[slug] = s;
     const request = {
       source: data.source, exits: data.exits, timeout_s: data.timeout_s,
       parents, user_prompt: userPrompt, name: data.display,
@@ -130,11 +140,72 @@ export class CodeNodeExecutor {
     return out;
   }
 
-  private spawn(request: Record<string, any>, killAfterS: number): Promise<CodeNodeResult> {
-    const python = String(this.config?.code_nodes?.python ?? process.env.CODE_NODE_PYTHON ?? 'python3');
-    if (!fs.existsSync(RUNNER) || !fs.existsSync(HARNESS_DIR)) {
-      throw new Error('code node runner files are missing (scripts/code_node_run.py, frontend/assets/py)');
+  /** The real path of p (macOS /tmp -> /private/tmp); p resolved when it does not exist. */
+  private static real(p: string): string {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
     }
+  }
+
+  /**
+   * The node flags for one launch, exactly as code_node_run.mjs nodeFlags() builds them: permission mode, a worker
+   * (the MCP worker), no code generation from strings, and read access only to the two scripts, the harness
+   * folder, the Pyodide folder (real paths) and each input file as given and by its real path (Node checks the path
+   * string it is given). Never fs write, never child process.
+   */
+  static nodeFlags(scriptDir: string, harnessDir: string, pyodideDir: string, inputPaths: string[]): string[] {
+    const paths = [
+      ...SCRIPTS.map((s) => path.join(CodeNodeExecutor.real(scriptDir), s)),
+      CodeNodeExecutor.real(harnessDir), CodeNodeExecutor.real(pyodideDir),
+      ...inputPaths.flatMap((p) => {
+        const abs = path.resolve(p);
+        return [abs, CodeNodeExecutor.real(abs)];
+      }),
+    ];
+    return ['--permission', '--allow-worker', '--disallow-code-generation-from-strings',
+      ...[...new Set(paths)].map((p) => `--allow-fs-read=${p}`)];
+  }
+
+  /** The host path of every parent file the launcher stages (code_node_run.mjs stageFiles: a string `path`). */
+  private static inputPaths(parents: any[]): string[] {
+    const out: string[] = [];
+    for (const p of parents ?? []) {
+      for (const f of Array.isArray(p?.files) ? p.files : []) {
+        if (f !== null && typeof f === 'object' && typeof f.path === 'string') out.push(f.path);
+      }
+    }
+    return out;
+  }
+
+  private spawn(request: Record<string, any>, killAfterS: number): Promise<CodeNodeResult> {
+    const node = String(this.config?.code_nodes?.node ?? process.env.CODE_NODE_NODE ?? 'node');
+    const real = (p: string) => {
+      try {
+        return fs.realpathSync(p);
+      } catch {
+        return null;
+      }
+    };
+    const scripts = real(SCRIPTS_DIR);
+    const harness = real(HARNESS_DIR);
+    const pyodide = real(PYODIDE_DIR);
+    if (scripts === null || !fs.existsSync(path.join(scripts, SCRIPTS[0])) || harness === null
+      || pyodide === null || !fs.existsSync(path.join(pyodide, 'pyodide.mjs'))) {
+      throw new Error('code node runner files are missing (backend/scripts/code_node_run.mjs, frontend/assets/py, '
+        + 'frontend/vendor/pyodide/v0.27.7: run scripts/vendor-pyodide.sh)');
+    }
+    const errorResult = (error: string): CodeNodeResult => ({ ok: false, error, stdout: '', tool_calls: [] });
+    const flags = CodeNodeExecutor.nodeFlags(scripts, harness, pyodide, CodeNodeExecutor.inputPaths(request.parents));
+    // Node splits --allow-fs-read on commas: such a path cannot be allowed as one file.
+    const comma = flags.find((f) => f.includes(','));
+    if (comma !== undefined) {
+      const p = comma.slice('--allow-fs-read='.length);
+      return Promise.resolve(errorResult(`code node cannot read ${p}: a file path with a comma is not supported on the server`));
+    }
+    const env: Record<string, string> = {};
+    for (const k of CHILD_ENV) if (process.env[k] !== undefined) env[k] = process.env[k] as string;
     return new Promise((resolve) => {
       let stdout = '';
       let stderr = '';
@@ -148,9 +219,9 @@ export class CodeNodeExecutor {
       };
       let child;
       try {
-        child = spawn(python, [RUNNER, HARNESS_DIR], { stdio: ['pipe', 'pipe', 'pipe'] });
-      } catch (e: any) {
-        done({ ok: false, error: `code node runner failed: could not start ${python} for the code node`, stdout: '', tool_calls: [] });
+        child = spawn(node, [...flags, path.join(scripts, SCRIPTS[0]), harness, pyodide], { stdio: ['pipe', 'pipe', 'pipe'], env });
+      } catch {
+        done(errorResult(OLD_NODE_ERROR));
         return;
       }
       const timer = setTimeout(() => {
@@ -161,14 +232,15 @@ export class CodeNodeExecutor {
       child.stderr.on('data', (d: Buffer) => (stderr += d.toString('utf8')));
       // A child that died early closes the pipe: not an error here, the empty stdout reports it.
       child.stdin.on('error', () => {});
-      child.on('error', (e: any) => {
+      // The binary did not start (missing, not executable): the Node message, as PHP's failed proc_open.
+      child.on('error', () => {
         clearTimeout(timer);
-        done({ ok: false, error: 'code node runner failed: ' + (e?.message ?? String(e)), stdout: '', tool_calls: [] });
+        done(errorResult(OLD_NODE_ERROR));
       });
       child.on('close', (code: number | null) => {
         clearTimeout(timer);
         if (killed) {
-          done({ ok: false, error: `code node timed out after ${killAfterS}s (process killed)`, stdout: '', tool_calls: [] });
+          done(errorResult(`code node timed out after ${killAfterS}s (process killed)`));
           return;
         }
         let result: any = null;
@@ -178,12 +250,13 @@ export class CodeNodeExecutor {
           result = null;
         }
         if (result === null || typeof result !== 'object') {
-          done({
-            ok: false,
-            error: 'code node runner failed: ' + (stderr.trim() || stdout.trim() || `exit code ${code}`),
-            stdout: '',
-            tool_calls: [],
-          });
+          // Node before 22.13 stops at the flags ("bad option: --permission") before the launcher runs.
+          if (stderr.includes('bad option')) {
+            done(errorResult(OLD_NODE_ERROR));
+            return;
+          }
+          // stderr always carries Node's SecurityWarning about --allow-worker: it is only read when there is no result.
+          done(errorResult('code node runner failed: ' + (stderr.trim() || stdout.trim() || `exit code ${code}`)));
           return;
         }
         done(result);

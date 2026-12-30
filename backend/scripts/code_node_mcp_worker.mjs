@@ -1,7 +1,7 @@
 /**
  * MCP client for code_node_run.mjs, in a worker thread: the only place the servers' URLs and headers live.
  *
- * A port of code_node_mcp.py (McpTransport): handshake once per server (the /mcp-normalised URL first, then the URL
+ * A port of the former Python runner's McpTransport: handshake once per server (the /mcp-normalised URL first, then the URL
  * as registered), Mcp-Session-Id, plain JSON-RPC or SSE `data:` answers, tools/call, the same error texts.
  *
  * workerData: {servers: {slug: {url, headers}}, timeout_s, flag: Int32Array on a SharedArrayBuffer, port: MessagePort}

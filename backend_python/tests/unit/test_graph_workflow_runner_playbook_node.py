@@ -8,7 +8,6 @@ executor and an in-memory SQLite DB (no MySQL, no network).
 from __future__ import annotations
 
 import os
-import sys
 import time
 
 import pytest
@@ -42,8 +41,8 @@ class _NoAgentRunner:
         raise AssertionError('no agent may run')
 
 
-def _python() -> str:
-    return os.environ.get('CODE_NODE_PYTHON') or sys.executable
+def _node_bin() -> str:
+    return os.environ.get('CODE_NODE_NODE') or ('/usr/local/bin/node' if os.access('/usr/local/bin/node', os.X_OK) else 'node')
 
 
 def _scripted_llm(rounds):
@@ -109,7 +108,7 @@ class _Env:
             )
 
         runner = GraphWorkflowRunner(self.db, object(), _NoAgentRunner(), _Graph(nodes, edges),
-                                     {'workflow_runs_dir': self.runs, 'code_nodes': {'python': _python()}}, factory)
+                                     {'workflow_runs_dir': self.runs, 'code_nodes': {'node': _node_bin()}}, factory)
         wf = Workflow()
         wf.setId(55)
         wf.setName('PB test')

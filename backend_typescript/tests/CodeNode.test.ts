@@ -6,13 +6,17 @@ import path from 'path';
 import { installFakeDb } from './support/fakeDb';
 import { CodeNodeEmit } from '../src/AgentTeam/CodeNodeEmit';
 import { CodeNodeStep } from '../src/AgentTeam/CodeNodeStep';
-import { CodeNodeExecutor } from '../src/AgentTeam/CodeNodeExecutor';
+import { spawnSync } from 'child_process';
+import { CodeNodeExecutor, OLD_NODE_ERROR } from '../src/AgentTeam/CodeNodeExecutor';
+import { freshDb, POLL } from './support/codeComponentsDb';
+import { CodeComponentStore } from '../src/CodeComponent/CodeComponentStore';
+import { WorkflowGraphRepository } from '../src/AgentTeam/WorkflowRepository';
 import { CodeNodeController } from '../src/Controllers/CodeNodeController';
 import { GraphWorkflowRunner } from '../src/AgentTeam/GraphWorkflowRunner';
 
 /**
  * Twins of backend/tests/Unit/CodeNodeEmitTest.php, CodeNodeStepTest.php, CodeNodeExecutorTest.php
- * (real python3 harness, no MCP server), Controllers/CodeNodeControllerTest.php and
+ * (real harness in the Node launcher's Pyodide, no MCP server), Controllers/CodeNodeControllerTest.php and
  * GraphWorkflowRunnerUnsupportedNodeTest.php.
  */
 
@@ -168,23 +172,27 @@ test('errorExits: one line per code node that took its error exit', () => {
   assert.deepEqual(lines, ["code node 'Poll Outlook' took its error exit: mailbox down"]);
 });
 
-// ── CodeNodeExecutor (real python3) ──────────────────────────────────────────
+// ── CodeNodeExecutor (real Node launcher) ────────────────────────────────────
 
-const python = () => process.env.CODE_NODE_PYTHON || (fs.existsSync('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
+const nodeBin = () => process.env.CODE_NODE_NODE || (fs.existsSync('/usr/local/bin/node') ? '/usr/local/bin/node' : 'node');
 const mcpRows = [{ name: 'Outlook', url: 'http://127.0.0.1:9/mcp', headers: '{"X-Outlook-Account":"k"}', user_id: '3' }];
-const exec = (config: Record<string, any> = {}) => new CodeNodeExecutor({ code_nodes: { python: python() }, ...config });
+const exec = (config: Record<string, any> = {}) => new CodeNodeExecutor({ code_nodes: { node: nodeBin() }, ...config });
 const execNode = (code: string, servers: string[] = [], exits = ['a', 'b']) =>
   ({ id: 2, node_type: 'code', config: { name: 'C', code, exits, mcp_servers: servers, timeout_s: 5 } as Record<string, any> });
 
-function assertRan(out: any, t: any): boolean {
-  const err = String(out.result.error ?? '');
-  if (!out.result.ok && err.includes('needs Python 3.10+')) {
-    t.skip(err);
-    return false;
-  }
-  assert.equal(out.result.ok, true, err);
+function assertRan(out: any, _t?: any): boolean {
+  assert.equal(out.result.ok, true, String(out.result.error ?? ''));
   return true;
 }
+
+/** A stand-in for Node: a shell script with body, in a fresh folder. */
+function stubNode(body: string): { stub: string; cleanup: () => void } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codenode_stub_'));
+  const stub = path.join(dir, 'node');
+  fs.writeFileSync(stub, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return { stub, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+const ONE = "def run(i, c):\n    return {'route': 'a', 'output': 1}\n";
 
 test('the executor runs the harness', async (t) => {
   installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
@@ -261,39 +269,133 @@ test("the user's own server beats a global one on a name clash", async () => {
 
 test('a runner failure becomes an error result', async () => {
   installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
-  const out = await new CodeNodeExecutor({ code_nodes: { python: '/usr/bin/false' } })
+  const out = await new CodeNodeExecutor({ code_nodes: { node: '/usr/bin/false' } })
     .run(execNode("def run(i, c):\n    return {'route': 'a', 'output': 1}\n"), [], [2], '3', [], '');
   assert.equal(out.result.ok, false);
   assert.match(String(out.result.error), /code node runner failed/);
 });
 
-test('runaway code is stopped with a timeout error', async (t) => {
+test('runaway code is stopped with a timeout error', async () => {
   installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
   const node = execNode("def run(i, c):\n    while True:\n        pass\n");
   node.config.timeout_s = 1;
   const t0 = Date.now();
   const out = await exec().run(node, [], [2], '3', [], '');
-  if (!out.result.ok && String(out.result.error).includes('needs Python 3.10+')) return t.skip(out.result.error);
-  assert.equal(out.result.ok, false);
-  assert.match(String(out.result.error), /time/i);
+  // Pyodide has no threads (threaded=False): the loop never ends by itself, the executor kills it.
+  assert.deepEqual(out.result, { ok: false, error: 'code node timed out after 6s (process killed)', stdout: '', tool_calls: [] });
   assert.ok(Date.now() - t0 < 10_000);
 });
 
 test('a child that never stops is killed by the executor', async () => {
   installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codenode_stub_'));
-  const stub = path.join(dir, 'python');
-  fs.writeFileSync(stub, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+  const { stub, cleanup } = stubNode('exec sleep 30');
   try {
-    const node = execNode("def run(i, c):\n    return {'route': 'a', 'output': 1}\n");
+    const node = execNode(ONE);
     node.config.timeout_s = 1;
     const t0 = Date.now();
-    const out = await new CodeNodeExecutor({ code_nodes: { python: stub } }).run(node, [], [2], '3', [], '');
+    const out = await new CodeNodeExecutor({ code_nodes: { node: stub } }).run(node, [], [2], '3', [], '');
     assert.equal(out.result.ok, false);
     assert.ok(String(out.result.error).includes('(process killed)'));
     assert.ok(Date.now() - t0 < (1 + 5 + 2) * 1000);
   } finally {
+    cleanup();
+  }
+});
+
+test('a missing Node gives the Node message', async () => {
+  installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
+  const out = await new CodeNodeExecutor({ code_nodes: { node: '/nonexistent/bin/node' } }).run(execNode(ONE), [], [2], '3', [], '');
+  assert.deepEqual(out.result, { ok: false, error: OLD_NODE_ERROR, stdout: '', tool_calls: [] });
+  assert.equal(OLD_NODE_ERROR, 'code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)');
+});
+
+test('a Node older than 22.13 gives the Node message', async () => {
+  installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
+  const { stub, cleanup } = stubNode('echo "$0: bad option: --permission" >&2; exit 9');
+  try {
+    const out = await new CodeNodeExecutor({ code_nodes: { node: stub } }).run(execNode(ONE), [], [2], '3', [], '');
+    assert.equal(out.result.error, OLD_NODE_ERROR);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the launcher gets no backend variable', async () => {
+  installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
+  const { stub, cleanup } = stubNode('env >&2; exit 1');
+  process.env.CN_PROBE_SECRET = 's3cret';
+  try {
+    const out = await new CodeNodeExecutor({ code_nodes: { node: stub } }).run(execNode(ONE), [], [2], '3', [], '');
+    const err = String(out.result.error);
+    assert.ok(!err.includes('s3cret'), err);
+    const names = err.slice('code node runner failed: '.length).trim().split('\n').map((l) => l.split('=')[0]);
+    assert.deepEqual(names.filter((n) => !['PATH', 'SYSTEMROOT', 'PWD', 'SHLVL', '_'].includes(n)), [], err); // sh adds PWD, SHLVL, _
+  } finally {
+    delete process.env.CN_PROBE_SECRET;
+    cleanup();
+  }
+});
+
+test('an input file with a comma in its path is refused', async () => {
+  installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn_comma_'));
+  fs.writeFileSync(path.join(dir, 'a,b.txt'), 'x');
+  try {
+    const parents: any[] = [{ name: 'P', text: '', files: [{ name: 'a,b.txt', ref: 'node-output:/a,b.txt' }] }];
+    const out = await exec().run(execNode(ONE), [], [2], '3', parents, '', dir);
+    assert.equal(out.result.ok, false);
+    assert.match(String(out.result.error), /a,b\.txt/);
+    assert.match(String(out.result.error), /comma/);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an input file is read in the launcher', async () => {
+  installFakeDb((sql) => (sql.includes('FROM mcp_servers') ? mcpRows : []));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn_in_'));   // macOS: under the /var -> /private/var symlink
+  fs.writeFileSync(path.join(dir, 'note.txt'), 'from disk');
+  try {
+    const parents: any[] = [{ name: 'P', text: '', files: [{ name: 'note.txt', ref: 'node-output:/note.txt' }] }];
+    const code = "def run(input, call_tool):\n    f = input['files'][0]\n    return {'route': 'a', 'output': f['path'] + '=' + open(f['path']).read()}\n";
+    const out = await exec().run(execNode(code), [], [2], '3', parents, '', dir);
+    assertRan(out);
+    assert.equal(out.result.output_text, '/scratch/input/P/note.txt=from disk');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a component node from the store runs in the launcher', async () => {
+  const d = freshDb();
+  d.exec('CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY, user_id TEXT, name TEXT, url TEXT, headers TEXT, enabled INTEGER)');
+  d.exec("INSERT INTO mcp_servers (user_id, name, url, headers, enabled) VALUES ('3', 'Outlook', 'http://127.0.0.1:9/mcp', NULL, 1)");
+  d.exec("INSERT INTO agent_workflows (user_id, name) VALUES ('3', 'Mail triage')");
+  const code = "import sys\ndef run(input, call_tool):\n    return {'route': 'no_mail', 'output': sys.platform}";
+  const id = (await new CodeComponentStore().save(3, null, { ...POLL, code })).id;
+  d.prepare('INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (1, ?, ?)')
+    .run('code', JSON.stringify({ name: 'Poll', code_component_id: id }));
+  const node = (await new WorkflowGraphRepository().getNodes(1))[0];
+  const out = await exec().run(node, [], [node.id], '3', [], '');
+  assertRan(out);
+  assert.equal(out.result.route, 'no_mail');
+  assert.equal(out.result.output_text, 'emscripten');   // Pyodide, not the host's Python
+});
+
+test("nodeFlags are the launcher's own", () => {
+  const root = fs.realpathSync(path.resolve(__dirname, '../..'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cn_flags_'));
+  fs.writeFileSync(path.join(tmp, 'in.txt'), 'x');
+  try {
+    const args: [string, string, string, string[]] = [path.join(root, 'backend/scripts'), path.join(root, 'frontend/assets/py'),
+      path.join(root, 'frontend/vendor/pyodide/v0.27.7'),
+      [path.join(tmp, 'in.txt'), tmp + '//sub/../in.txt', path.join(tmp, 'missing.txt'), '/tmp/x/', 'rel/file.txt', path.join(tmp, 'in.txt')]];
+    const js = 'import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(m.nodeFlags(...JSON.parse(process.argv[2])))))';
+    const p = spawnSync(nodeBin(), ['--input-type=module', '-e', js, 'file://' + path.join(root, 'backend/scripts/code_node_run.mjs'),
+      JSON.stringify(args)], { encoding: 'utf8' });
+    assert.deepEqual(CodeNodeExecutor.nodeFlags(...args), JSON.parse(p.stdout), p.stderr);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

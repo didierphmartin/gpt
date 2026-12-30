@@ -1,26 +1,31 @@
 """Port of backend/tests/Unit/CodeNodeExecutorTest.php.
 
-Runs the real runner (backend/scripts/code_node_run.py + frontend/assets/py, the files the PHP
-backend runs) in a subprocess -- a local process, no MCP server or network needed for these cases.
-The interpreter is CODE_NODE_PYTHON, else this test's own (3.10+) interpreter.
+Runs the real Node launcher (backend/scripts/code_node_run.mjs + frontend/assets/py + the vendored Pyodide, the
+files the PHP backend runs) in a subprocess -- a local process, no MCP server or network needed for these cases.
+Node is CODE_NODE_NODE, else /usr/local/bin/node, else node from PATH.
 """
 from __future__ import annotations
 
+import json
 import os
 import stat
-import sys
+import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
-from app.agent_team.services.code_node_executor import CodeNodeExecutor
+from app.agent_team.services.code_node_executor import OLD_NODE_ERROR, CodeNodeExecutor
+from app.agent_team.services.workflow_graph_repository import WorkflowGraphRepository
+from app.code_component.code_component_store import CodeComponentStore
+from tests.unit.code_component_schema import POLL, jenc, schema_db
 from tests.unit.playbook.conftest import sqlite_db
 
 MCP_DDL = 'CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY, user_id TEXT, name TEXT, url TEXT, headers TEXT, enabled INTEGER)'
 
 
-def _python() -> str:
-    return os.environ.get('CODE_NODE_PYTHON') or sys.executable
+def _node_bin() -> str:
+    return os.environ.get('CODE_NODE_NODE') or ('/usr/local/bin/node' if os.access('/usr/local/bin/node', os.X_OK) else 'node')
 
 
 def _db():
@@ -31,14 +36,22 @@ def _db():
 
 
 def _exec(config=None) -> CodeNodeExecutor:
-    return CodeNodeExecutor(_db(), {**(config or {}), 'code_nodes': {'python': _python()}})
+    return CodeNodeExecutor(_db(), {**(config or {}), 'code_nodes': {'node': _node_bin()}})
 
 
 def _assert_ran(out):
-    err = str(out['result'].get('error') or '')
-    if not out['result']['ok'] and 'needs Python 3.10+' in err:
-        pytest.skip(err)
-    assert out['result']['ok'], err
+    assert out['result']['ok'], str(out['result'].get('error') or '')
+
+
+def _stub(tmp_path, body: str) -> str:
+    """A stand-in for Node: a shell script with body."""
+    stub = tmp_path / 'node'
+    stub.write_text(f'#!/bin/sh\n{body}\n')
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    return str(stub)
+
+
+ONE = "def run(i, c):\n    return {'route': 'a', 'output': 1}\n"
 
 
 def _node(code: str, servers=None, exits=None) -> dict:
@@ -101,7 +114,7 @@ def test_own_server_beats_global_on_name_clash():
 
 
 def test_runner_failure_becomes_an_error_result():
-    out = CodeNodeExecutor(_db(), {'code_nodes': {'python': '/usr/bin/false'}}).run(
+    out = CodeNodeExecutor(_db(), {'code_nodes': {'node': '/usr/bin/false'}}).run(
         _node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n"), [], [2], '3', [], '')
     assert out['result']['ok'] is False
     assert 'code node runner failed' in out['result']['error']
@@ -112,21 +125,85 @@ def test_runaway_code_is_stopped_with_a_timeout_error():
     node['config']['timeout_s'] = 1
     t = time.time()
     out = _exec().run(node, [], [2], '3', [], '')
-    if not out['result']['ok'] and 'needs Python 3.10+' in str(out['result'].get('error')):
-        pytest.skip(out['result']['error'])
-    assert out['result']['ok'] is False
-    assert 'time' in out['result']['error'].lower()
+    # Pyodide has no threads (threaded=False): the loop never ends by itself, the executor kills it.
+    assert out['result'] == {'ok': False, 'error': 'code node timed out after 6s (process killed)', 'stdout': '', 'tool_calls': []}
     assert time.time() - t < 10
 
 
 def test_child_that_never_stops_is_killed_by_the_executor(tmp_path):
-    stub = tmp_path / 'python'
-    stub.write_text('#!/bin/sh\nexec sleep 30\n')
-    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-    node = _node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n")
+    stub = _stub(tmp_path, 'exec sleep 30')
+    node = _node(ONE)
     node['config']['timeout_s'] = 1
     t = time.time()
-    out = CodeNodeExecutor(_db(), {'code_nodes': {'python': str(stub)}}).run(node, [], [2], '3', [], '')
+    out = CodeNodeExecutor(_db(), {'code_nodes': {'node': stub}}).run(node, [], [2], '3', [], '')
     assert out['result']['ok'] is False
     assert '(process killed)' in out['result']['error']
     assert time.time() - t < 1 + 5 + 2
+
+
+def test_missing_node_gives_the_node_message():
+    out = CodeNodeExecutor(_db(), {'code_nodes': {'node': '/nonexistent/bin/node'}}).run(_node(ONE), [], [2], '3', [], '')
+    assert out['result'] == {'ok': False, 'error': OLD_NODE_ERROR, 'stdout': '', 'tool_calls': []}
+    assert OLD_NODE_ERROR == 'code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)'
+
+
+def test_node_older_than_22_13_gives_the_node_message(tmp_path):
+    # What Node 20 / 22.12 prints for --permission, before any script runs.
+    stub = _stub(tmp_path, 'echo "$0: bad option: --permission" >&2; exit 9')
+    out = CodeNodeExecutor(_db(), {'code_nodes': {'node': stub}}).run(_node(ONE), [], [2], '3', [], '')
+    assert out['result']['error'] == OLD_NODE_ERROR
+
+
+def test_the_launcher_gets_no_backend_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv('CN_PROBE_SECRET', 's3cret')
+    stub = _stub(tmp_path, 'env >&2; exit 1')
+    err = CodeNodeExecutor(_db(), {'code_nodes': {'node': stub}}).run(_node(ONE), [], [2], '3', [], '')['result']['error']
+    assert 's3cret' not in err
+    names = [line.split('=')[0] for line in err[len('code node runner failed: '):].strip().split('\n')]
+    assert [n for n in names if n not in ('PATH', 'SYSTEMROOT', 'PWD', 'SHLVL', '_')] == [], err   # sh adds PWD, SHLVL, _
+
+
+def test_an_input_file_with_a_comma_is_refused(tmp_path):
+    (tmp_path / 'a,b.txt').write_text('x')
+    parents = [{'name': 'P', 'text': '', 'files': [{'name': 'a,b.txt', 'ref': 'node-output:/a,b.txt'}]}]
+    out = _exec().run(_node(ONE), [], [2], '3', parents, '', str(tmp_path))
+    assert out['result']['ok'] is False
+    assert 'a,b.txt' in out['result']['error'] and 'comma' in out['result']['error']
+
+
+def test_an_input_file_is_read_in_the_launcher(tmp_path):
+    (tmp_path / 'note.txt').write_text('from disk')   # macOS: under the /var -> /private/var symlink
+    parents = [{'name': 'P', 'text': '', 'files': [{'name': 'note.txt', 'ref': 'node-output:/note.txt'}]}]
+    code = "def run(input, call_tool):\n    f = input['files'][0]\n    return {'route': 'a', 'output': f['path'] + '=' + open(f['path']).read()}\n"
+    out = _exec().run(_node(code), [], [2], '3', parents, '', str(tmp_path))
+    _assert_ran(out)
+    assert out['result']['output_text'] == '/scratch/input/P/note.txt=from disk'
+
+
+def test_component_node_from_the_store_runs_in_the_launcher():
+    db = schema_db()
+    db.execute('CREATE TABLE playbooks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, pkey TEXT, title TEXT, text TEXT, updated_at TEXT)')
+    db.execute(MCP_DDL)
+    db.execute("INSERT INTO mcp_servers (user_id, name, url, headers, enabled) VALUES ('3', 'Outlook', 'http://127.0.0.1:9/mcp', NULL, 1)")
+    db.execute("INSERT INTO agent_workflows (user_id, name) VALUES ('3', 'Mail triage')")
+    code = "import sys\ndef run(input, call_tool):\n    return {'route': 'no_mail', 'output': sys.platform}"
+    cid = CodeComponentStore(db).save(3, None, {**POLL, 'code': code})['id']
+    db.execute('INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (1, ?, ?)',
+               ['code', jenc({'name': 'Poll', 'code_component_id': cid})])
+    node = WorkflowGraphRepository(db).getNodes(1)[0]
+    out = CodeNodeExecutor(db, {'code_nodes': {'node': _node_bin()}}).run(node, [], [node['id']], '3', [], '')
+    _assert_ran(out)
+    assert out['result']['route'] == 'no_mail'
+    assert out['result']['output_text'] == 'emscripten'   # Pyodide, not the host's Python
+
+
+def test_node_flags_are_the_launchers_own(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    (tmp_path / 'in.txt').write_text('x')
+    args = [str(root / 'backend/scripts'), str(root / 'frontend/assets/py'), str(root / 'frontend/vendor/pyodide/v0.27.7'),
+            [str(tmp_path / 'in.txt'), str(tmp_path) + '//sub/../in.txt', str(tmp_path / 'missing.txt'), '/tmp/x/',
+             'rel/file.txt', str(tmp_path / 'in.txt')]]
+    js = 'import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(m.nodeFlags(...JSON.parse(process.argv[2])))))'
+    p = subprocess.run([_node_bin(), '--input-type=module', '-e', js, (root / 'backend/scripts/code_node_run.mjs').as_uri(),
+                        json.dumps(args)], capture_output=True, text=True)
+    assert CodeNodeExecutor.nodeFlags(*args) == json.loads(p.stdout), p.stderr

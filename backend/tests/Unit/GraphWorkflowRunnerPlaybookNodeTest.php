@@ -66,12 +66,6 @@ final class GraphWorkflowRunnerPlaybookNodeTest extends TestCase
         Mockery::close();
     }
 
-    private static function python(): string
-    {
-        $env = getenv('CODE_NODE_PYTHON');
-        return $env ?: (is_executable('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
-    }
-
     private function scriptedLlm(): \Closure
     {
         $queue = $this->rounds;
@@ -128,7 +122,7 @@ final class GraphWorkflowRunnerPlaybookNodeTest extends TestCase
             );
         };
         $runner = new GraphWorkflowRunner($this->pdo, Mockery::mock(AgentRepository::class), $agentRunner, $graph,
-            ['workflow_runs_dir' => $this->runsDir, 'code_nodes' => ['python' => self::python()]], $factory);
+            ['workflow_runs_dir' => $this->runsDir, 'code_nodes' => ['node' => CodeNodeExecutorTest::node_()]], $factory);
         $prev = ini_set('error_log', $this->runsDir . '/php.log');
         try {
             $out = $runner->run(new Workflow(['id' => 55, 'name' => 'PB test']), 3, ['prompt' => 'go']);

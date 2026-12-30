@@ -3,31 +3,43 @@ declare(strict_types=1);
 namespace Quantis\AIPortfolioAssistant\Tests\Unit;
 
 use AgentTeam\Services\CodeNodeExecutor;
+use AgentTeam\Services\WorkflowGraphRepository;
+use Quantis\AIPortfolioAssistant\CodeComponent\CodeComponentStore;
+use Quantis\AIPortfolioAssistant\Tests\Unit\CodeComponent\CodeComponentStoreTest;
 use PHPUnit\Framework\TestCase;
 
-/** Runs the real python3 runner (no MCP server needed for these cases). */
+/** Runs the real Node launcher, Pyodide included (no MCP server needed for these cases). */
 final class CodeNodeExecutorTest extends TestCase
 {
-    /** A Python 3.10+ interpreter: CODE_NODE_PYTHON, else /usr/local/bin/python3, else python3 from PATH. */
-    private static function python(): string
+    /** A Node.js 22.13+: CODE_NODE_NODE, else /usr/local/bin/node, else node from PATH. */
+    public static function node_(): string
     {
-        $env = getenv('CODE_NODE_PYTHON');
-        return $env ?: (is_executable('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
+        $env = getenv('CODE_NODE_NODE');
+        return $env ?: (is_executable('/usr/local/bin/node') ? '/usr/local/bin/node' : 'node');
     }
 
     private function exec(array $config = []): CodeNodeExecutor
     {
-        return new CodeNodeExecutor($this->pdo(), $config + ['code_nodes' => ['python' => self::python()]]);
+        return new CodeNodeExecutor($this->pdo(), $config + ['code_nodes' => ['node' => self::node_()]]);
     }
 
-    /** Skips when the interpreter is too old; otherwise requires the run to have succeeded. */
     private function assertRan(array $out): void
     {
-        $err = (string) ($out['result']['error'] ?? '');
-        if (!$out['result']['ok'] && str_contains($err, 'needs Python 3.10+')) {
-            self::markTestSkipped($err);
-        }
-        self::assertTrue($out['result']['ok'], $err);
+        self::assertTrue($out['result']['ok'], (string) ($out['result']['error'] ?? ''));
+    }
+
+    /** A stand-in for Node: a shell script with $body, in a fresh folder removed by the returned cleanup. */
+    private static function stub(string $body): array
+    {
+        $dir = sys_get_temp_dir() . '/codenode_stub_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        $stub = $dir . '/node';
+        file_put_contents($stub, "#!/bin/sh\n{$body}\n");
+        chmod($stub, 0755);
+        return [$stub, function () use ($stub, $dir) {
+            @unlink($stub);
+            @rmdir($dir);
+        }];
     }
 
     private function pdo(): \PDO
@@ -135,7 +147,7 @@ final class CodeNodeExecutorTest extends TestCase
 
     public function testRunnerFailureBecomesAnErrorResult(): void
     {
-        $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['python' => '/usr/bin/false']]))
+        $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['node' => '/usr/bin/false']]))
             ->run(self::node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n"), [], [2], '3', [], '');
         self::assertFalse($out['result']['ok']);
         self::assertStringContainsString('code node runner failed', $out['result']['error']);
@@ -147,33 +159,143 @@ final class CodeNodeExecutorTest extends TestCase
         $node['config']['timeout_s'] = 1;
         $t = microtime(true);
         $out = $this->exec()->run($node, [], [2], '3', [], '');
-        if (!$out['result']['ok'] && str_contains((string) $out['result']['error'], 'needs Python 3.10+')) {
-            self::markTestSkipped($out['result']['error']);
-        }
-        self::assertFalse($out['result']['ok']);
-        self::assertMatchesRegularExpression('/time/i', $out['result']['error']);
+        // Pyodide has no threads (threaded=False): the loop never ends by itself, the executor kills it.
+        self::assertSame(['ok' => false, 'error' => 'code node timed out after 6s (process killed)', 'stdout' => '', 'tool_calls' => []],
+            $out['result']);
         self::assertLessThan(10, microtime(true) - $t);
     }
 
     public function testChildThatNeverStopsIsKilledByTheExecutor(): void
     {
-        $dir = sys_get_temp_dir() . '/codenode_stub_' . bin2hex(random_bytes(4));
-        mkdir($dir);
-        $stub = $dir . '/python';
-        file_put_contents($stub, "#!/bin/sh\nexec sleep 30\n");
-        chmod($stub, 0755);
+        [$stub, $cleanup] = self::stub('exec sleep 30');
         try {
             $node = self::node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n");
             $node['config']['timeout_s'] = 1;
             $t = microtime(true);
-            $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['python' => $stub]]))
+            $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['node' => $stub]]))
                 ->run($node, [], [2], '3', [], '');
             self::assertFalse($out['result']['ok']);
             self::assertStringContainsString('(process killed)', $out['result']['error']);
             self::assertLessThan(1 + 5 + 2, microtime(true) - $t);
         } finally {
-            @unlink($stub);
+            $cleanup();
+        }
+    }
+
+    public function testMissingNodeGivesTheNodeMessage(): void
+    {
+        $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['node' => '/nonexistent/bin/node']]))
+            ->run(self::node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n"), [], [2], '3', [], '');
+        self::assertSame(['ok' => false, 'error' => CodeNodeExecutor::OLD_NODE_ERROR, 'stdout' => '', 'tool_calls' => []], $out['result']);
+        self::assertSame('code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)', CodeNodeExecutor::OLD_NODE_ERROR);
+    }
+
+    public function testNodeOlderThan2213GivesTheNodeMessage(): void
+    {
+        // What Node 20 / 22.12 prints for --permission, before any script runs.
+        [$stub, $cleanup] = self::stub('echo "$0: bad option: --permission" >&2; exit 9');
+        try {
+            $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['node' => $stub]]))
+                ->run(self::node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n"), [], [2], '3', [], '');
+            self::assertSame(CodeNodeExecutor::OLD_NODE_ERROR, $out['result']['error']);
+        } finally {
+            $cleanup();
+        }
+    }
+
+    public function testTheLauncherGetsNoBackendVariable(): void
+    {
+        [$stub, $cleanup] = self::stub('env >&2; exit 1');
+        putenv('CN_PROBE_SECRET=s3cret');
+        $_ENV['CN_PROBE_SECRET'] = 's3cret';
+        try {
+            $out = (new CodeNodeExecutor($this->pdo(), ['code_nodes' => ['node' => $stub]]))
+                ->run(self::node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n"), [], [2], '3', [], '');
+            $err = $out['result']['error'];
+            self::assertStringNotContainsString('s3cret', $err);
+            $names = array_map(fn($l) => explode('=', $l, 2)[0], explode("\n", trim(substr($err, strlen('code node runner failed: ')))));
+            self::assertSame([], array_values(array_diff($names, ['PATH', 'SYSTEMROOT', 'PWD', 'SHLVL', '_'])), $err); // sh adds PWD, SHLVL, _
+        } finally {
+            putenv('CN_PROBE_SECRET');
+            unset($_ENV['CN_PROBE_SECRET']);
+            $cleanup();
+        }
+    }
+
+    public function testAnInputFileWithACommaIsRefused(): void
+    {
+        $dir = sys_get_temp_dir() . '/cn_comma_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        file_put_contents($dir . '/a,b.txt', 'x');
+        try {
+            $parents = [['name' => 'P', 'text' => '', 'files' => [['name' => 'a,b.txt', 'ref' => 'node-output:/a,b.txt']]]];
+            $out = $this->exec()->run(self::node("def run(i, c):\n    return {'route': 'a', 'output': 1}\n"), [], [2], '3', $parents, '', $dir);
+            self::assertFalse($out['result']['ok']);
+            self::assertStringContainsString('a,b.txt', $out['result']['error']);
+            self::assertStringContainsString('comma', $out['result']['error']);
+        } finally {
+            @unlink($dir . '/a,b.txt');
             @rmdir($dir);
+        }
+    }
+
+    public function testAnInputFileIsReadInTheLauncher(): void
+    {
+        $dir = sys_get_temp_dir() . '/cn_in_' . bin2hex(random_bytes(4));   // macOS: under the /var -> /private/var symlink
+        mkdir($dir);
+        file_put_contents($dir . '/note.txt', 'from disk');
+        try {
+            $parents = [['name' => 'P', 'text' => '', 'files' => [['name' => 'note.txt', 'ref' => 'node-output:/note.txt']]]];
+            $code = "def run(input, call_tool):\n    f = input['files'][0]\n    return {'route': 'a', 'output': f['path'] + '=' + open(f['path']).read()}\n";
+            $out = $this->exec()->run(self::node($code), [], [2], '3', $parents, '', $dir);
+            $this->assertRan($out);
+            self::assertSame('/scratch/input/P/note.txt=from disk', $out['result']['output_text']);
+        } finally {
+            @unlink($dir . '/note.txt');
+            @rmdir($dir);
+        }
+    }
+
+    public function testComponentNodeFromTheStoreRunsInTheLauncher(): void
+    {
+        $db = new \PDO('sqlite::memory:');
+        $db->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $db->setAttribute(\PDO::ATTR_DEFAULT_FETCH_MODE, \PDO::FETCH_ASSOC);
+        CodeComponentStoreTest::schema($db);
+        $db->exec('CREATE TABLE playbooks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, pkey TEXT, title TEXT, text TEXT, updated_at TEXT)');
+        $db->exec('CREATE TABLE mcp_servers (id INTEGER PRIMARY KEY, user_id TEXT, name TEXT, url TEXT, headers TEXT, enabled INTEGER)');
+        $db->exec("INSERT INTO mcp_servers (user_id, name, url, headers, enabled) VALUES ('3', 'Outlook', 'http://127.0.0.1:9/mcp', NULL, 1)");
+        $db->exec("INSERT INTO agent_workflows (user_id, name) VALUES ('3', 'Mail triage')");
+        $code = "import sys\ndef run(input, call_tool):\n    return {'route': 'no_mail', 'output': sys.platform}";
+        $id = (new CodeComponentStore($db))->save(3, null, ['code' => $code] + CodeComponentStoreTest::POLL)['id'];
+        $db->prepare('INSERT INTO workflow_nodes (workflow_id, node_type, config) VALUES (1, ?, ?)')
+            ->execute(['code', json_encode(['name' => 'Poll', 'code_component_id' => $id])]);
+        $node = (new WorkflowGraphRepository($db))->getNodes(1)[0];
+        $out = (new CodeNodeExecutor($db, ['code_nodes' => ['node' => self::node_()]]))->run($node, [], [$node['id']], '3', [], '');
+        $this->assertRan($out);
+        self::assertSame('no_mail', $out['result']['route']);
+        self::assertSame('emscripten', $out['result']['output_text']);   // Pyodide, not the host's Python
+    }
+
+    public function testNodeFlagsAreTheLaunchersOwn(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $tmp = sys_get_temp_dir() . '/cn_flags_' . bin2hex(random_bytes(4));
+        mkdir($tmp);
+        file_put_contents($tmp . '/in.txt', 'x');
+        try {
+            $args = [$root . '/backend/scripts', $root . '/frontend/assets/py', $root . '/frontend/vendor/pyodide/v0.27.7',
+                [$tmp . '/in.txt', $tmp . '//sub/../in.txt', $tmp . '/missing.txt', '/tmp/x/', 'rel/file.txt', $tmp . '/in.txt']];
+            $js = 'import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(m.nodeFlags(...JSON.parse(process.argv[2])))))';
+            $cmd = [self::node_(), '--input-type=module', '-e', $js, 'file://' . $root . '/backend/scripts/code_node_run.mjs', json_encode($args)];
+            $proc = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $expected = stream_get_contents($pipes[1]);
+            $err = stream_get_contents($pipes[2]);
+            proc_close($proc);
+            self::assertSame(json_decode($expected, true), CodeNodeExecutor::nodeFlags(...$args), $err);
+        } finally {
+            @unlink($tmp . '/in.txt');
+            @rmdir($tmp);
         }
     }
 }

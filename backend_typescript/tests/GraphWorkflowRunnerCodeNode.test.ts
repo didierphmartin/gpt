@@ -7,13 +7,13 @@ import { WorkflowRunLog } from '../src/AgentTeam/WorkflowRunLog';
 
 /**
  * Twin of backend/tests/Unit/GraphWorkflowRunnerCodeNodeTest.php. The server runner executes code
- * nodes (real python3 harness, in-memory executions table, temp run-log dir): it follows the exit
+ * nodes (real harness in the Node launcher's Pyodide, in-memory executions table, temp run-log dir): it follows the exit
  * taken, records exit/success per code node, and a poll that found nothing (quiet) leaves no
  * execution row and no run log. Errors are never quiet.
  * Graph: Start(1) -> Code(2) ; exit 'work' (output_1) -> Output(3).
  */
 
-const python = () => process.env.CODE_NODE_PYTHON || (fs.existsSync('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
+const nodeBin = () => process.env.CODE_NODE_NODE || (fs.existsSync('/usr/local/bin/node') ? '/usr/local/bin/node' : 'node');
 
 async function run(code: string, exits: string[], opts: { config?: Record<string, any>; nodeConfig?: Record<string, any>; edges?: any[]; extraNodes?: any[] } = {}) {
   const nodes = [
@@ -28,7 +28,7 @@ async function run(code: string, exits: string[], opts: { config?: Record<string
   ];
   const h = makeRunnerHarness({
     nodes, edges,
-    config: { code_nodes: { python: python(), ...(opts.config?.code_nodes ?? {}) } },
+    config: { code_nodes: { node: nodeBin(), ...(opts.config?.code_nodes ?? {}) } },
   });
   const archived: any[] = [];
   h.runner.archiveRunToConversationContexts = async (...a: any[]) => {
@@ -42,11 +42,8 @@ async function run(code: string, exits: string[], opts: { config?: Record<string
   return { out, rows: h.rows, logs, archived, current, runLogExists };
 }
 
-const pyOld = (out: any) => String(out.error ?? out.node_outputs?.[2]?.output ?? '').includes('needs Python 3.10+');
-
-test('a poll that found nothing leaves no trace', async (t) => {
+test('a poll that found nothing leaves no trace', async () => {
   const { out, rows, logs } = await run("def run(input, call_tool):\n    return {'route': 'idle', 'output': 'none'}\n", ['work', 'idle']);
-  if (pyOld(out)) return t.skip('python too old');
   assert.equal(out.success, true, out.error);
   assert.equal(out.quiet, true);
   assert.equal(out.drain, false);

@@ -14,10 +14,10 @@ import { WorkflowGraphRepository } from '../src/AgentTeam/WorkflowRepository';
  * Twin of backend/tests/Unit/GraphWorkflowRunnerTwinTest.php. A Digital Twin run on the server: Steps lowered by
  * TwinStep, envelopes on code nodes, link tags filtering what a step receives, and a documentation step's pause
  * (attended: the client-tool bridge; unattended: the run stops). Fakes as GraphWorkflowRunnerCodeNode.test.ts (real
- * python3 harness, in-memory executions table).
+ * harness in the Node launcher's Pyodide, in-memory executions table).
  */
 
-const python = () => process.env.CODE_NODE_PYTHON || (fs.existsSync('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
+const nodeBin = () => process.env.CODE_NODE_NODE || (fs.existsSync('/usr/local/bin/node') ? '/usr/local/bin/node' : 'node');
 
 const step = (id: number, name: string, run: any, doc = '') => ({ id, node_type: 'step', config: { type: 'step', name, doc, run } });
 const code = (src: string) => ({ kind: 'code', code: src });
@@ -33,7 +33,7 @@ const edge = (from: number, to: number, tag: string | null = null) => ({
 async function runTwin(nodes: any[], edges: any[], config: Record<string, any> = {}, answer: Record<string, any> | null = null,
   wf: Record<string, any> = {}): Promise<{ out: any; events: any[] }> {
   const lowered = TwinStep.lowerGraph({ nodes, edges });
-  const h = makeRunnerHarness({ nodes: lowered.nodes, edges: lowered.edges, config: { code_nodes: { python: python() }, ...config } });
+  const h = makeRunnerHarness({ nodes: lowered.nodes, edges: lowered.edges, config: { code_nodes: { node: nodeBin() }, ...config } });
   h.runner.archiveRunToConversationContexts = async () => {};
   const events: any[] = [];
   // The browser at the editor: it answers a twin_pause as soon as it sees the call (the bridge rendezvous).

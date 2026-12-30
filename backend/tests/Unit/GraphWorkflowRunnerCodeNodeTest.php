@@ -12,7 +12,7 @@ use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The server runner executes code nodes (real python3 harness, SQLite DB, temp run-log dir):
+ * The server runner executes code nodes (real harness in the Node launcher's Pyodide, SQLite DB, temp run-log dir):
  * it follows the exit taken, records exit/success per code node, and a poll that found
  * nothing (quiet) leaves no execution row and no run log. Errors are never quiet.
  * Graph: Start(1) -> Code(2) ; exit 'work' (output_1) -> Output(3).
@@ -44,12 +44,6 @@ final class GraphWorkflowRunnerCodeNodeTest extends TestCase
         Mockery::close();
     }
 
-    private static function python(): string
-    {
-        $env = getenv('CODE_NODE_PYTHON');
-        return $env ?: (is_executable('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
-    }
-
     private function run_(string $code, array $exits, array $config = [], array $nodeConfig = [], ?array $edges = null,
         array $extraNodes = []): array
     {
@@ -70,7 +64,7 @@ final class GraphWorkflowRunnerCodeNodeTest extends TestCase
         $agentRunner = Mockery::mock(AgentRunner::class);
         $agentRunner->shouldNotReceive('run');
         $runner = new GraphWorkflowRunner($this->pdo, Mockery::mock(AgentRepository::class), $agentRunner, $graph,
-            array_replace_recursive(['workflow_runs_dir' => $this->runsDir, 'code_nodes' => ['python' => self::python()]], $config));
+            array_replace_recursive(['workflow_runs_dir' => $this->runsDir, 'code_nodes' => ['node' => CodeNodeExecutorTest::node_()]], $config));
         $prev = ini_set('error_log', $this->runsDir . '/php.log');
         try {
             return $runner->run(new Workflow(['id' => 44, 'name' => 'Poll test']), 3, ['prompt' => 'go']);

@@ -1,6 +1,6 @@
 """Port of backend/tests/Unit/GraphWorkflowRunnerCodeNodeTest.php (+ GraphWorkflowRunnerUnsupportedNodeTest.php).
 
-The server runner executes code nodes (real code_node_run.py harness in a subprocess, SQLite DB,
+The server runner executes code nodes (real harness in the Node launcher's Pyodide, in a subprocess, SQLite DB,
 temp run-log dir): it follows the exit taken, records exit/success per code node, and a poll that
 found nothing (quiet) leaves no execution row and no run log. Errors are never quiet.
 Graph: Start(1) -> Code(2) ; exit 'work' (output_1) -> Output(3).
@@ -11,7 +11,6 @@ import glob
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -49,8 +48,8 @@ class _NoAgents:
         raise AssertionError('no agent lookup expected')
 
 
-def _python() -> str:
-    return os.environ.get('CODE_NODE_PYTHON') or sys.executable
+def _node_bin() -> str:
+    return os.environ.get('CODE_NODE_NODE') or ('/usr/local/bin/node' if os.access('/usr/local/bin/node', os.X_OK) else 'node')
 
 
 @pytest.fixture
@@ -84,7 +83,7 @@ def _run(env, code, exits, config=None, nodeConfig=None, edges=None, extraNodes=
             {'from_node_id': 1, 'to_node_id': 2, 'from_port': 'output_1'},
             {'from_node_id': 2, 'to_node_id': 3, 'from_port': 'output_1'},
         ]
-    cfg = _deep_merge({'workflow_runs_dir': env['runs'], 'code_nodes': {'python': _python()}}, config or {})
+    cfg = _deep_merge({'workflow_runs_dir': env['runs'], 'code_nodes': {'node': _node_bin()}}, config or {})
     runner = GraphWorkflowRunner(env['db'], _NoAgents(), _NoAgentRunner(), _Graph(nodes, edges), cfg)
     wf = Workflow()
     wf.setId(44)
@@ -100,15 +99,8 @@ def _run_logs(env):
     return glob.glob(env['runs'] + '/*.jsonl')
 
 
-def _skip_old_python(out):
-    err = str(out.get('error') or '')
-    if 'needs Python 3.10+' in err:
-        pytest.skip(err)
-
-
 def test_a_poll_that_found_nothing_leaves_no_trace(env):
     out = _run(env, "def run(input, call_tool):\n    return {'route': 'idle', 'output': 'none'}\n", ['work', 'idle'])
-    _skip_old_python(out)
     assert out['success'] is True, out.get('error')
     assert out['quiet'] is True
     assert out['drain'] is False

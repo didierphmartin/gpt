@@ -42,7 +42,7 @@ test('run() returning route and output -> ok and output_text', () => {
     assert.equal(res.output_text, 'hi');
 });
 
-test('same result as code_node_run.py for text parents', () => {
+test('text parents: the result the former Python runner gave (python3 3.13)', () => {
     const source = [
         'import json',
         'def run(input, call_tool):',
@@ -55,12 +55,11 @@ test('same result as code_node_run.py for text parents', () => {
         parents: [{ name: 'A', text: '{"x": 1}', start: false }, { name: 'B', text: 'plain text', start: false }],
         name: 'Joiner',
     });
-    const py = spawnSync('python3', [path.join(SCRIPT_DIR, 'code_node_run.py'), HARNESS_DIR],
-        { input: JSON.stringify(r), encoding: 'utf8', timeout: 30000 });
-    assert.equal(py.status, 0, py.stderr);
-    const expected = JSON.parse(py.stdout);
-    assert.equal(expected.ok, true, py.stdout);
-    assert.deepEqual(runNode(r), expected);
+    assert.deepEqual(runNode(r), {
+        ok: true, route: 'done',
+        output_text: '{"keys": ["A", "B"], "a": {"x": 1}, "b": "plain text", "node": "Joiner"}',
+        stdout: "got ['A', 'B']\n", tool_calls: [],
+    });
 });
 
 // Escape probes. The code passes check_code (no import statement of a non-stdlib module) and tries every route to
@@ -320,6 +319,9 @@ async function mcpStub() {
                 rs.writeHead(202); rs.end();
             } else if (rq.headers['mcp-session-id'] !== 'sess-1') {
                 rs.writeHead(400); rs.end('no session');
+            } else if (msg.params.name === 'locked') {
+                rs.writeHead(200, { 'Content-Type': 'application/json' });
+                rs.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: 'mailbox_locked' }] } }));
             } else if (msg.params.name === 'echo') {
                 rs.writeHead(200, { 'Content-Type': 'text/event-stream' });
                 rs.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(msg.params.arguments) }] } })}\n\n`);
@@ -366,6 +368,19 @@ test('mcp: a JSON-RPC error is the harness\'s ToolError with the server\'s messa
         assert.equal(res.ok, true, JSON.stringify(res));
         assert.equal(res.route, 'error');
         assert.match(res.output_text, /ToolError: stub\.fail: boom from server/);
+    } finally {
+        await stub.close();
+    }
+});
+
+test('mcp: an isError tool result takes the error exit with the server\'s text (a former Python runner case)', async () => {
+    const stub = await mcpStub();
+    try {
+        const { res } = await runNodeAsync(req('def run(input, call_tool):\n    return {"route": "done", "output": call_tool("stub", "locked", {})}\n',
+            { servers: STUB_SERVERS(stub.url) }));
+        assert.equal(res.ok, true, JSON.stringify(res));
+        assert.equal(res.route, 'error');
+        assert.match(res.output_text, /mailbox_locked/);
     } finally {
         await stub.close();
     }
@@ -458,6 +473,39 @@ test('mcp bridge: a worker that does not answer within timeout_s gives a ToolErr
         assert.ok(Date.now() - t0 < 3000);
     } finally {
         w.cleanup();
+    }
+});
+
+test('mcp bridge: the calls of one run share its timeout_s, each waits only the time left', () => {
+    const w = fakeWorker('/* never answers */');
+    try {
+        const call = mcpBridge({}, 1, { workerPath: w.file });
+        call('stub', 'a', '{}');
+        const t0 = Date.now();
+        assert.deepEqual(JSON.parse(call('stub', 'b', '{}')),
+            { tool_error: "stub.b: MCP server 'stub' did not answer within 1s" });
+        assert.ok(Date.now() - t0 < 300, `second call waited ${Date.now() - t0}ms`);
+        call.begin();   // execute() starts: the deadline is timeout_s from now
+        const t1 = Date.now();
+        call('stub', 'c', '{}');
+        assert.ok(Date.now() - t1 >= 900, `after begin() the call waited ${Date.now() - t1}ms`);
+    } finally {
+        w.cleanup();
+    }
+});
+
+test('mcp bridge: a worker that fails to start gives an error answer, the launcher does not crash', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cn-worker-'));
+    const file = path.join(dir, 'worker.mjs');
+    fs.writeFileSync(file, "throw new Error('worker broke at start');\n");
+    try {
+        const call = mcpBridge({}, 5, { workerPath: file });
+        await new Promise((r) => setTimeout(r, 500));
+        const t0 = Date.now();
+        assert.deepEqual(JSON.parse(call('stub', 'echo', '{}')), { error: 'MCP worker failed: worker broke at start' });
+        assert.ok(Date.now() - t0 < 300);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 

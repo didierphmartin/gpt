@@ -1,9 +1,11 @@
 """Port of backend/src/AgentTeam/Services/CodeNodeExecutor.php.
 
-Runs one code node server-side: backend/scripts/code_node_run.py in a short-lived python3 process,
-the same harness the editor and compiled LangGraph use (the Python backend runs the very same files
-the PHP backend does). The node reaches the user's MCP servers it checked, with their stored headers.
-Switched off with CODE_NODES_SERVER_SIDE=0.
+Runs one code node server-side: backend/scripts/code_node_run.mjs, the harness in Pyodide (as in the editor) under
+a short-lived Node with its permission model on (no fs write, no child process, fs read of the launcher, harness,
+Pyodide and input files only), started with no backend variable in its environment (the Python backend runs the very
+same files the PHP backend does). The node reaches the user's MCP servers it checked, with their stored headers (held
+by the launcher's MCP worker, never by Python). Switched off with CODE_NODES_SERVER_SIDE=0. Node is code_nodes.node
+(CODE_NODE_NODE), 22.13 or later; never python3.
 """
 from __future__ import annotations
 
@@ -17,10 +19,45 @@ from app.config import PHP_BACKEND
 from app.support.phpcompat import php_bool, php_empty, php_strval, php_trim
 from app.services.mcp_endpoint import McpEndpoint
 
-RUNNER = PHP_BACKEND / 'scripts' / 'code_node_run.py'
+SCRIPTS_DIR = PHP_BACKEND / 'scripts'
+# The launcher and its MCP worker, read by Node from SCRIPTS_DIR (code_node_run.mjs nodeFlags).
+SCRIPTS = ['code_node_run.mjs', 'code_node_mcp_worker.mjs']
 HARNESS_DIR = PHP_BACKEND.parent / 'frontend' / 'assets' / 'py'
+PYODIDE_DIR = PHP_BACKEND.parent / 'frontend' / 'vendor' / 'pyodide' / 'v0.27.7'
+# The only variables the launcher gets: what Node itself needs to start.
+CHILD_ENV = ['PATH', 'SYSTEMROOT']
+# code_node_run.mjs OLD_NODE_ERROR: Node missing, or older than 22.13 (it then rejects --permission).
+OLD_NODE_ERROR = 'code nodes on this server need Node.js 22.13 or later (set CODE_NODE_NODE to its path)'
 # Extra seconds beyond the node's own timeout before the process is killed.
 KILL_GRACE_S = 5
+
+
+def _resolve(p: str) -> str:
+    """Node's path.resolve: absolute (from the current folder), `.`, `..` and repeated or trailing `/` removed."""
+    if not p.startswith('/'):
+        p = os.getcwd() + '/' + p
+    parts: list = []
+    for seg in p.split('/'):
+        if seg in ('', '.'):
+            continue
+        if seg == '..':
+            if parts:
+                parts.pop()
+        else:
+            parts.append(seg)
+    return '/' + '/'.join(parts)
+
+
+def _real(p: str) -> str:
+    """The real path of p (macOS /tmp -> /private/tmp); p resolved when it does not exist."""
+    try:
+        return os.path.realpath(p, strict=True)
+    except OSError:
+        return _resolve(p)
+
+
+def _error_result(error: str) -> dict:
+    return {'ok': False, 'error': error, 'stdout': '', 'tool_calls': []}
 
 
 def _object(v) -> dict:
@@ -122,23 +159,58 @@ class CodeNodeExecutor:
             out[CodeNodeEmit.slug(php_strval(r.get('name')))] = {'url': McpEndpoint.internal(php_strval(r.get('url'))), 'headers': _object(headers)}
         return out
 
+    @staticmethod
+    def nodeFlags(scriptDir: str, harnessDir: str, pyodideDir: str, inputPaths: list) -> list:
+        """The node flags for one launch, exactly as code_node_run.mjs nodeFlags() builds them: permission mode, a
+        worker (the MCP worker), no code generation from strings, and read access only to the two scripts, the
+        harness folder, the Pyodide folder (real paths) and each input file as given and by its real path (Node
+        checks the path string it is given). Never fs write, never child process."""
+        paths = [_real(scriptDir) + '/' + s for s in SCRIPTS] + [_real(harnessDir), _real(pyodideDir)]
+        for p in inputPaths:
+            ab = _resolve(str(p))
+            paths += [ab, _real(ab)]
+        return ['--permission', '--allow-worker', '--disallow-code-generation-from-strings'] + [
+            f'--allow-fs-read={p}' for p in dict.fromkeys(paths)]
+
+    @staticmethod
+    def _inputPaths(parents) -> list:
+        """The host path of every parent file the launcher stages (code_node_run.mjs stageFiles: a string `path`)."""
+        out = []
+        for p in parents or []:
+            files = p.get('files') if isinstance(p, dict) else None
+            for f in (files.values() if isinstance(files, dict) else files if isinstance(files, list) else []):
+                if isinstance(f, dict) and isinstance(f.get('path'), str):
+                    out.append(f['path'])
+        return out
+
     def _spawn(self, request: dict, killAfterS: int) -> dict:
         cn = self.config.get('code_nodes') if isinstance(self.config.get('code_nodes'), dict) else {}
-        python = php_strval(cn.get('python') if cn.get('python') is not None else 'python3')
-        if not RUNNER.exists() or not HARNESS_DIR.exists():
-            raise RuntimeError('code node runner files are missing (scripts/code_node_run.py, frontend/assets/py)')
-        cmd = [python, os.path.realpath(RUNNER), os.path.realpath(HARNESS_DIR)]
+        node = php_strval(cn.get('node') if cn.get('node') is not None else 'node')
+        scripts, harness, pyodide = (os.path.realpath(d) for d in (SCRIPTS_DIR, HARNESS_DIR, PYODIDE_DIR))
+        if not os.path.isfile(os.path.join(scripts, SCRIPTS[0])) or not os.path.isdir(harness) \
+                or not os.path.isfile(os.path.join(pyodide, 'pyodide.mjs')):
+            raise RuntimeError('code node runner files are missing (backend/scripts/code_node_run.mjs, frontend/assets/py, '
+                               'frontend/vendor/pyodide/v0.27.7: run scripts/vendor-pyodide.sh)')
+        flags = CodeNodeExecutor.nodeFlags(scripts, harness, pyodide, CodeNodeExecutor._inputPaths(request.get('parents')))
+        for flag in flags:
+            # Node splits --allow-fs-read on commas: such a path cannot be allowed as one file.
+            if ',' in flag:
+                path = flag[len('--allow-fs-read='):]
+                return _error_result(f'code node cannot read {path}: a file path with a comma is not supported on the server')
+        env = {k: os.environ[k] for k in CHILD_ENV if k in os.environ}
+        cmd = [node, *flags, os.path.join(scripts, SCRIPTS[0]), harness, pyodide]
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         except OSError:
-            raise RuntimeError(f'could not start {python} for the code node') from None
+            # The binary did not start (missing, not executable): the Node message, as PHP's failed proc_open.
+            return _error_result(OLD_NODE_ERROR)
         payload = json.dumps(request, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         try:
             stdout, stderr = proc.communicate(payload, timeout=killAfterS)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()
-            return {'ok': False, 'error': f'code node timed out after {killAfterS}s (process killed)', 'stdout': '', 'tool_calls': []}
+            return _error_result(f'code node timed out after {killAfterS}s (process killed)')
         code = proc.returncode
         out = stdout.decode('utf-8', errors='replace')
         err = stderr.decode('utf-8', errors='replace')
@@ -147,10 +219,14 @@ class CodeNodeExecutor:
         except ValueError:
             result = None
         if not isinstance(result, (dict, list)):
+            # Node before 22.13 stops at the flags ("bad option: --permission") before the launcher runs.
+            if 'bad option' in err:
+                return _error_result(OLD_NODE_ERROR)
+            # stderr always carries Node's SecurityWarning about --allow-worker: it is only read when there is no result.
             why = php_trim(err)
             if php_empty(why):
                 why = php_trim(out)
             if php_empty(why):
                 why = f'exit code {code}'
-            return {'ok': False, 'error': 'code node runner failed: ' + why, 'stdout': '', 'tool_calls': []}
+            return _error_result('code node runner failed: ' + why)
         return result

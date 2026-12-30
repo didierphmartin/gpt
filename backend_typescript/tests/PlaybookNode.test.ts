@@ -344,7 +344,7 @@ test('playbook-node/run: a linked node reads its playbook; an unknown link is an
 
 // ---- GraphWorkflowRunner: the playbook node, unattended (GraphWorkflowRunnerPlaybookNodeTest) ----
 
-const python = () => process.env.CODE_NODE_PYTHON || (fs.existsSync('/usr/local/bin/python3') ? '/usr/local/bin/python3' : 'python3');
+const nodeBin = () => process.env.CODE_NODE_NODE || (fs.existsSync('/usr/local/bin/node') ? '/usr/local/bin/node' : 'node');
 
 function sqliteHandler(db: DatabaseSync) {
   return (sqlText: string, params: readonly unknown[]) => {
@@ -379,7 +379,7 @@ async function go(pbConfig: Record<string, any>, codeOutput: string, opts: { wit
     { from_node_id: 3, to_node_id: 4, from_port: 'output_1' },
     { from_node_id: 3, to_node_id: 5, from_port: withExits ? 'output_2' : 'output_1' },
   ];
-  const h = makeRunnerHarness({ nodes, edges, config: { code_nodes: { python: python() } }, extra: sqliteHandler(db) });
+  const h = makeRunnerHarness({ nodes, edges, config: { code_nodes: { node: nodeBin() } }, extra: sqliteHandler(db) });
   h.runner.archiveRunToConversationContexts = async () => {};
   const counter = { factoryCalls: 0 };
   h.runner.makePlaybookNodeRunner = () => {
