@@ -1,0 +1,535 @@
+{
+ "workflow": {
+  "id": 1,
+  "name": "Workflow nodes",
+  "user_id": "7",
+  "orchestration": "workflow",
+  "output_storage_enabled": false,
+  "output_folder": null
+ },
+ "user_id": "7",
+ "graph": {
+  "nodes": [
+   {
+    "id": 1,
+    "workflow_id": 1,
+    "node_type": "start",
+    "agent_id": null,
+    "config": {
+     "type": "start",
+     "name": "Start"
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": "1"
+   },
+   {
+    "id": 2,
+    "workflow_id": 1,
+    "node_type": "agent",
+    "agent_id": null,
+    "config": {
+     "type": "agent",
+     "name": "Triage",
+     "agent_name": "Triage",
+     "instructions": "You are Triage. [user_prompt]",
+     "agent_provider": "openai",
+     "model": "gpt-test",
+     "tools": [],
+     "agent_type": "dispatcher"
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": "2"
+   },
+   {
+    "id": 500000000,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "entry",
+     "name": "First",
+     "workflow_name": "B \"quoted\"",
+     "host_id": 3,
+     "path": [
+      "First"
+     ],
+     "description": "",
+     "documents": [
+      {
+       "name": "brief.md",
+       "path": "brief.md"
+      },
+      {
+       "name": "pic.png",
+       "path": "pic.png",
+       "mimeType": "image/png"
+      }
+     ]
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000006,
+    "workflow_id": 1,
+    "node_type": "agent",
+    "agent_id": null,
+    "config": {
+     "type": "agent",
+     "name": "Writer",
+     "agent_name": "Writer",
+     "instructions": "You are Writer. [user_prompt]",
+     "agent_provider": "openai",
+     "model": "gpt-test",
+     "tools": [],
+     "host_id": 3,
+     "path": [
+      "First"
+     ],
+     "workflow_name": "B \"quoted\"",
+     "prompt_from": 500000000
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000001,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "entry",
+     "name": "Inner",
+     "workflow_name": "C",
+     "host_id": 3,
+     "path": [
+      "First",
+      "Inner"
+     ],
+     "description": "",
+     "documents": [],
+     "prompt_from": 500000000
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000002,
+    "workflow_id": 1,
+    "node_type": "agent",
+    "agent_id": null,
+    "config": {
+     "type": "agent",
+     "name": "Writer",
+     "agent_name": "Writer",
+     "instructions": "You are Writer. [user_prompt]",
+     "agent_provider": "openai",
+     "model": "gpt-test",
+     "tools": [],
+     "host_id": 3,
+     "path": [
+      "First",
+      "Inner"
+     ],
+     "workflow_name": "C",
+     "prompt_from": 500000001
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000003,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "exit",
+     "name": "Inner",
+     "workflow_name": "C",
+     "host_id": 3,
+     "path": [
+      "First",
+      "Inner"
+     ],
+     "entry_id": 500000001,
+     "prompt_from": 500000000
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000007,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "exit",
+     "name": "First",
+     "workflow_name": "B \"quoted\"",
+     "host_id": 3,
+     "path": [
+      "First"
+     ],
+     "entry_id": 500000000
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 4,
+    "workflow_id": 1,
+    "node_type": "agent",
+    "agent_id": null,
+    "config": {
+     "type": "agent",
+     "name": "Writer",
+     "agent_name": "Writer",
+     "instructions": "You are Writer. [user_prompt]",
+     "agent_provider": "openai",
+     "model": "gpt-test",
+     "tools": []
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": "4"
+   },
+   {
+    "id": 500000014,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "entry",
+     "name": "Second",
+     "workflow_name": "B \"quoted\"",
+     "host_id": 5,
+     "path": [
+      "Second"
+     ],
+     "description": "",
+     "documents": [
+      {
+       "name": "brief.md",
+       "path": "brief.md"
+      },
+      {
+       "name": "pic.png",
+       "path": "pic.png",
+       "mimeType": "image/png"
+      }
+     ]
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000020,
+    "workflow_id": 1,
+    "node_type": "agent",
+    "agent_id": null,
+    "config": {
+     "type": "agent",
+     "name": "Writer",
+     "agent_name": "Writer",
+     "instructions": "You are Writer. [user_prompt]",
+     "agent_provider": "openai",
+     "model": "gpt-test",
+     "tools": [],
+     "host_id": 5,
+     "path": [
+      "Second"
+     ],
+     "workflow_name": "B \"quoted\"",
+     "prompt_from": 500000014
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000015,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "entry",
+     "name": "Inner",
+     "workflow_name": "C",
+     "host_id": 5,
+     "path": [
+      "Second",
+      "Inner"
+     ],
+     "description": "",
+     "documents": [],
+     "prompt_from": 500000014
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000016,
+    "workflow_id": 1,
+    "node_type": "agent",
+    "agent_id": null,
+    "config": {
+     "type": "agent",
+     "name": "Writer",
+     "agent_name": "Writer",
+     "instructions": "You are Writer. [user_prompt]",
+     "agent_provider": "openai",
+     "model": "gpt-test",
+     "tools": [],
+     "host_id": 5,
+     "path": [
+      "Second",
+      "Inner"
+     ],
+     "workflow_name": "C",
+     "prompt_from": 500000015
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000017,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "exit",
+     "name": "Inner",
+     "workflow_name": "C",
+     "host_id": 5,
+     "path": [
+      "Second",
+      "Inner"
+     ],
+     "entry_id": 500000015,
+     "prompt_from": 500000014
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000021,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "exit",
+     "name": "Second",
+     "workflow_name": "B \"quoted\"",
+     "host_id": 5,
+     "path": [
+      "Second"
+     ],
+     "entry_id": 500000014
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 6,
+    "workflow_id": 1,
+    "node_type": "output",
+    "agent_id": null,
+    "config": {
+     "type": "output",
+     "name": "Out"
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": "6"
+   }
+  ],
+  "edges": [
+   {
+    "id": 100,
+    "workflow_id": 1,
+    "from_node_id": 1,
+    "to_node_id": 2,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 101,
+    "workflow_id": 1,
+    "from_node_id": 2,
+    "to_node_id": 500000000,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 102,
+    "workflow_id": 1,
+    "from_node_id": 2,
+    "to_node_id": 4,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 103,
+    "workflow_id": 1,
+    "from_node_id": 500000007,
+    "to_node_id": 500000014,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 104,
+    "workflow_id": 1,
+    "from_node_id": 4,
+    "to_node_id": 6,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 105,
+    "workflow_id": 1,
+    "from_node_id": 500000021,
+    "to_node_id": 6,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000008,
+    "workflow_id": 1,
+    "from_node_id": 500000000,
+    "to_node_id": 500000006,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000009,
+    "workflow_id": 1,
+    "from_node_id": 500000006,
+    "to_node_id": 500000001,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000010,
+    "workflow_id": 1,
+    "from_node_id": 500000000,
+    "to_node_id": 500000007,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000011,
+    "workflow_id": 1,
+    "from_node_id": 500000003,
+    "to_node_id": 500000007,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000012,
+    "workflow_id": 1,
+    "from_node_id": 500000001,
+    "to_node_id": 500000002,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000013,
+    "workflow_id": 1,
+    "from_node_id": 500000002,
+    "to_node_id": 500000003,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000022,
+    "workflow_id": 1,
+    "from_node_id": 500000014,
+    "to_node_id": 500000020,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000023,
+    "workflow_id": 1,
+    "from_node_id": 500000020,
+    "to_node_id": 500000015,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000024,
+    "workflow_id": 1,
+    "from_node_id": 500000014,
+    "to_node_id": 500000021,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000025,
+    "workflow_id": 1,
+    "from_node_id": 500000017,
+    "to_node_id": 500000021,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000026,
+    "workflow_id": 1,
+    "from_node_id": 500000015,
+    "to_node_id": 500000016,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000027,
+    "workflow_id": 1,
+    "from_node_id": 500000016,
+    "to_node_id": 500000017,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   }
+  ]
+ },
+ "document_store": {
+  "user_folder": "maf_wfnode"
+ }
+}

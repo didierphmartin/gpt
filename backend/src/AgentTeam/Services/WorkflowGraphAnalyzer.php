@@ -530,7 +530,9 @@ class WorkflowGraphAnalyzer
                     continue;
                 }
                 $child = $byId[$to] ?? null;
-                if (!is_array($child) || !in_array(self::typeOf($child), ['agent', 'agent-template', 'playbook', 'code'], true)) {
+                // A Workflow node is a branch too: its entry (WorkflowNodeGraph), as DispatchRouting has it.
+                $isEntry = is_array($child) && self::typeOf($child) === 'passthrough' && ($child['config']['role'] ?? '') === 'entry';
+                if (!is_array($child) || (!$isEntry && !in_array(self::typeOf($child), ['agent', 'agent-template', 'playbook', 'code'], true))) {
                     continue;
                 }
                 $targets[] = ['id' => $to, 'name' => self::displayNameOf($child, $analyzed, $to)];
@@ -622,7 +624,8 @@ class WorkflowGraphAnalyzer
                 $d['dispatch'] = array_values($x['dispatch']);
             } elseif (in_array($t, ['agent', 'agent-template'], true) && (string) ($c['agent_type'] ?? '') === 'dispatcher') {
                 $d['dispatch'] = array_map($nameOf, array_values(array_filter($children[$id] ?? [],
-                    fn($ch) => in_array(self::typeOf($byId[$ch] ?? []), ['agent', 'agent-template', 'playbook', 'code'], true))));
+                    fn($ch) => in_array(self::typeOf($byId[$ch] ?? []), ['agent', 'agent-template', 'playbook', 'code'], true)
+                        || (self::typeOf($byId[$ch] ?? []) === 'passthrough' && ($byId[$ch]['config']['role'] ?? '') === 'entry'))));
             }
             if ($t === 'playbook') {
                 $text = is_string($c['playbook'] ?? null) ? $c['playbook'] : '';

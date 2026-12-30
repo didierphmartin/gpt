@@ -81,8 +81,8 @@ async function generate(target: string): Promise<any> {
   }
 }
 
-// LangGraph compiles Workflow nodes: it no longer refuses them.
-for (const target of TARGETS.filter((t) => t !== 'LangGraph')) {
+// LangGraph and MAF compile Workflow nodes: they no longer refuse them (MafWorkflowNode.test.ts).
+for (const target of TARGETS.filter((t) => t !== 'LangGraph' && t !== 'Microsoft Agent Framework')) {
   test(`testEachGeneratorRefuses (${target})`, async () => {
     if (target === 'Google ADK') {   // compiles them (ADKWorkflowNodes; AdkWorkflowNodesParity compares the bytes)
       const sqlite = installSqliteDb();

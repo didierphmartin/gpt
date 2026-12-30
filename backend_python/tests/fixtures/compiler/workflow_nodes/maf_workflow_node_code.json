@@ -1,0 +1,147 @@
+{
+ "workflow": {
+  "id": 1,
+  "name": "Workflow nodes",
+  "user_id": "7",
+  "orchestration": "workflow",
+  "output_storage_enabled": false,
+  "output_folder": null
+ },
+ "user_id": "7",
+ "graph": {
+  "nodes": [
+   {
+    "id": 1,
+    "workflow_id": 1,
+    "node_type": "start",
+    "agent_id": null,
+    "config": {
+     "type": "start",
+     "name": "Start"
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": "1"
+   },
+   {
+    "id": 500000000,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "entry",
+     "name": "W",
+     "workflow_name": "B",
+     "host_id": 2,
+     "path": [
+      "W"
+     ],
+     "description": "",
+     "documents": []
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000001,
+    "workflow_id": 1,
+    "node_type": "code",
+    "agent_id": null,
+    "config": {
+     "type": "code",
+     "name": "Echo",
+     "code": "def run(input, call_tool):\n    return input\n",
+     "exits": [
+      "next"
+     ],
+     "mcp_servers": [],
+     "host_id": 2,
+     "path": [
+      "W"
+     ],
+     "workflow_name": "B",
+     "prompt_from": 500000000
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 500000002,
+    "workflow_id": 1,
+    "node_type": "passthrough",
+    "agent_id": null,
+    "config": {
+     "type": "passthrough",
+     "role": "exit",
+     "name": "W",
+     "workflow_name": "B",
+     "host_id": 2,
+     "path": [
+      "W"
+     ],
+     "entry_id": 500000000
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": null
+   },
+   {
+    "id": 3,
+    "workflow_id": 1,
+    "node_type": "output",
+    "agent_id": null,
+    "config": {
+     "type": "output",
+     "name": "Out"
+    },
+    "pos_x": 0,
+    "pos_y": 0,
+    "drawflow_node_id": "3"
+   }
+  ],
+  "edges": [
+   {
+    "id": 100,
+    "workflow_id": 1,
+    "from_node_id": 1,
+    "to_node_id": 500000000,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 101,
+    "workflow_id": 1,
+    "from_node_id": 500000002,
+    "to_node_id": 3,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000003,
+    "workflow_id": 1,
+    "from_node_id": 500000000,
+    "to_node_id": 500000001,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   },
+   {
+    "id": 500000004,
+    "workflow_id": 1,
+    "from_node_id": 500000001,
+    "to_node_id": 500000002,
+    "from_port": "output_1",
+    "to_port": "input_1",
+    "condition_expr": null
+   }
+  ]
+ },
+ "document_store": {
+  "user_folder": "maf_wfnode"
+ }
+}

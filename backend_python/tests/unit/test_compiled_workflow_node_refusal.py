@@ -58,8 +58,8 @@ class AgentRepo:
         return None
 
 
-# LangGraph compiles Workflow nodes: it no longer refuses them.
-REFUSING = [(t, c) for t, c in TARGETS if t != 'LangGraph']
+# LangGraph and MAF compile Workflow nodes: they no longer refuse them (test_maf_workflow_node_differential).
+REFUSING = [(t, c) for t, c in TARGETS if t != 'LangGraph' and c is not MAFGenerator]
 
 
 @pytest.mark.parametrize('target,cls', REFUSING, ids=[t for t, _ in REFUSING])

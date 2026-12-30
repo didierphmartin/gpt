@@ -466,7 +466,9 @@ export class GraphAnalyzer {
         const to = strval(coalesce(dig(e, 'to'), dig(e, 'to_node_id'), ''));
         if (from !== nid || to === '') continue;
         const child = dig(byId, to);
-        if (!is_array(child) || !in_array(GraphAnalyzer.typeOf(child), ['agent', 'agent-template', 'playbook', 'code'], true)) continue;
+        // A Workflow node is a branch too: its entry (WorkflowNodeGraph), as DispatchRouting has it.
+        const isEntry = is_array(child) && GraphAnalyzer.typeOf(child) === 'passthrough' && dig(child, 'config', 'role') === 'entry';
+        if (!is_array(child) || (!isEntry && !in_array(GraphAnalyzer.typeOf(child), ['agent', 'agent-template', 'playbook', 'code'], true))) continue;
         targets.push({ id: to, name: GraphAnalyzer.displayNameOf(child, analyzed, to) });
         routedBy[to] = nid;
       }
@@ -568,7 +570,8 @@ export class GraphAnalyzer {
         d.dispatch = values(x['dispatch']);
       } else if (in_array(t, ['agent', 'agent-template'], true) && strval(coalesce(dig(c, 'agent_type'), '')) === 'dispatcher') {
         d.dispatch = (children.get(id) ?? [])
-          .filter((ch) => in_array(GraphAnalyzer.typeOf(coalesce(dig(byId, ch), [])), ['agent', 'agent-template', 'playbook', 'code'], true))
+          .filter((ch) => in_array(GraphAnalyzer.typeOf(coalesce(dig(byId, ch), [])), ['agent', 'agent-template', 'playbook', 'code'], true)
+            || (GraphAnalyzer.typeOf(coalesce(dig(byId, ch), [])) === 'passthrough' && dig(byId, ch, 'config', 'role') === 'entry'))
           .map(nameOf);
       }
       if (t === 'playbook') {

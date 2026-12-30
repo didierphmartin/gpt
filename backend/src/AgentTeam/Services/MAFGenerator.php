@@ -34,12 +34,17 @@ class MAFGenerator
     public function generate(int $workflowId, ?string $userId = null): array
     {
         $analyzed = $this->analyzeWorkflow($workflowId, $userId);
+        [$analyzed, $nestedFiles] = MAFWorkflowNodeEmit::documents($analyzed, $this->startDocuments);
         $filename = self::filename($analyzed);
-        return CompiledArchitectureDoc::attach([
+        $packageFiles = array_merge(CompiledPackage::singleFiles($analyzed, MAFWorkflowNodeEmit::target(self::TARGET, $analyzed),
+            $filename), $nestedFiles);
+        $result = CompiledArchitectureDoc::attach([
             'filename' => $filename,
             'code'     => self::emitMaf($analyzed),
-            'package_files' => CompiledPackage::singleFiles($analyzed, self::TARGET, $filename),
+            'package_files' => $packageFiles,
         ], $analyzed, 'maf', 'single');
+        $result['package_files'] = MAFWorkflowNodeEmit::readme($result['package_files'], $analyzed);
+        return $result;
     }
 
     /** The single file's name: <workflow>_maf.py. */
@@ -63,7 +68,7 @@ class MAFGenerator
                 . 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             );
         }
-        WorkflowGraphAnalyzer::refuseWorkflowNodes($this->graphRepo->getGraph($workflowId), $loopTarget);
+        WorkflowGraphAnalyzer::refuseWorkflowNodes($this->graphRepo->getGraph($workflowId), $loopTarget, true);
         $analyzer = new WorkflowGraphAnalyzer($this->db, $this->workflowRepo, $this->graphRepo, $this->agentRepo);
         $analyzed = $analyzer->analyze($workflowId, $userId);
         WorkflowGraphAnalyzer::refuseLoops($analyzed, $loopTarget);
@@ -125,24 +130,33 @@ class MAFGenerator
         CompiledA2AEmit::refuse($analyzed);
         $docs = LangGraphPackage::startDocuments($analyzed['startDocuments'] ?? [], $this->startDocuments);
         $analyzed['startDocuments'] = $docs['docs'];
-        return self::a2aPackage($analyzed, $docs['files'], $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot());
+        [$analyzed, $nestedFiles] = MAFWorkflowNodeEmit::documents($analyzed, $this->startDocuments);
+        return self::a2aPackage($analyzed, array_merge($docs['files'], $nestedFiles),
+            $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot());
     }
 
     /** The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files. */
     public static function a2aPackage(array $analyzed, array $documentFiles = [], string|\Closure|null $skillsRoot = null): array
     {
         CompiledA2AEmit::refuse($analyzed);
+        $nested = MAFWorkflowNodeEmit::facts($analyzed)['nested'];
         $analyzed['package'] = true;
         $schemaNodes = self::schemaNodes($analyzed);
         $runNodes = [];
         foreach (CompiledA2AEmit::layout($analyzed) as $nid => $_) {
             $runNodes[$nid] = isset($schemaNodes[(string) $nid]) ? self::withOutputSchemaA2A(self::A2A_RUN_NODE) : self::A2A_RUN_NODE;
+            if (isset($nested[(string) $nid])) {
+                $runNodes[$nid] = MAFWorkflowNodeEmit::a2aRunNode($runNodes[$nid]);
+            }
         }
         $files = CompiledPackage::files($analyzed, $skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $documentFiles,
-            self::TARGET, 'a2a');
+            MAFWorkflowNodeEmit::target(self::TARGET, $analyzed), 'a2a');
         $pkg = CompiledA2AEmit::package($analyzed, self::packageFiles($analyzed), $runNodes, $files,
             preg_replace('/[^a-z0-9_]+/i', '_', strtolower((string) $analyzed['workflow']['name'])) . '_maf_a2a', 'Microsoft Agent Framework');
-        if (count(self::outputIds($analyzed)) > 1) {
+        if (MAFWorkflowNodeEmit::has($analyzed)) {
+            $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
+                ? ['code' => MAFWorkflowNodeEmit::orchestrator($f['code'], $analyzed)] + $f : $f, $pkg['files']);
+        } elseif (count(self::outputIds($analyzed)) > 1) {
             $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
                 ? ['code' => self::withSeveralOutputsA2A($f['code'], $analyzed)] + $f : $f, $pkg['files']);
         }
@@ -153,7 +167,9 @@ class MAFGenerator
             $pkg['files'] = array_map(fn($f) => $f['path'] === 'orchestrator.py'
                 ? ['code' => self::withCopilotBridgeStart($f['code'], 'the A2A orchestrator')] + $f : $f, $pkg['files']);
         }
-        return CompiledArchitectureDoc::attach($pkg, $analyzed, 'maf', 'a2a');
+        $pkg = CompiledArchitectureDoc::attach($pkg, $analyzed, 'maf', 'a2a');
+        $pkg['files'] = MAFWorkflowNodeEmit::readme($pkg['files'], $analyzed);
+        return $pkg;
     }
 
     /**
@@ -532,6 +548,7 @@ PY;
         $analyzed['package'] = true;
         $docs = LangGraphPackage::startDocuments($analyzed['startDocuments'] ?? [], $this->startDocuments);
         $analyzed['startDocuments'] = $docs['docs'];
+        [$analyzed, $nestedFiles] = MAFWorkflowNodeEmit::documents($analyzed, $this->startDocuments);
         [$workflowPy, $commonPy, $nodeFiles] = self::packageFiles($analyzed);
         $pkg = RunServerEmitter::package(
             ['code' => $workflowPy],
@@ -542,8 +559,11 @@ PY;
             true   // api.py also runs the Start's cron / watch loop: POST /listen, GET /live
         );
         $pkg['files'] = array_merge($pkg['files'], $nodeFiles, CompiledPackage::files($analyzed,
-            $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), $docs['files'], self::TARGET));
-        return CompiledArchitectureDoc::attach($pkg, $analyzed, 'maf', 'modular');
+            $this->skillsRoot ?? LangGraphPackage::defaultSkillsRoot(), array_merge($docs['files'], $nestedFiles),
+            MAFWorkflowNodeEmit::target(self::TARGET, $analyzed)));
+        $pkg = CompiledArchitectureDoc::attach($pkg, $analyzed, 'maf', 'modular');
+        $pkg['files'] = MAFWorkflowNodeEmit::readme($pkg['files'], $analyzed);
+        return $pkg;
     }
 
     public static function emitMaf(array $analyzed): string
@@ -673,7 +693,17 @@ PY;
             'the graph node implementations (fan-in barrier -> agent -> skills).',
             'To change a node\'s provider/model/tools: edit the workflow in the',
             'editor and re-generate — do not hand-edit AGENTS.');
-        $parts[] = $schemas ? self::withOutputSchemaExecutor(self::agentsBlock($analyzed)) : self::agentsBlock($analyzed);
+        $executors = $schemas ? self::withOutputSchemaExecutor(self::agentsBlock($analyzed)) : self::agentsBlock($analyzed);
+        $nested = MAFWorkflowNodeEmit::has($analyzed);   // Workflow nodes (expanded): their entries, exits and nodes
+        $parts[] = $nested ? MAFWorkflowNodeEmit::executors($executors) : $executors;
+        if ($nested) {
+            $parts[] = self::banner('WORKFLOW NODES',
+                'A workflow used as a step: an entry, a copy of its nodes and an',
+                'exit. Inside it the "original request" is what the entry received,',
+                'a failure names the workflow and the node, and ending without',
+                'reaching the exit fails the run.');
+            $parts[] = MAFWorkflowNodeEmit::block($analyzed);
+        }
         // globalsBlock MUST precede orchestrationBlock: DEFAULT_PROMPT is used as
         // the default parameter value in `main()`'s signature, which Python resolves
         // at def-execution time (when the `async def main` line runs), so it must
@@ -694,7 +724,7 @@ PY;
             'terminal output unmodified. The CLI entry below is the only',
             'caller inside this file; api.py (the compiled package) is the',
             'other.');
-        $parts[] = self::runWorkflowBlock();
+        $parts[] = $nested ? MAFWorkflowNodeEmit::runWorkflow(self::runWorkflowBlock()) : self::runWorkflowBlock();
         $parts[] = !empty($analyzed['package']) ? CompiledRuntimeEmit::packageListenBlock(<<<'PY'
 def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): run_workflow prints the banner (ProgressReporter.begin)."""
@@ -1080,7 +1110,7 @@ TXT;
             'target' => 'Microsoft Agent Framework (Python) -- WorkflowBuilder graph, one Executor per node',
             'dispatch_supported' => true,
             'workflow' => $analyzed['workflow'],
-            'nodes' => PlaybookEmit::docNodes($analyzed),
+            'nodes' => MAFWorkflowNodeEmit::docNodes(PlaybookEmit::docNodes($analyzed), $analyzed),
             'edges' => array_map(fn($e) => [$e['from'], $e['to']], (array) ($analyzed['edges'] ?? [])),
             'layers' => $analyzed['layers'] ?? [],
             'data_flow' => self::dataFlowDoc(),
@@ -2394,6 +2424,12 @@ PY;
         foreach ((array) ($analyzed['code'] ?? []) as $cid => $cd) {
             $pbLabels[(string) $cid] = ['name' => (string) $cd['display']];
         }
+        // A workflow used as a step: its entry and exit are executors too.
+        $nested = MAFWorkflowNodeEmit::facts($analyzed);
+        $exitNames = array_column($nested['exits'], 3, 0);
+        foreach ($nested['entries'] + array_map(fn($n) => ['name' => $n], $exitNames) as $wid => $w) {
+            $pbLabels[(string) $wid] = ['name' => (string) $w['name']];
+        }
         foreach ($analyzed['agents'] + $pbLabels as $id => $ag) {
             $label = (string) ($ag['name'] ?? ('node ' . $id));
             $displayName[(string) $id] = $label;
@@ -2436,7 +2472,14 @@ PY;
                     // other agent node stays an ordinary AgentNodeExecutor. The
                     // edges are unchanged either way -- the choice travels in the
                     // message, not in the topology (see DispatcherNodeExecutor).
-                    if (isset($analyzed['code'][$key])) {
+                    if (isset($nested['entries'][$key]) || isset($exitNames[$key])) {
+                        $entry = isset($nested['entries'][$key]);
+                        $inst[] = '    ' . $vars[$key] . ($entry ? ' = WorkflowEntryExecutor(node_id=' : ' = WorkflowExitExecutor(node_id=')
+                            . PythonEmitHelpers::pyStr($key) . ', parents=' . $pPy . ', id=' . PythonEmitHelpers::pyStr($vars[$key])
+                            . ($entry ? '' : ', name=' . PythonEmitHelpers::pyStr((string) $exitNames[$key])) . ')'
+                            . '  # workflow "' . str_replace(['"', "\n"], ["'", ' '], $nested['nested'][$key]['workflow']) . '" -- '
+                            . ($entry ? 'ENTRY' : 'EXIT');
+                    } elseif (isset($analyzed['code'][$key])) {
                         $inst[] = '    ' . $vars[$key] . ' = CodeNodeExecutor(node_id=' . PythonEmitHelpers::pyStr($key)
                             . ', parents=' . $pPy . ', id=' . PythonEmitHelpers::pyStr($vars[$key]) . ')'
                             . '  # "' . str_replace('"', "'", $displayName[$key]) . '" -- CODE';
@@ -2456,6 +2499,10 @@ PY;
                         $inst[] = '    ' . $vars[$key] . ' = AgentNodeExecutor(node_id=' . PythonEmitHelpers::pyStr($key)
                             . ', parents=' . $pPy . ', id=' . PythonEmitHelpers::pyStr($vars[$key]) . ')'
                             . '  # "' . str_replace('"', "'", $displayName[$key]) . '"';
+                    }
+                    if (isset($nested['nested'][$key])) {   // a node inside a workflow: its failure names both
+                        $inst[array_key_last($inst)] = preg_replace('/= (Agent|Dispatcher|Code|Playbook)NodeExecutor\(/',
+                            '= Nested$1NodeExecutor(', $inst[array_key_last($inst)]);
                     }
                 }
             }

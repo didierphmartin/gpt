@@ -120,11 +120,11 @@ final class CompiledWorkflowNodeRefusalTest extends TestCase
         return $db;
     }
 
-    /** The targets that do not compile Workflow nodes yet (LangGraph does: LangGraphWorkflowNodeTest).
+    /** The targets that do not compile Workflow nodes yet (LangGraphWorkflowNodeTest, MafWorkflowNodeTest).
      *  @return array<string,array{string}> */
     public static function refusingTargets(): array
     {
-        return array_diff_key(self::targets(), ['langgraph' => true]);
+        return array_diff_key(self::targets(), ['langgraph' => true, 'maf' => true]);
     }
 
     /** @dataProvider refusingTargets */

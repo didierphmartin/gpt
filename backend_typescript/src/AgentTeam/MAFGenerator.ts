@@ -12,6 +12,7 @@ import { CompiledA2AEmit } from './compiler/CompiledA2AEmit';
 import { CompiledArchitectureDoc } from './compiler/CompiledArchitectureDoc';
 import { CompiledPackage, CompiledTarget } from './compiler/CompiledPackage';
 import { PlaybookEmit } from './compiler/PlaybookEmit';
+import { MAFWorkflowNodeEmit } from './compiler/MAFWorkflowNodeEmit';
 import { CodeNodeEmit } from './CodeNodeEmit';
 import { CopilotCompile } from './compiler/CopilotCompile';
 import { OutputSchemaCompile } from './compiler/OutputSchemaCompile';
@@ -98,13 +99,16 @@ export class MAFGenerator {
   }
 
   async generate(workflowId: number, userId: string | null = null): Promise<any> {
-    const analyzed = await this.analyzeWorkflow(workflowId, userId);
+    const [analyzed, nestedFiles] = MAFWorkflowNodeEmit.documents(await this.analyzeWorkflow(workflowId, userId), this.startDocuments);
     const filename = MAFGenerator.filename(analyzed);
-    return CompiledArchitectureDoc.attach({
+    const single = CompiledPackage.singleFiles(analyzed, MAFWorkflowNodeEmit.target(MAFGenerator.TARGET, analyzed), filename);
+    const result: any = CompiledArchitectureDoc.attach({
       filename,
       code: MAFGenerator.emitMaf(analyzed),
-      package_files: CompiledPackage.singleFiles(analyzed, MAFGenerator.TARGET, filename),
+      package_files: array_merge(single, nestedFiles),
     }, analyzed, 'maf', 'single');
+    result['package_files'] = MAFWorkflowNodeEmit.readme(result['package_files'], analyzed);
+    return result;
   }
 
   /** The single file's name: <workflow>_maf.py. */
@@ -126,7 +130,7 @@ export class MAFGenerator {
         + 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.',
       );
     }
-    GraphAnalyzer.refuseWorkflowNodes(await this.graphRepo.getGraph(workflowId), loopTarget);
+    GraphAnalyzer.refuseWorkflowNodes(await this.graphRepo.getGraph(workflowId), loopTarget, true);
     const analyzer = new GraphAnalyzer(this.workflowRepo, this.graphRepo, this.agentRepo);
     const analyzed: any = await analyzer.analyze(workflowId, userId);
     GraphAnalyzer.refuseLoops(analyzed, loopTarget);
@@ -181,22 +185,29 @@ export class MAFGenerator {
     CompiledA2AEmit.refuse(analyzed);
     const docs = LangGraphPackage.startDocuments(analyzed['startDocuments'] ?? [], this.startDocuments);
     analyzed['startDocuments'] = docs.docs;
-    return MAFGenerator.a2aPackage(analyzed, docs.files, this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot());
+    const [nested, nestedFiles] = MAFWorkflowNodeEmit.documents(analyzed, this.startDocuments);
+    return MAFGenerator.a2aPackage(nested, array_merge(docs.files, nestedFiles), this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot());
   }
 
   /** The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files. */
   static async a2aPackage(analyzedIn: any, documentFiles: any = [], skillsRoot: SkillsRoot | null = null): Promise<any> {
     CompiledA2AEmit.refuse(analyzedIn);
     const analyzed = copyOf(analyzedIn);
+    const nested = MAFWorkflowNodeEmit.facts(analyzed).nested;
     analyzed['package'] = true;
     const schemaNodes = MAFGenerator.schemaNodes(analyzed);
-    const runNodes = oarr(entries(CompiledA2AEmit.layout(analyzed)).map(([nid]) => [nid,
-      has(schemaNodes, strval(nid)) ? MAFGenerator.withOutputSchemaA2A(MAFGenerator.A2A_RUN_NODE) : MAFGenerator.A2A_RUN_NODE] as [string, string]));
+    const runNodes = oarr(entries(CompiledA2AEmit.layout(analyzed)).map(([nid]) => {
+      const runNode = has(schemaNodes, strval(nid)) ? MAFGenerator.withOutputSchemaA2A(MAFGenerator.A2A_RUN_NODE) : MAFGenerator.A2A_RUN_NODE;
+      return [nid, has(nested, strval(nid)) ? MAFWorkflowNodeEmit.a2aRunNode(runNode) : runNode] as [string, string];
+    }));
     const files = await CompiledPackage.files(analyzed, skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), documentFiles,
-      MAFGenerator.TARGET, 'a2a');
+      MAFWorkflowNodeEmit.target(MAFGenerator.TARGET, analyzed), 'a2a');
     const pkg: any = CompiledA2AEmit.package(analyzed, MAFGenerator.packageFiles(analyzed), runNodes, files,
       preg_replace('/[^a-z0-9_]+/i', '_', strtolower(strval(analyzed['workflow']['name']))) + '_maf_a2a', 'Microsoft Agent Framework');
-    if (MAFGenerator.outputIds(analyzed).length > 1) {
+    if (MAFWorkflowNodeEmit.has(analyzed)) {
+      pkg['files'] = values(pkg['files']).map((f: any) => (f['path'] === 'orchestrator.py'
+        ? { ...f, code: MAFWorkflowNodeEmit.orchestrator(f['code'], analyzed) } : f));
+    } else if (MAFGenerator.outputIds(analyzed).length > 1) {
       pkg['files'] = values(pkg['files']).map((f: any) => (f['path'] === 'orchestrator.py'
         ? { ...f, code: MAFGenerator.withSeveralOutputsA2A(f['code'], analyzed) } : f));
     }
@@ -210,7 +221,9 @@ export class MAFGenerator {
         return { code: MAFGenerator.withCopilotBridgeStart(code, 'the A2A orchestrator'), ...rest };
       });
     }
-    return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a');
+    const result: any = CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a');
+    result['files'] = MAFWorkflowNodeEmit.readme(result['files'], analyzed);
+    return result;
   }
 
   /**
@@ -558,6 +571,7 @@ def _cli_end(output: str) -> None:
     analyzed['package'] = true;
     const docs = LangGraphPackage.startDocuments(analyzed['startDocuments'] ?? [], this.startDocuments);
     analyzed['startDocuments'] = docs.docs;
+    const [, nestedFiles] = MAFWorkflowNodeEmit.documents(analyzed, this.startDocuments);
     const [workflowPy, commonPy, nodeFiles] = MAFGenerator.packageFiles(analyzed);
     const pkg: any = RunServerEmitter.package(
       { code: workflowPy },
@@ -568,8 +582,11 @@ def _cli_end(output: str) -> None:
       true,   // api.py also runs the Start's cron / watch loop: POST /listen, GET /live
     );
     pkg['files'] = array_merge(pkg['files'], nodeFiles, await CompiledPackage.files(analyzed,
-      this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), docs.files, MAFGenerator.TARGET));
-    return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'modular');
+      this.skillsRoot ?? LangGraphPackage.defaultSkillsRoot(), array_merge(docs.files, nestedFiles),
+      MAFWorkflowNodeEmit.target(MAFGenerator.TARGET, analyzed)));
+    const result: any = CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'modular');
+    result['files'] = MAFWorkflowNodeEmit.readme(result['files'], analyzed);
+    return result;
   }
 
   static emitMaf(analyzed: any): string {
@@ -694,7 +711,17 @@ def _cli_end(output: str) -> None:
       'the graph node implementations (fan-in barrier -> agent -> skills).',
       'To change a node\'s provider/model/tools: edit the workflow in the',
       'editor and re-generate — do not hand-edit AGENTS.'));
-    parts.push(schemas ? MAFGenerator.withOutputSchemaExecutor(MAFGenerator.agentsBlock(analyzed) as string) : MAFGenerator.agentsBlock(analyzed) as string);
+    const executors = schemas ? MAFGenerator.withOutputSchemaExecutor(MAFGenerator.agentsBlock(analyzed) as string) : MAFGenerator.agentsBlock(analyzed) as string;
+    const nested = MAFWorkflowNodeEmit.has(analyzed);   // Workflow nodes (expanded): their entries, exits and nodes
+    parts.push(nested ? MAFWorkflowNodeEmit.executors(executors) : executors);
+    if (nested) {
+      parts.push(B('WORKFLOW NODES',
+        'A workflow used as a step: an entry, a copy of its nodes and an',
+        'exit. Inside it the "original request" is what the entry received,',
+        'a failure names the workflow and the node, and ending without',
+        'reaching the exit fails the run.'));
+      parts.push(MAFWorkflowNodeEmit.block(analyzed));
+    }
     // globalsBlock MUST precede orchestrationBlock: DEFAULT_PROMPT is used as
     // the default parameter value in `main()`'s signature, which Python resolves
     // at def-execution time (when the `async def main` line runs), so it must
@@ -715,7 +742,7 @@ def _cli_end(output: str) -> None:
       'terminal output unmodified. The CLI entry below is the only',
       'caller inside this file; api.py (the compiled package) is the',
       'other.'));
-    parts.push(MAFGenerator.runWorkflowBlock());
+    parts.push(nested ? MAFWorkflowNodeEmit.runWorkflow(MAFGenerator.runWorkflowBlock()) : MAFGenerator.runWorkflowBlock());
     parts.push(!empty(analyzed['package']) ? CompiledRuntimeEmit.packageListenBlock(MAFGenerator.CLI_HOOKS) : MAFGenerator.entryBlock());
     return [array_slice(parts, 0, workflowFrom), array_slice(parts, workflowFrom)];
   }
@@ -1053,7 +1080,7 @@ FILE MAP (in emission order)
       ['target', 'Microsoft Agent Framework (Python) -- WorkflowBuilder graph, one Executor per node'],
       ['dispatch_supported', true],
       ['workflow', analyzed['workflow']],
-      ['nodes', PlaybookEmit.docNodes(analyzed)],
+      ['nodes', MAFWorkflowNodeEmit.docNodes(PlaybookEmit.docNodes(analyzed), analyzed)],
       ['edges', array_map((e: any) => [e['from'], e['to']], toArr(analyzed['edges'] ?? []))],
       ['layers', analyzed['layers'] ?? []],
       ['data_flow', MAFGenerator.dataFlowDoc()],
@@ -2303,6 +2330,11 @@ class OutputNodeExecutor(Executor):
     for (const [cid, cd] of entries(toArr(analyzed['code'] ?? []))) {
       pbLabels[strval(cid)] = { name: strval(cd['display']) };
     }
+    // A workflow used as a step: its entry and exit are executors too.
+    const nested = MAFWorkflowNodeEmit.facts(analyzed);
+    const exitNames = new Map<string, string>(nested.exits.map((e: any[]) => [e[0], e[3]]));
+    for (const [wid, w] of entries<any>(nested.entries)) pbLabels[strval(wid)] = { name: strval(w['name']) };
+    for (const [wid, name] of exitNames) pbLabels[wid] = { name };
     for (const [id, ag] of entries(union(analyzed['agents'], pbLabels))) {
       const label = strval(ag['name'] ?? ('node ' + id));
       displayName[strval(id)] = label;
@@ -2343,7 +2375,14 @@ class OutputNodeExecutor(Executor):
           // other agent node stays an ordinary AgentNodeExecutor. The
           // edges are unchanged either way -- the choice travels in the
           // message, not in the topology (see DispatcherNodeExecutor).
-          if (has(analyzed['code'], key)) {
+          if (has(nested.entries, key) || exitNames.has(key)) {
+            const entry = has(nested.entries, key);
+            inst.push('    ' + vars[key] + (entry ? ' = WorkflowEntryExecutor(node_id=' : ' = WorkflowExitExecutor(node_id=')
+              + P(key) + ', parents=' + pPy + ', id=' + P(vars[key])
+              + (entry ? '' : ', name=' + P(strval(exitNames.get(key)))) + ')'
+              + '  # workflow "' + str_replace(['"', '\n'], ["'", ' '], nested.nested[key]['workflow']) + '" -- '
+              + (entry ? 'ENTRY' : 'EXIT'));
+          } else if (has(analyzed['code'], key)) {
             inst.push('    ' + vars[key] + ' = CodeNodeExecutor(node_id=' + P(key)
               + ', parents=' + pPy + ', id=' + P(vars[key]) + ')'
               + '  # "' + q(displayName[key]) + '" -- CODE');
@@ -2362,6 +2401,9 @@ class OutputNodeExecutor(Executor):
             inst.push('    ' + vars[key] + ' = AgentNodeExecutor(node_id=' + P(key)
               + ', parents=' + pPy + ', id=' + P(vars[key]) + ')'
               + '  # "' + q(displayName[key]) + '"');
+          }
+          if (has(nested.nested, key)) {   // a node inside a workflow: its failure names both
+            inst[inst.length - 1] = inst[inst.length - 1].replace(/= (Agent|Dispatcher|Code|Playbook)NodeExecutor\(/, '= Nested$1NodeExecutor(');
           }
         }
       }

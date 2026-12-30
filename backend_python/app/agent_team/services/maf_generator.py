@@ -19,6 +19,7 @@ from app.agent_team.services.compiler_php import json_encode, json_to_python, ob
 from app.agent_team.services.compiler_text import maf_generator as T
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
+from app.agent_team.services.maf_workflow_node_emit import MAFWorkflowNodeEmit
 from app.agent_team.services.playbook_emit import PlaybookEmit
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
 from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
@@ -73,13 +74,16 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         self.startDocuments = startDocuments      # the package copies the Start's documents from here
 
     def generate(self, workflowId: int, userId: str | None = None) -> dict:
-        analyzed = self._analyzeWorkflow(workflowId, userId)
+        analyzed, nestedFiles = MAFWorkflowNodeEmit.documents(self._analyzeWorkflow(workflowId, userId), self.startDocuments)
         filename = _filename(analyzed)
-        return CompiledArchitectureDoc.attach({
+        single = CompiledPackage.singleFiles(analyzed, MAFWorkflowNodeEmit.target(self.TARGET, analyzed), filename)
+        result = CompiledArchitectureDoc.attach({
             'filename': filename,
             'code': self.emitMaf(analyzed),
-            'package_files': CompiledPackage.singleFiles(analyzed, self.TARGET, filename),
+            'package_files': list(single) + nestedFiles,
         }, analyzed, 'maf', 'single')
+        result['package_files'] = MAFWorkflowNodeEmit.readme(result['package_files'], analyzed)
+        return result
 
     def _analyzeWorkflow(self, workflowId: int, userId: str | None, loopTarget: str = 'Microsoft Agent Framework') -> dict:
         """Everything emitMaf() needs, read from the database at compile time (the program itself never reads it)."""
@@ -90,7 +94,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 'This workflow is set to swarm orchestration, which MAF cannot compile. '
                 'Compile it with LangGraph, or switch the workflow to "workflow" orchestration.'
             )
-        WorkflowGraphAnalyzer.refuseWorkflowNodes(self.graphRepo.getGraph(workflowId), loopTarget)
+        WorkflowGraphAnalyzer.refuseWorkflowNodes(self.graphRepo.getGraph(workflowId), loopTarget, True)
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
         WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
@@ -131,7 +135,8 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         CompiledA2AEmit.refuse(analyzed)
         docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
         analyzed['startDocuments'] = docs['docs']
-        return self.a2aPackage(analyzed, docs['files'],
+        analyzed, nestedFiles = MAFWorkflowNodeEmit.documents(analyzed, self.startDocuments)
+        return self.a2aPackage(analyzed, list(docs['files']) + nestedFiles,
                                self.skillsRoot if self.skillsRoot is not None else LangGraphPackage.defaultSkillsRoot())
 
     @classmethod
@@ -139,12 +144,14 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         """The A2A package of an analysis (no database): servers/, orchestrator.py, api.py, the runtime, the package files."""
         CompiledA2AEmit.refuse(analyzed)
         analyzed = dict(analyzed)
+        nested = MAFWorkflowNodeEmit.facts(analyzed)['nested']
         analyzed['package'] = True
         schemaNodes = cls._schemaNodes(analyzed)
         runNodes = {k: cls._withOutputSchemaA2A(T._class__A2A_RUN_NODE) if php_strval(k) in schemaNodes
                     else T._class__A2A_RUN_NODE for k in CompiledA2AEmit.layout(analyzed)}
+        runNodes = {k: MAFWorkflowNodeEmit.a2aRunNode(v) if php_strval(k) in nested else v for k, v in runNodes.items()}
         files = CompiledPackage.files(analyzed, skillsRoot if skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
-                                      documentFiles or [], cls.TARGET, 'a2a')
+                                      documentFiles or [], MAFWorkflowNodeEmit.target(cls.TARGET, analyzed), 'a2a')
         root = _safe_name(php_strval(analyzed['workflow']['name']).lower()) + '_maf_a2a'
         pkg = CompiledA2AEmit.package(analyzed, cls.packageFiles(analyzed), runNodes, files, root, 'Microsoft Agent Framework')
         if CopilotCompile.isCopilot(analyzed):
@@ -154,10 +161,15 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             pkg['files'] = [{'code': cls._withCopilotBridgeStart(f['code'], 'the A2A orchestrator'),
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
-        if len(cls._outputIds(analyzed)) > 1:
+        if MAFWorkflowNodeEmit.has(analyzed):
+            pkg['files'] = [{**f, 'code': MAFWorkflowNodeEmit.orchestrator(f['code'], analyzed)}
+                            if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
+        elif len(cls._outputIds(analyzed)) > 1:
             pkg['files'] = [{**f, 'code': cls._withSeveralOutputsA2A(f['code'], analyzed)}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
-        return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a')
+        result = CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'a2a')
+        result['files'] = MAFWorkflowNodeEmit.readme(result['files'], analyzed)
+        return result
 
     @staticmethod
     def _outputIds(analyzed: dict) -> list:
@@ -326,6 +338,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         analyzed['package'] = True
         docs = LangGraphPackage.startDocuments(analyzed.get('startDocuments') or [], self.startDocuments)
         analyzed['startDocuments'] = docs['docs']
+        analyzed, nestedFiles = MAFWorkflowNodeEmit.documents(analyzed, self.startDocuments)
         workflowPy, commonPy, nodeFiles = self.packageFiles(analyzed)
         pkg = RunServerEmitter.package(
             {'code': workflowPy},
@@ -337,8 +350,10 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         )
         pkg['files'] = list(pkg['files']) + list(nodeFiles) + CompiledPackage.files(
             analyzed, self.skillsRoot if self.skillsRoot is not None else LangGraphPackage.defaultSkillsRoot(),
-            docs['files'], self.TARGET)
-        return CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'modular')
+            list(docs['files']) + nestedFiles, MAFWorkflowNodeEmit.target(self.TARGET, analyzed))
+        result = CompiledArchitectureDoc.attach(pkg, analyzed, 'maf', 'modular')
+        result['files'] = MAFWorkflowNodeEmit.readme(result['files'], analyzed)
+        return result
 
     @classmethod
     def emitMaf(cls, analyzed: dict) -> str:
@@ -449,7 +464,16 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                        'the graph node implementations (fan-in barrier -> agent -> skills).',
                        "To change a node's provider/model/tools: edit the workflow in the",
                        'editor and re-generate — do not hand-edit AGENTS.'))
-        parts.append(cls._withOutputSchemaExecutor(cls._agentsBlock(analyzed)) if schemas else cls._agentsBlock(analyzed))
+        executors = cls._withOutputSchemaExecutor(cls._agentsBlock(analyzed)) if schemas else cls._agentsBlock(analyzed)
+        nested = MAFWorkflowNodeEmit.has(analyzed)   # Workflow nodes (expanded): their entries, exits and nodes
+        parts.append(MAFWorkflowNodeEmit.executors(executors) if nested else executors)
+        if nested:
+            parts.append(b('WORKFLOW NODES',
+                           'A workflow used as a step: an entry, a copy of its nodes and an',
+                           'exit. Inside it the "original request" is what the entry received,',
+                           'a failure names the workflow and the node, and ending without',
+                           'reaching the exit fails the run.'))
+            parts.append(MAFWorkflowNodeEmit.block(analyzed))
         # globalsBlock MUST precede orchestrationBlock (DEFAULT_PROMPT is a default parameter value).
         parts.append(b('WORKFLOW GLOBALS',
                        'Identity + the Start node prompt baked as DEFAULT_PROMPT',
@@ -466,7 +490,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                        'terminal output unmodified. The CLI entry below is the only',
                        'caller inside this file; api.py (the compiled package) is the',
                        'other.'))
-        parts.append(T.runWorkflowBlock__ret)
+        parts.append(MAFWorkflowNodeEmit.runWorkflow(T.runWorkflowBlock__ret) if nested else T.runWorkflowBlock__ret)
         parts.append(CompiledRuntimeEmit.packageListenBlock(T.mafParts__ret)
                      if not php_empty(analyzed.get('package')) else T.entryBlock__ret)
         return [parts[:workflowFrom], parts[workflowFrom:]]
@@ -601,7 +625,7 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             'target': 'Microsoft Agent Framework (Python) -- WorkflowBuilder graph, one Executor per node',
             'dispatch_supported': True,
             'workflow': analyzed['workflow'],
-            'nodes': PlaybookEmit.docNodes(analyzed),
+            'nodes': MAFWorkflowNodeEmit.docNodes(PlaybookEmit.docNodes(analyzed), analyzed),
             'edges': [[e['from'], e['to']] for e in list((analyzed.get('edges') or {}).values()
                                                        if isinstance(analyzed.get('edges'), dict)
                                                        else (analyzed.get('edges') or []))],
@@ -740,6 +764,13 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
             pbLabels[str(pid)] = {'name': php_strval(_first(pd.get('display'), 'playbook ' + str(pid)))}
         for cid, cd in dict(analyzed.get('code') or {}).items():
             pbLabels[str(cid)] = {'name': php_strval(cd['display'])}
+        # A workflow used as a step: its entry and exit are executors too.
+        nested = MAFWorkflowNodeEmit.facts(analyzed)
+        exitNames = {e[0]: e[3] for e in nested['exits']}
+        for wid, w in nested['entries'].items():
+            pbLabels[wid] = {'name': php_strval(w['name'])}
+        for wid, name in exitNames.items():
+            pbLabels[wid] = {'name': php_strval(name)}
         union = {str(k): v for k, v in dict(analyzed['agents'] or {}).items()}
         for k, v in pbLabels.items():
             if k not in union:
@@ -779,6 +810,13 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 if key in outIds:
                     inst.append('    ' + vars_[key] + ' = OutputNodeExecutor(parents=' + pPy + ', node_id=' + py_str(key)
                                 + ('' if key == outId else ', id=' + py_str(vars_[key])) + ')')
+                elif key in nested['entries'] or key in exitNames:
+                    entry = key in nested['entries']
+                    wf = nested['nested'][key]['workflow'].replace('"', "'").replace('\n', ' ')
+                    inst.append('    ' + vars_[key] + (' = WorkflowEntryExecutor(node_id=' if entry else ' = WorkflowExitExecutor(node_id=')
+                                + py_str(key) + ', parents=' + pPy + ', id=' + py_str(vars_[key])
+                                + ('' if entry else ', name=' + py_str(php_strval(exitNames[key]))) + ')'
+                                + '  # workflow "' + wf + '" -- ' + ('ENTRY' if entry else 'EXIT'))
                 elif key in code:
                     inst.append('    ' + vars_[key] + ' = CodeNodeExecutor(node_id=' + py_str(key)
                                 + ', parents=' + pPy + ', id=' + py_str(vars_[key]) + ')' + '  # "' + dn + '" -- CODE')
@@ -794,6 +832,8 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                 else:
                     inst.append('    ' + vars_[key] + ' = AgentNodeExecutor(node_id=' + py_str(key)
                                 + ', parents=' + pPy + ', id=' + py_str(vars_[key]) + ')' + '  # "' + dn + '"')
+                if key in nested['nested']:   # a node inside a workflow: its failure names both
+                    inst[-1] = re.sub(r'= (Agent|Dispatcher|Code|Playbook)NodeExecutor\(', r'= Nested\1NodeExecutor(', inst[-1])
         edges.append('    # -- edges (one add_edge per drawn connection) ---------------------------')
         for layer in layers:
             for nid in (list(layer.values()) if isinstance(layer, dict) else list(layer)):
