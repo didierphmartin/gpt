@@ -165,15 +165,20 @@ def answer(method: str, dispatched: bool, replies: dict) -> str:
         probe = (f"import asyncio, json, orchestrator as o\nR = json.loads({data})\n\nasync def fake(nid, request):\n"
                  "    name = {'2': 'D', '3': 'A', '4': 'B'}[nid]\n"
                  "    route = {'A': '3', 'B': '4'}.get(R[name], '') if name == 'D' else ''\n"
-                 "    return {'text': 'did not route' if name == 'D' and not route else R[name], 'route': route, 'notes': '', 'status': 'ok'}\n\n"
-                 "o._run_remote_node = fake\nprint('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n")
+                 "    return {'text': 'Error: dispatcher \"D\" did not route the request. Expected a route_to call with target in [A, B].' if name == 'D' and not route else R[name], 'route': route, 'notes': '',\n"
+                 "            'status': 'error' if name == 'D' and not route else 'ok'}\n\n"
+                 "o._run_remote_node = fake\ntry:\n    print('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n"
+                 "except o.DispatcherFailed as e:\n    print('ANSWER=' + json.dumps(str(e)))\n")
     else:
         patched = 'workflow' if method == 'generate' else 'common'
-        probe = (f"import asyncio, json, types, workflow, {patched} as M\nR = json.loads({data})\n\nclass Fake:\n"
+        probe = (f"import asyncio, json, types, workflow, {patched} as M\nfrom agent_framework import Content, Message\nR = json.loads({data})\n\nclass Fake:\n"
                  "    def __init__(self, client, instructions='', **kw):\n        self.i = instructions\n\n"
                  "    async def run(self, text, **kw):\n"
-                 "        return types.SimpleNamespace(text=next(v for k, v in R.items() if 'PROMPT-' + k in self.i))\n\n"
-                 "M.Agent = Fake\nprint('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n")
+                 "        name, reply = next((k, v) for k, v in R.items() if 'PROMPT-' + k in self.i)\n"
+                 "        calls = [Content.from_function_call(call_id='c', name='route_to', arguments={'target': reply})] if name == 'D' else []\n"
+                 "        return types.SimpleNamespace(text=reply, messages=[Message(role='assistant', contents=calls)])\n\n"
+                 "M.Agent = Fake\ntry:\n    print('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n"
+                 "except M.DispatcherFailed as e:\n    print('ANSWER=' + json.dumps(str(e)))\n")
     Path(folder, 't.py').write_text(probe)
     rc, out = run_python(folder)
     assert rc == 0, out
@@ -195,7 +200,8 @@ def test_an_output_on_a_branch_not_taken_does_not_count(method):
     assert answer(method, True, {'D': 'B', 'A': 'a', 'B': 'b'}) == 'b'
     assert answer(method, True, {'D': 'A', 'A': 'a', 'B': 'b'}) == 'a'
     assert answer(method, True, {'D': 'B', 'A': 'a', 'B': ''}) == ''
-    assert 'did not route' in answer(method, True, {'D': '???', 'A': 'a', 'B': 'b'})
+    assert answer(method, True, {'D': '???', 'A': 'a', 'B': 'b'}) == (
+        'Error: dispatcher "D" did not route the request. Expected a route_to call with target in [A, B].'), 'the run fails'
 
 
 @pytest.mark.skipif(php_binary() is None, reason='no PHP binary')

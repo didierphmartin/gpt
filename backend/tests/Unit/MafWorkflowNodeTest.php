@@ -233,6 +233,28 @@ final class MafWorkflowNodeTest extends TestCase
     }
 
     /** @dataProvider forms */
+    public function testADispatcherInsideBRoutesOrFailsNamingB(string $form): void
+    {
+        $b = fn(string $to) => WorkflowNodeGraphTest::wf(20, 'B', self::g([[1, 'start', 'Start'],
+            self::agent(2, 'Sorter', 'sorter', "ROUTE={$to};", true, ['agent_type' => 'dispatcher']),
+            self::agent(3, 'Answer', 'answer', '', true), self::agent(4, 'Aside', 'aside', '', true), [5, 'output', 'Out']],
+            [[1, 2], [2, 3], [2, 4], [3, 5], [4, 5]], 20));
+        $a = self::g([[1, 'start', 'Start'], self::wfNode(2, 'W', 20), [3, 'output', 'Out']], [[1, 2], [2, 3]]);
+
+        $graph = self::expand($a, [$b('Answer')]);
+        $server = $this->server($graph);
+        self::assertStringContainsString('answer<A-PROMPT>', $server['answer'] ?? '', json_encode($server));
+        self::assertSame($server, $this->compiled($graph, $form));
+        self::assertTrue($this->inputsOf('answer')[0]['routed'], 'the chosen child is told who routed to it');
+
+        $graph = self::expand($a, [$b('Nowhere')]);
+        $expected = ['error' => 'Workflow "B" failed at "Sorter": dispatcher "Sorter" did not route the request. '
+            . 'Expected a route_to call with target in [Answer, Aside].'];
+        self::assertSame($expected, $this->compiled($graph, $form));
+        self::assertSame([], $this->inputsOf('answer'));
+    }
+
+    /** @dataProvider forms */
     public function testAFailureInsideBNamesTheWorkflowAndTheNode(string $form): void
     {
         foreach (['BOOM' => 'boom happened', 'STOPLINE' => 'STOP: no data'] as $does => $line) {

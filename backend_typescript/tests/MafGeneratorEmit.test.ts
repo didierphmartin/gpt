@@ -128,7 +128,8 @@ test('testMcpToolsEmitted', () => {
   assert.ok(!code.includes('catalog = {}'));   // placeholder replaced
   // Load-bearing spec property: MCP tools are bound as PLAIN callables (MAF
   // auto-wraps), never ADK's FunctionTool wrapper.
-  assert.ok(!code.includes('FunctionTool('));
+  // (a dispatcher's route_to, which has no function, is the one FunctionTool)
+  assert.ok(!code.replace('return FunctionTool(\n        name="route_to"', '').includes('FunctionTool('));
   assert.ok(code.includes('"web_search": _tool_web_search'));
 });
 

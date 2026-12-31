@@ -140,7 +140,8 @@ def test_mcp_tools_emitted():
     assert 'catalog = build_tools_from_catalog()' in code
     assert 'catalog = {}' not in code   # placeholder replaced
     # MCP tools are bound as PLAIN callables (MAF auto-wraps), never ADK's FunctionTool wrapper.
-    assert 'FunctionTool(' not in code
+    # (a dispatcher's route_to, which has no function, is the one FunctionTool)
+    assert 'FunctionTool(' not in code.replace('return FunctionTool(\n        name="route_to"', '')
     assert '"web_search": _tool_web_search' in code
 
 

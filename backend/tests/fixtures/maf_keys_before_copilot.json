@@ -1,6 +1,6 @@
 {
     "single": {
-        "relay_run_maf.py": "cb36cafaad8bf0129ab5948874b7cf8e22b532900aad5eec4addfe50b3573683",
+        "relay_run_maf.py": "19500e725944d1301bab5e1f8446fba83f481b03f263ec29b0b30994c8aabe86",
         "requirements.txt": "565b2bfa15e638d1f34b543048fa16a37be4cb56a8d75af4ecee24ac378df974",
         ".env.example": "f86b30c023f8f5ce6e261065be94ec33aeb846994c5eb44d3f05e3cab63511ef",
         "README.md": "d473c24232a22b00f50d49cb1bc63d061995fddfbce661b20fb031c4e0d42fa6"
@@ -8,7 +8,7 @@
     "modular": {
         "__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
         "workflow.py": "844ba7ddc024ec3043e60d221b6558df9f50d2644f474ea138a58cc718a1776f",
-        "common.py": "98f39ebeeaae44ef2bea750a6b953990f86b91b596152d9871f40f8439bfa0a0",
+        "common.py": "dd6b2e793acf5cfd94cfcf55423b57fad3ae02f24c354eba07d33a8a4d4e41d7",
         "api.py": "733a65be30a5ba3f2c6af493ddac90864d251fe97f814ebd878c476c1de4e00b",
         "agents/__init__.py": "353e17aa9603b2cf6e3b5e284073db32b42969ea7811d825dcb9845e451a4402",
         "agents/writer.py": "13b96e9d633bfcb427fea7099d8ef1267922a9e741cf0969a48f8541fb53c4cf",
@@ -16,21 +16,21 @@
         "requirements.txt": "56e80ec2b665c8e9b7ece6be6260ef60dfb12db21e4f3c820e169fa7be75fb13",
         ".env.example": "58b5e141a46caefce9b77470074580fc1bab013f79a054dec4760c33c69b8b78",
         "README.md": "499b4be40677c61acc0afb099cc2f25ed5a6e3a2b942d4fa25bf458fbea58ceb",
-        "ARCHITECTURE.md": "f82879d0a014ad44a2a635303e96599aa263bcc901049aa234deb7d2b46a9004"
+        "ARCHITECTURE.md": "6fa2b8c49ac3ca955858a4694d12598bf76db781837b7154f8df0a00ebf1265c"
     },
     "a2a": {
         "orchestrator.py": "9d3f2d9d5f1ed4755c732e253a08d21a47823ed62305dc868c2b7344630d4d30",
         "api.py": "1fbac92bbb0933387ab8ff74a7d03f21bc388327220aba4493c7305453b961af",
         "workflow.py": "844ba7ddc024ec3043e60d221b6558df9f50d2644f474ea138a58cc718a1776f",
-        "common.py": "98f39ebeeaae44ef2bea750a6b953990f86b91b596152d9871f40f8439bfa0a0",
+        "common.py": "dd6b2e793acf5cfd94cfcf55423b57fad3ae02f24c354eba07d33a8a4d4e41d7",
         "agents/__init__.py": "353e17aa9603b2cf6e3b5e284073db32b42969ea7811d825dcb9845e451a4402",
         "agents/writer.py": "13b96e9d633bfcb427fea7099d8ef1267922a9e741cf0969a48f8541fb53c4cf",
         "agents/editor.py": "69cad062f91b6f89b4a6c6edfeb9bc2f5ae9833e5aaa158cf5f235efa727505c",
-        "servers/2_writer.py": "6d0f0ac2e1ee2306561d4ef437b8471ecaf945f3098bfe7d6b73b5ccf9214c8c",
-        "servers/3_editor.py": "70d967c64cc306bdc521a237d61365bf36e819bd72e370d3fcdb2f138b1a60f0",
+        "servers/2_writer.py": "63e4bc12f4bd26b9caab6f731d7a1cefe57b7f732fffb40eca8b57e98f1fc140",
+        "servers/3_editor.py": "87c27ff3c0f836ae61d011ab704b5bf4c7b720e4300df3a86d2d9b2c2b422508",
         "requirements.txt": "41bf7904e2cb9ca7264077086f580b169f2f8f51f47b496d976d68410cebb176",
         ".env.example": "75178ec93f0ee4fef822996f0554cc0fd6f0dfbb0a736a5e320bb7aaf0de64e2",
         "README.md": "82c51952fd51bc3c0993b9a87849c463933ba49cf51dce4502af207d2d3b5751",
-        "ARCHITECTURE.md": "71b1e6836de7ac33b163b142d882ef8d015d00519f9142f2bb21c6178d01a280"
+        "ARCHITECTURE.md": "af6b469f1c222792c050a9151e8e8a505a11b5161632c2d465a6a1c54f050952"
     }
 }

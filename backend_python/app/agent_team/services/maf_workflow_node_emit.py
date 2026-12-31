@@ -210,6 +210,7 @@ async def run(user_prompt: str, session: str | None = None) -> str:
     start = GRAPH["start"]
     out = {}        # node id -> {"source", "text"}: the nodes that ran
     routes = {}     # dispatcher / playbook id -> the child ids its route lets run
+    notes = {}      # dispatcher id -> the notes of its route
     requests = {}   # entry id -> what its Workflow node received
     ran = []        # the nodes of workflows used as steps that ran, in order
     unrouted = ""
@@ -251,13 +252,22 @@ async def run(user_prompt: str, session: str | None = None) -> str:
                 return "\n\n---\n\n".join(
                     f"## \U0001F4C4 {'playbook' if nodes[p]['kind'] == 'playbook' else out[p]['source']}\n\n{out[p]['text']}"
                     for p in live)
-        parents = [p for p in node["parents"] if p != start and not (p in out and out[p].get("start_like"))]
-        res = await _run_remote_node(nid, build_context(request_of(nid), parents, out))
+        ROUTED_BY.set(next(((nodes[p]["name"], notes.get(p, "")) for p in node["parents"]
+                            if p in out and nodes[p]["kind"] == "dispatcher" and nid in routes.get(p, ())), None))
+        if node["kind"] == "dispatcher":   # its task, a workflow's entry included
+            parents = [p for p in node["parents"] if p != start and delivers(p, nid)]
+        else:
+            parents = [p for p in node["parents"] if p != start and not (p in out and out[p].get("start_like"))]
+        res = await _run_remote_node(nid, node_request(node, request_of(nid), parents, out))
         if res["status"] == "failed":
             raise RuntimeError(res["text"])
         if nid in NESTED and node["kind"] == "agent" and _stop_line(res["text"]):
             raise RuntimeError(_nested_failure(nid, _stop_line(res["text"])))
         if node["kind"] == "dispatcher":
+            if res.get("status") == "error":
+                line = res["text"].removeprefix("Error:").strip()
+                raise DispatcherFailed(_nested_failure(nid, line) if nid in NESTED else res["text"])
+            notes[nid] = res.get("notes", "")
             routes[nid] = {res["route"]} if res["route"] else set()
             if not res["route"]:
                 unrouted = res["text"]

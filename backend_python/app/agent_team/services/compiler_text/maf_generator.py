@@ -185,71 +185,57 @@ withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n______
                 f"Unknown provider {provider!r}. Supported:'''
 
 # backend/src/AgentTeam/Services/MAFGenerator.php:492
-_class__A2A_RUN_NODE = (
-    'async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:\n'
-    '    """One MAF Agent turn with this node\'s provider, model, sampling and tools (as AgentNodeExecutor runs it)."""\n'
-    '    client = ProviderClients.make(ad["provider"], ad["model"])\n'
-    '    opts = ProviderClients.chat_options(ad["provider"], ad["model"], ad["max_tokens"], ad["temperature"], ad.get("thinking"))\n'
-    '    instr = (f"Current date: {time.strftime(\'%Y-%m-%d\')}. Treat this as \'now\'; "\n'
-    '             f"prefer your tools for current data over memory.\\n\\n" + instructions)\n'
-    '    agent = Agent(client, instructions=instr, name=f"node_{NODE[\'id\']}", tools=tools, default_options=opts)\n'
-    '    return (await agent.run(text)).text or ""\n'
-    '\n'
-    '\n'
-    'def _a2a_pick(reply: str, menu: list) -> tuple:\n'
-    '    """(chosen child id | None, notes) from a chooser model\'s reply: the name alone on its first line, else the\n'
-    '    menu name that appears first in the reply (every target\'s dispatcher reads it so)."""\n'
-    '    lines = [ln.strip() for ln in reply.strip().splitlines()]\n'
-    '    first = lines[0].strip(\' "\\\'*`#:-\').lower() if lines else ""\n'
-    '    notes = "\\n".join(lines[1:]).strip()\n'
-    '    for cid, nm in menu:\n'
-    '        if nm.strip().lower() == first:\n'
-    '            return cid, notes\n'
-    '    low = reply.lower()\n'
-    '    hits = [(low.index(nm.strip().lower()), cid) for cid, nm in menu if nm.strip().lower() in low]\n'
-    '    return (min(hits)[1] if hits else None), notes\n'
-    '\n'
-    '\n'
-    'def _a2a_unrouted(name: str, menu: list) -> str:\n'
-    '    return f"Error: dispatcher {name!r} did not route the request. Expected one of: {\', \'.join(n for _, n in menu)}."\n'
-    '\n'
-    '\n'
-    'async def run_node(request_text: str, trace) -> dict:\n'
-    '    """Run this server\'s node on MAF: an agent\'s turn on the request (then its skills), a dispatcher\'s choice\n'
-    '    (its decision model, else the chooser model), a playbook\'s interpreter."""\n'
-    '    nid = NODE["id"]\n'
-    '    if NODE["kind"] == "playbook":\n'
-    '        text, taken = await playbook_outcome(PLAYBOOKS[nid], request_text)\n'
-    '        return {"text": text, "route": taken, "notes": "", "status": "ok"}\n'
-    '    ad = AGENTS[nid]\n'
-    '    if NODE["kind"] == "dispatcher":\n'
-    '        notes = ""\n'
-    '        dec = DECISIONS.get(nid, {})\n'
-    '        key = _decision_mode(dec)\n'
-    '        if key != "llm":\n'
-    '            chosen, text, _nc = await _a2a_decide(key, _decision_router(dec, key), request_text, NODE["menu"],\n'
-    '                                                  dec.get("decision_question", ""), dec.get("min_confidence", 0.6),\n'
-    '                                                  dec.get("unclear_branch", ""), NODE["display"])\n'
-    '        else:\n'
-    '            names = [n for _, n in NODE["menu"]]\n'
-    '            reply = await _maf_agent_text(ad, ad["instructions"] + "\\n\\n## Dispatching\\n\\n"\n'
-    '                                          + "You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:\\n\\n"\n'
-    '                                          + "\\n".join("  - " + n for n in names)\n'
-    '                                          + "\\n\\nReply with the chosen agent\'s name ALONE on the first line, copied exactly "\n'
-    '                                            "from the list above. Any notes for that agent go on the following lines. "\n'
-    '                                            "Do not answer the request yourself.", request_text, [])\n'
-    '            chosen, notes = _a2a_pick(reply, NODE["menu"])\n'
-    '            text = (request_text + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")) if chosen \\\n'
-    '                else _a2a_unrouted(NODE["display"], NODE["menu"])\n'
-    '        return {"text": text, "route": chosen or "", "notes": notes if chosen else "", "status": "ok" if chosen else "unrouted"}\n'
-    '    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None])\n'
-    '    for skill in ad.get("skills", []):\n'
-    '        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],\n'
-    '                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"))\n'
-    '    return {"text": text, "route": "", "notes": "", "status": "ok"}'
-)
+_class__A2A_RUN_NODE = r'''async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -> str:
+    """One MAF Agent turn with this node's provider, model, sampling and tools (as AgentNodeExecutor runs it)."""
+    client = ProviderClients.make(ad["provider"], ad["model"])
+    opts = ProviderClients.chat_options(ad["provider"], ad["model"], ad["max_tokens"], ad["temperature"], ad.get("thinking"))
+    instr = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'; "
+             f"prefer your tools for current data over memory.\n\n" + instructions)
+    routed = ROUTED_BY.get()   # (dispatcher name, its notes) when a dispatcher chose this node
+    if routed is not None:
+        instr += "\n\n" + _routed_words(routed[0], ad["name"], routed[1])
+    agent = Agent(client, instructions=instr, name=f"node_{NODE['id']}", tools=tools, default_options=opts)
+    return (await agent.run(text)).text or ""
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:750
+
+async def run_node(request_text: str, trace) -> dict:
+    """Run this server's node on MAF: an agent's turn on the request (then its skills), a dispatcher's choice
+    (its decision model, else the chooser model), a playbook's interpreter."""
+    nid = NODE["id"]
+    if NODE["kind"] == "playbook":
+        text, taken = await playbook_outcome(PLAYBOOKS[nid], request_text)
+        return {"text": text, "route": taken, "notes": "", "status": "ok"}
+    ad = AGENTS[nid]
+    if NODE["kind"] == "dispatcher":
+        notes = ""
+        dec = DECISIONS.get(nid, {})
+        key = _decision_mode(dec)
+        if key != "llm":
+            chosen, text, not_classified = await _a2a_decide(key, _decision_router(dec, key), request_text, NODE["menu"],
+                                                             dec.get("decision_question", ""), dec.get("min_confidence", 0.6),
+                                                             dec.get("unclear_branch", ""), NODE["display"])
+            status = "ok" if chosen else "unrouted" if not_classified else "error"
+        else:
+            instructions = ad["instructions"]
+            routed = ROUTED_BY.get()
+            if routed is not None:
+                instructions = instructions.rstrip() + "\n\n" + _routed_words(routed[0], ad["name"], routed[1])
+            try:
+                entry, notes = await _route_turn(ad, instructions, request_text, NODE["menu"], f"node_{nid}")
+            except Exception as e:   # no key, a timeout: the run fails with this error
+                return {"text": _model_error(e), "route": "", "notes": "", "status": "error"}
+            chosen = entry[0] if entry else None
+            status = "ok" if chosen else "error"
+            text = (request_text + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")) if chosen \
+                else _unrouted(NODE["display"], NODE["menu"])
+        return {"text": text, "route": chosen or "", "notes": notes, "status": status}
+    text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None])
+    for skill in ad.get("skills", []):
+        text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
+                                           ad["max_tokens"], ad["temperature"], ad.get("thinking"))
+    return {"text": text, "route": "", "notes": "", "status": "ok"}'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:738
 mafParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): run_workflow prints the banner (ProgressReporter.begin)."""
 
@@ -393,7 +379,7 @@ FILE MAP (in emission order)
   create_workflow()  -- the canvas, reconstructed 1:1.
   __main__           -- CLI entry.'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:1192
+# backend/src/AgentTeam/Services/MAFGenerator.php:1193
 clientFactoryBlock__ret = r'''class ReasoningRoundTripClient(OpenAIChatCompletionClient):
     """OpenAIChatCompletionClient that round-trips DeepSeek's `reasoning_content`.
 
@@ -557,7 +543,7 @@ class ProviderClients:
             o["extra_body"] = extra
         return o'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:1377
+# backend/src/AgentTeam/Services/MAFGenerator.php:1378
 skillRunnerBlock__mafSpecific = r'''
 
 class SkillRuntime:
@@ -871,566 +857,633 @@ class SkillRuntime:
         print(f"  [skill] deliverable: phase A authored content (script produced no file)", flush=True)
         return doc'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:1763
-agentsBlock__runner = (
-    'class ProgressReporter:\n'
-    '    """Console progress feedback for the whole run.\n'
-    '\n'
-    '    INTENT: a long multi-agent run spends most of its wall-clock inside\n'
-    '    LLM calls, which print nothing. This class keeps the console ALIVE:\n'
-    '      * begin()  -- banner (workflow, node count, prompt) + starts a\n'
-    '                    HEARTBEAT thread that, every 15s, prints elapsed\n'
-    '                    time, how many nodes are done, and which nodes are\n'
-    '                    currently running (with their own elapsed time).\n'
-    '      * node_start/node_done -- per-node ▶/✓ lines with a done-counter.\n'
-    '      * waiting  -- fan-in status (how many inputs a node still needs).\n'
-    '      * note     -- free-form step info (skill runs etc.).\n'
-    '      * end()    -- stops the heartbeat and prints the run summary.\n'
-    '    The heartbeat runs on a daemon thread so it can never block exit.\n'
-    '    """\n'
-    '\n'
-    '    _t0 = None\n'
-    '    _done = 0\n'
-    '    _total = 0\n'
-    '    _in_flight = {}   # node display name -> start time (monotonic)\n'
-    '    _durations = {}   # node display name -> seconds spent (for the summary)\n'
-    '    _stop = None      # threading.Event that terminates the heartbeat\n'
-    '\n'
-    '    @classmethod\n'
-    '    def begin(cls, prompt):\n'
-    '        """Print the run banner and start the liveness heartbeat."""\n'
-    '        # Every node that reports done: agents (dispatchers included), code nodes, playbooks.\n'
-    '        total = len(AGENTS) + len(globals().get("CODE_NODES", {})) + len(globals().get("PLAYBOOKS", {}))\n'
-    '        cls._t0 = time.monotonic()\n'
-    '        cls._total = total\n'
-    '        print("=" * 74, flush=True)\n'
-    '        print(f"WORKFLOW  {WORKFLOW_NAME}  (id {WORKFLOW_ID})", flush=True)\n'
-    '        print(f"  {total} node(s) + output sink", flush=True)\n'
-    '        print(f"  prompt: {str(prompt)[:120]!r}", flush=True)\n'
-    '        print("=" * 74, flush=True)\n'
-    '        cls._stop = threading.Event()\n'
-    '        threading.Thread(target=cls._heartbeat, daemon=True).start()\n'
-    '\n'
-    '    @classmethod\n'
-    '    def _heartbeat(cls):\n'
-    '        """Every 15s of silence: prove the run is alive, say what it\'s doing."""\n'
-    '        while not cls._stop.wait(15):\n'
-    '            busy = ", ".join(f"{n} ({time.monotonic() - t:.0f}s)"\n'
-    '                             for n, t in list(cls._in_flight.items()))\n'
-    '            elapsed = time.monotonic() - cls._t0\n'
-    '            print(f"[alive {elapsed:5.0f}s] {cls._done}/{cls._total} node(s) done"\n'
-    '                  + (f" — running: {busy}" if busy else " — idle (waiting on graph)"),\n'
-    '                  flush=True)\n'
-    '\n'
-    '    @classmethod\n'
-    '    def node_start(cls, name, detail):\n'
-    '        cls._in_flight[name] = time.monotonic()\n'
-    '        print(f"[node ▶] {name} — {detail}", flush=True)\n'
-    '\n'
-    '    @classmethod\n'
-    '    def node_done(cls, name, chars):\n'
-    '        started = cls._in_flight.pop(name, None)\n'
-    '        cls._done += 1\n'
-    '        dur = ""\n'
-    '        if started is not None:\n'
-    '            cls._durations[name] = time.monotonic() - started\n'
-    '            dur = f" in {cls._durations[name]:.1f}s"\n'
-    '        print(f"[node ✓] {name} — {chars} chars{dur}"\n'
-    '              f"  ({cls._done}/{cls._total} nodes done)", flush=True)\n'
-    '\n'
-    '    @classmethod\n'
-    '    def skipped(cls, name, why):\n'
-    '        """A node that will not run: it leaves the total (a skipped node passes the skip on, so each says so once)."""\n'
-    '        cls._total -= 1\n'
-    '        print(f"[info  ] {name}: skipped ({why})", flush=True)\n'
-    '\n'
-    '    @classmethod\n'
-    '    def waiting(cls, name, have, need):\n'
-    '        print(f"[fan-in] {name}: {have}/{need} inputs received — waiting for the rest", flush=True)\n'
-    '\n'
-    '    @classmethod\n'
-    '    def note(cls, msg):\n'
-    '        print(f"[info  ] {msg}", flush=True)\n'
-    '\n'
-    '    @classmethod\n'
-    '    def end(cls, chars):\n'
-    '        """Stop the heartbeat (the full summary prints at the very end\n'
-    '        of __main__, once the output document\'s save path is known)."""\n'
-    '        if cls._stop:\n'
-    '            cls._stop.set()\n'
-    '        cls._final_chars = chars\n'
-    '\n'
-    '    @classmethod\n'
-    '    def summary(cls, saved_path=None):\n'
-    '        """The closing RUN SUMMARY: time per AI agent, total wall-clock,\n'
-    '        and where the produced document lives. Printed LAST so it is the\n'
-    '        first thing a user sees when they come back to the terminal."""\n'
-    '        elapsed = time.monotonic() - cls._t0 if cls._t0 else 0.0\n'
-    '        print("", flush=True)\n'
-    '        print("=" * 74, flush=True)\n'
-    '        print("RUN SUMMARY", flush=True)\n'
-    '        print("-" * 74, flush=True)\n'
-    '        if cls._durations:\n'
-    '            width = max(len(n) for n in cls._durations)\n'
-    '            print("  Time per AI agent:", flush=True)\n'
-    '            for name, secs in sorted(cls._durations.items(), key=lambda kv: -kv[1]):\n'
-    '                print(f"    {name:<{width}}   {secs:7.1f}s", flush=True)\n'
-    '            total_agent = sum(cls._durations.values())\n'
-    '            print(f"    {\'(sum of agent time)\':<{width}}   {total_agent:7.1f}s", flush=True)\n'
-    '        print(f"  Total wall-clock: {elapsed:.1f}s"\n'
-    '              + ("  (less than the sum — parallel nodes overlap)"\n'
-    '                 if cls._durations and elapsed < sum(cls._durations.values()) else ""),\n'
-    '              flush=True)\n'
-    '        print(f"  Final output: {getattr(cls, \'_final_chars\', 0)} chars", flush=True)\n'
-    '        if saved_path:\n'
-    '            print(f"  Document saved to: {saved_path}", flush=True)\n'
-    '        else:\n'
-    '            print("  Document not saved to disk (output storage is OFF in the workflow "\n'
-    '                  "settings) — the output is printed above.", flush=True)\n'
-    '        print("=" * 74, flush=True)\n'
-    '\n'
-    '\n'
-    '@dataclass\n'
-    'class NodeMessage:\n'
-    '    """The typed payload that flows along every edge of the graph.\n'
-    '\n'
-    '    INTENT: make the data contract between nodes explicit. Carrying the\n'
-    '    SOURCE alongside the text lets a fan-in node label each contribution\n'
-    '    and lets the fan-in barrier count distinct parents.\n'
-    '    """\n'
-    '    source_id: str      # editor node id of the producer\n'
-    '    source_name: str    # human-readable node name (for input framing/logs)\n'
-    '    text: str           # the producer\'s output\n'
-    '    # DISPATCHER support. A dispatcher\'s outgoing edges are a MENU, not a\n'
-    '    # fan-out: it broadcasts to every menu child (the graph\'s edges are\n'
-    '    # fixed at build time) and names the one that should actually run.\n'
-    '    # The others see a route_to that is not theirs and skip -- they still\n'
-    '    # report downstream, which is what keeps the fan-in barriers of the\n'
-    '    # nodes below them from waiting forever on a branch that never ran.\n'
-    '    route_to: str = ""  # node id the dispatcher chose ("" = not a routed edge)\n'
-    '    skipped: bool = False   # this branch was not chosen; text is empty\n'
-    '    # CODE NODE exits: a code node with several exits names the children of the exit it took\n'
-    '    # (None = not a routing node; () = an exit that leads nowhere, so nothing downstream runs).\n'
-    '    routes: tuple | None = None\n'
-    '    task: str = ""      # a dispatcher\'s own input (the email): what a code branch below it receives\n'
-    '\n'
-    '\n'
-    '# Run-scoped state shared by all executors. The Start executor records the\n'
-    '# original user prompt here so every agent node can include it in its input\n'
-    '# framing (the graph edges only carry parent outputs, not the prompt).\n'
-    'RUN_STATE = {"user_prompt": ""}\n'
-    '\n'
-    '\n'
-    'def _delivers(m: "NodeMessage", node_id: str) -> bool:\n'
-    '    """A parent\'s message reaches this node: the parent ran, and it does not route (a dispatcher\'s\n'
-    '    choice, a code node\'s exit) or it routed here."""\n'
-    '    if m.skipped:\n'
-    '        return False\n'
-    '    if m.route_to:\n'
-    '        return m.route_to == node_id\n'
-    '    return m.routes is None or node_id in m.routes\n'
-    '\n'
-    '\n'
-    'def _skip_node(msgs: list, node_id: str) -> bool:\n'
-    '    """Not on a taken branch: no parent\'s message reaches this node. A skipped node still reports\n'
-    '    downstream, so every fan-in barrier below it completes."""\n'
-    '    return bool(msgs) and not any(_delivers(m, node_id) for m in msgs)\n'
-    '\n'
-    '\n'
-    'class StartExecutor(Executor):\n'
-    '    """The editor\'s Start node.\n'
-    '\n'
-    '    INTENT: entry point of the graph. Workflow.run(prompt) delivers the\n'
-    '    prompt (a plain str) here; this executor records it in RUN_STATE and\n'
-    '    broadcasts it as a NodeMessage -- MAF forwards the message along every\n'
-    '    outgoing edge, which IS the canvas fan-out.\n'
-    '    """\n'
-    '\n'
-    '    def __init__(self, node_id: str, id: str = "start"):\n'
-    '        super().__init__(id=id)\n'
-    '        self.node_id = node_id\n'
-    '\n'
-    '    @handler\n'
-    '    async def start(self, prompt: str, ctx: WorkflowContext[NodeMessage]) -> None:\n'
-    '        """Receive the run\'s prompt and forward it to all first-layer nodes."""\n'
-    '        RUN_STATE["user_prompt"] = str(prompt)\n'
-    '        await ctx.send_message(NodeMessage(self.node_id, "Start", str(prompt)))\n'
-    '\n'
-    '\n'
-    'class AgentNodeExecutor(Executor):\n'
-    '    """ONE agent node from the editor canvas, as a MAF executor.\n'
-    '\n'
-    '    INTENT: reproduce the node\'s editor behavior exactly --\n'
-    '      1. FAN-IN BARRIER: buffer one NodeMessage per parent edge; only fire\n'
-    '         when every declared parent has reported (a single-parent node\n'
-    '         fires immediately on its one input).\n'
-    '      2. Run the node\'s MAF Agent: provider, model, system instructions,\n'
-    '         MCP tools and sampling settings come verbatim from AGENTS (the\n'
-    '         frozen editor form values).\n'
-    '      3. MANDATORY SKILLS: each skill bound to the node transforms the\n'
-    '         agent\'s output in order (agent -> skill 1 -> skill 2 -> ...).\n'
-    '      4. Send the final text downstream as a NodeMessage.\n'
-    '    """\n'
-    '\n'
-    '    def __init__(self, node_id: str, parents: list, id: str):\n'
-    '        super().__init__(id=id)\n'
-    '        self.node_id = node_id\n'
-    '        self.parents = [str(p) for p in parents]   # declared parent EDITOR ids, in canvas order\n'
-    '        self._inbox = {}                            # parent node_id -> NodeMessage\n'
-    '\n'
-    '    @handler\n'
-    '    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:\n'
-    '        """Collect one parent\'s output; run the node when all have arrived."""\n'
-    '        ad = AGENTS[self.node_id]\n'
-    '        name = str(ad["name"])\n'
-    '        self._inbox[msg.source_id] = msg\n'
-    '        if len(self._inbox) < max(1, len(self.parents)):\n'
-    '            # Fan-in barrier still waiting — tell the user what\'s missing.\n'
-    '            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))\n'
-    '            return\n'
-    '        # Not on the chosen branch: do not run the model, but DO report,\n'
-    '        # so every fan-in barrier downstream still completes.\n'
-    '        _msgs = list(self._inbox.values())\n'
-    '        _skip = _skip_node(_msgs, self.node_id)\n'
-    '        if _skip:\n'
-    '            ProgressReporter.skipped(name, "the dispatcher routed elsewhere")\n'
-    '            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))\n'
-    '            return\n'
-    '        _rec_start(self.node_id)\n'
-    '        client = ProviderClients.make(ad["provider"], ad["model"])\n'
-    '        # Drop any None (a tool name absent from the catalog) so Agent never sees tools=[None].\n'
-    '        _tools = [t for t in ad["tools"] if t is not None]\n'
-    '        _opts = ProviderClients.chat_options(ad["provider"], ad["model"],\n'
-    '                                             ad["max_tokens"], ad["temperature"],\n'
-    '                                             ad.get("thinking"))\n'
-    '        # Ground the model in TODAY — without this, research agents anchor\n'
-    '        # on their training-data era and confidently report stale facts\n'
-    '        # (the platform\'s chat injects the same preamble).\n'
-    '        _instr = (f"Current date: {time.strftime(\'%Y-%m-%d\')}. Treat this as \'now\'; "\n'
-    '                  f"prefer your tools for current data over memory.\\n\\n"\n'
-    '                  + ad["instructions"])\n'
-    '        agent = Agent(client, instructions=_instr, name=self.id,\n'
-    '                      tools=_tools, default_options=_opts)\n'
-    '        ProgressReporter.node_start(\n'
-    '            name, f"agent {ad[\'provider\']}/{ad[\'model\'] or \'default\'} "\n'
-    '                  f"({len(_tools)} tool(s), temp={ad[\'temperature\']}) — generating…")\n'
-    '        # Attribute this node\'s MCP tool calls in the progress output\n'
-    '        # (contextvars propagate through awaits and to_thread).\n'
-    '        if "_CURRENT_NODE" in globals():\n'
-    '            _CURRENT_NODE.set(name)\n'
-    '        text = (await agent.run(self._framed_input())).text or ""\n'
-    '        # Mandatory post-steps: every skill bound to this node in the editor.\n'
-    '        for _skill in ad.get("skills", []):\n'
-    '            _sd = _skill.get("dir") or "inline"\n'
-    '            ProgressReporter.note(f"{name}: running skill {_sd!r}…")\n'
-    '            _ts0 = time.monotonic()\n'
-    '            text = await SkillRuntime.run_step(_skill, text, RUN_STATE["user_prompt"],\n'
-    '                                               ad["provider"], ad["model"],\n'
-    '                                               ad["max_tokens"], ad["temperature"],\n'
-    '                                               ad.get("thinking"))\n'
-    '            ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "\n'
-    '                                  f"in {time.monotonic() - _ts0:.1f}s")\n'
-    '        ProgressReporter.node_done(name, len(text))\n'
-    '        _rec_done(self.node_id, text)\n'
-    '        await ctx.send_message(NodeMessage(self.node_id, name, text))\n'
-    '\n'
-    '    def _framed_input(self) -> str:\n'
-    '        """Frame this node\'s LLM input.\n'
-    '\n'
-    '        Contains the ORIGINAL user request plus each parent\'s output\n'
-    '        (labelled with the parent node\'s name, in canvas order), so every\n'
-    '        agent sees the prompt no matter how deep it sits in the graph.\n'
-    '        A node wired straight from Start still gets the request."""\n'
-    '        parts = [\'Original user request: "\' + RUN_STATE["user_prompt"] + \'"\', "",\n'
-    '                 "Upstream inputs from this workflow (source material for your task):",\n'
-    '                 "", "---"]\n'
-    '        valid = [self._inbox[p] for p in self.parents if p in self._inbox\n'
-    '                 and self._inbox[p].source_name != "Start"]\n'
-    '        if not valid:\n'
-    '            parts.append("(no upstream inputs -- respond to the original request directly)")\n'
-    '        else:\n'
-    '            for m in valid:\n'
-    '                parts += ["", "### Input from " + m.source_name, "", m.text, "", "---"]\n'
-    '        return "\\n".join(parts)\n'
-    '\n'
-    '\n'
-    'class PlaybookNodeExecutor(Executor):\n'
-    '    """A PLAYBOOK node as a MAF executor.\n'
-    '\n'
-    '    INTENT: schedule the shared interpreter in the right place in the\n'
-    '    graph. The loop itself is NOT a MAF agent and must not be -- it runs\n'
-    '    its own tools (native verbs, human gates, bound #Actions) and its\n'
-    '    output is the Markdown transcript, which travels downstream as an\n'
-    '    ordinary NodeMessage so the Output node merges it like any other.\n'
-    '\n'
-    '    Same fan-in barrier as AgentNodeExecutor, and the same skip\n'
-    '    behaviour, so a playbook sitting on a dispatcher\'s branch is not run\n'
-    '    when that branch was not chosen.\n'
-    '    """\n'
-    '\n'
-    '    def __init__(self, node_id: str, parents: list, id: str):\n'
-    '        super().__init__(id=id)\n'
-    '        self.node_id = node_id\n'
-    '        self.parents = [str(p) for p in parents]\n'
-    '        self._inbox = {}\n'
-    '\n'
-    '    @handler\n'
-    '    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:\n'
-    '        pb = PLAYBOOKS[self.node_id]\n'
-    '        name = str(pb.get("display", "playbook"))\n'
-    '        self._inbox[msg.source_id] = msg\n'
-    '        if len(self._inbox) < max(1, len(self.parents)):\n'
-    '            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))\n'
-    '            return\n'
-    '        _msgs = list(self._inbox.values())\n'
-    '        if _skip_node(_msgs, self.node_id):\n'
-    '            ProgressReporter.skipped(name, "the dispatcher routed elsewhere")\n'
-    '            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))\n'
-    '            return\n'
-    '        if "_CURRENT_NODE" in globals():\n'
-    '            _CURRENT_NODE.set(name)\n'
-    '        _rec_start(self.node_id)\n'
-    '        ProgressReporter.node_start(name, "playbook — interpreting…")\n'
-    '        request = _pb_request_text([(m.source_name, m.text) for m in _msgs],\n'
-    '                                   RUN_STATE["user_prompt"])\n'
-    '        text, taken = await playbook_outcome(pb, request)\n'
-    '        routes = None\n'
-    '        if taken:   # done / failed: only the children on the exit taken run\n'
-    '            ProgressReporter.note(f"{name}: exit {taken!r}")\n'
-    '            routes = tuple(pb["exit_targets"].get(taken, []))\n'
-    '        ProgressReporter.node_done(name, len(text))\n'
-    '        _rec_done(self.node_id, text, **({"exit": taken} if taken else {}))\n'
-    '        await ctx.send_message(NodeMessage(self.node_id, name, text, routes=routes))\n'
-    '\n'
-    '\n'
-    'class DispatcherNodeExecutor(AgentNodeExecutor):\n'
-    '    """A DISPATCHER node: its outgoing edges are a MENU, not a fan-out.\n'
-    '\n'
-    '    INTENT: the twin of LangGraph\'s dispatcher (Flow runs only the chosen\n'
-    '    child) and of DispatchRouting in the PHP runner -- the node names ONE\n'
-    '    child and only that child runs.\n'
-    '\n'
-    '    MAF\'s graph is fixed at build time, so the edges to every menu child\n'
-    '    stay drawn; the choice travels in the message instead. This executor\n'
-    '    broadcasts one NodeMessage carrying route_to=<chosen node id>, and\n'
-    '    AgentNodeExecutor\'s skip path (above) turns that into "run" for the\n'
-    '    chosen child and "report nothing" for the rest. The unchosen branches\n'
-    '    still report, which is what keeps the Output node\'s fan-in barrier\n'
-    '    from waiting forever on a branch that was never taken.\n'
-    '    """\n'
-    '\n'
-    '    def __init__(self, node_id: str, parents: list, id: str, menu: list):\n'
-    '        super().__init__(node_id=node_id, parents=parents, id=id)\n'
-    '        self.menu = [(str(c), str(n)) for c, n in menu]   # (child node id, display name)\n'
-    '\n'
-    '    @handler\n'
-    '    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:\n'
-    '        """Collect parents, choose exactly one child, broadcast the choice."""\n'
-    '        ad = AGENTS[self.node_id]\n'
-    '        name = str(ad["name"])\n'
-    '        self._inbox[msg.source_id] = msg\n'
-    '        if len(self._inbox) < max(1, len(self.parents)):\n'
-    '            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))\n'
-    '            return\n'
-    '        if _skip_node(list(self._inbox.values()), self.node_id):\n'
-    '            ProgressReporter.skipped(name, "its branch was not taken")\n'
-    '            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))\n'
-    '            return\n'
-    '        dec = DECISIONS.get(self.node_id, {})\n'
-    '        mode = _decision_mode(dec)\n'
-    '        if mode != "llm":   # a decision model (Jev...) routes: no LLM turn\n'
-    '            await self._route_by_decision(dec, mode, name, ctx)\n'
-    '            return\n'
-    '        names = [n for _, n in self.menu]\n'
-    '        client = ProviderClients.make(ad["provider"], ad["model"])\n'
-    '        _opts = ProviderClients.chat_options(ad["provider"], ad["model"],\n'
-    '                                             ad["max_tokens"], ad["temperature"],\n'
-    '                                             ad.get("thinking"))\n'
-    '        _instr = (f"Current date: {time.strftime(\'%Y-%m-%d\')}. Treat this as \'now\'.\\n\\n"\n'
-    '                  + ad["instructions"]\n'
-    '                  + "\\n\\n## Dispatching\\n\\n"\n'
-    '                  + "You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:\\n\\n"\n'
-    '                  + "\\n".join("  - " + n for n in names)\n'
-    '                  + "\\n\\nReply with the chosen agent\'s name ALONE on the first line, copied "\n'
-    '                    "exactly from the list above. Any notes for that agent go on the following "\n'
-    '                    "lines. Do not answer the request yourself.")\n'
-    '        # No tools: this turn decides a route, it does not do the work.\n'
-    '        agent = Agent(client, instructions=_instr, name=self.id, tools=[], default_options=_opts)\n'
-    '        _rec_node_start(self.node_id, name, "agent")\n'
-    '        ProgressReporter.node_start(name, "dispatcher — choosing one of: " + " | ".join(names))\n'
-    '        if "_CURRENT_NODE" in globals():\n'
-    '            _CURRENT_NODE.set(name)\n'
-    '        reply = (await agent.run(self._framed_input())).text or ""\n'
-    '        lines = [ln.strip() for ln in reply.strip().splitlines()]\n'
-    '        first = lines[0].strip(\' "\\\'*`#:-\').lower() if lines else ""\n'
-    '        chosen = None\n'
-    '        for cid, nm in self.menu:\n'
-    '            if nm.strip().lower() == first:\n'
-    '                chosen = (cid, nm)\n'
-    '                break\n'
-    '        if chosen is None:\n'
-    '            # A name wrapped in prose still names a target; take the first\n'
-    '            # one that appears rather than failing the run over formatting.\n'
-    '            low = reply.lower()\n'
-    '            hits = [(low.index(nm.strip().lower()), cid, nm)\n'
-    '                    for cid, nm in self.menu if nm.strip().lower() in low]\n'
-    '            if hits:\n'
-    '                _, cid, nm = min(hits)\n'
-    '                chosen = (cid, nm)\n'
-    '        notes = "\\n".join(lines[1:]).strip()\n'
-    '        if chosen is None:\n'
-    '            msg_txt = (f"Error: dispatcher {name!r} did not route the request. "\n'
-    '                       f"Expected one of: {\', \'.join(names)}.")\n'
-    '            ProgressReporter.note(msg_txt)\n'
-    '            _RUN["unrouted"] = msg_txt\n'
-    '            _rec_node_complete(self.node_id, name, "agent", success=False, output=msg_txt, error=msg_txt)\n'
-    '            # Nothing routed: every child skips and the error travels on as\n'
-    '            # this node\'s output, so the run ends with a readable reason.\n'
-    '            await ctx.send_message(NodeMessage(self.node_id, name, msg_txt, route_to="\\u0000"))\n'
-    '            return\n'
-    '        task = "\\n\\n".join(m.text for m in self._inbox.values()\n'
-    '                            if m.text and m.source_name != "Start") or RUN_STATE["user_prompt"]\n'
-    '        text = task + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")\n'
-    '        ProgressReporter.node_done(name, len(reply))\n'
-    '        ProgressReporter.note(f"{name}: routed to {chosen[1]!r}"\n'
-    '                              + (f" — notes: {notes[:120]!r}" if notes else ""))\n'
-    '        _rec_node_complete(self.node_id, name, "agent", output=text, route={"id": chosen[0], "name": chosen[1]})\n'
-    '        await ctx.send_message(NodeMessage(self.node_id, name, text, route_to=chosen[0], task=task))\n'
-    '\n'
-    '\n'
-    '    async def _route_by_decision(self, dec: dict, key: str, name: str, ctx) -> None:\n'
-    '        """Decision model `key` only: routed -> that child; unclear / low confidence -> the unclear branch when\n'
-    '        set, else the run stops here ("Not classified"); anything else stops it (Error). No model fallback."""\n'
-    '        task = "\\n\\n".join(m.text for m in self._inbox.values()\n'
-    '                            if m.text and m.source_name != "Start") or RUN_STATE["user_prompt"]\n'
-    '        targets = [{"id": c, "name": n, "description": ""} for c, n in self.menu]\n'
-    '        router = _decision_router(dec, key)\n'
-    '        _rec_node_start(self.node_id, name, "agent")\n'
-    '        ProgressReporter.node_start(name, f"dispatcher — {key} chooses one of: " + " | ".join(n for _, n in self.menu))\n'
-    '        if router is None:\n'
-    '            res = DecisionResult("unavailable", reason=f"\'{key}\' is not an available decision provider")\n'
-    '        else:\n'
-    '            try:\n'
-    '                res = await asyncio.wait_for(asyncio.to_thread(router.route, task, targets, dec.get("decision_question", ""),\n'
-    '                                                               dec.get("min_confidence", 0.6)), router.TIMEOUT_S + 1)\n'
-    '            except Exception as e:   # a timeout included: an \'error\' outcome (did not route)\n'
-    '                res = DecisionResult("error", reason=f"{type(e).__name__}: no answer within {router.TIMEOUT_S + 1}s"\n'
-    '                                     if isinstance(e, asyncio.TimeoutError) else str(e))\n'
-    '        conf = f"{res.confidence:.2f}" if res.confidence is not None else "?"\n'
-    '        not_classified = res.outcome in ("unclear", "low_confidence")\n'
-    '        chosen = None\n'
-    '        if res.outcome == "routed":\n'
-    '            chosen = next(((c, n) for c, n in self.menu if c == str(res.target["id"])), None)\n'
-    '            ProgressReporter.note(f"{name}: {key} routed to {res.target[\'name\']!r} (confidence {conf}, {res.ms}ms, no LLM turn)")\n'
-    '        elif not_classified and dec.get("unclear_branch"):\n'
-    '            chosen = next(((c, n) for c, n in self.menu if n == dec["unclear_branch"]), None)\n'
-    '            if chosen is not None:\n'
-    '                ProgressReporter.note(f"{name}: {key} did not classify ({res.outcome}: {res.reason}{\'\' if res.outcome == \'low_confidence\' else f\', confidence {conf}\'})"\n'
-    '                                      f" -- sent to the unclear branch {chosen[1]!r}")\n'
-    '        if chosen is None:\n'
-    '            msg_txt = (f\'{"Not classified" if not_classified else "Error"}: dispatcher "{name}" did not route the \'\n'
-    '                       f"request ({key}: {res.outcome}: {res.reason}).")\n'
-    '            ProgressReporter.note(msg_txt)\n'
-    '            _RUN["unrouted"] = msg_txt\n'
-    '            _rec_node_complete(self.node_id, name, "agent", success=not_classified, output=msg_txt,\n'
-    '                               **({} if not_classified else {"error": msg_txt}))\n'
-    '            # Nothing routed: every child skips and the reason travels on as this node\'s output.\n'
-    '            await ctx.send_message(NodeMessage(self.node_id, name, msg_txt, route_to="\\u0000"))\n'
-    '            return\n'
-    '        ProgressReporter.node_done(name, len(task))\n'
-    '        _rec_node_complete(self.node_id, name, "agent", output=task, route={"id": chosen[0], "name": chosen[1]})\n'
-    '        await ctx.send_message(NodeMessage(self.node_id, name, task, route_to=chosen[0], task=task))\n'
-    '\n'
-    '\n'
-    '\n'
-    'class CodeNodeExecutor(Executor):\n'
-    '    """A CODE node: the node\'s own Python run(input, call_tool) -- deterministic, no model.\n'
-    '\n'
-    '    INTENT: the contract (input, exits, declared MCP servers, error exit, timeout, NODE_NAME) is\n'
-    '    CODE_HARNESS\'s, a copy of the file the workflow editor runs, so the compiled node behaves like\n'
-    '    the debugged one. Same fan-in barrier and skip rule as AgentNodeExecutor. With several exits\n'
-    '    the node is a choice: its message names the children of the exit it took (routes).\n'
-    '    """\n'
-    '\n'
-    '    def __init__(self, node_id: str, parents: list, id: str):\n'
-    '        super().__init__(id=id)\n'
-    '        self.node_id = node_id\n'
-    '        self.parents = [str(p) for p in parents]\n'
-    '        self._inbox = {}\n'
-    '\n'
-    '    @handler\n'
-    '    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:\n'
-    '        cfg = CODE_NODES[self.node_id]\n'
-    '        name = str(cfg["display"])\n'
-    '        self._inbox[msg.source_id] = msg\n'
-    '        if len(self._inbox) < max(1, len(self.parents)):\n'
-    '            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))\n'
-    '            return\n'
-    '        if _skip_node(list(self._inbox.values()), self.node_id):\n'
-    '            ProgressReporter.skipped(name, "its branch was not taken")\n'
-    '            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))\n'
-    '            return\n'
-    '        # Its parents one by one (the harness decodes them); a dispatcher parent hands on its own input.\n'
-    '        parents = [{"name": m.source_name, "text": m.task or m.text, "start": m.source_name == "Start"}\n'
-    '                   for p in self.parents for m in [self._inbox.get(p)] if m is not None and not m.skipped]\n'
-    '        value = CODE_HARNESS.decode_input(parents, RUN_STATE["user_prompt"])\n'
-    '        source = cfg.get("source", "")\n'
-    '        if cfg.get("source_file"):   # read at each run, so an edit of code/<file> takes effect on the next one\n'
-    '            with open(os.path.join(PACKAGE_DIR, cfg["source_file"]), encoding="utf-8") as fh:\n'
-    '                source = fh.read()\n'
-    '        _rec_start(self.node_id)\n'
-    '        ProgressReporter.node_start(name, f"code -- exits={cfg[\'exits\']}, mcp_servers={cfg[\'mcp_servers\']}")\n'
-    '        res = await asyncio.to_thread(CODE_HARNESS.execute, source, value, cfg["exits"], cfg["mcp_servers"],\n'
-    '                                      _code_transport, cfg["timeout_s"], node_name=name,\n'
-    '                                      args=cfg.get("args"), arg_decls=cfg.get("arg_decls"),\n'
-    '                                      meta=CODE_HARNESS.received_meta(parents))\n'
-    '        for call in res["tool_calls"]:\n'
-    '            ProgressReporter.note(f"[tool] {call[\'server\']}.{call[\'tool\']} ok={call[\'ok\']} ({call[\'ms\']} ms)")\n'
-    '        if res["stdout"]:\n'
-    '            ProgressReporter.note(f"{name} stdout: {res[\'stdout\'][:2000]}")\n'
-    '        if not res["ok"]:\n'
-    '            raise RuntimeError(f"code node {name!r} failed: {res[\'error\']}")\n'
-    '        ProgressReporter.note(f"{name}: exit {res[\'route\']!r}")\n'
-    '        routes = tuple(cfg["exit_targets"].get(res["route"], [])) if len(cfg["exits"]) > 1 else None\n'
-    '        ProgressReporter.node_done(name, len(res["output_text"]))\n'
-    '        _rec_done(self.node_id, res["output_text"], exit=res["route"])\n'
-    '        await ctx.send_message(NodeMessage(self.node_id, name, res["output_text"], routes=routes))\n'
-    '\n'
-    '\n'
-    'class OutputNodeExecutor(Executor):\n'
-    '    """The editor\'s Output node: the fan-in sink of the graph.\n'
-    '\n'
-    '    INTENT: deliver the workflow\'s result WITHOUT another model pass.\n'
-    '    Buffers its parents\' messages (same barrier as AgentNodeExecutor),\n'
-    '    then merges their text verbatim -- a single parent\'s document passes\n'
-    '    through byte-identical; multiple parents are joined with a plain\n'
-    '    separator. A canvas may have several: each one a branch reached yields\n'
-    '    (node id, merge), and run_workflow picks the run\'s answer among them.\n'
-    '    """\n'
-    '\n'
-    '    def __init__(self, parents: list, id: str = "output", node_id: str = ""):\n'
-    '        super().__init__(id=id)\n'
-    '        self.node_id = node_id\n'
-    '        self.parents = [str(p) for p in parents]\n'
-    '        self._inbox = {}\n'
-    '\n'
-    '    @handler\n'
-    '    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[Never, tuple]) -> None:\n'
-    '        """Collect parent outputs; yield the merged deliverable when complete."""\n'
-    '        self._inbox[msg.source_id] = msg\n'
-    '        if len(self._inbox) < max(1, len(self.parents)):\n'
-    '            return                                  # fan-in barrier still waiting\n'
-    '        # Only what reached the Output: a parent that ran and did not route elsewhere.\n'
-    '        parts = [self._inbox[p].text for p in self.parents\n'
-    '                 if p in self._inbox and self._inbox[p].text and _delivers(self._inbox[p], self.node_id)]\n'
-    '        merged = parts[0] if len(parts) == 1 else "\\n\\n---\\n\\n".join(parts)\n'
-    '        if any(_delivers(m, self.node_id) for m in self._inbox.values()):   # a branch reached the Output: it ran\n'
-    '            _rec_start(self.node_id)\n'
-    '            _rec_done(self.node_id, merged)\n'
-    '            await ctx.yield_output((self.node_id, merged))   # an Output no branch reached yields nothing'
-)
+# backend/src/AgentTeam/Services/MAFGenerator.php:1764
+agentsBlock__runner = r'''class ProgressReporter:
+    """Console progress feedback for the whole run.
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2373
+    INTENT: a long multi-agent run spends most of its wall-clock inside
+    LLM calls, which print nothing. This class keeps the console ALIVE:
+      * begin()  -- banner (workflow, node count, prompt) + starts a
+                    HEARTBEAT thread that, every 15s, prints elapsed
+                    time, how many nodes are done, and which nodes are
+                    currently running (with their own elapsed time).
+      * node_start/node_done -- per-node ▶/✓ lines with a done-counter.
+      * waiting  -- fan-in status (how many inputs a node still needs).
+      * note     -- free-form step info (skill runs etc.).
+      * end()    -- stops the heartbeat and prints the run summary.
+    The heartbeat runs on a daemon thread so it can never block exit.
+    """
+
+    _t0 = None
+    _done = 0
+    _total = 0
+    _in_flight = {}   # node display name -> start time (monotonic)
+    _durations = {}   # node display name -> seconds spent (for the summary)
+    _stop = None      # threading.Event that terminates the heartbeat
+
+    @classmethod
+    def begin(cls, prompt):
+        """Print the run banner and start the liveness heartbeat."""
+        # Every node that reports done: agents (dispatchers included), code nodes, playbooks.
+        total = len(AGENTS) + len(globals().get("CODE_NODES", {})) + len(globals().get("PLAYBOOKS", {}))
+        cls._t0 = time.monotonic()
+        cls._total = total
+        print("=" * 74, flush=True)
+        print(f"WORKFLOW  {WORKFLOW_NAME}  (id {WORKFLOW_ID})", flush=True)
+        print(f"  {total} node(s) + output sink", flush=True)
+        print(f"  prompt: {str(prompt)[:120]!r}", flush=True)
+        print("=" * 74, flush=True)
+        cls._stop = threading.Event()
+        threading.Thread(target=cls._heartbeat, daemon=True).start()
+
+    @classmethod
+    def _heartbeat(cls):
+        """Every 15s of silence: prove the run is alive, say what it's doing."""
+        while not cls._stop.wait(15):
+            busy = ", ".join(f"{n} ({time.monotonic() - t:.0f}s)"
+                             for n, t in list(cls._in_flight.items()))
+            elapsed = time.monotonic() - cls._t0
+            print(f"[alive {elapsed:5.0f}s] {cls._done}/{cls._total} node(s) done"
+                  + (f" — running: {busy}" if busy else " — idle (waiting on graph)"),
+                  flush=True)
+
+    @classmethod
+    def node_start(cls, name, detail):
+        cls._in_flight[name] = time.monotonic()
+        print(f"[node ▶] {name} — {detail}", flush=True)
+
+    @classmethod
+    def node_done(cls, name, chars):
+        started = cls._in_flight.pop(name, None)
+        cls._done += 1
+        dur = ""
+        if started is not None:
+            cls._durations[name] = time.monotonic() - started
+            dur = f" in {cls._durations[name]:.1f}s"
+        print(f"[node ✓] {name} — {chars} chars{dur}"
+              f"  ({cls._done}/{cls._total} nodes done)", flush=True)
+
+    @classmethod
+    def skipped(cls, name, why):
+        """A node that will not run: it leaves the total (a skipped node passes the skip on, so each says so once)."""
+        cls._total -= 1
+        print(f"[info  ] {name}: skipped ({why})", flush=True)
+
+    @classmethod
+    def waiting(cls, name, have, need):
+        print(f"[fan-in] {name}: {have}/{need} inputs received — waiting for the rest", flush=True)
+
+    @classmethod
+    def note(cls, msg):
+        print(f"[info  ] {msg}", flush=True)
+
+    @classmethod
+    def end(cls, chars):
+        """Stop the heartbeat (the full summary prints at the very end
+        of __main__, once the output document's save path is known)."""
+        if cls._stop:
+            cls._stop.set()
+        cls._final_chars = chars
+
+    @classmethod
+    def summary(cls, saved_path=None):
+        """The closing RUN SUMMARY: time per AI agent, total wall-clock,
+        and where the produced document lives. Printed LAST so it is the
+        first thing a user sees when they come back to the terminal."""
+        elapsed = time.monotonic() - cls._t0 if cls._t0 else 0.0
+        print("", flush=True)
+        print("=" * 74, flush=True)
+        print("RUN SUMMARY", flush=True)
+        print("-" * 74, flush=True)
+        if cls._durations:
+            width = max(len(n) for n in cls._durations)
+            print("  Time per AI agent:", flush=True)
+            for name, secs in sorted(cls._durations.items(), key=lambda kv: -kv[1]):
+                print(f"    {name:<{width}}   {secs:7.1f}s", flush=True)
+            total_agent = sum(cls._durations.values())
+            print(f"    {'(sum of agent time)':<{width}}   {total_agent:7.1f}s", flush=True)
+        print(f"  Total wall-clock: {elapsed:.1f}s"
+              + ("  (less than the sum — parallel nodes overlap)"
+                 if cls._durations and elapsed < sum(cls._durations.values()) else ""),
+              flush=True)
+        print(f"  Final output: {getattr(cls, '_final_chars', 0)} chars", flush=True)
+        if saved_path:
+            print(f"  Document saved to: {saved_path}", flush=True)
+        else:
+            print("  Document not saved to disk (output storage is OFF in the workflow "
+                  "settings) — the output is printed above.", flush=True)
+        print("=" * 74, flush=True)
+
+
+@dataclass
+class NodeMessage:
+    """The typed payload that flows along every edge of the graph.
+
+    INTENT: make the data contract between nodes explicit. Carrying the
+    SOURCE alongside the text lets a fan-in node label each contribution
+    and lets the fan-in barrier count distinct parents.
+    """
+    source_id: str      # editor node id of the producer
+    source_name: str    # human-readable node name (for input framing/logs)
+    text: str           # the producer's output
+    # DISPATCHER support. A dispatcher's outgoing edges are a MENU, not a
+    # fan-out: it broadcasts to every menu child (the graph's edges are
+    # fixed at build time) and names the one that should actually run.
+    # The others see a route_to that is not theirs and skip -- they still
+    # report downstream, which is what keeps the fan-in barriers of the
+    # nodes below them from waiting forever on a branch that never ran.
+    route_to: str = ""  # node id the dispatcher chose ("" = not a routed edge)
+    skipped: bool = False   # this branch was not chosen; text is empty
+    # CODE NODE exits: a code node with several exits names the children of the exit it took
+    # (None = not a routing node; () = an exit that leads nowhere, so nothing downstream runs).
+    routes: tuple | None = None
+    task: str = ""      # a dispatcher's own input (the email): what a code branch below it receives
+    notes: str = ""     # a dispatcher's notes for the child it chose
+
+
+# Run-scoped state shared by all executors. The Start executor records the
+# original user prompt here so every agent node can include it in its input
+# framing (the graph edges only carry parent outputs, not the prompt).
+RUN_STATE = {"user_prompt": ""}
+
+
+def _delivers(m: "NodeMessage", node_id: str) -> bool:
+    """A parent's message reaches this node: the parent ran, and it does not route (a dispatcher's
+    choice, a code node's exit) or it routed here."""
+    if m.skipped:
+        return False
+    if m.route_to:
+        return m.route_to == node_id
+    return m.routes is None or node_id in m.routes
+
+
+def _skip_node(msgs: list, node_id: str) -> bool:
+    """Not on a taken branch: no parent's message reaches this node. A skipped node still reports
+    downstream, so every fan-in barrier below it completes."""
+    return bool(msgs) and not any(_delivers(m, node_id) for m in msgs)
+
+
+class StartExecutor(Executor):
+    """The editor's Start node.
+
+    INTENT: entry point of the graph. Workflow.run(prompt) delivers the
+    prompt (a plain str) here; this executor records it in RUN_STATE and
+    broadcasts it as a NodeMessage -- MAF forwards the message along every
+    outgoing edge, which IS the canvas fan-out.
+    """
+
+    def __init__(self, node_id: str, id: str = "start"):
+        super().__init__(id=id)
+        self.node_id = node_id
+
+    @handler
+    async def start(self, prompt: str, ctx: WorkflowContext[NodeMessage]) -> None:
+        """Receive the run's prompt and forward it to all first-layer nodes."""
+        RUN_STATE["user_prompt"] = str(prompt)
+        await ctx.send_message(NodeMessage(self.node_id, "Start", str(prompt)))
+
+
+class AgentNodeExecutor(Executor):
+    """ONE agent node from the editor canvas, as a MAF executor.
+
+    INTENT: reproduce the node's editor behavior exactly --
+      1. FAN-IN BARRIER: buffer one NodeMessage per parent edge; only fire
+         when every declared parent has reported (a single-parent node
+         fires immediately on its one input).
+      2. Run the node's MAF Agent: provider, model, system instructions,
+         MCP tools and sampling settings come verbatim from AGENTS (the
+         frozen editor form values).
+      3. MANDATORY SKILLS: each skill bound to the node transforms the
+         agent's output in order (agent -> skill 1 -> skill 2 -> ...).
+      4. Send the final text downstream as a NodeMessage.
+    """
+
+    def __init__(self, node_id: str, parents: list, id: str):
+        super().__init__(id=id)
+        self.node_id = node_id
+        self.parents = [str(p) for p in parents]   # declared parent EDITOR ids, in canvas order
+        self._inbox = {}                            # parent node_id -> NodeMessage
+
+    @handler
+    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:
+        """Collect one parent's output; run the node when all have arrived."""
+        ad = AGENTS[self.node_id]
+        name = str(ad["name"])
+        self._inbox[msg.source_id] = msg
+        if len(self._inbox) < max(1, len(self.parents)):
+            # Fan-in barrier still waiting — tell the user what's missing.
+            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))
+            return
+        # Not on the chosen branch: do not run the model, but DO report,
+        # so every fan-in barrier downstream still completes.
+        _msgs = list(self._inbox.values())
+        _skip = _skip_node(_msgs, self.node_id)
+        if _skip:
+            ProgressReporter.skipped(name, "the dispatcher routed elsewhere")
+            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))
+            return
+        _rec_start(self.node_id)
+        client = ProviderClients.make(ad["provider"], ad["model"])
+        # Drop any None (a tool name absent from the catalog) so Agent never sees tools=[None].
+        _tools = [t for t in ad["tools"] if t is not None]
+        _opts = ProviderClients.chat_options(ad["provider"], ad["model"],
+                                             ad["max_tokens"], ad["temperature"],
+                                             ad.get("thinking"))
+        # Ground the model in TODAY — without this, research agents anchor
+        # on their training-data era and confidently report stale facts
+        # (the platform's chat injects the same preamble).
+        _instr = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'; "
+                  f"prefer your tools for current data over memory.\n\n"
+                  + ad["instructions"]) + self._routed_suffix(name)
+        agent = Agent(client, instructions=_instr, name=self.id,
+                      tools=_tools, default_options=_opts)
+        ProgressReporter.node_start(
+            name, f"agent {ad['provider']}/{ad['model'] or 'default'} "
+                  f"({len(_tools)} tool(s), temp={ad['temperature']}) — generating…")
+        # Attribute this node's MCP tool calls in the progress output
+        # (contextvars propagate through awaits and to_thread).
+        if "_CURRENT_NODE" in globals():
+            _CURRENT_NODE.set(name)
+        text = (await agent.run(self._framed_input())).text or ""
+        # Mandatory post-steps: every skill bound to this node in the editor.
+        for _skill in ad.get("skills", []):
+            _sd = _skill.get("dir") or "inline"
+            ProgressReporter.note(f"{name}: running skill {_sd!r}…")
+            _ts0 = time.monotonic()
+            text = await SkillRuntime.run_step(_skill, text, RUN_STATE["user_prompt"],
+                                               ad["provider"], ad["model"],
+                                               ad["max_tokens"], ad["temperature"],
+                                               ad.get("thinking"))
+            ProgressReporter.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
+                                  f"in {time.monotonic() - _ts0:.1f}s")
+        ProgressReporter.node_done(name, len(text))
+        _rec_done(self.node_id, text)
+        await ctx.send_message(NodeMessage(self.node_id, name, text))
+
+    def _routed_suffix(self, name: str) -> str:
+        """The routed-request words that end the instructions of a dispatcher's chosen child, else ""."""
+        return next(("\n\n" + _routed_words(m.source_name, name, m.notes)
+                     for m in self._inbox.values() if not m.skipped and m.route_to == self.node_id), "")
+
+    def _framed_input(self) -> str:
+        """Frame this node's LLM input.
+
+        Contains the ORIGINAL user request plus each parent's output
+        (labelled with the parent node's name, in canvas order), so every
+        agent sees the prompt no matter how deep it sits in the graph.
+        A node wired straight from Start still gets the request."""
+        parts = ['Original user request: "' + RUN_STATE["user_prompt"] + '"', "",
+                 "Upstream inputs from this workflow (source material for your task):",
+                 "", "---"]
+        valid = [self._inbox[p] for p in self.parents if p in self._inbox
+                 and self._inbox[p].source_name != "Start"]
+        if not valid:
+            parts.append("(no upstream inputs -- respond to the original request directly)")
+        else:
+            for m in valid:
+                parts += ["", "### Input from " + m.source_name, "", m.text, "", "---"]
+        return "\n".join(parts)
+
+
+class PlaybookNodeExecutor(Executor):
+    """A PLAYBOOK node as a MAF executor.
+
+    INTENT: schedule the shared interpreter in the right place in the
+    graph. The loop itself is NOT a MAF agent and must not be -- it runs
+    its own tools (native verbs, human gates, bound #Actions) and its
+    output is the Markdown transcript, which travels downstream as an
+    ordinary NodeMessage so the Output node merges it like any other.
+
+    Same fan-in barrier as AgentNodeExecutor, and the same skip
+    behaviour, so a playbook sitting on a dispatcher's branch is not run
+    when that branch was not chosen.
+    """
+
+    def __init__(self, node_id: str, parents: list, id: str):
+        super().__init__(id=id)
+        self.node_id = node_id
+        self.parents = [str(p) for p in parents]
+        self._inbox = {}
+
+    @handler
+    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:
+        pb = PLAYBOOKS[self.node_id]
+        name = str(pb.get("display", "playbook"))
+        self._inbox[msg.source_id] = msg
+        if len(self._inbox) < max(1, len(self.parents)):
+            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))
+            return
+        _msgs = list(self._inbox.values())
+        if _skip_node(_msgs, self.node_id):
+            ProgressReporter.skipped(name, "the dispatcher routed elsewhere")
+            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))
+            return
+        if "_CURRENT_NODE" in globals():
+            _CURRENT_NODE.set(name)
+        _rec_start(self.node_id)
+        ProgressReporter.node_start(name, "playbook — interpreting…")
+        request = _pb_request_text([(m.source_name, m.text) for m in _msgs],
+                                   RUN_STATE["user_prompt"])
+        text, taken = await playbook_outcome(pb, request)
+        routes = None
+        if taken:   # done / failed: only the children on the exit taken run
+            ProgressReporter.note(f"{name}: exit {taken!r}")
+            routes = tuple(pb["exit_targets"].get(taken, []))
+        ProgressReporter.node_done(name, len(text))
+        _rec_done(self.node_id, text, **({"exit": taken} if taken else {}))
+        await ctx.send_message(NodeMessage(self.node_id, name, text, routes=routes))
+
+
+class DispatcherFailed(RuntimeError):
+    """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
+
+
+def _routed_words(sender: str, name: str, notes: str) -> str:
+    """What the chosen child's instructions end with (the server's routedPrompt)."""
+    return ("## Routed request\n"
+            f'The dispatcher "{sender}" reviewed this request and routed it to you, "{name}", '
+            f'because it falls under your responsibility. Handle it yourself as "{name}". '
+            "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+            + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+
+
+def _routing_prompt(names: list) -> str:
+    """The routing rules a dispatcher's instructions end with (the server's DispatchRouting::promptBlock)."""
+    return ("## Routing\n"
+            "You are a dispatcher. Your only job is to decide which ONE of these agents should handle the request:\n"
+            + "\n".join(f"  - {n}" for n in names) + "\n"
+            "Read the request, then call the route_to function with target set to that agent's exact name "
+            "(optionally add notes). You MUST call route_to — answering in prose does not route the request. "
+            "Never call it more than once.")
+
+
+def _route_tool(names: list) -> FunctionTool:
+    """A dispatcher's only tool, over its menu's names (the server's DispatchRouting::toolDefinition). It has no
+    function behind it: MAF hands the call back and ends the turn there."""
+    return FunctionTool(
+        name="route_to",
+        description=("REQUIRED tool to hand the request to exactly one downstream agent. "
+                     "Pick the agent whose role matches the request. Available targets: " + ", ".join(names)
+                     + ". The chosen agent receives the original request, plus your notes."),
+        input_model={"type": "object", "properties": {
+            "target": {"type": "string", "enum": names,
+                       "description": "Name of the agent to route to. MUST be one of the listed values."},
+            "notes": {"type": "string",
+                      "description": "Optional short note for the target agent (what you understood, what to focus on)."},
+        }, "required": ["target"]})
+
+
+async def _route_turn(ad: dict, instructions: str, text: str, menu: list, agent_name: str) -> tuple:
+    """A dispatcher's one model turn, forced to call route_to: ((child id, name), notes), or (None, "") when no
+    call names a menu target. The reply's text is never read."""
+    names = [n for _, n in menu]
+    client = ProviderClients.make(ad["provider"], ad["model"])
+    opts = ProviderClients.chat_options(ad["provider"], ad["model"], ad["max_tokens"], ad["temperature"],
+                                        ad.get("thinking"))
+    match (ad["provider"] or "").lower():
+        case "grok" | "deepseek":   # they ignore a named function
+            opts["tool_choice"] = ToolMode(mode="required")
+        case _:
+            opts["tool_choice"] = ToolMode(mode="required", required_function_name="route_to")
+    instr = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'.\n\n"
+             + instructions.rstrip() + "\n\n" + _routing_prompt(names))
+    # route_to is the only tool: this turn decides a route, it does not do the work.
+    agent = Agent(client, instructions=instr, name=agent_name, tools=[_route_tool(names)], default_options=opts)
+    reply = await agent.run(text)
+    for message in reply.messages:
+        for call in message.contents:
+            if call.type != "function_call" or call.name != "route_to":
+                continue
+            args = call.parse_arguments() or {}
+            want = str(args.get("target", "")).strip().lower()
+            chosen = next(((c, n) for c, n in menu if n.strip().lower() == want), None)
+            if chosen is not None:
+                return chosen, str(args.get("notes") or "").strip()
+    return None, ""
+
+
+def _unrouted(name: str, menu: list) -> str:
+    return (f'Error: dispatcher "{name}" did not route the request. '
+            f"Expected a route_to call with target in [{', '.join(n for _, n in menu)}].")
+
+
+def _model_error(error: Exception) -> str:
+    return f"Error: {str(error) or type(error).__name__}"
+
+
+class DispatcherNodeExecutor(AgentNodeExecutor):
+    """A DISPATCHER node: its outgoing edges are a MENU, not a fan-out.
+
+    INTENT: the twin of LangGraph's dispatcher (Flow runs only the chosen
+    child) and of DispatchRouting in the PHP runner -- the node names ONE
+    child and only that child runs.
+
+    MAF's graph is fixed at build time, so the edges to every menu child
+    stay drawn; the choice travels in the message instead. This executor
+    broadcasts one NodeMessage carrying route_to=<chosen node id>, and
+    AgentNodeExecutor's skip path (above) turns that into "run" for the
+    chosen child and "report nothing" for the rest. The unchosen branches
+    still report, which is what keeps the Output node's fan-in barrier
+    from waiting forever on a branch that was never taken.
+
+    The choice is a forced route_to call (or a decision model's answer). No
+    call naming a menu target, a model error or a decision model error fails
+    the run (DispatcherFailed).
+    """
+
+    def __init__(self, node_id: str, parents: list, id: str, menu: list):
+        super().__init__(node_id=node_id, parents=parents, id=id)
+        self.menu = [(str(c), str(n)) for c, n in menu]   # (child node id, display name)
+
+    @handler
+    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:
+        """Collect parents, choose exactly one child, broadcast the choice."""
+        ad = AGENTS[self.node_id]
+        name = str(ad["name"])
+        self._inbox[msg.source_id] = msg
+        if len(self._inbox) < max(1, len(self.parents)):
+            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))
+            return
+        if _skip_node(list(self._inbox.values()), self.node_id):
+            ProgressReporter.skipped(name, "its branch was not taken")
+            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))
+            return
+        dec = DECISIONS.get(self.node_id, {})
+        mode = _decision_mode(dec)
+        if mode != "llm":   # a decision model (Jev...) routes: no LLM turn
+            await self._route_by_decision(dec, mode, name, ctx)
+            return
+        _rec_node_start(self.node_id, name, "agent")
+        ProgressReporter.node_start(name, "dispatcher — choosing one of: " + " | ".join(n for _, n in self.menu))
+        if "_CURRENT_NODE" in globals():
+            _CURRENT_NODE.set(name)
+        try:
+            chosen, notes = await _route_turn(ad, ad["instructions"] + self._routed_suffix(name), self._task(),
+                                              self.menu, self.id)
+        except Exception as e:   # no key, a timeout: the run fails with this error
+            self._fail(name, _model_error(e))
+        if chosen is None:
+            self._fail(name, _unrouted(name, self.menu))
+        ProgressReporter.note(f"{name}: routed to {chosen[1]!r}" + (f" — notes: {notes[:120]!r}" if notes else ""))
+        await self._send_route(ctx, name, chosen, notes)
+
+    def _task(self) -> str:
+        """What the dispatcher was given, as the interpreter words it: "Do your job on the following input:" and its
+        parents' outputs under "## <name>", or the request alone when only Start led here."""
+        entries = globals().get("ENTRIES", {})   # the entry of a workflow used as a step: its text, unnamed
+        parts = [("" if m.source_id in entries else m.source_name, m.text)
+                 for m in (self._inbox.get(p) for p in self.parents)
+                 if m is not None and m.source_name != "Start" and _delivers(m, self.node_id) and m.text.strip()]
+        if not any(name for name, _ in parts):
+            return "\n\n".join(text for _, text in parts) or RUN_STATE["user_prompt"]
+        return "Do your job on the following input:\n\n" + "\n\n".join(
+            f"## {name}\n{text}" if name else text for name, text in parts)
+
+    def _fail(self, name: str, msg: str):
+        """Close the node as failed and fail the run with `msg`."""
+        ProgressReporter.note(msg)
+        _rec_node_complete(self.node_id, name, "agent", success=False, output=msg, error=msg)
+        raise DispatcherFailed(msg)
+
+    async def _send_route(self, ctx, name: str, chosen: tuple, notes: str = "") -> None:
+        """Send the choice on: the chosen child reads this node's task plus the notes."""
+        text = self._task() + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        # A code branch and a Workflow node below read the parents' texts themselves (NodeMessage.task).
+        own = "\n\n".join(m.text for m in self._inbox.values()
+                           if m.text and m.source_name != "Start") or RUN_STATE["user_prompt"]
+        ProgressReporter.node_done(name, len(text))
+        _rec_node_complete(self.node_id, name, "agent", output=text, route={"id": chosen[0], "name": chosen[1]})
+        await ctx.send_message(NodeMessage(self.node_id, name, text, route_to=chosen[0], task=own, notes=notes))
+
+    async def _route_by_decision(self, dec: dict, key: str, name: str, ctx) -> None:
+        """Decision model `key` only: routed -> that child; unclear / low confidence -> the unclear branch when
+        set, else the run stops here ("Not classified"); anything else stops it (Error). No model fallback."""
+        task = self._task()
+        targets = [{"id": c, "name": n, "description": ""} for c, n in self.menu]
+        router = _decision_router(dec, key)
+        _rec_node_start(self.node_id, name, "agent")
+        ProgressReporter.node_start(name, f"dispatcher — {key} chooses one of: " + " | ".join(n for _, n in self.menu))
+        if router is None:
+            res = DecisionResult("unavailable", reason=f"'{key}' is not an available decision provider")
+        else:
+            try:
+                res = await asyncio.wait_for(asyncio.to_thread(router.route, task, targets, dec.get("decision_question", ""),
+                                                               dec.get("min_confidence", 0.6)), router.TIMEOUT_S + 1)
+            except Exception as e:   # a timeout included: an 'error' outcome (did not route)
+                res = DecisionResult("error", reason=f"{type(e).__name__}: no answer within {router.TIMEOUT_S + 1}s"
+                                     if isinstance(e, asyncio.TimeoutError) else str(e))
+        conf = f"{res.confidence:.2f}" if res.confidence is not None else "?"
+        not_classified = res.outcome in ("unclear", "low_confidence")
+        chosen = None
+        if res.outcome == "routed":
+            chosen = next(((c, n) for c, n in self.menu if c == str(res.target["id"])), None)
+            ProgressReporter.note(f"{name}: {key} routed to {res.target['name']!r} (confidence {conf}, {res.ms}ms, no LLM turn)")
+        elif not_classified and dec.get("unclear_branch"):
+            chosen = next(((c, n) for c, n in self.menu if n == dec["unclear_branch"]), None)
+            if chosen is not None:
+                ProgressReporter.note(f"{name}: {key} did not classify ({res.outcome}: {res.reason}{'' if res.outcome == 'low_confidence' else f', confidence {conf}'})"
+                                      f" -- sent to the unclear branch {chosen[1]!r}")
+        if chosen is None:
+            msg_txt = (f'{"Not classified" if not_classified else "Error"}: dispatcher "{name}" did not route the '
+                       f"request ({key}: {res.outcome}: {res.reason}).")
+            if not not_classified:
+                self._fail(name, msg_txt)
+            ProgressReporter.note(msg_txt)
+            _RUN["unrouted"] = msg_txt
+            _rec_node_complete(self.node_id, name, "agent", success=True, output=msg_txt)
+            # Nothing routed: every child skips and the reason travels on as this node's output.
+            await ctx.send_message(NodeMessage(self.node_id, name, msg_txt, route_to="\u0000"))
+            return
+        await self._send_route(ctx, name, chosen)
+
+
+class CodeNodeExecutor(Executor):
+    """A CODE node: the node's own Python run(input, call_tool) -- deterministic, no model.
+
+    INTENT: the contract (input, exits, declared MCP servers, error exit, timeout, NODE_NAME) is
+    CODE_HARNESS's, a copy of the file the workflow editor runs, so the compiled node behaves like
+    the debugged one. Same fan-in barrier and skip rule as AgentNodeExecutor. With several exits
+    the node is a choice: its message names the children of the exit it took (routes).
+    """
+
+    def __init__(self, node_id: str, parents: list, id: str):
+        super().__init__(id=id)
+        self.node_id = node_id
+        self.parents = [str(p) for p in parents]
+        self._inbox = {}
+
+    @handler
+    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[NodeMessage]) -> None:
+        cfg = CODE_NODES[self.node_id]
+        name = str(cfg["display"])
+        self._inbox[msg.source_id] = msg
+        if len(self._inbox) < max(1, len(self.parents)):
+            ProgressReporter.waiting(name, len(self._inbox), max(1, len(self.parents)))
+            return
+        if _skip_node(list(self._inbox.values()), self.node_id):
+            ProgressReporter.skipped(name, "its branch was not taken")
+            await ctx.send_message(NodeMessage(self.node_id, name, "", skipped=True))
+            return
+        # Its parents one by one (the harness decodes them); a dispatcher parent hands on its own input.
+        parents = [{"name": m.source_name, "text": m.task or m.text, "start": m.source_name == "Start"}
+                   for p in self.parents for m in [self._inbox.get(p)] if m is not None and not m.skipped]
+        value = CODE_HARNESS.decode_input(parents, RUN_STATE["user_prompt"])
+        source = cfg.get("source", "")
+        if cfg.get("source_file"):   # read at each run, so an edit of code/<file> takes effect on the next one
+            with open(os.path.join(PACKAGE_DIR, cfg["source_file"]), encoding="utf-8") as fh:
+                source = fh.read()
+        _rec_start(self.node_id)
+        ProgressReporter.node_start(name, f"code -- exits={cfg['exits']}, mcp_servers={cfg['mcp_servers']}")
+        res = await asyncio.to_thread(CODE_HARNESS.execute, source, value, cfg["exits"], cfg["mcp_servers"],
+                                      _code_transport, cfg["timeout_s"], node_name=name,
+                                      args=cfg.get("args"), arg_decls=cfg.get("arg_decls"),
+                                      meta=CODE_HARNESS.received_meta(parents))
+        for call in res["tool_calls"]:
+            ProgressReporter.note(f"[tool] {call['server']}.{call['tool']} ok={call['ok']} ({call['ms']} ms)")
+        if res["stdout"]:
+            ProgressReporter.note(f"{name} stdout: {res['stdout'][:2000]}")
+        if not res["ok"]:
+            raise RuntimeError(f"code node {name!r} failed: {res['error']}")
+        ProgressReporter.note(f"{name}: exit {res['route']!r}")
+        routes = tuple(cfg["exit_targets"].get(res["route"], [])) if len(cfg["exits"]) > 1 else None
+        ProgressReporter.node_done(name, len(res["output_text"]))
+        _rec_done(self.node_id, res["output_text"], exit=res["route"])
+        await ctx.send_message(NodeMessage(self.node_id, name, res["output_text"], routes=routes))
+
+
+class OutputNodeExecutor(Executor):
+    """The editor's Output node: the fan-in sink of the graph.
+
+    INTENT: deliver the workflow's result WITHOUT another model pass.
+    Buffers its parents' messages (same barrier as AgentNodeExecutor),
+    then merges their text verbatim -- a single parent's document passes
+    through byte-identical; multiple parents are joined with a plain
+    separator. A canvas may have several: each one a branch reached yields
+    (node id, merge), and run_workflow picks the run's answer among them.
+    """
+
+    def __init__(self, parents: list, id: str = "output", node_id: str = ""):
+        super().__init__(id=id)
+        self.node_id = node_id
+        self.parents = [str(p) for p in parents]
+        self._inbox = {}
+
+    @handler
+    async def on_parent_output(self, msg: NodeMessage, ctx: WorkflowContext[Never, tuple]) -> None:
+        """Collect parent outputs; yield the merged deliverable when complete."""
+        self._inbox[msg.source_id] = msg
+        if len(self._inbox) < max(1, len(self.parents)):
+            return                                  # fan-in barrier still waiting
+        # Only what reached the Output: a parent that ran and did not route elsewhere.
+        parts = [self._inbox[p].text for p in self.parents
+                 if p in self._inbox and self._inbox[p].text and _delivers(self._inbox[p], self.node_id)]
+        merged = parts[0] if len(parts) == 1 else "\n\n---\n\n".join(parts)
+        if any(_delivers(m, self.node_id) for m in self._inbox.values()):   # a branch reached the Output: it ran
+            _rec_start(self.node_id)
+            _rec_done(self.node_id, merged)
+            await ctx.yield_output((self.node_id, merged))   # an Output no branch reached yields nothing'''
+
+# backend/src/AgentTeam/Services/MAFGenerator.php:2443
 severalOutputsPick__ret = r'''    answers = []   # the merge of each Output a branch reached, by node id (numbers held as text)
     for oid, parents in sorted(OUTPUTS.items(), key=lambda kv: (len(kv[0]), kv[0])):
         live = [p for p in parents if (p == GRAPH["start"] or p in out) and (p not in routes or oid in routes[p])]
@@ -1442,7 +1495,7 @@ severalOutputsPick__ret = r'''    answers = []   # the merge of each Output a br
         return answered
     return unrouted or (answers[0] if answers else "")'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2584
+# backend/src/AgentTeam/Services/MAFGenerator.php:2654
 runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | None = None) -> str:
     """Run the workflow once and return its terminal output.
 
@@ -1482,7 +1535,7 @@ runWorkflowBlock__ret = r'''async def run_workflow(prompt: str, session: str | N
     ProgressReporter.end(len(_text))
     return _text'''
 
-# backend/src/AgentTeam/Services/MAFGenerator.php:2629
+# backend/src/AgentTeam/Services/MAFGenerator.php:2699
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -1542,7 +1595,7 @@ SHA256 = {
     'withCopilotBridgeStart__ret': 'df4193adcc7881a421a8b5ac153214a021a0ebb34e4c06595f6b0eb3b9fd7e9c',
     'withCopilotClient__ret': '64658ba2f907a16d3b47b24dc415479eab6a802b5b653fe9999169472bb6d03d',
     'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': '0973d3fff1c5ac7af91f22d934945abfebf48acbd868b927558dc47dc095b389',
-    '_class__A2A_RUN_NODE': '02e35942ca387966735ec89665804b3701f8abb693b90333156f3c30cef7061b',
+    '_class__A2A_RUN_NODE': 'cfa05d26baa4c1923383f21c7c04f56c8cdd105cb8277285f56253167c5b803a',
     'mafParts__ret': '700dbd787e968bb1ed13ed366209938cdece78520171909374079716fef0f4ab',
     'playbookOutcomeBlock__ret': '145ee66fd8623a1159d2c445248ab239e46afb08cc5c264cc030b10bb0259a43',
     'mcpToolBuilderBlock__out': '7e9dbd0ec01f8e8a59e30592d8abeca6d5562c48776a833e55da1806f23511ed',
@@ -1550,7 +1603,7 @@ SHA256 = {
     'dataFlowDoc__ret': '871abbdba05a35a45a43d28eb1631166e8c6ef3a5426b564237e2a1b6e181011',
     'clientFactoryBlock__ret': 'f11f943c8d47ee5187654dc7a20d0be4f59819572e57874725c5b0622095a8cf',
     'skillRunnerBlock__mafSpecific': '5e8973be89240ec0086764cd660ef0692c3abd30010f6a19d1e2e144d6e69e7a',
-    'agentsBlock__runner': '8cb40b795c74ff5c3615a69388f543d3ae40c80dc2c8f1000b73712cca3d5be4',
+    'agentsBlock__runner': 'c565f34c0fc1ef375dbca64a0a016e4ebaa136f9674f54e04a393168877e99bb',
     'severalOutputsPick__ret': '40d803ccb8e096deafcc095fc980858aa9b5527a53b0d7a573c39069a00536fe',
     'runWorkflowBlock__ret': '1e84ed5cfadb4e8cf193ad6ef95aa4e897e4010fc46860d8fd932ac623584dce',
     'entryBlock__ret': 'dce7b7a98adf5248ff1653f74a4128d845d44b3f1cd4aad56ef8a185ddf4440b',

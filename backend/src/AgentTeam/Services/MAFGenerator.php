@@ -496,26 +496,11 @@ async def _maf_agent_text(ad: dict, instructions: str, text: str, tools: list) -
     opts = ProviderClients.chat_options(ad["provider"], ad["model"], ad["max_tokens"], ad["temperature"], ad.get("thinking"))
     instr = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'; "
              f"prefer your tools for current data over memory.\n\n" + instructions)
+    routed = ROUTED_BY.get()   # (dispatcher name, its notes) when a dispatcher chose this node
+    if routed is not None:
+        instr += "\n\n" + _routed_words(routed[0], ad["name"], routed[1])
     agent = Agent(client, instructions=instr, name=f"node_{NODE['id']}", tools=tools, default_options=opts)
     return (await agent.run(text)).text or ""
-
-
-def _a2a_pick(reply: str, menu: list) -> tuple:
-    """(chosen child id | None, notes) from a chooser model's reply: the name alone on its first line, else the
-    menu name that appears first in the reply (every target's dispatcher reads it so)."""
-    lines = [ln.strip() for ln in reply.strip().splitlines()]
-    first = lines[0].strip(' "\'*`#:-').lower() if lines else ""
-    notes = "\n".join(lines[1:]).strip()
-    for cid, nm in menu:
-        if nm.strip().lower() == first:
-            return cid, notes
-    low = reply.lower()
-    hits = [(low.index(nm.strip().lower()), cid) for cid, nm in menu if nm.strip().lower() in low]
-    return (min(hits)[1] if hits else None), notes
-
-
-def _a2a_unrouted(name: str, menu: list) -> str:
-    return f"Error: dispatcher {name!r} did not route the request. Expected one of: {', '.join(n for _, n in menu)}."
 
 
 async def run_node(request_text: str, trace) -> dict:
@@ -531,21 +516,24 @@ async def run_node(request_text: str, trace) -> dict:
         dec = DECISIONS.get(nid, {})
         key = _decision_mode(dec)
         if key != "llm":
-            chosen, text, _nc = await _a2a_decide(key, _decision_router(dec, key), request_text, NODE["menu"],
-                                                  dec.get("decision_question", ""), dec.get("min_confidence", 0.6),
-                                                  dec.get("unclear_branch", ""), NODE["display"])
+            chosen, text, not_classified = await _a2a_decide(key, _decision_router(dec, key), request_text, NODE["menu"],
+                                                             dec.get("decision_question", ""), dec.get("min_confidence", 0.6),
+                                                             dec.get("unclear_branch", ""), NODE["display"])
+            status = "ok" if chosen else "unrouted" if not_classified else "error"
         else:
-            names = [n for _, n in NODE["menu"]]
-            reply = await _maf_agent_text(ad, ad["instructions"] + "\n\n## Dispatching\n\n"
-                                          + "You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:\n\n"
-                                          + "\n".join("  - " + n for n in names)
-                                          + "\n\nReply with the chosen agent's name ALONE on the first line, copied exactly "
-                                            "from the list above. Any notes for that agent go on the following lines. "
-                                            "Do not answer the request yourself.", request_text, [])
-            chosen, notes = _a2a_pick(reply, NODE["menu"])
+            instructions = ad["instructions"]
+            routed = ROUTED_BY.get()
+            if routed is not None:
+                instructions = instructions.rstrip() + "\n\n" + _routed_words(routed[0], ad["name"], routed[1])
+            try:
+                entry, notes = await _route_turn(ad, instructions, request_text, NODE["menu"], f"node_{nid}")
+            except Exception as e:   # no key, a timeout: the run fails with this error
+                return {"text": _model_error(e), "route": "", "notes": "", "status": "error"}
+            chosen = entry[0] if entry else None
+            status = "ok" if chosen else "error"
             text = (request_text + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")) if chosen \
-                else _a2a_unrouted(NODE["display"], NODE["menu"])
-        return {"text": text, "route": chosen or "", "notes": notes if chosen else "", "status": "ok" if chosen else "unrouted"}
+                else _unrouted(NODE["display"], NODE["menu"])
+        return {"text": text, "route": chosen or "", "notes": notes, "status": status}
     text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None])
     for skill in ad.get("skills", []):
         text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],
@@ -747,7 +735,7 @@ PY;
             'caller inside this file; api.py (the compiled package) is the',
             'other.');
         $parts[] = $nested ? MAFWorkflowNodeEmit::runWorkflow(self::runWorkflowBlock()) : self::runWorkflowBlock();
-        $parts[] = !empty($analyzed['package']) ? CompiledRuntimeEmit::packageListenBlock(<<<'PY'
+        $parts[] = !empty($analyzed['package']) ? self::packageCli($analyzed, <<<'PY'
 def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): run_workflow prints the banner (ProgressReporter.begin)."""
 
@@ -759,6 +747,18 @@ def _cli_end(output: str) -> None:
 
 PY) : self::entryBlock();
         return [array_slice($parts, 0, $workflowFrom), array_slice($parts, $workflowFrom)];
+    }
+
+    /** The package's listener and CLI; with a dispatcher, its failure ends a one-off run like the single file's. */
+    private static function packageCli(array $analyzed, string $cliHooks): string
+    {
+        $cli = CompiledRuntimeEmit::packageListenBlock($cliHooks);
+        if (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] === []) {
+            return $cli;
+        }
+        $anchor = "        except ErrorExitTaken as e:\n";
+        return self::editedOnce($cli, [$anchor => "        except DispatcherFailed as e:   # its message, no traceback\n"
+            . "            sys.exit(\"\\n=== WORKFLOW STOPPED ===\\n\" + str(e))\n" . $anchor], "the package CLI's error handling");
     }
 
     /**
@@ -1172,6 +1172,7 @@ TXT;
             ChatOptions,
             Executor,
             FunctionTool,
+            ToolMode,
             WorkflowBuilder,
             WorkflowContext,
             handler,
@@ -1901,6 +1902,7 @@ PY;
             # (None = not a routing node; () = an exit that leads nowhere, so nothing downstream runs).
             routes: tuple | None = None
             task: str = ""      # a dispatcher's own input (the email): what a code branch below it receives
+            notes: str = ""     # a dispatcher's notes for the child it chose
 
 
         # Run-scoped state shared by all executors. The Start executor records the
@@ -1996,7 +1998,7 @@ PY;
                 # (the platform's chat injects the same preamble).
                 _instr = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'; "
                           f"prefer your tools for current data over memory.\n\n"
-                          + ad["instructions"])
+                          + ad["instructions"]) + self._routed_suffix(name)
                 agent = Agent(client, instructions=_instr, name=self.id,
                               tools=_tools, default_options=_opts)
                 ProgressReporter.node_start(
@@ -2021,6 +2023,11 @@ PY;
                 ProgressReporter.node_done(name, len(text))
                 _rec_done(self.node_id, text)
                 await ctx.send_message(NodeMessage(self.node_id, name, text))
+
+            def _routed_suffix(self, name: str) -> str:
+                """The routed-request words that end the instructions of a dispatcher's chosen child, else ""."""
+                return next(("\n\n" + _routed_words(m.source_name, name, m.notes)
+                             for m in self._inbox.values() if not m.skipped and m.route_to == self.node_id), "")
 
             def _framed_input(self) -> str:
                 """Frame this node's LLM input.
@@ -2091,6 +2098,83 @@ PY;
                 await ctx.send_message(NodeMessage(self.node_id, name, text, routes=routes))
 
 
+        class DispatcherFailed(RuntimeError):
+            """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
+
+
+        def _routed_words(sender: str, name: str, notes: str) -> str:
+            """What the chosen child's instructions end with (the server's routedPrompt)."""
+            return ("## Routed request\n"
+                    f'The dispatcher "{sender}" reviewed this request and routed it to you, "{name}", '
+                    f'because it falls under your responsibility. Handle it yourself as "{name}". '
+                    "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+                    + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+
+
+        def _routing_prompt(names: list) -> str:
+            """The routing rules a dispatcher's instructions end with (the server's DispatchRouting::promptBlock)."""
+            return ("## Routing\n"
+                    "You are a dispatcher. Your only job is to decide which ONE of these agents should handle the request:\n"
+                    + "\n".join(f"  - {n}" for n in names) + "\n"
+                    "Read the request, then call the route_to function with target set to that agent's exact name "
+                    "(optionally add notes). You MUST call route_to — answering in prose does not route the request. "
+                    "Never call it more than once.")
+
+
+        def _route_tool(names: list) -> FunctionTool:
+            """A dispatcher's only tool, over its menu's names (the server's DispatchRouting::toolDefinition). It has no
+            function behind it: MAF hands the call back and ends the turn there."""
+            return FunctionTool(
+                name="route_to",
+                description=("REQUIRED tool to hand the request to exactly one downstream agent. "
+                             "Pick the agent whose role matches the request. Available targets: " + ", ".join(names)
+                             + ". The chosen agent receives the original request, plus your notes."),
+                input_model={"type": "object", "properties": {
+                    "target": {"type": "string", "enum": names,
+                               "description": "Name of the agent to route to. MUST be one of the listed values."},
+                    "notes": {"type": "string",
+                              "description": "Optional short note for the target agent (what you understood, what to focus on)."},
+                }, "required": ["target"]})
+
+
+        async def _route_turn(ad: dict, instructions: str, text: str, menu: list, agent_name: str) -> tuple:
+            """A dispatcher's one model turn, forced to call route_to: ((child id, name), notes), or (None, "") when no
+            call names a menu target. The reply's text is never read."""
+            names = [n for _, n in menu]
+            client = ProviderClients.make(ad["provider"], ad["model"])
+            opts = ProviderClients.chat_options(ad["provider"], ad["model"], ad["max_tokens"], ad["temperature"],
+                                                ad.get("thinking"))
+            match (ad["provider"] or "").lower():
+                case "grok" | "deepseek":   # they ignore a named function
+                    opts["tool_choice"] = ToolMode(mode="required")
+                case _:
+                    opts["tool_choice"] = ToolMode(mode="required", required_function_name="route_to")
+            instr = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'.\n\n"
+                     + instructions.rstrip() + "\n\n" + _routing_prompt(names))
+            # route_to is the only tool: this turn decides a route, it does not do the work.
+            agent = Agent(client, instructions=instr, name=agent_name, tools=[_route_tool(names)], default_options=opts)
+            reply = await agent.run(text)
+            for message in reply.messages:
+                for call in message.contents:
+                    if call.type != "function_call" or call.name != "route_to":
+                        continue
+                    args = call.parse_arguments() or {}
+                    want = str(args.get("target", "")).strip().lower()
+                    chosen = next(((c, n) for c, n in menu if n.strip().lower() == want), None)
+                    if chosen is not None:
+                        return chosen, str(args.get("notes") or "").strip()
+            return None, ""
+
+
+        def _unrouted(name: str, menu: list) -> str:
+            return (f'Error: dispatcher "{name}" did not route the request. '
+                    f"Expected a route_to call with target in [{', '.join(n for _, n in menu)}].")
+
+
+        def _model_error(error: Exception) -> str:
+            return f"Error: {str(error) or type(error).__name__}"
+
+
         class DispatcherNodeExecutor(AgentNodeExecutor):
             """A DISPATCHER node: its outgoing edges are a MENU, not a fan-out.
 
@@ -2105,6 +2189,10 @@ PY;
             chosen child and "report nothing" for the rest. The unchosen branches
             still report, which is what keeps the Output node's fan-in barrier
             from waiting forever on a branch that was never taken.
+
+            The choice is a forced route_to call (or a decision model's answer). No
+            call naming a menu target, a model error or a decision model error fails
+            the run (DispatcherFailed).
             """
 
             def __init__(self, node_id: str, parents: list, id: str, menu: list):
@@ -2129,68 +2217,52 @@ PY;
                 if mode != "llm":   # a decision model (Jev...) routes: no LLM turn
                     await self._route_by_decision(dec, mode, name, ctx)
                     return
-                names = [n for _, n in self.menu]
-                client = ProviderClients.make(ad["provider"], ad["model"])
-                _opts = ProviderClients.chat_options(ad["provider"], ad["model"],
-                                                     ad["max_tokens"], ad["temperature"],
-                                                     ad.get("thinking"))
-                _instr = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'.\n\n"
-                          + ad["instructions"]
-                          + "\n\n## Dispatching\n\n"
-                          + "You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:\n\n"
-                          + "\n".join("  - " + n for n in names)
-                          + "\n\nReply with the chosen agent's name ALONE on the first line, copied "
-                            "exactly from the list above. Any notes for that agent go on the following "
-                            "lines. Do not answer the request yourself.")
-                # No tools: this turn decides a route, it does not do the work.
-                agent = Agent(client, instructions=_instr, name=self.id, tools=[], default_options=_opts)
                 _rec_node_start(self.node_id, name, "agent")
-                ProgressReporter.node_start(name, "dispatcher — choosing one of: " + " | ".join(names))
+                ProgressReporter.node_start(name, "dispatcher — choosing one of: " + " | ".join(n for _, n in self.menu))
                 if "_CURRENT_NODE" in globals():
                     _CURRENT_NODE.set(name)
-                reply = (await agent.run(self._framed_input())).text or ""
-                lines = [ln.strip() for ln in reply.strip().splitlines()]
-                first = lines[0].strip(' "\'*`#:-').lower() if lines else ""
-                chosen = None
-                for cid, nm in self.menu:
-                    if nm.strip().lower() == first:
-                        chosen = (cid, nm)
-                        break
+                try:
+                    chosen, notes = await _route_turn(ad, ad["instructions"] + self._routed_suffix(name), self._task(),
+                                                      self.menu, self.id)
+                except Exception as e:   # no key, a timeout: the run fails with this error
+                    self._fail(name, _model_error(e))
                 if chosen is None:
-                    # A name wrapped in prose still names a target; take the first
-                    # one that appears rather than failing the run over formatting.
-                    low = reply.lower()
-                    hits = [(low.index(nm.strip().lower()), cid, nm)
-                            for cid, nm in self.menu if nm.strip().lower() in low]
-                    if hits:
-                        _, cid, nm = min(hits)
-                        chosen = (cid, nm)
-                notes = "\n".join(lines[1:]).strip()
-                if chosen is None:
-                    msg_txt = (f"Error: dispatcher {name!r} did not route the request. "
-                               f"Expected one of: {', '.join(names)}.")
-                    ProgressReporter.note(msg_txt)
-                    _RUN["unrouted"] = msg_txt
-                    _rec_node_complete(self.node_id, name, "agent", success=False, output=msg_txt, error=msg_txt)
-                    # Nothing routed: every child skips and the error travels on as
-                    # this node's output, so the run ends with a readable reason.
-                    await ctx.send_message(NodeMessage(self.node_id, name, msg_txt, route_to="\u0000"))
-                    return
-                task = "\n\n".join(m.text for m in self._inbox.values()
-                                    if m.text and m.source_name != "Start") or RUN_STATE["user_prompt"]
-                text = task + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
-                ProgressReporter.node_done(name, len(reply))
-                ProgressReporter.note(f"{name}: routed to {chosen[1]!r}"
-                                      + (f" — notes: {notes[:120]!r}" if notes else ""))
-                _rec_node_complete(self.node_id, name, "agent", output=text, route={"id": chosen[0], "name": chosen[1]})
-                await ctx.send_message(NodeMessage(self.node_id, name, text, route_to=chosen[0], task=task))
+                    self._fail(name, _unrouted(name, self.menu))
+                ProgressReporter.note(f"{name}: routed to {chosen[1]!r}" + (f" — notes: {notes[:120]!r}" if notes else ""))
+                await self._send_route(ctx, name, chosen, notes)
 
+            def _task(self) -> str:
+                """What the dispatcher was given, as the interpreter words it: "Do your job on the following input:" and its
+                parents' outputs under "## <name>", or the request alone when only Start led here."""
+                entries = globals().get("ENTRIES", {})   # the entry of a workflow used as a step: its text, unnamed
+                parts = [("" if m.source_id in entries else m.source_name, m.text)
+                         for m in (self._inbox.get(p) for p in self.parents)
+                         if m is not None and m.source_name != "Start" and _delivers(m, self.node_id) and m.text.strip()]
+                if not any(name for name, _ in parts):
+                    return "\n\n".join(text for _, text in parts) or RUN_STATE["user_prompt"]
+                return "Do your job on the following input:\n\n" + "\n\n".join(
+                    f"## {name}\n{text}" if name else text for name, text in parts)
+
+            def _fail(self, name: str, msg: str):
+                """Close the node as failed and fail the run with `msg`."""
+                ProgressReporter.note(msg)
+                _rec_node_complete(self.node_id, name, "agent", success=False, output=msg, error=msg)
+                raise DispatcherFailed(msg)
+
+            async def _send_route(self, ctx, name: str, chosen: tuple, notes: str = "") -> None:
+                """Send the choice on: the chosen child reads this node's task plus the notes."""
+                text = self._task() + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+                # A code branch and a Workflow node below read the parents' texts themselves (NodeMessage.task).
+                own = "\n\n".join(m.text for m in self._inbox.values()
+                                   if m.text and m.source_name != "Start") or RUN_STATE["user_prompt"]
+                ProgressReporter.node_done(name, len(text))
+                _rec_node_complete(self.node_id, name, "agent", output=text, route={"id": chosen[0], "name": chosen[1]})
+                await ctx.send_message(NodeMessage(self.node_id, name, text, route_to=chosen[0], task=own, notes=notes))
 
             async def _route_by_decision(self, dec: dict, key: str, name: str, ctx) -> None:
                 """Decision model `key` only: routed -> that child; unclear / low confidence -> the unclear branch when
                 set, else the run stops here ("Not classified"); anything else stops it (Error). No model fallback."""
-                task = "\n\n".join(m.text for m in self._inbox.values()
-                                    if m.text and m.source_name != "Start") or RUN_STATE["user_prompt"]
+                task = self._task()
                 targets = [{"id": c, "name": n, "description": ""} for c, n in self.menu]
                 router = _decision_router(dec, key)
                 _rec_node_start(self.node_id, name, "agent")
@@ -2218,17 +2290,15 @@ PY;
                 if chosen is None:
                     msg_txt = (f'{"Not classified" if not_classified else "Error"}: dispatcher "{name}" did not route the '
                                f"request ({key}: {res.outcome}: {res.reason}).")
+                    if not not_classified:
+                        self._fail(name, msg_txt)
                     ProgressReporter.note(msg_txt)
                     _RUN["unrouted"] = msg_txt
-                    _rec_node_complete(self.node_id, name, "agent", success=not_classified, output=msg_txt,
-                                       **({} if not_classified else {"error": msg_txt}))
+                    _rec_node_complete(self.node_id, name, "agent", success=True, output=msg_txt)
                     # Nothing routed: every child skips and the reason travels on as this node's output.
                     await ctx.send_message(NodeMessage(self.node_id, name, msg_txt, route_to="\u0000"))
                     return
-                ProgressReporter.node_done(name, len(task))
-                _rec_node_complete(self.node_id, name, "agent", output=task, route={"id": chosen[0], "name": chosen[1]})
-                await ctx.send_message(NodeMessage(self.node_id, name, task, route_to=chosen[0], task=task))
-
+                await self._send_route(ctx, name, chosen)
 
 
         class CodeNodeExecutor(Executor):

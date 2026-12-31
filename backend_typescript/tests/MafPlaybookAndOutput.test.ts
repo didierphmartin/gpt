@@ -162,15 +162,20 @@ async function answer(method: string, dispatched: boolean, replies: any): Promis
     probe = `import asyncio, json, orchestrator as o\nR = json.loads(${data})\n\nasync def fake(nid, request):\n`
       + "    name = {'2': 'D', '3': 'A', '4': 'B'}[nid]\n"
       + "    route = {'A': '3', 'B': '4'}.get(R[name], '') if name == 'D' else ''\n"
-      + "    return {'text': 'did not route' if name == 'D' and not route else R[name], 'route': route, 'notes': '', 'status': 'ok'}\n\n"
-      + "o._run_remote_node = fake\nprint('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n";
+      + "    return {'text': 'Error: dispatcher \"D\" did not route the request. Expected a route_to call with target in [A, B].' if name == 'D' and not route else R[name], 'route': route, 'notes': '',\n"
+      + "            'status': 'error' if name == 'D' and not route else 'ok'}\n\n"
+      + "o._run_remote_node = fake\ntry:\n    print('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n"
+      + "except o.DispatcherFailed as e:\n    print('ANSWER=' + json.dumps(str(e)))\n";
   } else {
     const patched = method === 'generate' ? 'workflow' : 'common';
-    probe = `import asyncio, json, types, workflow, ${patched} as M\nR = json.loads(${data})\n\nclass Fake:\n`
+    probe = `import asyncio, json, types, workflow, ${patched} as M\nfrom agent_framework import Content, Message\nR = json.loads(${data})\n\nclass Fake:\n`
       + "    def __init__(self, client, instructions='', **kw):\n        self.i = instructions\n\n"
       + "    async def run(self, text, **kw):\n"
-      + "        return types.SimpleNamespace(text=next(v for k, v in R.items() if 'PROMPT-' + k in self.i))\n\n"
-      + "M.Agent = Fake\nprint('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n";
+      + "        name, reply = next((k, v) for k, v in R.items() if 'PROMPT-' + k in self.i)\n"
+      + "        calls = [Content.from_function_call(call_id='c', name='route_to', arguments={'target': reply})] if name == 'D' else []\n"
+      + "        return types.SimpleNamespace(text=reply, messages=[Message(role='assistant', contents=calls)])\n\n"
+      + "M.Agent = Fake\ntry:\n    print('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n"
+      + "except M.DispatcherFailed as e:\n    print('ANSWER=' + json.dumps(str(e)))\n";
   }
   const files = method === 'generate' ? [{ path: 'workflow.py', code: result['code'] }] : Object.values<any>(result['files']);
   const [rc, out] = python(writeFiles([...files, { path: 't.py', code: probe }]));
@@ -189,7 +194,8 @@ for (const method of ['generate', 'generatePackage', 'generateA2A']) {
     assert.equal(await answer(method, true, { D: 'B', A: 'a', B: 'b' }), 'b');
     assert.equal(await answer(method, true, { D: 'A', A: 'a', B: 'b' }), 'a');
     assert.equal(await answer(method, true, { D: 'B', A: 'a', B: '' }), '');
-    assert.ok((await answer(method, true, { D: '???', A: 'a', B: 'b' })).includes('did not route'));
+    assert.equal(await answer(method, true, { D: '???', A: 'a', B: 'b' }),
+      'Error: dispatcher "D" did not route the request. Expected a route_to call with target in [A, B].', 'the run fails');
   });
 
   test(`the two-Output bytes are PHP's (${method})`, { skip: phpSkipReason() || false }, async () => {

@@ -165,15 +165,20 @@ final class MafPlaybookAndOutputTest extends TestCase
             $probe = "import asyncio, json, orchestrator as o\nR = json.loads({$json})\n\nasync def fake(nid, request):\n"
                 . "    name = {'2': 'D', '3': 'A', '4': 'B'}[nid]\n"
                 . "    route = {'A': '3', 'B': '4'}.get(R[name], '') if name == 'D' else ''\n"
-                . "    return {'text': 'unrouted' if name == 'D' and not route else R[name], 'route': route, 'notes': '', 'status': 'ok'}\n\n"
-                . "o._run_remote_node = fake\nprint('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n";
+                . "    return {'text': 'Error: dispatcher \"D\" did not route the request. Expected a route_to call with target in [A, B].' if name == 'D' and not route else R[name], 'route': route, 'notes': '',\n"
+                . "            'status': 'error' if name == 'D' and not route else 'ok'}\n\n"
+                . "o._run_remote_node = fake\ntry:\n    print('ANSWER=' + json.dumps(asyncio.run(o.run('go'))))\n"
+                . "except o.DispatcherFailed as e:\n    print('ANSWER=' + json.dumps(str(e)))\n";
         } else {
             $patched = $method === 'generate' ? 'workflow' : 'common';
-            $probe = "import asyncio, json, types, workflow, {$patched} as M\nR = json.loads({$json})\n\nclass Fake:\n"
+            $probe = "import asyncio, json, types, workflow, {$patched} as M\nfrom agent_framework import Content, Message\nR = json.loads({$json})\n\nclass Fake:\n"
                 . "    def __init__(self, client, instructions='', **kw):\n        self.i = instructions\n\n"
                 . "    async def run(self, text, **kw):\n"
-                . "        return types.SimpleNamespace(text=next(v for k, v in R.items() if 'PROMPT-' + k in self.i))\n\n"
-                . "M.Agent = Fake\nprint('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n";
+                . "        name, reply = next((k, v) for k, v in R.items() if 'PROMPT-' + k in self.i)\n"
+                . "        calls = [Content.from_function_call(call_id='c', name='route_to', arguments={'target': reply})] if name == 'D' else []\n"
+                . "        return types.SimpleNamespace(text=reply, messages=[Message(role='assistant', contents=calls)])\n\n"
+                . "M.Agent = Fake\ntry:\n    print('ANSWER=' + json.dumps(asyncio.run(workflow.run_workflow('go'))))\n"
+                . "except M.DispatcherFailed as e:\n    print('ANSWER=' + json.dumps(str(e)))\n";
         }
         file_put_contents("$dir/t.py", $probe);
         exec('cd ' . escapeshellarg($dir) . ' && ANTHROPIC_API_KEY=x ' . escapeshellarg(self::RUNNER_PY) . ' t.py 2>&1', $out, $rc);
@@ -196,7 +201,7 @@ final class MafPlaybookAndOutputTest extends TestCase
         $this->assertSame('b', $this->answer($method, true, ['D' => 'B', 'A' => 'a', 'B' => 'b']));
         $this->assertSame('a', $this->answer($method, true, ['D' => 'A', 'A' => 'a', 'B' => 'b']));
         $this->assertSame('', $this->answer($method, true, ['D' => 'B', 'A' => 'a', 'B' => '']));
-        $this->assertStringContainsString('unrouted', str_replace('did not route', 'unrouted',
-            $this->answer($method, true, ['D' => '???', 'A' => 'a', 'B' => 'b'])));
+        $this->assertSame('Error: dispatcher "D" did not route the request. Expected a route_to call with target in [A, B].',
+            $this->answer($method, true, ['D' => '???', 'A' => 'a', 'B' => 'b']), 'the run fails');
     }
 }

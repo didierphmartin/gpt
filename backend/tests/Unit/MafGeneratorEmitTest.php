@@ -160,7 +160,8 @@ final class MafGeneratorEmitTest extends TestCase
         $this->assertStringNotContainsString("catalog = {}", $code);   // placeholder replaced
         // Load-bearing spec property: MCP tools are bound as PLAIN callables (MAF
         // auto-wraps), never ADK's FunctionTool wrapper.
-        $this->assertStringNotContainsString('FunctionTool(', $code);
+        // (a dispatcher's route_to, which has no function, is the one FunctionTool)
+        $this->assertStringNotContainsString('FunctionTool(', str_replace("return FunctionTool(\n        name=\"route_to\"", '', $code));
         $this->assertStringContainsString('"web_search": _tool_web_search', $code);
     }
 

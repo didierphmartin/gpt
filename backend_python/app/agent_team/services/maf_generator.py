@@ -497,9 +497,20 @@ class MAFGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitHu
                        'caller inside this file; api.py (the compiled package) is the',
                        'other.'))
         parts.append(MAFWorkflowNodeEmit.runWorkflow(T.runWorkflowBlock__ret) if nested else T.runWorkflowBlock__ret)
-        parts.append(CompiledRuntimeEmit.packageListenBlock(T.mafParts__ret)
+        parts.append(cls._packageCli(analyzed, T.mafParts__ret)
                      if not php_empty(analyzed.get('package')) else T.entryBlock__ret)
         return [parts[:workflowFrom], parts[workflowFrom:]]
+
+    @classmethod
+    def _packageCli(cls, analyzed: dict, cliHooks: str) -> str:
+        """The package's listener and CLI; with a dispatcher, its failure ends a one-off run like the single file's."""
+        cli = CompiledRuntimeEmit.packageListenBlock(cliHooks)
+        if php_empty(WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']):
+            return cli
+        anchor = "        except ErrorExitTaken as e:\n"
+        return cls._editedOnce(cli, [(anchor, "        except DispatcherFailed as e:   # its message, no traceback\n"
+                                      "            sys.exit(\"\\n=== WORKFLOW STOPPED ===\\n\" + str(e))\n" + anchor)],
+                               "the package CLI's error handling")
 
     @classmethod
     def packageFiles(cls, analyzed: dict) -> list:
@@ -897,6 +908,7 @@ from agent_framework import (
     ChatOptions,
     Executor,
     FunctionTool,
+    ToolMode,
     WorkflowBuilder,
     WorkflowContext,
     handler,
