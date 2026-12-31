@@ -290,7 +290,7 @@ async function runWorkflow(settings: Record<string, any> | null, globalKey: stri
   // The branches run ("Disable execution" is removed): their model is a stub; the dispatcher's is the given one.
   const model = {
     ...dispatcherModel,
-    run: async (agent: any, ...rest: any[]) => (['Billing', 'Sales', 'Other', 'Pre'].includes(agent?.name)
+    run: async (agent: any, ...rest: any[]) => (['Billing', 'Sales', 'Other', 'Second', 'Pre'].includes(agent?.name)
       ? { success: true, text: 'branch answer', usage: { input_tokens: 1, output_tokens: 1 } }
       : dispatcherModel.run(agent, ...rest)),
   };
@@ -312,15 +312,16 @@ async function runWorkflow(settings: Record<string, any> | null, globalKey: stri
     { from_node_id: 10, to_node_id: 1 }, { from_node_id: 1, to_node_id: 2 }, { from_node_id: 1, to_node_id: 3 },
     { from_node_id: 2, to_node_id: 4 }, { from_node_id: 3, to_node_id: 4 },
   ];
-  // A second agent beside the dispatcher: fed by Start ('start'), or by a node both share ('node').
+  // Two agents beside the dispatcher, so a real parallel round runs next to it: fed by Start ('start'), or by
+  // a node all three share ('node').
   if (parallel !== null) {
-    nodes.push(child(5, 'Other'));
+    nodes.push(child(5, 'Other'), child(7, 'Second'));
     if (parallel === 'node') {
       nodes.push(child(6, 'Pre'));
       edges[0] = { from_node_id: 10, to_node_id: 6 };
-      edges.push({ from_node_id: 6, to_node_id: 1 }, { from_node_id: 6, to_node_id: 5 });
+      edges.push({ from_node_id: 6, to_node_id: 1 }, { from_node_id: 6, to_node_id: 5 }, { from_node_id: 6, to_node_id: 7 });
     } else {
-      edges.push({ from_node_id: 10, to_node_id: 5 });
+      edges.push({ from_node_id: 10, to_node_id: 5 }, { from_node_id: 10, to_node_id: 7 });
     }
   }
   // The guest package (userId 0) enables Jev; the jev row holds the global key.
@@ -330,6 +331,11 @@ async function runWorkflow(settings: Record<string, any> | null, globalKey: stri
   });
   const h = makeRunnerHarness({ nodes, edges, config: { auth: { jwt_secret: SECRET } }, agentRunner: model, extra: decisionHandler(t) });
   instrument(h.runner, queue);
+  // The round beside the dispatcher is stubbed; its members are recorded as having run.
+  if (parallel !== null) {
+    h.runner.executeAgentsInParallel = async (members: any[]) => Object.fromEntries(
+      members.map((n) => [n.id, { type: 'agent', output: 'side answer', success: true }]));
+  }
   try {
     // userId 0: no per-user key lookup and no conversation archive.
     return await h.runner.run({ id: 5, name: 'Support desk' }, 0, { prompt: 'I was charged twice.' });
@@ -384,15 +390,28 @@ test('a decision error fails the run', async () => {
 
 for (const parallel of [null, 'start', 'node'] as const) {
   test(`an LLM dispatcher that does not route stops the run (${parallel ?? 'alone'})`, async () => {
+    let routerCalls = 0;
     const model = {
-      run: async () => ({ success: true, text: 'Some prose, no route_to.', usage: { input_tokens: 10, output_tokens: 5 } }),
+      run: async () => (routerCalls++, { success: true, text: 'Some prose, no route_to.', usage: { input_tokens: 10, output_tokens: 5 } }),
     };
     const out = await runWorkflow({ routing_mode: 'llm' }, '', [], model, parallel);
+    assert.equal(routerCalls, 1, 'the dispatcher ran');
     assert.equal(out.success, false);
     assert.ok(out.error.includes('Router'), out.error);
     assert.ok(out.error.includes('did not route the request. Expected a route_to call with target in ['), out.error);
     assert.ok(out.partial_outputs[1].output.startsWith('Error: dispatcher "Router" did not route'));
     for (const id of [2, 3, 4]) assert.ok(!(id in out.partial_outputs), 'no branch may run');
+    if (parallel !== null) {
+      assert.equal(out.partial_outputs[5].output, 'side answer');
+      assert.equal(out.partial_outputs[7].output, 'side answer');
+    }
+  });
+
+  test(`a routed dispatcher runs only the chosen branch (${parallel ?? 'alone'})`, async () => {
+    const out = await runWorkflow({ routing_mode: 'llm' }, '', [], agentRunner(true), parallel);
+    assert.equal(out.success, true, out.error);
+    assert.ok(!(2 in out.node_outputs), 'Billing skipped');
+    assert.equal(out.node_outputs[3].output, 'branch answer', 'Sales ran');
   });
 }
 

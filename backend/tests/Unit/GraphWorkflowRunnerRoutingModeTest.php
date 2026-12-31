@@ -447,15 +447,17 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
             ['from_node_id' => 2, 'to_node_id' => 4],
             ['from_node_id' => 3, 'to_node_id' => 4],
         ];
-        // A second agent beside the dispatcher: fed by Start ('start'), or by a node both share ('node').
+        // Two agents beside the dispatcher, so a real parallel round runs next to it: fed by Start ('start'),
+        // or by a node all three share ('node').
         if ($parallel !== null) {
-            $nodes[] = $child(5, 'Other');
+            array_push($nodes, $child(5, 'Other'), $child(7, 'Second'));
             if ($parallel === 'node') {
                 $nodes[] = $child(6, 'Pre');
                 $edges[0] = ['from_node_id' => 10, 'to_node_id' => 6];
-                array_push($edges, ['from_node_id' => 6, 'to_node_id' => 1], ['from_node_id' => 6, 'to_node_id' => 5]);
+                array_push($edges, ['from_node_id' => 6, 'to_node_id' => 1], ['from_node_id' => 6, 'to_node_id' => 5],
+                    ['from_node_id' => 6, 'to_node_id' => 7]);
             } else {
-                $edges[] = ['from_node_id' => 10, 'to_node_id' => 5];
+                array_push($edges, ['from_node_id' => 10, 'to_node_id' => 5], ['from_node_id' => 10, 'to_node_id' => 7]);
             }
         }
         $graph = Mockery::mock(\AgentTeam\Services\WorkflowGraphRepository::class);
@@ -557,21 +559,40 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
         return ['alone' => [null], 'beside an agent from Start' => ['start'], 'beside an agent after a node' => ['node']];
     }
 
+    /**
+     * The model of a whole run: the dispatcher answers $routerAnswer, every other agent answers prose; the
+     * parallel round beside it is stubbed. $asked collects who was called one at a time.
+     */
+    private function roundModel(array $routerAnswer, array &$asked): AgentRunner
+    {
+        $model = Mockery::mock(AgentRunner::class);
+        $model->shouldReceive('run')->andReturnUsing(function ($agent) use (&$asked, $routerAnswer) {
+            $asked[] = $agent->getName();
+            return ($agent->getName() === 'Router' ? $routerAnswer : ['success' => true, 'text' => 'branch answer'])
+                + ['usage' => ['input_tokens' => 10, 'output_tokens' => 5]];
+        });
+        $tools = Mockery::mock(\Quantis\AIPortfolioAssistant\Services\ToolsManager::class);
+        $tools->shouldReceive('getToolDefinitions')->andReturn([]);
+        $model->shouldReceive('getToolsManager')->andReturn($tools);
+        $executor = Mockery::mock(\AgentTeam\Services\ParallelAgentExecutor::class);
+        $executor->shouldReceive('runConcurrentRound')->andReturnUsing(
+            fn (array $states) => array_map(fn () => ['success' => true, 'parsed' => ['text' => 'side answer', 'tool_calls' => [], 'usage' => []]], $states));
+        $model->shouldReceive('createParallelExecutor')->andReturn($executor);
+        return $model;
+    }
+
     /** @dataProvider rounds */
     public function testAnLlmDispatcherThatDoesNotRouteStopsTheRun(?string $parallel): void
     {
         $asked = [];
-        $model = Mockery::mock(AgentRunner::class);
-        $model->shouldReceive('run')->andReturnUsing(function ($agent) use (&$asked) {
-            $asked[] = $agent->getName();
-            return ['success' => true, 'text' => 'Some prose, no route_to.', 'usage' => ['input_tokens' => 10, 'output_tokens' => 5]];
-        });
+        $model = $this->roundModel(['success' => true, 'text' => 'Some prose, no route_to.'], $asked);
         try {
             $out = $this->runWorkflow(['routing_mode' => 'llm'], '', [], $model, $parallel);
         } finally {
             $this->cleanRunsDir();
         }
 
+        $this->assertContains('Router', $asked, 'the dispatcher ran');
         $this->assertNotContains('Billing', $asked);
         $this->assertNotContains('Sales', $asked);
         $this->assertFalse($out['success']);
@@ -581,6 +602,30 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
         foreach ([2, 3, 4] as $id) {
             $this->assertArrayNotHasKey($id, $out['partial_outputs'], 'no branch may run');
         }
+        if ($parallel !== null) {
+            $this->assertSame('side answer', $out['partial_outputs'][5]['output']);
+            $this->assertSame('side answer', $out['partial_outputs'][7]['output']);
+        }
+    }
+
+    /** @dataProvider rounds */
+    public function testARoutedDispatcherRunsOnlyTheChosenBranch(?string $parallel): void
+    {
+        $asked = [];
+        $model = $this->roundModel(['success' => true, 'pending_client_tool_call' => true,
+            'pending_tool_calls' => [['name' => 'route_to', 'input' => ['target' => 'Sales', 'notes' => '']]]], $asked);
+        try {
+            $out = $this->runWorkflow(['routing_mode' => 'llm'], '', [], $model, $parallel);
+        } finally {
+            $this->cleanRunsDir();
+        }
+
+        $this->assertTrue($out['success'], $out['error'] ?? '');
+        $this->assertContains('Router', $asked);
+        $this->assertContains('Sales', $asked);
+        $this->assertNotContains('Billing', $asked);
+        $this->assertArrayNotHasKey(2, $out['node_outputs']);
+        $this->assertSame('branch answer', $out['node_outputs'][3]['output']);
     }
 
     public function testASavedDispatcherWithAMenuStaysOutOfAParallelRound(): void

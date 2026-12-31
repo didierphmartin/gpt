@@ -560,7 +560,7 @@ class GraphWorkflowRunner:
 
                 # Start's other children (code, playbook, a Workflow node's entry, a dispatcher) still run, as after
                 # any other node -- dropped, a node merging them waited forever.
-                startOthers = queue
+                startChildren = queue
                 queue = []
                 error_log(f"[GraphWorkflowRunner] Storing {len(parallelResults)} parallel results")
                 for nodeId, result in parallelResults.items():
@@ -585,7 +585,7 @@ class GraphWorkflowRunner:
                         if nextId not in queue and nextId not in executedNodes:
                             queue.append(nextId)
 
-                for id_ in startOthers:
+                for id_ in startChildren:
                     if id_ not in executedNodes and id_ not in queue:
                         queue.append(id_)
 
@@ -719,8 +719,8 @@ class GraphWorkflowRunner:
                 if self._applyRoute(currentNodeId, output, edges, queue, executedNodes):
                     continue
 
-                # A decision-model dispatcher that did not route: the run stops on
-                # that branch point, and its failure is the run's result.
+                # A decision model that could not classify the request: no branch runs, and the
+                # "Not classified" message is the answer. (A failed dispatcher was handled above.)
                 if self._haltUnrouted(currentNodeId, output, edges, executedNodes):
                     finalOutput = output.get('output')
                     continue

@@ -376,19 +376,24 @@ def run_workflow(settings, globalKey, jevQueue, agentRunner, parallel=None):
         {'from_node_id': 2, 'to_node_id': 4},
         {'from_node_id': 3, 'to_node_id': 4},
     ]
-    # A second agent beside the dispatcher: fed by Start ('start'), or by a node both share ('node').
+    # Two agents beside the dispatcher, so a real parallel round runs next to it: fed by Start ('start'), or by
+    # a node all three share ('node').
     if parallel is not None:
-        nodes.append(child(5, 'Other'))
+        nodes += [child(5, 'Other'), child(7, 'Second')]
         if parallel == 'node':
             nodes.append(child(6, 'Pre'))
             edges[0] = {'from_node_id': 10, 'to_node_id': 6}
-            edges += [{'from_node_id': 6, 'to_node_id': 1}, {'from_node_id': 6, 'to_node_id': 5}]
+            edges += [{'from_node_id': 6, 'to_node_id': n} for n in (1, 5, 7)]
         else:
-            edges.append({'from_node_id': 10, 'to_node_id': 5})
+            edges += [{'from_node_id': 10, 'to_node_id': n} for n in (5, 7)]
     # The package lookup (userId 0 resolves to the guest package) enables Jev.
     db = _FakeDb('', globalKey, packagesOnlyJev=True)
     runner = RoutingModeTestRunner(db, object(), agentRunner, _Graph(nodes, edges), {'auth': {'jwt_secret': SECRET}})
     runner.jevQueue = jevQueue
+    # The round beside the dispatcher is stubbed; its members are recorded as having run.
+    if parallel is not None:
+        runner._executeAgentsInParallel = lambda members, *a: {
+            n['id']: {'type': 'agent', 'output': 'side answer', 'success': True} for n in members}
     wf = Workflow()
     wf.setId(5)
     wf.setName('Support desk')
@@ -435,16 +440,31 @@ def test_an_unset_dispatcher_that_jev_does_not_route_stops_its_branches():
     assert out['output'] == message
 
 
-@pytest.mark.parametrize('parallel', [None, 'start', 'node'], ids=['alone', 'from start', 'after a node'])
+ROUNDS = pytest.mark.parametrize('parallel', [None, 'start', 'node'], ids=['alone', 'from start', 'after a node'])
+
+
+@ROUNDS
 def test_an_llm_dispatcher_that_does_not_route_stops_the_run(parallel):
     model = _AgentRunner(True, {'success': True, 'text': 'Some prose, no route_to.',
                                 'usage': {'input_tokens': 10, 'output_tokens': 5}})
     out = run_workflow({'routing_mode': 'llm'}, '', [], model, parallel)
+    assert model.calls == 1, 'the dispatcher ran'
     assert out['success'] is False
     assert 'Router' in out['error']
     assert 'did not route the request. Expected a route_to call with target in [' in out['error']
     assert out['partial_outputs'][1]['output'].startswith('Error: dispatcher "Router" did not route')
     assert not {2, 3, 4} & set(out['partial_outputs']), 'no branch may run'
+    if parallel is not None:
+        assert out['partial_outputs'][5]['output'] == 'side answer'
+        assert out['partial_outputs'][7]['output'] == 'side answer'
+
+
+@ROUNDS
+def test_a_routed_dispatcher_runs_only_the_chosen_branch(parallel):
+    out = run_workflow({'routing_mode': 'llm'}, '', [], _AgentRunner(True), parallel)
+    assert out['success'] is True, out.get('error')
+    assert 2 not in out['node_outputs'], 'Billing skipped'
+    assert out['node_outputs'][3]['output'] == 'disabled node', 'Sales ran'
 
 
 # ── Usage recording ────────────────────────────────────────────────────

@@ -456,7 +456,7 @@ class GraphWorkflowRunner
 
                 // Store results and mark as executed; Start's other children (code, playbook, a Workflow node's entry,
                 // a dispatcher) still run, as after any other node -- dropped, a node merging them waited forever.
-                $startOthers = $queue;
+                $startChildren = $queue;
                 $queue = []; // Clear queue, we'll re-populate with next nodes
                 error_log("[GraphWorkflowRunner] Storing " . count($parallelResults) . " parallel results");
                 foreach ($parallelResults as $nodeId => $result) {
@@ -482,7 +482,7 @@ class GraphWorkflowRunner
                     }
                 }
 
-                foreach ($startOthers as $id) {
+                foreach ($startChildren as $id) {
                     if (!in_array($id, $executedNodes) && !in_array($id, $queue)) $queue[] = $id;
                 }
 
@@ -627,8 +627,8 @@ class GraphWorkflowRunner
                     continue;
                 }
 
-                // A decision-model dispatcher that did not route: the run stops on
-                // that branch point, and its failure is the run's result.
+                // A decision model that could not classify the request: no branch runs, and the
+                // "Not classified" message is the answer. (A failed dispatcher was handled above.)
                 if ($this->haltUnrouted($currentNodeId, $output, $edges, $executedNodes)) {
                     $finalOutput = $output['output'] ?? null;
                     continue;

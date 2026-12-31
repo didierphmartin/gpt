@@ -542,7 +542,7 @@ export class GraphWorkflowRunner {
         );
         // Start's other children (code, playbook, a Workflow node's entry, a dispatcher) still run, as after any
         // other node -- dropped, a node merging them waited forever.
-        const startOthers = queue;
+        const startChildren = queue;
         queue = [];
         for (const nodeId of Object.keys(parallelResults).map(Number)) {
           const result = (this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]));
@@ -558,7 +558,7 @@ export class GraphWorkflowRunner {
             if (!queue.includes(nextId) && !executedNodes.includes(nextId)) queue.push(nextId);
           }
         }
-        for (const id of startOthers) {
+        for (const id of startChildren) {
           if (!executedNodes.includes(id) && !queue.includes(id)) queue.push(id);
         }
       }
@@ -678,8 +678,8 @@ export class GraphWorkflowRunner {
           continue;
         }
 
-        // A decision-model dispatcher that did not route: the run stops on that branch point, and
-        // its failure is the run's result.
+        // A decision model that could not classify the request: no branch runs, and the
+        // "Not classified" message is the answer. (A failed dispatcher was handled above.)
         if (this.haltUnrouted(currentNodeId, output, edges, executedNodes)) {
           finalOutput = output.output ?? null;
           continue;
