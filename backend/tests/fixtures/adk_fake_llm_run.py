@@ -3,6 +3,7 @@
 
 json: {"replies": {node id: text}, "playbooks": "resolved" | "failed", "prompt": text}. Every LlmAgent's model is
 replaced; each call is recorded with the node id of its agent, its instruction and the text of its contents.
+A dispatcher's forced turn calls route_to: its reply's first line is the target, the other lines the notes.
 A playbook node returns a canned transcript. Prints one line "RESULT " + {"calls", "playbooks", "final"}.
 """
 import asyncio
@@ -31,7 +32,11 @@ class FakeLlm(BaseLlm):
         contents = "\n".join(p.text or "" for c in llm_request.contents for p in (c.parts or []))
         calls.append({"node": self.node, "instruction": str(llm_request.config.system_instruction), "contents": contents})
         text = opts.get("replies", {}).get(self.node, f"answer of {self.node}")
-        yield LlmResponse(content=types.Content(role="model", parts=[types.Part(text=text)]))
+        part = types.Part(text=text)
+        if llm_request.config.tool_config:   # a dispatcher's chooser
+            target, _, notes = text.partition("\n")
+            part = types.Part(function_call=types.FunctionCall(name="route_to", args={"target": target, "notes": notes}))
+        yield LlmResponse(content=types.Content(role="model", parts=[part]))
 
 
 def fake(agent):

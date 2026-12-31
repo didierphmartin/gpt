@@ -160,7 +160,7 @@ export class CompiledA2AEmit
         L.push(q);
         L.push('from __future__ import annotations');
         L.push('');
-        L.push('import argparse, asyncio, json, os, subprocess, sys, threading, time, uuid');
+        L.push('import argparse, asyncio, contextvars, json, os, subprocess, sys, threading, time, uuid');
         L.push('from typing import Callable');
         L.push('');
         L.push('from dotenv import load_dotenv');
@@ -194,7 +194,19 @@ export class CompiledA2AEmit
         L.push('NODE_DURATIONS = {}   # display name -> seconds of A2A round trip');
         L.push('');
         L.push('');
-        L.push(LangGraphGenerator.a2aRemoteBlock());
+        // A dispatcher's chosen child is told who routed the request to it (a data part its server reads).
+        const remote = LangGraphGenerator.a2aRemoteBlock();
+        const anchor = '        pending = req\n';
+        if (remote.split(anchor).length !== 2) {
+            throw new Error('A2A: the remote node runner no longer matches');
+        }
+        L.push('ROUTED_BY = contextvars.ContextVar("routed_by", default=None)   # (dispatcher name, notes) of the node being run');
+        L.push('');
+        L.push('');
+        L.push(remote.replace(anchor, () => '        routed = ROUTED_BY.get()\n'
+            + '        if routed is not None:\n'
+            + '            req.message.parts.append(new_data_part({"routed_from": routed[0], "notes": routed[1]}))\n'
+            + anchor));
         L.push(`# ==============================================================
 # THE GRAPH WALK -- each layer's reached nodes run together over A2A
 # ==============================================================
@@ -233,6 +245,22 @@ def _save_output(text: str) -> str | None:
     return os.path.abspath(out)
 
 
+class DispatcherFailed(RuntimeError):
+    """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
+
+
+def node_request(node: dict, prompt: str, parents: list, out: dict) -> str:
+    """A node's input: the labelled context; a dispatcher's is its task, as the interpreter words it."""
+    if node["kind"] != "dispatcher":
+        return build_context(prompt, parents, out)
+    parts = [("" if GRAPH["nodes"][p]["kind"] == "entry" else out[p]["source"], out[p]["text"])
+             for p in parents if p in out and out[p]["text"]]
+    if not any(name for name, _ in parts):   # Start alone, or the entry of a workflow used as a step
+        return "\\n\\n".join(text for _, text in parts) or prompt
+    return "Do your job on the following input:\\n\\n" + "\\n\\n".join(
+        f"## {name}\\n{text}" if name else text for name, text in parts)
+
+
 async def run(user_prompt: str, session: str | None = None) -> str:
     """Run the workflow once on \`user_prompt\` over the agent servers (already serving). Returns the Output's
     merge, or why a dispatcher did not route when nothing reached the Output."""
@@ -240,6 +268,7 @@ async def run(user_prompt: str, session: str | None = None) -> str:
     nodes = GRAPH["nodes"]
     out = {}        # node id -> {"source", "text"}: the nodes that ran
     routes = {}     # dispatcher id -> the child ids its route lets run
+    notes = {}      # dispatcher id -> the notes of its route
     unrouted = ""
 
     def reached(nid: str) -> bool:
@@ -249,9 +278,14 @@ async def run(user_prompt: str, session: str | None = None) -> str:
     async def run_node(nid: str) -> str:
         nonlocal unrouted
         node = nodes[nid]
-        request = build_context(prompt, [p for p in node["parents"] if p != GRAPH["start"]], out)
+        ROUTED_BY.set(next(((nodes[p]["name"], notes.get(p, "")) for p in node["parents"]
+                            if p in out and nodes[p]["kind"] == "dispatcher" and nid in routes.get(p, ())), None))
+        request = node_request(node, prompt, [p for p in node["parents"] if p != GRAPH["start"]], out)
         res = await _run_remote_node(nid, request)
         if node["kind"] == "dispatcher":
+            if res.get("status") == "error":
+                raise DispatcherFailed(res["text"])
+            notes[nid] = res.get("notes", "")
             routes[nid] = {res["route"]} if res["route"] else set()
             if not res["route"]:
                 unrouted = res["text"]
@@ -285,6 +319,9 @@ def main() -> None:
         saved = _save_output(answer)   # the CLI saves; a served run (api.py) answers without writing a file
         if saved:
             print(f"  Document saved to: {saved}", flush=True)
+    except DispatcherFailed as e:
+        print(f"[workflow] ERROR: {e}", flush=True)
+        sys.exit(1)
     finally:
         if not a.keep_serving:
             sup.stop()
@@ -376,7 +413,7 @@ ${q}
 `
             + `from __future__ import annotations
 
-import argparse, asyncio, os, sys, time
+import argparse, asyncio, contextvars, os, sys, time
 
 _PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _PKG)   # common.py, agents/ and workflow.py live one folder up
@@ -397,8 +434,9 @@ from a2a.helpers.proto_helpers import new_task_from_user_message, new_data_part,
 `
             + 'NODE = ' + PythonEmitHelpers.jsonToPython(node) + '\n\n\n'
             + (e['kind'] === 'dispatcher' ? CompiledA2AEmit.dispatcherHelpers() + '\n\n\n' : '')
+            + 'ROUTED_BY = contextvars.ContextVar("routed_by", default=None)   # (dispatcher name, notes): who chose this node\n\n\n'
             + rtrim(runNode, '\n') + '\n\n\n'
-            + LangGraphGenerator.a2aAgentServerBlock() + '\n'
+            + CompiledA2AEmit.servingBlock() + '\n'
             + '# The shared playbook runtime (common.py) asks GATE_BRIDGE for its gates: over A2A here.\n'
             + '_C.GATE_BRIDGE = _a2a_gate if NODE["kind"] == "playbook" else None\n'
             + 'WORKFLOW_NAME = ' + PythonEmitHelpers.pyStr(strval(analyzed['workflow']['name'])) + '\n'
@@ -409,27 +447,21 @@ from a2a.helpers.proto_helpers import new_task_from_user_message, new_data_part,
             + 'if __name__ == "__main__":\n    main()\n';
     }
 
-    /** The dispatcher servers' shared helpers: reading a chooser model's reply, asking a decision model. */
+    /** LangGraph's serving block, with the data part the orchestrator sends about who routed the request here. */
+    private static servingBlock(): string {
+        const block = LangGraphGenerator.a2aAgentServerBlock();
+        const anchor = '            request_text = context.get_user_input()\n';
+        if (block.split(anchor).length !== 2) {
+            throw new Error('A2A: the serving block no longer matches');
+        }
+        return block.replace(anchor, () => anchor
+            + '            routed = next((p for p in get_data_parts(context.message.parts) if isinstance(p, dict) and "routed_from" in p), None)\n'
+            + '            ROUTED_BY.set((str(routed["routed_from"]), str(routed.get("notes", ""))) if routed else None)   # copied into the run\'s task below\n');
+    }
+
+    /** The dispatcher servers' shared helper: asking a decision model. */
     static dispatcherHelpers(): string {
-        return `def _a2a_pick(reply: str, menu: list) -> tuple:
-    """(chosen child id | None, notes) from a chooser model's reply: the name alone on its first line, else the
-    menu name that appears first in the reply (every target's dispatcher reads it so)."""
-    lines = [ln.strip() for ln in reply.strip().splitlines()]
-    first = lines[0].strip(' "\\'*\`#:-').lower() if lines else ""
-    notes = "\\n".join(lines[1:]).strip()
-    for cid, nm in menu:
-        if nm.strip().lower() == first:
-            return cid, notes
-    low = reply.lower()
-    hits = [(low.index(nm.strip().lower()), cid) for cid, nm in menu if nm.strip().lower() in low]
-    return (min(hits)[1] if hits else None), notes
-
-
-def _a2a_unrouted(name: str, menu: list) -> str:
-    return f"Error: dispatcher {name!r} did not route the request. Expected one of: {', '.join(n for _, n in menu)}."
-
-
-async def _a2a_decide(key: str, router, request_text: str, menu: list, question: str, floor: float,
+        return `async def _a2a_decide(key: str, router, request_text: str, menu: list, question: str, floor: float,
                       unclear_branch: str, name: str) -> tuple:
     """Decision model \`key\` (Jev...), no LLM turn: (chosen child id | None, this node's text, not_classified).
     Unclear / low confidence goes to the unclear branch when set, else "Not classified"; anything else is an Error."""

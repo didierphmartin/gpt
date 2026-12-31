@@ -12,6 +12,7 @@
 """
 import ast
 import asyncio
+import contextvars
 import json
 import string
 import sys
@@ -96,7 +97,8 @@ def run(tree, status: str, options: dict) -> dict:
           "_pb_request_text": lambda parent_texts, request: request, "run_agent": run_agent,
           "run_playbook_node": run_playbook_node, "_run_remote_node": run_remote_node,
           "_route_dispatcher": route_dispatcher,
-          "_with_documents": lambda prompt: prompt, "build_context": lambda *a: ""}
+          "_with_documents": lambda prompt: prompt, "build_context": lambda *a: "",
+          "node_request": lambda *a: "", "DispatcherFailed": RuntimeError, "ROUTED_BY": contextvars.ContextVar("routed_by")}
     exec(compile(ast.Module(body=[driver], type_ignores=[]), "program", "exec"), ns)
     try:
         answer = asyncio.run(ns[driver.name]("go"))

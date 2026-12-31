@@ -10,6 +10,7 @@ import { GraphAnalyzer } from './compiler/GraphAnalyzer';
 import { PythonEmitHelpers } from './compiler/PythonEmitHelpers';
 import { CompiledRuntimeEmit } from './compiler/CompiledRuntimeEmit';
 import { CompiledA2AEmit } from './compiler/CompiledA2AEmit';
+import { DispatchRouting } from './DispatchRouting';
 import { CompiledArchitectureDoc } from './compiler/CompiledArchitectureDoc';
 import { CompiledPackage } from './compiler/CompiledPackage';
 import { PlaybookEmit } from './compiler/PlaybookEmit';
@@ -338,6 +339,9 @@ export class ADKGenerator {
       'sampling come verbatim from the editor forms (constraint clamps',
       'are documented as comments on the affected node). To change a',
       'node: edit the workflow in the editor and re-generate.'));
+    if (count(ADKGenerator.menus(analyzed)) !== 0) {   // used by the dispatchers' agents below
+      add('common', ADKGenerator.routeToolBlock());
+    }
     addEntries(ADKGenerator.agentEntries(analyzed));
 
     const consolidators = ADKGenerator.outputConsolidatorsBlock(analyzed);
@@ -543,38 +547,48 @@ export class ADKGenerator {
   }
 
   /** An A2A server's run_node: runs this server's node (NODE["id"]) with the runtime in common.py and workflow.py. */
-  static readonly A2A_RUN_NODE: string = String.raw`async def _adk_state(agent, text: str) -> dict:
-    """Run one ADK agent on ${'`'}text${'`'} in a session of its own; returns the session state after the run (the
-    node's answer is state["node_<id>"])."""
+  static readonly A2A_RUN_NODE: string = String.raw`async def _adk_run(agent, text: str, state: dict | None = None) -> tuple:
+    """Run one ADK agent on ${'`'}text${'`'} in a session of its own; returns (its events, the session state after the run:
+    the node's answer is state["node_<id>"])."""
     svc = InMemorySessionService()
     runner = Runner(agent=agent, app_name="node", session_service=svc)
-    sess = await svc.create_session(app_name="node", user_id="a2a", state={"user_prompt": text})
-    async for _ev in runner.run_async(user_id="a2a", session_id=sess.id,
-                                      new_message=types.Content(role="user", parts=[types.Part(text=text)])):
-        pass
-    return dict((await svc.get_session(app_name="node", user_id="a2a", session_id=sess.id)).state)
+    sess = await svc.create_session(app_name="node", user_id="a2a", state={"user_prompt": text, **(state or {})})
+    events = [ev async for ev in runner.run_async(user_id="a2a", session_id=sess.id,
+                                                  new_message=types.Content(role="user", parts=[types.Part(text=text)]))]
+    return events, dict((await svc.get_session(app_name="node", user_id="a2a", session_id=sess.id)).state)
 
 
 async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on ADK: its agent (with its skill steps) on the request, a dispatcher's choice
-    (its decision model, else its chooser agent), a playbook's interpreter."""
+    (its decision model, else its chooser agent's route_to call), a playbook's interpreter."""
     nid = NODE["id"]
     if NODE["kind"] == "playbook":
         return {"text": await run_playbook_node(PLAYBOOKS[nid], request_text), "route": "", "notes": "", "status": "ok"}
-    if NODE["kind"] == "dispatcher":
+    if NODE["kind"] == "dispatcher":   # status: "ok", "unrouted" (not classified) or "error" (the run fails)
         disp = getattr(W, f"node_{nid}__dispatch")   # the _DispatcherAgent: its routing settings and adapters
         key = disp._mode()
         if key != "llm":
-            chosen, text, _nc = await _a2a_decide(key, disp._router(key), request_text, NODE["menu"],
-                                                  disp.decision_question, disp.min_confidence, disp.unclear_branch,
-                                                  NODE["display"])
-        else:
-            reply = str((await _adk_state(disp.sub_agents[0], request_text)).get(f"node_{nid}", ""))
-            chosen, notes = _a2a_pick(reply, NODE["menu"])
-            text = (request_text + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")) if chosen \
-                else _a2a_unrouted(NODE["display"], NODE["menu"])
-        return {"text": text, "route": chosen or "", "notes": "", "status": "ok" if chosen else "unrouted"}
-    state = await _adk_state(getattr(W, f"node_{nid}"), request_text)
+            chosen, text, not_classified = await _a2a_decide(key, disp._router(key), request_text, NODE["menu"],
+                                                             disp.decision_question, disp.min_confidence,
+                                                             disp.unclear_branch, NODE["display"])
+            status = "ok" if chosen else "unrouted" if not_classified else "error"
+            return {"text": text, "route": chosen or "", "notes": "", "status": status}
+        entry, notes, failure = None, "", ""
+        try:
+            events, _state = await _adk_run(disp.sub_agents[0], request_text)
+            entry, notes = disp._chosen([c for ev in events for c in ev.get_function_calls()])
+            if entry is None:
+                failure = disp._unrouted()
+        except Exception as e:   # no key, a timeout: the run fails with this error
+            failure = f"Error: {str(e) or type(e).__name__}"
+        if failure:
+            print(f"[node] \u26a0 {failure}", flush=True)
+            return {"text": failure, "route": "", "notes": "", "status": "error"}
+        text = request_text + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        return {"text": text, "route": str(entry[0]), "notes": notes, "status": "ok"}
+    routed = ROUTED_BY.get()   # (dispatcher name, its notes) when a dispatcher chose this node
+    words = {"routed_node_" + nid: "\n\n" + _routed_words(routed[0], NODE["display"], routed[1])} if routed else None
+    _events, state = await _adk_run(getattr(W, f"node_{nid}"), request_text, words)
     return {"text": str(state.get(f"node_{nid}", "")), "route": "", "notes": "", "status": "ok"}`;
 
   /**
@@ -689,6 +703,43 @@ async def run_node(request_text: str, trace) -> dict:
     return code.slice(0, from) + answer + code.slice(to + tail.length);
   }
 
+  /** run_workflow(); with a dispatcher, its failure is printed alone (no traceback) and raised unwrapped. */
+  private static runWorkflow(analyzed: any, steps: boolean): string {
+    const py = steps ? ADKGenerator.runWorkflowWithSteps() : ADKGenerator.RUN_WORKFLOW;
+    if (count(ADKGenerator.menus(analyzed)) === 0) {
+      return py;
+    }
+    return py.replace('        print("[workflow] ERROR:", flush=True)\n        traceback.print_exc()\n        raise\n',
+      () => '        failed = _dispatcher_failure(e)\n'
+        + '        if failed is None:\n'
+        + '            print("[workflow] ERROR:", flush=True)\n'
+        + '            traceback.print_exc()\n'
+        + '            raise\n'
+        + '        print(f"[workflow] ERROR: {failed}", flush=True)   # the dispatcher\'s message: no traceback\n'
+        + '        raise failed from None\n');
+  }
+
+  /** The script's run line; with a dispatcher, its failure ends the CLI with exit 1 and no traceback. */
+  private static cliRun(analyzed: any, sp: string): string {
+    const run = 'asyncio.run(run_workflow(" ".join(sys.argv[1:]) if len(sys.argv) > 1 else ' + sp + '))';
+    return count(ADKGenerator.menus(analyzed)) === 0
+      ? `    _text = ${run}\n`
+      : `    try:\n        _text = ${run}\n    except DispatcherFailed:   # said by run_workflow\n        sys.exit(1)\n`;
+  }
+
+  /** The package's listener and CLI; with a dispatcher, its failure ends the CLI with exit 1 and no traceback. */
+  private static packageCli(analyzed: any): string {
+    const cli = CompiledRuntimeEmit.packageListenBlock();
+    if (count(ADKGenerator.menus(analyzed)) === 0) {
+      return cli;
+    }
+    const anchor = '        except ErrorExitTaken as e:\n';
+    if (cli.split(anchor).length !== 2) {
+      throw new Error('ADK: the package CLI\'s error handling no longer matches');
+    }
+    return cli.replace(anchor, () => '        except DispatcherFailed:   # said by run_workflow\n            sys.exit(1)\n' + anchor);
+  }
+
   private static headerBlock(analyzed: any): string {
     // A dispatcher's chosen child is told who routed the request to it (the editor's routedPrompt).
     const routed = count(ADKGenerator.menus(analyzed)) === 0 ? ''
@@ -758,9 +809,9 @@ def _agent_instruction(prompt: str, parent_keys: list):
     """
     def _instr(ctx):
         text = ("Current date: " + _TODAY + ". Treat this as 'now'; "
-                "prefer your tools for current data over memory.\n\n" + prompt)${routed}
+                "prefer your tools for current data over memory.\n\n" + prompt)
         for key in parent_keys:
-            text += "\n\n## Input from " + key + "\n" + str(ctx.state.get(key, ""))
+            text += "\n\n## Input from " + key + "\n" + str(ctx.state.get(key, ""))${routed}
         return text
     return _instr`;
   }
@@ -1397,8 +1448,9 @@ NODE-INTERNAL PIPELINE (fixed order):
           prompt is the skill's SKILL.md, then a capture agent that makes the
           node output the file the skill's script PRODUCED (else the LLM text).
     The Output node is a non-LLM pass-through: parents' text verbatim.
-A DISPATCHER node routes: it names one child from its menu and only that
-child runs (its menu is nested under the dispatcher, not in a layer).
+A DISPATCHER node routes: its decision model, or its model's forced route_to
+call, picks one child from its menu and only that child runs (its menu is
+nested under the dispatcher, not in a layer).
 A PLAYBOOK node is an interpreter, not an agent: the model re-decides each
 round from the running transcript of tool calls, and that transcript IS the
 node output, published to session.state like any other node's result.`;
@@ -1433,14 +1485,11 @@ node output, published to session.state like any other node's result.`;
       // Appended here rather than baked into the form so the node keeps
       // reading as itself in the editor, and so a node that stops being a
       // dispatcher stops asking for a name on the next generate.
-      if (has(menus, id)) {
-        const names = values(menus[id]).map((t: any) => strval(t['name']));
-        instr += '\n\n## Dispatching\n\n'
-          + 'You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:\n\n'
-          + '  - ' + names.join('\n  - ') + '\n\n'
-          + "Reply with the chosen agent's name ALONE on the first line, copied exactly "
-          + 'from the list above. Any notes for that agent go on the following lines. '
-          + 'Do not answer the request yourself.';
+      // Its only tool is route_to (forced below); its own tools and skills are not used, as in the
+      // interpreters (the routing turn is the whole node).
+      const menu: any[] | null = has(menus, id) ? values(menus[id]) : null;
+      if (menu !== null) {
+        instr = rtrim(instr) + '\n\n' + DispatchRouting.promptBlock(menu);
       }
 
       // Parent outputs are read from session state by the instruction
@@ -1457,7 +1506,7 @@ node output, published to session.state like any other node's result.`;
       );
       const parentKeysPy = '[' + agentParents.map((p: any) => '"node_' + strval(p) + '"').join(', ') + ']';
 
-      const skills = ag['skills'] ?? [];
+      const skills = menu === null ? (ag['skills'] ?? []) : [];
       const hasSkills = count(skills) > 0;
 
       // Empty model = "platform default": resolve at generation time
@@ -1506,7 +1555,7 @@ node output, published to session.state like any other node's result.`;
       // The main agent NEVER carries the skill tool. (Drop the old
       // run_skill_script auto-add entirely — skills are separate steps now.)
       const toolExprs: string[] = [];
-      for (const t0 of values(ag['tools'])) {
+      for (const t0 of menu === null ? values(ag['tools']) : []) {
         // Node forms store the runtime 'mcp_' prefix; the catalog is keyed
         // on the UNPREFIXED DB tool_name (the analyzer's normalization).
         // Without stripping, catalog["mcp_…"] raises KeyError at import.
@@ -1514,7 +1563,10 @@ node output, published to session.state like any other node's result.`;
         if (t.startsWith('mcp_')) t = substr(t, 4);
         toolExprs.push('catalog["' + t + '"]');
       }
-      const toolsPy = '[' + toolExprs.join(', ') + ']';
+      let toolsPy = '[' + toolExprs.join(', ') + ']';
+      if (menu !== null) {
+        toolsPy = '[_route_tool([' + menu.map((t: any) => PythonEmitHelpers.pyStr(strval(t['name']))).join(', ') + '])]';
+      }
 
       const thinkPy = in_array(thinking, ['on', 'off'], true) ? '"' + strval(thinking) + '"' : 'None';
       const model = '_make_model("' + strval(ag['provider']) + '", "' + strval(ag['model']) + '", thinking=' + thinkPy + ')';
@@ -1533,13 +1585,17 @@ node output, published to session.state like any other node's result.`;
       const agentOutKey = wrapped ? `node_${id}_agent` : `node_${id}`;
 
       const sampling = (): string | null => {
-        if (temperature() === null && maxTokens() === null) return null;
+        if (temperature() === null && maxTokens() === null && menu === null) return null;
         const kwargs: string[] = [];
         if (temperature() !== null) {
           kwargs.push('temperature=' + json_encode(temperature()));
         }
         if (maxTokens() !== null) {
           kwargs.push('max_output_tokens=' + json_encode(maxTokens()));
+        }
+        if (menu !== null) {   // the model must call route_to (LiteLlm: tool_choice "required")
+          kwargs.push('tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig('
+            + 'mode="ANY", allowed_function_names=["route_to"]))');
         }
         return '    generate_content_config=types.GenerateContentConfig(' + kwargs.join(', ') + '),\n';
       };
@@ -1565,6 +1621,9 @@ node output, published to session.state like any other node's result.`;
       // Emit the agent-form values verbatim — never override a form-stated
       // parameter. If a value is invalid for a model (e.g. Kimi K2 requires
       // temperature 0.6), that's surfaced to the user to fix in the form.
+      if (menu !== null) {
+        entry += '    after_tool_callback=_end_after_route,\n';
+      }
       entry += sampling() ?? '';
       // CONTEXT ISOLATION: without this, agents in the shared
       // SequentialAgent session inherit every PRIOR agent's full
@@ -1898,6 +1957,26 @@ class _SchemaLlmAgent(LlmAgent):
     return implode('\n\n', ADKGenerator.playbookInstancesEntries(analyzed));
   }
 
+  /** A dispatcher's chooser: its route_to tool and the callback that ends its turn once it was called. */
+  private static routeToolBlock(): string {
+    return String.raw`def _route_tool(names: list) -> FunctionTool:
+    """A dispatcher's only tool, over its menu's names (the server's DispatchRouting::toolDefinition)."""
+    def route_to(target: str, notes: str = "") -> dict:
+        return {"status": "routed"}
+
+    route_to.__doc__ = ("REQUIRED tool to hand the request to exactly one downstream agent. "
+                        "Pick the agent whose role matches the request. Available targets: " + ", ".join(names)
+                        + ". The chosen agent receives the original request, plus your notes.")
+    return FunctionTool(func=route_to)
+
+
+def _end_after_route(tool, args, tool_context, tool_response):
+    """The chooser's turn ends with its call: the call is forced, so ADK would otherwise ask the model again."""
+    tool_context.actions.skip_summarization = True
+    return None
+`;
+  }
+
   /**
    * The _DispatcherAgent class definition — a DISPATCHER node's menu.
    *
@@ -1908,14 +1987,34 @@ class _SchemaLlmAgent(LlmAgent):
    * the menu, addressed by agent name.
    */
   private static dispatcherAgentBlock(): string {
-    return String.raw`class _DispatcherAgent(BaseAgent):
-    """DISPATCHER node: run the chooser, then run ONLY the child it named.
+    return String.raw`class DispatcherFailed(RuntimeError):
+    """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
 
-    The chooser's instruction (see the node's prompt) asks for the target name
-    alone on the first line, with any notes after it. Its raw reply lands in
-    state[route_key]; this agent replaces that with what the chosen child should
-    actually read -- the incoming task plus those notes -- so the child's
-    {node_<dispatcher>} placeholder resolves to a task, never to a bare name.
+
+def _dispatcher_failure(error: BaseException) -> "DispatcherFailed | None":
+    """The DispatcherFailed in ${'`'}error${'`'} (ADK's ParallelAgent hands it on inside an ExceptionGroup), else None."""
+    match error:
+        case DispatcherFailed():
+            return error
+        case _:
+            return next((f for f in map(_dispatcher_failure, getattr(error, "exceptions", ())) if f), None)
+
+
+def _routed_words(sender: str, name: str, notes: str) -> str:
+    """What the chosen child's instruction ends with (the server's routedPrompt)."""
+    return ("## Routed request\n"
+            f'The dispatcher "{sender}" reviewed this request and routed it to you, "{name}", '
+            f'because it falls under your responsibility. Handle it yourself as "{name}". '
+            "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+            + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+
+
+class _DispatcherAgent(BaseAgent):
+    """DISPATCHER node: run the chooser, then run ONLY the child it routed to.
+
+    The chooser is forced to call route_to; the choice is read from that call, never from its text. state[route_key]
+    becomes what the chosen child reads: this node's task plus the chooser's notes. No call naming a menu target, a
+    model error or a decision model error fails the run (DispatcherFailed).
     """
     route_key: str = ""
     node_id: str = ""        # the dispatcher's node id and canvas name, for its run events
@@ -1925,7 +2024,7 @@ class _SchemaLlmAgent(LlmAgent):
     decision_question: str = ""
     min_confidence: float = 0.6
     unclear_branch: str = ""   # the branch (by name) a not-classified request goes to; "" = stop there
-    task_keys: list = []     # the dispatcher's own parent state keys, in canvas order
+    task_keys: list = []     # [[parent state key, parent name]] in canvas order, Start left out; "" = a workflow's entry
     menu: list = []          # [[child_id, display_name, agent_name], ...] in edge order
 
     def _router(self, provider: str):
@@ -1946,19 +2045,42 @@ class _SchemaLlmAgent(LlmAgent):
         return "llm"
 
     def _task(self, st) -> str:
-        """What the dispatcher was given: its parents' outputs on this run, else the request."""
-        task = "\n\n".join(str(st.get(k, "")) for k in self.task_keys if str(st.get(k, "")).strip())
-        return task or str(st.get("user_prompt", ""))
+        """What the dispatcher was given, as the interpreter words it: "Do your job on the following input:" and its
+        parents' outputs on this run under "## <name>", or the request alone when only Start led here."""
+        parts = [(name, str(st.get(key, ""))) for key, name in self.task_keys]
+        parts = [(name, text) for name, text in parts if text.strip()]
+        request = str(st.get("user_prompt", ""))
+        if not any(name for name, _ in parts):
+            return "\n\n".join(text for _, text in parts) or request
+        return "Do your job on the following input:\n\n" + "\n\n".join(
+            f"## {name}\n{text}" if name else text for name, text in parts)
+
+    def _chosen(self, calls: list) -> tuple:
+        """(menu entry, notes) of the first route_to call naming a menu target; (None, "") when there is none."""
+        for call in calls:
+            if call.name != "route_to":
+                continue
+            args = call.args or {}
+            want = str(args.get("target", "")).strip().lower()
+            entry = next((e for e in self.menu if str(e[1]).strip().lower() == want), None)
+            if entry is not None:
+                return entry, str(args.get("notes", "") or "").strip()
+        return None, ""
+
+    def _unrouted(self) -> str:
+        return (f'Error: dispatcher "{self.display}" did not route the request. '
+                f"Expected a route_to call with target in [{', '.join(str(e[1]) for e in self.menu)}].")
+
+    def _fail(self, msg: str):
+        """Close the node as failed and fail the run with ${'`'}msg${'`'}."""
+        print(f"[node] [{self.name}] \u26a0 {msg}", flush=True)
+        _rec_node_complete(self.node_id, self.display, "agent", success=False, output=msg, error=msg)
+        raise DispatcherFailed(msg)
 
     def _routed(self, chosen, text: str, notes: str = "") -> dict:
         """The state a route leaves: what the chosen child reads, which child it is (the _Gate of a child with
-        other parents too) and the routed-request words its instruction gets."""
-        name = str(chosen[1])
-        words = ("\n\n## Routed request\n"
-                 f'The dispatcher "{self.display}" reviewed this request and routed it to you, "{name}", '
-                 f'because it falls under your responsibility. Handle it yourself as "{name}". '
-                 "Do not redirect the requester to another department or agent, and do not ask who should handle it."
-                 + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+        other parents too) and the routed-request words its instruction ends with."""
+        words = "\n\n" + _routed_words(self.display, str(chosen[1]), notes)
         return {self.route_key: text, "route_" + self.node_id: str(chosen[0]), "routed_node_" + str(chosen[0]): words}
 
     def _child(self, chosen):
@@ -1972,40 +2094,17 @@ class _SchemaLlmAgent(LlmAgent):
             async for ev in self._run_decision(ctx, mode):
                 yield ev
             return
-        async for ev in self.sub_agents[0].run_async(ctx):
-            yield ev
-        reply = str(ctx.session.state.get(self.route_key, "") or "")
-        lines = [ln.strip() for ln in reply.strip().splitlines()]
-        first = lines[0].strip(' "\'*${'`'}#:-').lower() if lines else ""
-        chosen = None
-        for entry in self.menu:
-            if str(entry[1]).strip().lower() == first:
-                chosen = entry
-                break
+        calls = []
+        try:
+            async for ev in self.sub_agents[0].run_async(ctx):
+                calls += ev.get_function_calls()
+                yield ev
+        except Exception as e:   # no key, a timeout: the run fails with this error
+            self._fail(f"Error: {str(e) or type(e).__name__}")
+        chosen, notes = self._chosen(calls)
         if chosen is None:
-            # A name wrapped in a sentence still names a target; take the one that
-            # appears earliest rather than failing the run over formatting.
-            low = reply.lower()
-            hits = [(low.index(str(e[1]).strip().lower()), e)
-                    for e in self.menu if str(e[1]).strip().lower() in low]
-            if hits:
-                chosen = min(hits, key=lambda h: h[0])[1]
-        names = [str(e[1]) for e in self.menu]
-        if chosen is None:
-            msg = (f"Error: dispatcher {self.name!r} did not route the request. "
-                   f"Expected one of: {', '.join(names)}.")
-            print(f"[node] [{self.name}] \u26a0 {msg}", flush=True)
-            _RUN["unrouted"] = msg
-            _rec_node_complete(self.node_id, self.display, "agent", success=False, output=msg, error=msg)
-            yield Event(
-                author=self.name,
-                content=types.Content(role="model", parts=[types.Part(text=msg)]),
-                actions=EventActions(state_delta={self.route_key: msg}),
-                turn_complete=True,
-            )
-            return
-        notes = "\n".join(lines[1:]).strip()
-        text = (self._task(ctx.session.state) or reply) + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+            self._fail(self._unrouted())
+        text = self._task(ctx.session.state) + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
         print(f"[node] [{self.name}] routed to {str(chosen[1])!r}"
               + (f" -- notes: {notes[:120]!r}" if notes else ""), flush=True)
         yield Event(
@@ -2022,7 +2121,7 @@ class _SchemaLlmAgent(LlmAgent):
 
     async def _run_decision(self, ctx, key: str):
         """Decision model ${'`'}key${'`'} only (no LLM turn): routed -> that child; unclear / low confidence -> the
-        unclear branch when set, else the run stops here ("Not classified"); anything else stops it (Error)."""
+        unclear branch when set, else the run stops here ("Not classified"); anything else fails it (Error)."""
         st = ctx.session.state
         task = self._task(st)
         targets = [{"id": str(e[0]), "name": str(e[1]), "description": ""} for e in self.menu]
@@ -2051,10 +2150,11 @@ class _SchemaLlmAgent(LlmAgent):
         if chosen is None:
             msg = (f'{"Not classified" if not_classified else "Error"}: dispatcher "{self.display}" did not route the '
                    f"request ({key}: {res.outcome}: {res.reason}).")
+            if not not_classified:
+                self._fail(msg)
             print(f"[node] [{self.name}] \u26a0 {msg}", flush=True)
             _RUN["unrouted"] = msg
-            _rec_node_complete(self.node_id, self.display, "agent", success=not_classified, output=msg,
-                               **({} if not_classified else {"error": msg}))
+            _rec_node_complete(self.node_id, self.display, "agent", success=True, output=msg)
             yield Event(
                 author=self.name,
                 content=types.Content(role="model", parts=[types.Part(text=msg)]),
@@ -2160,13 +2260,18 @@ class _SchemaLlmAgent(LlmAgent):
         + PythonEmitHelpers.pyStr(agent) + ']');
     }
     const taskKeys: string[] = [];
+    const pass = ADKWorkflowNodes.passthroughs(analyzed);
     for (const p0 of values(dig(analyzed, 'parents', did) ?? [])) {
       const p = strval(p0);
-      if (GraphAnalyzer.typeOf(dig(analyzed, 'byId', p) ?? []) === 'start') {
-        taskKeys.push('"user_prompt"');
-      } else if (isset(analyzed, 'agents', p) || isset(analyzed, 'code', p) || isset(analyzed, 'playbooks', p)
-        || has(ADKWorkflowNodes.passthroughs(analyzed), p)) {
-        taskKeys.push('"node_' + p + '"');
+      // Start is left out: alone it gives the request, beside others it adds nothing.
+      let name: string | null = null;
+      if (isset(analyzed, 'agents', p) || isset(analyzed, 'code', p) || isset(analyzed, 'playbooks', p)) {
+        name = CompiledRuntimeEmit.displayName(analyzed, p);
+      } else if (has(pass, p)) {
+        name = pass[p]['role'] === 'entry' ? '' : ADKWorkflowNodes.sourceName(analyzed, p);
+      }
+      if (name !== null) {
+        taskKeys.push('["node_' + p + '", ' + PythonEmitHelpers.pyStr(name) + ']');
       }
     }
     const taskKeysPy = '[' + taskKeys.join(', ') + ']';
@@ -2319,12 +2424,11 @@ class _SchemaLlmAgent(LlmAgent):
       + `NODE_NAMES = ${nodeNamesPy}  # node id -> human name (for readable logs)\n`
       + `OUTPUT_IDS = ${outputIdsPy}  # the Output nodes: named "Output" in the logs, not timed in the summary\n`
       + '\n'
-      + (steps ? ADKGenerator.runWorkflowWithSteps() : ADKGenerator.RUN_WORKFLOW)
-      + (!empty(analyzed['package']) ? CompiledRuntimeEmit.packageListenBlock() : String.raw`if __name__ == "__main__":
+      + ADKGenerator.runWorkflow(analyzed, steps)
+      + (!empty(analyzed['package']) ? ADKGenerator.packageCli(analyzed) : String.raw`if __name__ == "__main__":
     # argparse would fight the prompt's own spaces; the runner
     # passes it space-split; sys.argv[1] alone would keep only the first word.
-    _text = asyncio.run(run_workflow(" ".join(sys.argv[1:]) if len(sys.argv) > 1 else ${sp}))
-    # Honour the Output node's storage setting: when ON, persist the final result
+${ADKGenerator.cliRun(analyzed, sp)}    # Honour the Output node's storage setting: when ON, persist the final result
     # where the app stores it (~/Documents/synergyAI/outputs/workflow/ by default,
     # overridable via SYNERGYAI_OUTPUT_ROOT) or the workflow's custom folder; when OFF, skip.
     _saved_path = None

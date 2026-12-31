@@ -499,7 +499,14 @@ class AdkCodeNodeE2ETest extends TestCase
         self::assertFalse($d[0]['success']);
         self::assertStringContainsString('Error: dispatcher "D" did not route the request (jev: unavailable', (string) $d[0]['error']);
         $done = array_values(array_filter($ev, fn($e) => $e['type'] === 'workflow_complete'))[0];
-        self::assertStringContainsString('Error: dispatcher "D"', (string) $done['output']);
+        self::assertSame(!$this->aDecisionErrorFailsTheRun(), $done['success'], json_encode($done));
+        self::assertStringContainsString('Error: dispatcher "D"', (string) ($done[$this->aDecisionErrorFailsTheRun() ? 'error' : 'output'] ?? ''));
+    }
+
+    /** MafE2ETest overrides it while MAF still ends such a run as a success. */
+    protected function aDecisionErrorFailsTheRun(): bool
+    {
+        return true;
     }
 
     /** Review I2: a node runs when one parent reached it, even if another parent's exit went elsewhere. */

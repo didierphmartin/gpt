@@ -97,7 +97,7 @@ test('testWf64ShapeRoutesThroughGatesAndNestsCodeInDispatcher', () => {
   // dispatcher menu nests the code branches
   assert.match(code, /node_2__dispatch = _DispatcherAgent\(.*?sub_agents=\[node_2, node_3, node_4\]/s);
   // dispatcher reads the trigger's output as its task and in its instruction
-  assert.ok(code.includes('task_keys=["node_10"]'));
+  assert.ok(code.includes('task_keys=[["node_10", "T"]]'));
   assert.match(code, /_agent_instruction\(.*?\["node_10"\]\)/s);
   // the dispatcher runs only on the work exit
   assert.ok(code.includes('_Gate(name="gate_2", when=[["node_10", "route_10", "new_mail"]], sub_agents=[node_2__dispatch])'));

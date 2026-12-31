@@ -361,7 +361,7 @@ PY;
     async def run_remote(nid: str) -> str:
 
 PY, 'the A2A run_node');
-        $code = self::replaceOnce($code, 'request = build_context(prompt, ', 'request = build_context(prompt_for(nid), ',
+        $code = self::replaceOnce($code, 'request = node_request(node, prompt, ', 'request = node_request(node, prompt_for(nid), ',
             'the A2A request');
         $code = self::replaceOnce($code, "    for layer in GRAPH[\"layers\"]:\n",
             <<<'PY'

@@ -64,8 +64,9 @@ NODE-INTERNAL PIPELINE (fixed order):
           prompt is the skill's SKILL.md, then a capture agent that makes the
           node output the file the skill's script PRODUCED (else the LLM text).
     The Output node is a non-LLM pass-through: parents' text verbatim.
-A DISPATCHER node routes: it names one child from its menu and only that
-child runs (its menu is nested under the dispatcher, not in a layer).
+A DISPATCHER node routes: its decision model, or its model's forced route_to
+call, picks one child from its menu and only that child runs (its menu is
+nested under the dispatcher, not in a layer).
 A PLAYBOOK node is an interpreter, not an agent: the model re-decides each
 round from the running transcript of tool calls, and that transcript IS the
 node output, published to session.state like any other node's result.

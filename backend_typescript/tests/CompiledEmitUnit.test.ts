@@ -54,7 +54,7 @@ for (const [target, title] of Object.entries(TITLES)) {
     }
     assert.match(files['orchestrator.py'], /class AgentSupervisor/);
     assert.match(files['servers/2_d.py'], /async def run_node\(request_text: str, trace\) -> dict:/);
-    assert.match(files['servers/2_d.py'], /def _a2a_pick\(reply: str, menu: list\) -> tuple:/, 'a dispatcher server carries the dispatcher helpers');
+    assert.match(files['servers/2_d.py'], /async def _a2a_decide\(key: str, router,/, 'a dispatcher server carries the dispatcher helpers');
     assert.match(files['orchestrator.py'], new RegExp(`-- ${title}\\.`));
   });
 }

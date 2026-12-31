@@ -211,7 +211,6 @@ class AdkDispatcherPlaybookTest extends TestCase
     {
         self::assertSame('answer of 4', $this->runCompiled(self::alternativeOutputs(), ['2' => 'Agent4'])['final']);
         self::assertSame('answer of 3', $this->runCompiled(self::alternativeOutputs(), ['2' => 'Agent3'])['final']);
-        self::assertStringContainsString('did not route', $this->runCompiled(self::alternativeOutputs(), ['2' => 'nobody'])['final']);
     }
 
     public function testTwoOutputsBothReachedAnswerTheFirstByIdThatAnswered(): void

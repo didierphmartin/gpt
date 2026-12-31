@@ -177,7 +177,7 @@ class AdkCodeNodeTest extends TestCase
         // dispatcher menu nests the code branches
         self::assertMatchesRegularExpression('/node_2__dispatch = _DispatcherAgent\(.*?sub_agents=\[node_2, node_3, node_4\]/s', $code);
         // dispatcher reads the trigger's output as its task and in its instruction
-        self::assertStringContainsString('task_keys=["node_10"]', $code);
+        self::assertStringContainsString('task_keys=[["node_10", "T"]]', $code);
         self::assertMatchesRegularExpression('/_agent_instruction\(.*?\["node_10"\]\)/s', $code);
         // the dispatcher runs only on the work exit
         self::assertStringContainsString('_Gate(name="gate_2", when=[["node_10", "route_10", "new_mail"]], sub_agents=[node_2__dispatch])', $code);

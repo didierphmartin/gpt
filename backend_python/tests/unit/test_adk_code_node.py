@@ -170,7 +170,7 @@ def test_code_parents_substitute_dispatcher():
 def test_wf64_shape_routes_through_gates_and_nests_code_in_dispatcher():
     code = ADKGenerator.emitAdk(wf64_analyzed())
     assert re.search(r'node_2__dispatch = _DispatcherAgent\(.*?sub_agents=\[node_2, node_3, node_4\]', code, re.S)
-    assert 'task_keys=["node_10"]' in code
+    assert 'task_keys=[["node_10", "T"]]' in code
     assert re.search(r'_agent_instruction\(.*?\["node_10"\]\)', code, re.S)
     assert '_Gate(name="gate_2", when=[["node_10", "route_10", "new_mail"]], sub_agents=[node_2__dispatch])' in code
     assert '_Gate(name="gate_5", when=[["node_3", "", ""], ["node_4", "", ""]], sub_agents=[node_5])' in code

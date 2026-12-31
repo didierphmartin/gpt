@@ -209,14 +209,14 @@ def _pass_step(nid: str, node: dict, prompt: str, prompts: dict, out: dict, rout
 async def run(user_prompt: str, session: str | None = None) -> str:
 `;
 
-const A2A_REQUEST_FROM = String.raw`        request = build_context(prompt, [p for p in node["parents"] if p != GRAPH["start"]], out)
+const A2A_REQUEST_FROM = String.raw`        request = node_request(node, prompt, [p for p in node["parents"] if p != GRAPH["start"]], out)
         res = await _run_remote_node(nid, request)
 `;
 
 const A2A_REQUEST_TO = String.raw`        if node["kind"] in ("entry", "exit"):
             return _pass_step(nid, node, prompt, prompts, out, routes)
         asked = prompts.get(node.get("from"), prompt)   # inside a workflow used as a step: what that step received
-        request = build_context(asked, [p for p in node["parents"] if p != GRAPH["start"]], out)
+        request = node_request(node, asked, [p for p in node["parents"] if p != GRAPH["start"]], out)
         try:
             res = await _run_remote_node(nid, request)
         except Exception as e:
@@ -224,6 +224,8 @@ const A2A_REQUEST_TO = String.raw`        if node["kind"] in ("entry", "exit"):
                 raise
             raise _step_failed(node["workflow"], node["display"], str(e)) from e
         if "workflow" in node:
+            if res.get("status") == "error":   # its dispatcher failed
+                raise _step_failed(node["workflow"], node["display"], res["text"])
             lines = [ln.strip() for ln in res["text"].splitlines() if ln.strip()]
             match node["kind"]:
                 case "agent" if lines and lines[-1].startswith("STOP:"):
@@ -425,11 +427,11 @@ export class ADKWorkflowNodes {
   }
 
   static dispatcherAgentBlock(block: string): string {
-    block = ADKWorkflowNodes.patch(block, "    task_keys: list = []     # the dispatcher's own parent state keys, in canvas order\n",
-      "    task_keys: list = []     # the dispatcher's own parent state keys, in canvas order\n"
+    block = ADKWorkflowNodes.patch(block, "    task_keys: list = []     # [[parent state key, parent name]] in canvas order, Start left out; \"\" = a workflow\'s entry\n",
+      "    task_keys: list = []     # [[parent state key, parent name]] in canvas order, Start left out; \"\" = a workflow\'s entry\n"
       + '    prompt_key: str = "user_prompt"   # the request it sees\n');
-    return ADKWorkflowNodes.patch(block, 'return task or str(st.get("user_prompt", ""))',
-      'return task or str(st.get(self.prompt_key, st.get("user_prompt", "")))');
+    return ADKWorkflowNodes.patch(block, 'request = str(st.get("user_prompt", ""))',
+      'request = str(st.get(self.prompt_key, st.get("user_prompt", "")))');
   }
 
   static runtimeBlock(): string {

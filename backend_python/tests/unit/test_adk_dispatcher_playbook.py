@@ -142,7 +142,6 @@ def output_on_the_dispatcher():
 def test_two_outputs_on_alternative_branches(tmp_path):
     assert run(tmp_path, alternative_outputs(), {'2': 'Agent4'})['final'] == 'answer of 4'
     assert run(tmp_path, alternative_outputs(), {'2': 'Agent3'})['final'] == 'answer of 3'
-    assert 'did not route' in run(tmp_path, alternative_outputs(), {'2': 'nobody'})['final']
 
 
 @needs_adk

@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:393
+# backend/src/AgentTeam/Services/ADKGenerator.php:455
 withFirstOutputAnswer__ret = r'''    for oid, parents in sorted(outputs, key=lambda o: (len(o[0]), o[0])):   # the first by node id that answers
         parts = [out[p]["text"] for p in parents
                  if p in out and out[p]["text"] and (p not in routes or oid in routes[p])]
@@ -12,7 +12,7 @@ withFirstOutputAnswer__ret = r'''    for oid, parents in sorted(outputs, key=lam
     return unrouted
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:426
+# backend/src/AgentTeam/Services/ADKGenerator.php:488
 copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model call goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util
@@ -21,7 +21,7 @@ copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     _copilot_spec.loader.exec_module(copilot_bridge)
     os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:444
+# backend/src/AgentTeam/Services/ADKGenerator.php:506
 withCopilotPlaybookArm__ret = r'''    match p:
         case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
@@ -35,42 +35,52 @@ withCopilotPlaybookArm__ret = r'''    match p:
         case "claude":
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:461
-_class__A2A_RUN_NODE = r'''async def _adk_state(agent, text: str) -> dict:
-    """Run one ADK agent on `text` in a session of its own; returns the session state after the run (the
-    node's answer is state["node_<id>"])."""
+# backend/src/AgentTeam/Services/ADKGenerator.php:523
+_class__A2A_RUN_NODE = r'''async def _adk_run(agent, text: str, state: dict | None = None) -> tuple:
+    """Run one ADK agent on `text` in a session of its own; returns (its events, the session state after the run:
+    the node's answer is state["node_<id>"])."""
     svc = InMemorySessionService()
     runner = Runner(agent=agent, app_name="node", session_service=svc)
-    sess = await svc.create_session(app_name="node", user_id="a2a", state={"user_prompt": text})
-    async for _ev in runner.run_async(user_id="a2a", session_id=sess.id,
-                                      new_message=types.Content(role="user", parts=[types.Part(text=text)])):
-        pass
-    return dict((await svc.get_session(app_name="node", user_id="a2a", session_id=sess.id)).state)
+    sess = await svc.create_session(app_name="node", user_id="a2a", state={"user_prompt": text, **(state or {})})
+    events = [ev async for ev in runner.run_async(user_id="a2a", session_id=sess.id,
+                                                  new_message=types.Content(role="user", parts=[types.Part(text=text)]))]
+    return events, dict((await svc.get_session(app_name="node", user_id="a2a", session_id=sess.id)).state)
 
 
 async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on ADK: its agent (with its skill steps) on the request, a dispatcher's choice
-    (its decision model, else its chooser agent), a playbook's interpreter."""
+    (its decision model, else its chooser agent's route_to call), a playbook's interpreter."""
     nid = NODE["id"]
     if NODE["kind"] == "playbook":
         return {"text": await run_playbook_node(PLAYBOOKS[nid], request_text), "route": "", "notes": "", "status": "ok"}
-    if NODE["kind"] == "dispatcher":
+    if NODE["kind"] == "dispatcher":   # status: "ok", "unrouted" (not classified) or "error" (the run fails)
         disp = getattr(W, f"node_{nid}__dispatch")   # the _DispatcherAgent: its routing settings and adapters
         key = disp._mode()
         if key != "llm":
-            chosen, text, _nc = await _a2a_decide(key, disp._router(key), request_text, NODE["menu"],
-                                                  disp.decision_question, disp.min_confidence, disp.unclear_branch,
-                                                  NODE["display"])
-        else:
-            reply = str((await _adk_state(disp.sub_agents[0], request_text)).get(f"node_{nid}", ""))
-            chosen, notes = _a2a_pick(reply, NODE["menu"])
-            text = (request_text + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")) if chosen \
-                else _a2a_unrouted(NODE["display"], NODE["menu"])
-        return {"text": text, "route": chosen or "", "notes": "", "status": "ok" if chosen else "unrouted"}
-    state = await _adk_state(getattr(W, f"node_{nid}"), request_text)
+            chosen, text, not_classified = await _a2a_decide(key, disp._router(key), request_text, NODE["menu"],
+                                                             disp.decision_question, disp.min_confidence,
+                                                             disp.unclear_branch, NODE["display"])
+            status = "ok" if chosen else "unrouted" if not_classified else "error"
+            return {"text": text, "route": chosen or "", "notes": "", "status": status}
+        entry, notes, failure = None, "", ""
+        try:
+            events, _state = await _adk_run(disp.sub_agents[0], request_text)
+            entry, notes = disp._chosen([c for ev in events for c in ev.get_function_calls()])
+            if entry is None:
+                failure = disp._unrouted()
+        except Exception as e:   # no key, a timeout: the run fails with this error
+            failure = f"Error: {str(e) or type(e).__name__}"
+        if failure:
+            print(f"[node] \u26a0 {failure}", flush=True)
+            return {"text": failure, "route": "", "notes": "", "status": "error"}
+        text = request_text + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        return {"text": text, "route": str(entry[0]), "notes": notes, "status": "ok"}
+    routed = ROUTED_BY.get()   # (dispatcher name, its notes) when a dispatcher chose this node
+    words = {"routed_node_" + nid: "\n\n" + _routed_words(routed[0], NODE["display"], routed[1])} if routed else None
+    _events, state = await _adk_run(getattr(W, f"node_{nid}"), request_text, words)
     return {"text": str(state.get(f"node_{nid}", "")), "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:582
+# backend/src/AgentTeam/Services/ADKGenerator.php:654
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's ADK agent runs, their LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -116,7 +126,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:742
+# backend/src/AgentTeam/Services/ADKGenerator.php:831
 codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -163,7 +173,7 @@ codeAgentBlock__ret = r'''class _CodeAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:951
+# backend/src/AgentTeam/Services/ADKGenerator.php:1064
 gateAgentBlock__ret = r'''class _Gate(BaseAgent):
     """Runs its node only when the workflow reached it: a parent ran (its state key exists) and,
     for a code node with several exits, the exit it took leads here. A node after a choice that
@@ -178,7 +188,7 @@ gateAgentBlock__ret = r'''class _Gate(BaseAgent):
         async for ev in self.sub_agents[0].run_async(ctx):
             yield ev'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:992
+# backend/src/AgentTeam/Services/ADKGenerator.php:1105
 modelFactoryBlock__ret = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -196,7 +206,7 @@ modelFactoryBlock__ret = r'''        case "copilot":
         case _:
 '''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1014
+# backend/src/AgentTeam/Services/ADKGenerator.php:1127
 keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thinking: str | None = None):
     """Resolve a (provider, model) pair to an ADK model.
 
@@ -264,7 +274,7 @@ keysModelFactoryBlock__ret = r'''def _make_model(provider: str, model: str, thin
             # Fallback: best-effort litellm prefixed spec.
             return LiteLlm(model=model if "/" in model else p + "/" + model)'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1118
+# backend/src/AgentTeam/Services/ADKGenerator.php:1231
 skillRunnerBlock__py = (
     '# Skills use the same virtual dirs the browser interpreter provides: "/outputs"\n'
     '# (persisted, mounted to the host outputs folder, bucketed per skill group) and\n'
@@ -376,7 +386,7 @@ skillRunnerBlock__py = (
     'RUN_SKILL_SCRIPT_TOOL = FunctionTool(_run_skill_script)'
 )
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1228
+# backend/src/AgentTeam/Services/ADKGenerator.php:1341
 skillRunnerBlock__ret = r'''
 
 def _read_skill_md(dir_name: str) -> str:
@@ -449,7 +459,7 @@ class _SkillCaptureAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1339
+# backend/src/AgentTeam/Services/ADKGenerator.php:1468
 dataFlowDoc__ret = r'''HOW THIS FILE IS ORGANISED (top to bottom):
   1. _make_model(provider, model)  -- maps a node's provider+model to an ADK model
                                       (Gemini = native string; every other provider goes
@@ -483,13 +493,14 @@ NODE-INTERNAL PIPELINE (fixed order):
           prompt is the skill's SKILL.md, then a capture agent that makes the
           node output the file the skill's script PRODUCED (else the LLM text).
     The Output node is a non-LLM pass-through: parents' text verbatim.
-A DISPATCHER node routes: it names one child from its menu and only that
-child runs (its menu is nested under the dispatcher, not in a layer).
+A DISPATCHER node routes: its decision model, or its model's forced route_to
+call, picks one child from its menu and only that child runs (its menu is
+nested under the dispatcher, not in a layer).
 A PLAYBOOK node is an interpreter, not an agent: the model re-decides each
 round from the running transcript of tool calls, and that transcript IS the
 node output, published to session.state like any other node's result.'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1678
+# backend/src/AgentTeam/Services/ADKGenerator.php:1819
 outputSchemaBlock__ret = r'''
 
 class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
@@ -506,7 +517,7 @@ class _SchemaSkillCaptureAgent(_SkillCaptureAgent):
         async for event in self.sub_agents[0].run_async(ctx):
             yield event'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1695
+# backend/src/AgentTeam/Services/ADKGenerator.php:1836
 outputSchemaBlock__ret_2 = r'''class _StructuredAnswer:
     """A node's output schema, applied through ADK's LlmAgent(output_schema=...): ADK sends the JSON Schema to the
     provider (Gemini: response schema; Claude / OpenAI through LiteLLM: response_format json_schema) and parses the
@@ -595,7 +606,7 @@ class _SchemaLlmAgent(LlmAgent):
                 raise
             raise RuntimeError(f"{self.name}: the answer is not the JSON its output schema asks for ({e})") from e'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1794
+# backend/src/AgentTeam/Services/ADKGenerator.php:1935
 passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
     """Output (fan-in) node: emit the parent(s) result VERBATIM -- no LLM -- so
     formatting such as HTML is preserved. A single parent is passed through
@@ -619,7 +630,7 @@ passThroughAgentBlock__ret = r'''class _PassThroughAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1831
+# backend/src/AgentTeam/Services/ADKGenerator.php:1972
 playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
     """Runs one playbook node and publishes its transcript as the node output."""
     node_id: str = ""
@@ -639,180 +650,217 @@ playbookAgentBlock__ret = r'''class _PlaybookAgent(BaseAgent):
             turn_complete=True,
         )'''
 
-# backend/src/AgentTeam/Services/ADKGenerator.php:1900
-dispatcherAgentBlock__ret = (
-    'class _DispatcherAgent(BaseAgent):\n'
-    '    """DISPATCHER node: run the chooser, then run ONLY the child it named.\n'
-    '\n'
-    '    The chooser\'s instruction (see the node\'s prompt) asks for the target name\n'
-    '    alone on the first line, with any notes after it. Its raw reply lands in\n'
-    '    state[route_key]; this agent replaces that with what the chosen child should\n'
-    '    actually read -- the incoming task plus those notes -- so the child\'s\n'
-    '    {node_<dispatcher>} placeholder resolves to a task, never to a bare name.\n'
-    '    """\n'
-    '    route_key: str = ""\n'
-    '    node_id: str = ""        # the dispatcher\'s node id and canvas name, for its run events\n'
-    '    display: str = ""\n'
-    '    routing_mode: str = ""   # "llm", a decision provider key, or "" (the first provider with a key set, else llm)\n'
-    '    decision: list = []      # the decision providers compiled in: [{provider, protocol, url, model, key_env, url_env}]\n'
-    '    decision_question: str = ""\n'
-    '    min_confidence: float = 0.6\n'
-    '    unclear_branch: str = ""   # the branch (by name) a not-classified request goes to; "" = stop there\n'
-    '    task_keys: list = []     # the dispatcher\'s own parent state keys, in canvas order\n'
-    '    menu: list = []          # [[child_id, display_name, agent_name], ...] in edge order\n'
-    '\n'
-    '    def _router(self, provider: str):\n'
-    '        """The decision adapter for one compiled provider, None when it was not compiled in or has no adapter."""\n'
-    '        c = next((c for c in self.decision if c["provider"] == provider), None)\n'
-    '        cls = DECISION_ADAPTERS.get(c["protocol"]) if c else None\n'
-    '        return cls(key_env=c["key_env"], url_env=c["url_env"], url=c["url"], model=c["model"]) if cls else None\n'
-    '\n'
-    '    def _mode(self) -> str:\n'
-    '        """"llm", or the decision provider this run routes with (GraphWorkflowRunner\'s rule): a key routes with\n'
-    '        that provider only (no model fallback); unset takes the first compiled provider whose key is set."""\n'
-    '        if self.routing_mode:\n'
-    '            return self.routing_mode\n'
-    '        for c in self.decision:\n'
-    '            r = self._router(c["provider"])\n'
-    '            if r is not None and r.available():\n'
-    '                return c["provider"]\n'
-    '        return "llm"\n'
-    '\n'
-    '    def _task(self, st) -> str:\n'
-    '        """What the dispatcher was given: its parents\' outputs on this run, else the request."""\n'
-    '        task = "\\n\\n".join(str(st.get(k, "")) for k in self.task_keys if str(st.get(k, "")).strip())\n'
-    '        return task or str(st.get("user_prompt", ""))\n'
-    '\n'
-    '    def _routed(self, chosen, text: str, notes: str = "") -> dict:\n'
-    '        """The state a route leaves: what the chosen child reads, which child it is (the _Gate of a child with\n'
-    '        other parents too) and the routed-request words its instruction gets."""\n'
-    '        name = str(chosen[1])\n'
-    '        words = ("\\n\\n## Routed request\\n"\n'
-    '                 f\'The dispatcher "{self.display}" reviewed this request and routed it to you, "{name}", \'\n'
-    '                 f\'because it falls under your responsibility. Handle it yourself as "{name}". \'\n'
-    '                 "Do not redirect the requester to another department or agent, and do not ask who should handle it."\n'
-    '                 + (f"\\nNotes from the dispatcher: {notes}" if notes else ""))\n'
-    '        return {self.route_key: text, "route_" + self.node_id: str(chosen[0]), "routed_node_" + str(chosen[0]): words}\n'
-    '\n'
-    '    def _child(self, chosen):\n'
-    '        """The chosen child nested here; None for one that runs in its own layer."""\n'
-    '        return next((a for a in self.sub_agents[1:] if a.name == str(chosen[2])), None)\n'
-    '\n'
-    '    async def _run_async_impl(self, ctx):\n'
-    '        _rec_node_start(self.node_id, self.display, "agent")\n'
-    '        mode = self._mode()\n'
-    '        if mode != "llm":\n'
-    '            async for ev in self._run_decision(ctx, mode):\n'
-    '                yield ev\n'
-    '            return\n'
-    '        async for ev in self.sub_agents[0].run_async(ctx):\n'
-    '            yield ev\n'
-    '        reply = str(ctx.session.state.get(self.route_key, "") or "")\n'
-    '        lines = [ln.strip() for ln in reply.strip().splitlines()]\n'
-    '        first = lines[0].strip(\' "\\\'*`#:-\').lower() if lines else ""\n'
-    '        chosen = None\n'
-    '        for entry in self.menu:\n'
-    '            if str(entry[1]).strip().lower() == first:\n'
-    '                chosen = entry\n'
-    '                break\n'
-    '        if chosen is None:\n'
-    '            # A name wrapped in a sentence still names a target; take the one that\n'
-    '            # appears earliest rather than failing the run over formatting.\n'
-    '            low = reply.lower()\n'
-    '            hits = [(low.index(str(e[1]).strip().lower()), e)\n'
-    '                    for e in self.menu if str(e[1]).strip().lower() in low]\n'
-    '            if hits:\n'
-    '                chosen = min(hits, key=lambda h: h[0])[1]\n'
-    '        names = [str(e[1]) for e in self.menu]\n'
-    '        if chosen is None:\n'
-    '            msg = (f"Error: dispatcher {self.name!r} did not route the request. "\n'
-    '                   f"Expected one of: {\', \'.join(names)}.")\n'
-    '            print(f"[node] [{self.name}] \\u26a0 {msg}", flush=True)\n'
-    '            _RUN["unrouted"] = msg\n'
-    '            _rec_node_complete(self.node_id, self.display, "agent", success=False, output=msg, error=msg)\n'
-    '            yield Event(\n'
-    '                author=self.name,\n'
-    '                content=types.Content(role="model", parts=[types.Part(text=msg)]),\n'
-    '                actions=EventActions(state_delta={self.route_key: msg}),\n'
-    '                turn_complete=True,\n'
-    '            )\n'
-    '            return\n'
-    '        notes = "\\n".join(lines[1:]).strip()\n'
-    '        text = (self._task(ctx.session.state) or reply) + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")\n'
-    '        print(f"[node] [{self.name}] routed to {str(chosen[1])!r}"\n'
-    '              + (f" -- notes: {notes[:120]!r}" if notes else ""), flush=True)\n'
-    '        yield Event(\n'
-    '            author=self.name,\n'
-    '            content=types.Content(role="model", parts=[types.Part(text=text)]),\n'
-    '            actions=EventActions(state_delta=self._routed(chosen, text, notes)),\n'
-    '        )\n'
-    '        _rec_node_complete(self.node_id, self.display, "agent", output=text,\n'
-    '                           route={"id": str(chosen[0]), "name": str(chosen[1])})\n'
-    '        picked = self._child(chosen)\n'
-    '        if picked is not None:\n'
-    '            async for ev in picked.run_async(ctx):\n'
-    '                yield ev\n'
-    '\n'
-    '    async def _run_decision(self, ctx, key: str):\n'
-    '        """Decision model `key` only (no LLM turn): routed -> that child; unclear / low confidence -> the\n'
-    '        unclear branch when set, else the run stops here ("Not classified"); anything else stops it (Error)."""\n'
-    '        st = ctx.session.state\n'
-    '        task = self._task(st)\n'
-    '        targets = [{"id": str(e[0]), "name": str(e[1]), "description": ""} for e in self.menu]\n'
-    '        router = self._router(key)\n'
-    '        if router is None:\n'
-    '            res = DecisionResult("unavailable", reason=f"\'{key}\' is not an available decision provider")\n'
-    '        else:\n'
-    '            try:\n'
-    '                res = await asyncio.wait_for(asyncio.to_thread(router.route, task, targets, self.decision_question,\n'
-    '                                                               self.min_confidence), router.TIMEOUT_S + 1)\n'
-    '            except Exception as e:   # a timeout included: an \'error\' outcome (did not route)\n'
-    '                res = DecisionResult("error", reason=f"{type(e).__name__}: no answer within {router.TIMEOUT_S + 1}s"\n'
-    '                                     if isinstance(e, asyncio.TimeoutError) else str(e))\n'
-    '        conf = f"{res.confidence:.2f}" if res.confidence is not None else "?"\n'
-    '        not_classified = res.outcome in ("unclear", "low_confidence")\n'
-    '        chosen = None\n'
-    '        if res.outcome == "routed":\n'
-    '            chosen = next((e for e in self.menu if str(e[0]) == str(res.target["id"])), None)\n'
-    '            print(f"[node] [{self.name}] {key} routed to {res.target[\'name\']!r} (confidence {conf}, {res.ms}ms, no LLM turn)",\n'
-    '                  flush=True)\n'
-    '        elif not_classified and self.unclear_branch:\n'
-    '            chosen = next((e for e in self.menu if str(e[1]) == self.unclear_branch), None)\n'
-    '            if chosen is not None:\n'
-    '                print(f"[node] [{self.name}] {key} did not classify ({res.outcome}: {res.reason}{\'\' if res.outcome == \'low_confidence\' else f\', confidence {conf}\'})"\n'
-    '                      f" -- sent to the unclear branch {self.unclear_branch!r}", flush=True)\n'
-    '        if chosen is None:\n'
-    '            msg = (f\'{"Not classified" if not_classified else "Error"}: dispatcher "{self.display}" did not route the \'\n'
-    '                   f"request ({key}: {res.outcome}: {res.reason}).")\n'
-    '            print(f"[node] [{self.name}] \\u26a0 {msg}", flush=True)\n'
-    '            _RUN["unrouted"] = msg\n'
-    '            _rec_node_complete(self.node_id, self.display, "agent", success=not_classified, output=msg,\n'
-    '                               **({} if not_classified else {"error": msg}))\n'
-    '            yield Event(\n'
-    '                author=self.name,\n'
-    '                content=types.Content(role="model", parts=[types.Part(text=msg)]),\n'
-    '                actions=EventActions(state_delta={self.route_key: msg}),\n'
-    '                turn_complete=True,\n'
-    '            )\n'
-    '            return\n'
-    '        _rec_node_complete(self.node_id, self.display, "agent", output=task,\n'
-    '                           route={"id": str(chosen[0]), "name": str(chosen[1])})\n'
-    '        yield Event(\n'
-    '            author=self.name,\n'
-    '            content=types.Content(role="model", parts=[types.Part(text=task)]),\n'
-    '            actions=EventActions(state_delta=self._routed(chosen, task)),\n'
-    '        )\n'
-    '        picked = self._child(chosen)\n'
-    '        if picked is not None:\n'
-    '            async for ev in picked.run_async(ctx):\n'
-    '                yield ev'
-)
+# backend/src/AgentTeam/Services/ADKGenerator.php:2030
+routeToolBlock__ret = r'''def _route_tool(names: list) -> FunctionTool:
+    """A dispatcher's only tool, over its menu's names (the server's DispatchRouting::toolDefinition)."""
+    def route_to(target: str, notes: str = "") -> dict:
+        return {"status": "routed"}
+
+    route_to.__doc__ = ("REQUIRED tool to hand the request to exactly one downstream agent. "
+                        "Pick the agent whose role matches the request. Available targets: " + ", ".join(names)
+                        + ". The chosen agent receives the original request, plus your notes.")
+    return FunctionTool(func=route_to)
+
+
+def _end_after_route(tool, args, tool_context, tool_response):
+    """The chooser's turn ends with its call: the call is forced, so ADK would otherwise ask the model again."""
+    tool_context.actions.skip_summarization = True
+    return None
+'''
+
+# backend/src/AgentTeam/Services/ADKGenerator.php:2066
+dispatcherAgentBlock__ret = r'''class DispatcherFailed(RuntimeError):
+    """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
+
+
+def _dispatcher_failure(error: BaseException) -> "DispatcherFailed | None":
+    """The DispatcherFailed in `error` (ADK's ParallelAgent hands it on inside an ExceptionGroup), else None."""
+    match error:
+        case DispatcherFailed():
+            return error
+        case _:
+            return next((f for f in map(_dispatcher_failure, getattr(error, "exceptions", ())) if f), None)
+
+
+def _routed_words(sender: str, name: str, notes: str) -> str:
+    """What the chosen child's instruction ends with (the server's routedPrompt)."""
+    return ("## Routed request\n"
+            f'The dispatcher "{sender}" reviewed this request and routed it to you, "{name}", '
+            f'because it falls under your responsibility. Handle it yourself as "{name}". '
+            "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+            + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+
+
+class _DispatcherAgent(BaseAgent):
+    """DISPATCHER node: run the chooser, then run ONLY the child it routed to.
+
+    The chooser is forced to call route_to; the choice is read from that call, never from its text. state[route_key]
+    becomes what the chosen child reads: this node's task plus the chooser's notes. No call naming a menu target, a
+    model error or a decision model error fails the run (DispatcherFailed).
+    """
+    route_key: str = ""
+    node_id: str = ""        # the dispatcher's node id and canvas name, for its run events
+    display: str = ""
+    routing_mode: str = ""   # "llm", a decision provider key, or "" (the first provider with a key set, else llm)
+    decision: list = []      # the decision providers compiled in: [{provider, protocol, url, model, key_env, url_env}]
+    decision_question: str = ""
+    min_confidence: float = 0.6
+    unclear_branch: str = ""   # the branch (by name) a not-classified request goes to; "" = stop there
+    task_keys: list = []     # [[parent state key, parent name]] in canvas order, Start left out; "" = a workflow's entry
+    menu: list = []          # [[child_id, display_name, agent_name], ...] in edge order
+
+    def _router(self, provider: str):
+        """The decision adapter for one compiled provider, None when it was not compiled in or has no adapter."""
+        c = next((c for c in self.decision if c["provider"] == provider), None)
+        cls = DECISION_ADAPTERS.get(c["protocol"]) if c else None
+        return cls(key_env=c["key_env"], url_env=c["url_env"], url=c["url"], model=c["model"]) if cls else None
+
+    def _mode(self) -> str:
+        """"llm", or the decision provider this run routes with (GraphWorkflowRunner's rule): a key routes with
+        that provider only (no model fallback); unset takes the first compiled provider whose key is set."""
+        if self.routing_mode:
+            return self.routing_mode
+        for c in self.decision:
+            r = self._router(c["provider"])
+            if r is not None and r.available():
+                return c["provider"]
+        return "llm"
+
+    def _task(self, st) -> str:
+        """What the dispatcher was given, as the interpreter words it: "Do your job on the following input:" and its
+        parents' outputs on this run under "## <name>", or the request alone when only Start led here."""
+        parts = [(name, str(st.get(key, ""))) for key, name in self.task_keys]
+        parts = [(name, text) for name, text in parts if text.strip()]
+        request = str(st.get("user_prompt", ""))
+        if not any(name for name, _ in parts):
+            return "\n\n".join(text for _, text in parts) or request
+        return "Do your job on the following input:\n\n" + "\n\n".join(
+            f"## {name}\n{text}" if name else text for name, text in parts)
+
+    def _chosen(self, calls: list) -> tuple:
+        """(menu entry, notes) of the first route_to call naming a menu target; (None, "") when there is none."""
+        for call in calls:
+            if call.name != "route_to":
+                continue
+            args = call.args or {}
+            want = str(args.get("target", "")).strip().lower()
+            entry = next((e for e in self.menu if str(e[1]).strip().lower() == want), None)
+            if entry is not None:
+                return entry, str(args.get("notes", "") or "").strip()
+        return None, ""
+
+    def _unrouted(self) -> str:
+        return (f'Error: dispatcher "{self.display}" did not route the request. '
+                f"Expected a route_to call with target in [{', '.join(str(e[1]) for e in self.menu)}].")
+
+    def _fail(self, msg: str):
+        """Close the node as failed and fail the run with `msg`."""
+        print(f"[node] [{self.name}] \u26a0 {msg}", flush=True)
+        _rec_node_complete(self.node_id, self.display, "agent", success=False, output=msg, error=msg)
+        raise DispatcherFailed(msg)
+
+    def _routed(self, chosen, text: str, notes: str = "") -> dict:
+        """The state a route leaves: what the chosen child reads, which child it is (the _Gate of a child with
+        other parents too) and the routed-request words its instruction ends with."""
+        words = "\n\n" + _routed_words(self.display, str(chosen[1]), notes)
+        return {self.route_key: text, "route_" + self.node_id: str(chosen[0]), "routed_node_" + str(chosen[0]): words}
+
+    def _child(self, chosen):
+        """The chosen child nested here; None for one that runs in its own layer."""
+        return next((a for a in self.sub_agents[1:] if a.name == str(chosen[2])), None)
+
+    async def _run_async_impl(self, ctx):
+        _rec_node_start(self.node_id, self.display, "agent")
+        mode = self._mode()
+        if mode != "llm":
+            async for ev in self._run_decision(ctx, mode):
+                yield ev
+            return
+        calls = []
+        try:
+            async for ev in self.sub_agents[0].run_async(ctx):
+                calls += ev.get_function_calls()
+                yield ev
+        except Exception as e:   # no key, a timeout: the run fails with this error
+            self._fail(f"Error: {str(e) or type(e).__name__}")
+        chosen, notes = self._chosen(calls)
+        if chosen is None:
+            self._fail(self._unrouted())
+        text = self._task(ctx.session.state) + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        print(f"[node] [{self.name}] routed to {str(chosen[1])!r}"
+              + (f" -- notes: {notes[:120]!r}" if notes else ""), flush=True)
+        yield Event(
+            author=self.name,
+            content=types.Content(role="model", parts=[types.Part(text=text)]),
+            actions=EventActions(state_delta=self._routed(chosen, text, notes)),
+        )
+        _rec_node_complete(self.node_id, self.display, "agent", output=text,
+                           route={"id": str(chosen[0]), "name": str(chosen[1])})
+        picked = self._child(chosen)
+        if picked is not None:
+            async for ev in picked.run_async(ctx):
+                yield ev
+
+    async def _run_decision(self, ctx, key: str):
+        """Decision model `key` only (no LLM turn): routed -> that child; unclear / low confidence -> the
+        unclear branch when set, else the run stops here ("Not classified"); anything else fails it (Error)."""
+        st = ctx.session.state
+        task = self._task(st)
+        targets = [{"id": str(e[0]), "name": str(e[1]), "description": ""} for e in self.menu]
+        router = self._router(key)
+        if router is None:
+            res = DecisionResult("unavailable", reason=f"'{key}' is not an available decision provider")
+        else:
+            try:
+                res = await asyncio.wait_for(asyncio.to_thread(router.route, task, targets, self.decision_question,
+                                                               self.min_confidence), router.TIMEOUT_S + 1)
+            except Exception as e:   # a timeout included: an 'error' outcome (did not route)
+                res = DecisionResult("error", reason=f"{type(e).__name__}: no answer within {router.TIMEOUT_S + 1}s"
+                                     if isinstance(e, asyncio.TimeoutError) else str(e))
+        conf = f"{res.confidence:.2f}" if res.confidence is not None else "?"
+        not_classified = res.outcome in ("unclear", "low_confidence")
+        chosen = None
+        if res.outcome == "routed":
+            chosen = next((e for e in self.menu if str(e[0]) == str(res.target["id"])), None)
+            print(f"[node] [{self.name}] {key} routed to {res.target['name']!r} (confidence {conf}, {res.ms}ms, no LLM turn)",
+                  flush=True)
+        elif not_classified and self.unclear_branch:
+            chosen = next((e for e in self.menu if str(e[1]) == self.unclear_branch), None)
+            if chosen is not None:
+                print(f"[node] [{self.name}] {key} did not classify ({res.outcome}: {res.reason}{'' if res.outcome == 'low_confidence' else f', confidence {conf}'})"
+                      f" -- sent to the unclear branch {self.unclear_branch!r}", flush=True)
+        if chosen is None:
+            msg = (f'{"Not classified" if not_classified else "Error"}: dispatcher "{self.display}" did not route the '
+                   f"request ({key}: {res.outcome}: {res.reason}).")
+            if not not_classified:
+                self._fail(msg)
+            print(f"[node] [{self.name}] \u26a0 {msg}", flush=True)
+            _RUN["unrouted"] = msg
+            _rec_node_complete(self.node_id, self.display, "agent", success=True, output=msg)
+            yield Event(
+                author=self.name,
+                content=types.Content(role="model", parts=[types.Part(text=msg)]),
+                actions=EventActions(state_delta={self.route_key: msg}),
+                turn_complete=True,
+            )
+            return
+        _rec_node_complete(self.node_id, self.display, "agent", output=task,
+                           route={"id": str(chosen[0]), "name": str(chosen[1])})
+        yield Event(
+            author=self.name,
+            content=types.Content(role="model", parts=[types.Part(text=task)]),
+            actions=EventActions(state_delta=self._routed(chosen, task)),
+        )
+        picked = self._child(chosen)
+        if picked is not None:
+            async for ev in picked.run_async(ctx):
+                yield ev'''
 
 SHA256 = {
     'withFirstOutputAnswer__ret': '6462f9ea273fa51789af4ce51aa427d3698f1d435da83e5a27c924a3799ae7ab',
     'copilotBridgeStart__ret': '21fd95c518601603900a470b2e8a83f8007ddbd16ca05f4e9c5cf211830aeaa4',
     'withCopilotPlaybookArm__ret': '63ec3d8558c2b437ce2cc61eeeb2d92ce573779990a984c2788fa0e0fa1cc8c3',
-    '_class__A2A_RUN_NODE': '1176c0e25d0c26316e19b709fe261c56de2969e5616ba896bbd21c45772e9f83',
+    '_class__A2A_RUN_NODE': '2b633544041fefff3874179df1903dc0862c4f3ae263fbc7dac060e0c2eac189',
     'mlflowTracingBlock__ret': '289518777d566451ab869aaf9339d488b2c6c36271ad05b92b181ec2445f822e',
     'codeAgentBlock__ret': 'afe29ad56c25a6756f252671806dc5d7b0a734d3a89eaa2271f75770a81ea737',
     'gateAgentBlock__ret': '9a8c4b890236a666a2849499349b17bee6074ebb76b9dfc24462aa874441d162',
@@ -820,10 +868,11 @@ SHA256 = {
     'keysModelFactoryBlock__ret': 'b2945dd7071d98c427960bcf6a3e0e0f1985292d5e4d4e4211d832d90befe8ad',
     'skillRunnerBlock__py': '363be419a1c6e7e525e8eef1c2e17022a41db1f9370fde83d1d219421aef32c7',
     'skillRunnerBlock__ret': '5e163f929f608ac74b31761df9bb996d4fda8fb46216fa71998aa0f1d563b967',
-    'dataFlowDoc__ret': '8d62e5e875bad303abdd18de4775e3b28682a6d2201689ea4edab013e4e3b7b5',
+    'dataFlowDoc__ret': '9b3fcd70e3f534edbfdeae8b9e534a97f388dfb27ad767f6dc03e88b2a86ea49',
     'outputSchemaBlock__ret': 'a313cfb0e40bcfde8607076ef769bd308fa8877cb99b3861672997e89a927453',
     'outputSchemaBlock__ret_2': '25f3d8a8e7d85d4231b936682c30e98fdd1400d6a54d69c2bc2ad19e7233663b',
     'passThroughAgentBlock__ret': '282fe3768ee5ad60e5c3c00a3ca45ab23e4dd6b0c4acd11602f0157d572d8090',
     'playbookAgentBlock__ret': '98046fdedabd0313e3ee06c3b2b5cb26ecb8fbc7fb3e4dd768dbc62bcf8a40d9',
-    'dispatcherAgentBlock__ret': '2e28473596dc4ed8bcf3cec3ae184378ce514cfb5bc6b4e269a690a678a060ef',
+    'routeToolBlock__ret': '1d2ae35f92319571fd1b558073fcfa1f3e41bdb9a7d3a6de16342886377e9954',
+    'dispatcherAgentBlock__ret': '54c224f9858183f08d67f34c49bb5d9decc7ef55d50f234afe8a34a577495b9f',
 }

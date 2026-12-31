@@ -376,7 +376,7 @@ class NOOAWorkflowSteps:
         code = _replace_once(code, banner, NOOAWorkflowSteps.runtimeBlock(False) + '\n\n\n' + banner,
                              'the graph walk banner')
         code = _replace_once(code, '    async def run_node(nid: str) -> str:\n', A2A_PROMPT_FOR_PY, 'the A2A run_node')
-        code = _replace_once(code, 'request = build_context(prompt, ', 'request = build_context(prompt_for(nid), ',
+        code = _replace_once(code, 'request = node_request(node, prompt, ', 'request = node_request(node, prompt_for(nid), ',
                              'the A2A request')
         code = _replace_once(code, '    for layer in GRAPH["layers"]:\n', A2A_RUN_NODE_PY, 'the A2A layer loop')
         # After the walk: a used workflow that never reached its exit fails the run.

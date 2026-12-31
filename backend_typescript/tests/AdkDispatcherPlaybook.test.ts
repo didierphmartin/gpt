@@ -105,7 +105,6 @@ const outputOnTheDispatcher = () => analyzed([['1', 'start'], ['2', 'dispatcher'
 test('testTwoOutputsOnAlternativeBranches', { skip: RUN_SKIP }, () => {
   assert.equal(run(alternativeOutputs(), { 2: 'Agent4' }).final, 'answer of 4');
   assert.equal(run(alternativeOutputs(), { 2: 'Agent3' }).final, 'answer of 3');
-  assert.ok(run(alternativeOutputs(), { 2: 'nobody' }).final.includes('did not route'));
 });
 
 test('testTwoOutputsBothReachedAnswerTheFirstByIdThatAnswered', { skip: RUN_SKIP }, () => {

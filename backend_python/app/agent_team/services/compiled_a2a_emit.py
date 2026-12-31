@@ -116,7 +116,7 @@ class CompiledA2AEmit:
               "  python api.py --port 8000                    # the run server SynergyAI's editor talks to",
               '  # A2A_BASE_PORT (default 8701) moves the port range; A2A_AGENT_<id>_URL points one agent elsewhere.',
               q, 'from __future__ import annotations', '',
-              'import argparse, asyncio, json, os, subprocess, sys, threading, time, uuid',
+              'import argparse, asyncio, contextvars, json, os, subprocess, sys, threading, time, uuid',
               'from typing import Callable', '',
               'from dotenv import load_dotenv', '',
               '_HERE = os.path.dirname(os.path.abspath(__file__))',
@@ -145,7 +145,16 @@ class CompiledA2AEmit:
         L.append(LangGraphGenerator.contextBuilderBlock())
         L.append(PythonEmitHelpers.documentConverterBlock())
         L += ['NODE_DURATIONS = {}   # display name -> seconds of A2A round trip', '', '']
-        L.append(LangGraphGenerator.a2aRemoteBlock())
+        # A dispatcher's chosen child is told who routed the request to it (a data part its server reads).
+        remote = LangGraphGenerator.a2aRemoteBlock()
+        anchor = '        pending = req\n'
+        if remote.count(anchor) != 1:
+            raise RuntimeError('A2A: the remote node runner no longer matches')
+        L += ['ROUTED_BY = contextvars.ContextVar("routed_by", default=None)   # (dispatcher name, notes) of the node being run', '', '']
+        L.append(remote.replace(anchor, '        routed = ROUTED_BY.get()\n'
+                                '        if routed is not None:\n'
+                                '            req.message.parts.append(new_data_part({"routed_from": routed[0], "notes": routed[1]}))\n'
+                                + anchor))
         L.append(T.orchestrator__ret)
         code = '\n'.join(L) + '\n'
         if any('exit_targets' in n for n in nodes.values()):
@@ -189,14 +198,28 @@ class CompiledA2AEmit:
                 + T.server__ret
                 + 'NODE = ' + json_to_python(node) + '\n\n\n'
                 + (cls.dispatcherHelpers() + '\n\n\n' if e['kind'] == 'dispatcher' else '')
+                + 'ROUTED_BY = contextvars.ContextVar("routed_by", default=None)   # (dispatcher name, notes): who chose this node\n\n\n'
                 + runNode.rstrip('\n') + '\n\n\n'
-                + LangGraphGenerator.a2aAgentServerBlock() + '\n'
+                + cls._servingBlock() + '\n'
                 + '# The shared playbook runtime (common.py) asks GATE_BRIDGE for its gates: over A2A here.\n'
                 + '_C.GATE_BRIDGE = _a2a_gate if NODE["kind"] == "playbook" else None\n'
                 + 'WORKFLOW_NAME = ' + py_str(php_strval(analyzed['workflow']['name'])) + '\n'
                 + 'WORKFLOW_VERSION = ' + py_str(cls.version(analyzed)) + '\n'
                 + f"AGENT_CARD = build_agent_card(f\"http://127.0.0.1:{{os.environ.get('A2A_PORT', '{e['port']}')}}/\")\n\n"
                 + 'if __name__ == "__main__":\n    main()\n')
+
+    @staticmethod
+    def _servingBlock() -> str:
+        """LangGraph's serving block, with the data part the orchestrator sends about who routed the request here."""
+        from app.agent_team.services.lang_graph_generator import LangGraphGenerator
+        block = LangGraphGenerator.a2aAgentServerBlock()
+        anchor = '            request_text = context.get_user_input()\n'
+        if block.count(anchor) != 1:
+            raise RuntimeError('A2A: the serving block no longer matches')
+        return block.replace(
+            anchor, anchor
+            + '            routed = next((p for p in get_data_parts(context.message.parts) if isinstance(p, dict) and "routed_from" in p), None)\n'
+            + '            ROUTED_BY.set((str(routed["routed_from"]), str(routed.get("notes", ""))) if routed else None)   # copied into the run\'s task below\n')
 
     @staticmethod
     def dispatcherHelpers() -> str:

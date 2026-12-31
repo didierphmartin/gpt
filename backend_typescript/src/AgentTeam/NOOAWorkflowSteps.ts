@@ -363,7 +363,7 @@ export class NOOAWorkflowSteps {
       NOOAWorkflowSteps.runtimeBlock(false) + '\n\n\n# ==============================================================\n# THE GRAPH WALK',
       'the graph walk banner');
     code = replaceOnce(code, '    async def run_node(nid: str) -> str:\n', A2A_PROMPT_FOR_PY, 'the A2A run_node');
-    code = replaceOnce(code, 'request = build_context(prompt, ', 'request = build_context(prompt_for(nid), ', 'the A2A request');
+    code = replaceOnce(code, 'request = node_request(node, prompt, ', 'request = node_request(node, prompt_for(nid), ', 'the A2A request');
     code = replaceOnce(code, '    for layer in GRAPH["layers"]:\n', A2A_RUN_NODE_PY, 'the A2A layer loop');
     // After the walk: a used workflow that never reached its exit fails the run.
     return replaceOnce(code, '            out[nid] = {"source": nodes[nid]["name"], "text": text}\n',

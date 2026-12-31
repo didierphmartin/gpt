@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/CompiledA2AEmit.php:175
+# backend/src/AgentTeam/Services/CompiledA2AEmit.php:191
 orchestrator__ret = r'''# ==============================================================
 # THE GRAPH WALK -- each layer's reached nodes run together over A2A
 # ==============================================================
@@ -42,6 +42,22 @@ def _save_output(text: str) -> str | None:
     return os.path.abspath(out)
 
 
+class DispatcherFailed(RuntimeError):
+    """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
+
+
+def node_request(node: dict, prompt: str, parents: list, out: dict) -> str:
+    """A node's input: the labelled context; a dispatcher's is its task, as the interpreter words it."""
+    if node["kind"] != "dispatcher":
+        return build_context(prompt, parents, out)
+    parts = [("" if GRAPH["nodes"][p]["kind"] == "entry" else out[p]["source"], out[p]["text"])
+             for p in parents if p in out and out[p]["text"]]
+    if not any(name for name, _ in parts):   # Start alone, or the entry of a workflow used as a step
+        return "\n\n".join(text for _, text in parts) or prompt
+    return "Do your job on the following input:\n\n" + "\n\n".join(
+        f"## {name}\n{text}" if name else text for name, text in parts)
+
+
 async def run(user_prompt: str, session: str | None = None) -> str:
     """Run the workflow once on `user_prompt` over the agent servers (already serving). Returns the Output's
     merge, or why a dispatcher did not route when nothing reached the Output."""
@@ -49,6 +65,7 @@ async def run(user_prompt: str, session: str | None = None) -> str:
     nodes = GRAPH["nodes"]
     out = {}        # node id -> {"source", "text"}: the nodes that ran
     routes = {}     # dispatcher id -> the child ids its route lets run
+    notes = {}      # dispatcher id -> the notes of its route
     unrouted = ""
 
     def reached(nid: str) -> bool:
@@ -58,9 +75,14 @@ async def run(user_prompt: str, session: str | None = None) -> str:
     async def run_node(nid: str) -> str:
         nonlocal unrouted
         node = nodes[nid]
-        request = build_context(prompt, [p for p in node["parents"] if p != GRAPH["start"]], out)
+        ROUTED_BY.set(next(((nodes[p]["name"], notes.get(p, "")) for p in node["parents"]
+                            if p in out and nodes[p]["kind"] == "dispatcher" and nid in routes.get(p, ())), None))
+        request = node_request(node, prompt, [p for p in node["parents"] if p != GRAPH["start"]], out)
         res = await _run_remote_node(nid, request)
         if node["kind"] == "dispatcher":
+            if res.get("status") == "error":
+                raise DispatcherFailed(res["text"])
+            notes[nid] = res.get("notes", "")
             routes[nid] = {res["route"]} if res["route"] else set()
             if not res["route"]:
                 unrouted = res["text"]
@@ -94,6 +116,9 @@ def main() -> None:
         saved = _save_output(answer)   # the CLI saves; a served run (api.py) answers without writing a file
         if saved:
             print(f"  Document saved to: {saved}", flush=True)
+    except DispatcherFailed as e:
+        print(f"[workflow] ERROR: {e}", flush=True)
+        sys.exit(1)
     finally:
         if not a.keep_serving:
             sup.stop()
@@ -102,7 +127,7 @@ def main() -> None:
 if __name__ == "__main__":
     main()'''
 
-# backend/src/AgentTeam/Services/CompiledA2AEmit.php:285
+# backend/src/AgentTeam/Services/CompiledA2AEmit.php:333
 api__ret = r'''from __future__ import annotations
 
 import argparse, asyncio, atexit, json, os, sys, time, uuid
@@ -139,10 +164,10 @@ def _stop_agents() -> None:
         print(f"[supervisor] stop failed: {exc}", flush=True)
 '''
 
-# backend/src/AgentTeam/Services/CompiledA2AEmit.php:347
+# backend/src/AgentTeam/Services/CompiledA2AEmit.php:395
 server__ret = r'''from __future__ import annotations
 
-import argparse, asyncio, os, sys, time
+import argparse, asyncio, contextvars, os, sys, time
 
 _PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _PKG)   # common.py, agents/ and workflow.py live one folder up
@@ -162,57 +187,37 @@ from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes  #
 from a2a.helpers.proto_helpers import new_task_from_user_message, new_data_part, get_data_parts  # noqa: E402
 '''
 
-# backend/src/AgentTeam/Services/CompiledA2AEmit.php:385
-dispatcherHelpers__ret = (
-    'def _a2a_pick(reply: str, menu: list) -> tuple:\n'
-    '    """(chosen child id | None, notes) from a chooser model\'s reply: the name alone on its first line, else the\n'
-    '    menu name that appears first in the reply (every target\'s dispatcher reads it so)."""\n'
-    '    lines = [ln.strip() for ln in reply.strip().splitlines()]\n'
-    '    first = lines[0].strip(\' "\\\'*`#:-\').lower() if lines else ""\n'
-    '    notes = "\\n".join(lines[1:]).strip()\n'
-    '    for cid, nm in menu:\n'
-    '        if nm.strip().lower() == first:\n'
-    '            return cid, notes\n'
-    '    low = reply.lower()\n'
-    '    hits = [(low.index(nm.strip().lower()), cid) for cid, nm in menu if nm.strip().lower() in low]\n'
-    '    return (min(hits)[1] if hits else None), notes\n'
-    '\n'
-    '\n'
-    'def _a2a_unrouted(name: str, menu: list) -> str:\n'
-    '    return f"Error: dispatcher {name!r} did not route the request. Expected one of: {\', \'.join(n for _, n in menu)}."\n'
-    '\n'
-    '\n'
-    'async def _a2a_decide(key: str, router, request_text: str, menu: list, question: str, floor: float,\n'
-    '                      unclear_branch: str, name: str) -> tuple:\n'
-    '    """Decision model `key` (Jev...), no LLM turn: (chosen child id | None, this node\'s text, not_classified).\n'
-    '    Unclear / low confidence goes to the unclear branch when set, else "Not classified"; anything else is an Error."""\n'
-    '    targets = [{"id": c, "name": n, "description": ""} for c, n in menu]\n'
-    '    if router is None:\n'
-    '        res = DecisionResult("unavailable", reason=f"\'{key}\' is not an available decision provider")\n'
-    '    else:\n'
-    '        try:\n'
-    '            res = await asyncio.wait_for(asyncio.to_thread(router.route, request_text, targets, question, floor),\n'
-    '                                         router.TIMEOUT_S + 1)\n'
-    '        except Exception as e:   # a timeout included: an \'error\' outcome (did not route)\n'
-    '            res = DecisionResult("error", reason=f"{type(e).__name__}: no answer within {router.TIMEOUT_S + 1}s"\n'
-    '                                 if isinstance(e, asyncio.TimeoutError) else str(e))\n'
-    '    not_classified = res.outcome in ("unclear", "low_confidence")\n'
-    '    if res.outcome == "routed":\n'
-    '        print(f"[node] {name!r} {key} routed to {res.target[\'name\']!r} (no LLM turn)", flush=True)\n'
-    '        return str(res.target["id"]), request_text, False\n'
-    '    if not_classified and unclear_branch:\n'
-    '        chosen = next((c for c, n in menu if n == unclear_branch), None)\n'
-    '        if chosen is not None:\n'
-    '            return chosen, request_text, False\n'
-    '    msg = (f\'{"Not classified" if not_classified else "Error"}: dispatcher "{name}" did not route the request \'\n'
-    '           f"({key}: {res.outcome}: {res.reason}).")\n'
-    '    print(f"[node] ⚠ {msg}", flush=True)\n'
-    '    return None, msg, not_classified'
-)
+# backend/src/AgentTeam/Services/CompiledA2AEmit.php:448
+dispatcherHelpers__ret = r'''async def _a2a_decide(key: str, router, request_text: str, menu: list, question: str, floor: float,
+                      unclear_branch: str, name: str) -> tuple:
+    """Decision model `key` (Jev...), no LLM turn: (chosen child id | None, this node's text, not_classified).
+    Unclear / low confidence goes to the unclear branch when set, else "Not classified"; anything else is an Error."""
+    targets = [{"id": c, "name": n, "description": ""} for c, n in menu]
+    if router is None:
+        res = DecisionResult("unavailable", reason=f"'{key}' is not an available decision provider")
+    else:
+        try:
+            res = await asyncio.wait_for(asyncio.to_thread(router.route, request_text, targets, question, floor),
+                                         router.TIMEOUT_S + 1)
+        except Exception as e:   # a timeout included: an 'error' outcome (did not route)
+            res = DecisionResult("error", reason=f"{type(e).__name__}: no answer within {router.TIMEOUT_S + 1}s"
+                                 if isinstance(e, asyncio.TimeoutError) else str(e))
+    not_classified = res.outcome in ("unclear", "low_confidence")
+    if res.outcome == "routed":
+        print(f"[node] {name!r} {key} routed to {res.target['name']!r} (no LLM turn)", flush=True)
+        return str(res.target["id"]), request_text, False
+    if not_classified and unclear_branch:
+        chosen = next((c for c, n in menu if n == unclear_branch), None)
+        if chosen is not None:
+            return chosen, request_text, False
+    msg = (f'{"Not classified" if not_classified else "Error"}: dispatcher "{name}" did not route the request '
+           f"({key}: {res.outcome}: {res.reason}).")
+    print(f"[node] ⚠ {msg}", flush=True)
+    return None, msg, not_classified'''
 
 SHA256 = {
-    'orchestrator__ret': '0a226edb6639417dc18f928dfa981df257a3ca305f7f4f670cb6737d6e0990c1',
+    'orchestrator__ret': 'b9e40beced681ad1f38bc58b4ab775843a353b69800afce5360b0a9d7eacc645',
     'api__ret': '41103e4d676875046a3a78d9cc60445d6393deed127fd30fdc193d83fbb5edf2',
-    'server__ret': '31f395581bcbeb8f09847d4609f26f5dabedc498b5e52cb75d4e9485539751e1',
-    'dispatcherHelpers__ret': 'dec73f289b68314bdb9b54f5ad89bb0c2af6309085a7b50fda2f07c0916ff37a',
+    'server__ret': '81dc233a73b1ad6a74a5e73a2ba36a97a705e3edcb9d706cf4136c8c3558ec4a',
+    'dispatcherHelpers__ret': '1df5ccf20ba125d5dbdda337fd444bf0a9b635ebabda108cad0113ca722bcd30',
 }

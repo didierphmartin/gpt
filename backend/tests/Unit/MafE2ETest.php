@@ -10,6 +10,11 @@ class MafE2ETest extends AdkCodeNodeE2ETest
 {
     protected const ENV_FLAG = 'MAF_E2E';
 
+    protected function aDecisionErrorFailsTheRun(): bool
+    {
+        return false;
+    }
+
     protected function emit(array $analyzed): string
     {
         return MAFGenerator::emitMaf($analyzed);

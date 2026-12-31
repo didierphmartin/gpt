@@ -19,15 +19,15 @@
         "ARCHITECTURE.md": "7b7af908af68b75a0f7d2c4b91674898376dd75457d234b7068d0920e83675e1"
     },
     "a2a": {
-        "orchestrator.py": "4a4331ea53a89d78e0caf7ff3e84db15fd6f5d18969069ed175021031aff72a8",
+        "orchestrator.py": "ae01a7d16ac5664e8c0f0c3eeb3d864177df17e799d2aaceaa42bbcd3b3fb376",
         "api.py": "c3968f1dc345b73156511baabb94322a242b38cc3ad7b019a4f06aa48c25bf5f",
         "workflow.py": "c4ddbd18e6a9889dec860d294984920fc9ba3f7c39dab45d176172b79f47fbec",
         "common.py": "34c1aa88a261b2d6a9386b04a5dee331f335c744c6aa59f2f4d270b246ab1577",
         "agents/__init__.py": "353e17aa9603b2cf6e3b5e284073db32b42969ea7811d825dcb9845e451a4402",
         "agents/writer.py": "ee0a0a851d3aa7a0c2f69a9d5469150568d6382b0d622635bcd15e9064e8595b",
         "agents/editor.py": "4edda2e34c64b71229dbb2e5ab84cc66bf8fe84be95c506fd07222810a469e60",
-        "servers/2_writer.py": "f989788d6df32d38e520bb072d2f46e45b108b007c93fba50c5206fee6d5465c",
-        "servers/3_editor.py": "b83160682a1d845607e7e13b431244387601ceb11970d23f558f3bf3ad08fcf7",
+        "servers/2_writer.py": "409395c76b6e460ca63a50ff8b6eb79d31c0ea5adb042d3b93e3091786033494",
+        "servers/3_editor.py": "6ec1fedc14991c1ae906f446a8d8d8a56add6cc534413b56302099022f8c3510",
         "requirements.txt": "72c22e281d1e54cc06de062a40dfdeb06f2b52140beedf51f6ac58bf4c1d263b",
         ".env.example": "75178ec93f0ee4fef822996f0554cc0fd6f0dfbb0a736a5e320bb7aaf0de64e2",
         "README.md": "553bb6ff2e580a22476ae24915fbfe114f06b012bb4b74a392ee57140325e510",

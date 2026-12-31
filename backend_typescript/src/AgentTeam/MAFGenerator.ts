@@ -525,6 +525,24 @@ export class MAFGenerator {
     return (await agent.run(text)).text or ""
 
 
+def _a2a_pick(reply: str, menu: list) -> tuple:
+    """(chosen child id | None, notes) from a chooser model's reply: the name alone on its first line, else the
+    menu name that appears first in the reply (every target's dispatcher reads it so)."""
+    lines = [ln.strip() for ln in reply.strip().splitlines()]
+    first = lines[0].strip(' "\\'*\`#:-').lower() if lines else ""
+    notes = "\\n".join(lines[1:]).strip()
+    for cid, nm in menu:
+        if nm.strip().lower() == first:
+            return cid, notes
+    low = reply.lower()
+    hits = [(low.index(nm.strip().lower()), cid) for cid, nm in menu if nm.strip().lower() in low]
+    return (min(hits)[1] if hits else None), notes
+
+
+def _a2a_unrouted(name: str, menu: list) -> str:
+    return f"Error: dispatcher {name!r} did not route the request. Expected one of: {', '.join(n for _, n in menu)}."
+
+
 async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on MAF: an agent's turn on the request (then its skills), a dispatcher's choice
     (its decision model, else the chooser model), a playbook's interpreter."""
@@ -534,6 +552,7 @@ async def run_node(request_text: str, trace) -> dict:
         return {"text": text, "route": taken, "notes": "", "status": "ok"}
     ad = AGENTS[nid]
     if NODE["kind"] == "dispatcher":
+        notes = ""
         dec = DECISIONS.get(nid, {})
         key = _decision_mode(dec)
         if key != "llm":
@@ -551,7 +570,7 @@ async def run_node(request_text: str, trace) -> dict:
             chosen, notes = _a2a_pick(reply, NODE["menu"])
             text = (request_text + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")) if chosen \\
                 else _a2a_unrouted(NODE["display"], NODE["menu"])
-        return {"text": text, "route": chosen or "", "notes": "", "status": "ok" if chosen else "unrouted"}
+        return {"text": text, "route": chosen or "", "notes": notes if chosen else "", "status": "ok" if chosen else "unrouted"}
     text = await _maf_agent_text(ad, ad["instructions"], request_text, [t for t in ad["tools"] if t is not None])
     for skill in ad.get("skills", []):
         text = await SkillRuntime.run_step(skill, text, request_text, ad["provider"], ad["model"],

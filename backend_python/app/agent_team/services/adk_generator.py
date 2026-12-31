@@ -23,6 +23,7 @@ from app.agent_team.services.compiler_text import adk_generator as T
 from app.agent_team.services.compiler_text import python_emit_helpers as T_PEH
 from app.agent_team.services.compiled_server_settings import CompiledServerSettings
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
+from app.agent_team.services.dispatch_routing import DispatchRouting
 from app.agent_team.services.dispatcher_decision_facts import DispatcherDecisionFacts
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.lang_graph_runtime import LangGraphRuntime
@@ -280,6 +281,8 @@ class ADKGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitHu
                         'sampling come verbatim from the editor forms (constraint clamps',
                         'are documented as comments on the affected node). To change a',
                         'node: edit the workflow in the editor and re-generate.'))
+        if cls.menus(analyzed):   # used by the dispatchers' agents below
+            add('common', T.routeToolBlock__ret)
         add_entries(cls.agentEntries(analyzed))
 
         consolidators = cls._outputConsolidatorsBlock(analyzed)
@@ -599,9 +602,9 @@ def _agent_instruction(prompt: str, parent_keys: list):
     """
     def _instr(ctx):
         text = ("Current date: " + _TODAY + ". Treat this as 'now'; "
-                "prefer your tools for current data over memory.\\n\\n" + prompt){routed}
+                "prefer your tools for current data over memory.\\n\\n" + prompt)
         for key in parent_keys:
-            text += "\\n\\n## Input from " + key + "\\n" + str(ctx.state.get(key, ""))
+            text += "\\n\\n## Input from " + key + "\\n" + str(ctx.state.get(key, "")){routed}
         return text
     return _instr'''
 
@@ -809,15 +812,11 @@ def _agent_instruction(prompt: str, parent_keys: list):
             ag = dict(ag)
             sid = php_strval(id_)
             instr = php_strval(ag['systemPrompt'])
-            # DISPATCHER node: the prompt has to produce a ROUTE, not an answer.
-            if sid in menus:
-                names = [php_strval(t['name']) for t in menus[sid]]
-                instr += ('\n\n## Dispatching\n\n'
-                          + 'You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:\n\n'
-                          + '  - ' + '\n  - '.join(names) + '\n\n'
-                          + "Reply with the chosen agent's name ALONE on the first line, copied exactly "
-                          + 'from the list above. Any notes for that agent go on the following lines. '
-                          + 'Do not answer the request yourself.')
+            # Its only tool is route_to (forced below); its own tools and skills are not used, as in the
+            # interpreters (the routing turn is the whole node).
+            menu = menus.get(sid)
+            if menu is not None:
+                instr = instr.rstrip(' \t\n\r\0\x0b') + '\n\n' + DispatchRouting.promptBlock(menu)
 
             # Parent outputs are read from session state by the instruction PROVIDER (_agent_instruction).
             agentParents = [p for p in _l(_d(analyzed.get('parents')).get(sid))
@@ -825,7 +824,7 @@ def _agent_instruction(prompt: str, parent_keys: list):
                             or php_strval(p) in pass_]
             parentKeysPy = '[' + ', '.join('"node_' + php_strval(p) + '"' for p in agentParents) + ']'
 
-            skills = _l(ag.get('skills'))
+            skills = _l(ag.get('skills')) if menu is None else []
             hasSkills = len(skills) > 0
 
             # Empty model = "platform default": resolve at generation time.
@@ -859,12 +858,14 @@ def _agent_instruction(prompt: str, parent_keys: list):
 
             # The main agent NEVER carries the skill tool.
             toolExprs = []
-            for t in _l(ag.get('tools')):
+            for t in _l(ag.get('tools')) if menu is None else []:
                 t = php_strval(t)
                 if t.startswith('mcp_'):
                     t = t[4:]
                 toolExprs.append('catalog["' + t + '"]')
             toolsPy = '[' + ', '.join(toolExprs) + ']'
+            if menu is not None:
+                toolsPy = '[_route_tool([' + ', '.join(py_str(php_strval(t['name'])) for t in menu) + '])]'
 
             thinkPy = '"' + thinking + '"' if thinking in ('on', 'off') else 'None'
             model = '_make_model("' + php_strval(ag.get('provider')) + '", "' + ag['model'] + '", thinking=' + thinkPy + ')'
@@ -890,6 +891,16 @@ def _agent_instruction(prompt: str, parent_keys: list):
                     kwargs.append('max_output_tokens=' + json_encode(ag['max_tokens']))
                 return '    generate_content_config=types.GenerateContentConfig(' + ', '.join(kwargs) + '),\n'
 
+            def chooser_config() -> str:
+                """The node's sampling and, for a dispatcher, the forced call (LiteLlm: tool_choice "required")."""
+                line = gen_config()
+                if menu is None:
+                    return line
+                forced = ('tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig('
+                          'mode="ANY", allowed_function_names=["route_to"]))')
+                sep = '' if line.endswith('GenerateContentConfig(),\n') else ', '
+                return line[:-len('),\n')] + sep + forced + '),\n'
+
             entry = (PythonEmitHelpers.nodeCommentBlock(docById[sid]) + '\n') if sid in docById else ''
             for cn in clampNotes:
                 entry += f'# constraint clamp: {cn}\n'
@@ -902,8 +913,10 @@ def _agent_instruction(prompt: str, parent_keys: list):
             entry += f'    tools={toolsPy},\n'
             if schemaOnAgent:
                 entry += f'    output_schema={schemaPy},   # the node\'s output schema\n'
-            if ag.get('temperature') is not None or ag.get('max_tokens') is not None:
-                entry += gen_config()
+            if menu is not None:
+                entry += '    after_tool_callback=_end_after_route,\n'
+            if ag.get('temperature') is not None or ag.get('max_tokens') is not None or menu is not None:
+                entry += chooser_config()
             # CONTEXT ISOLATION: data flows between nodes ONLY through state.
             entry += "    include_contents='none',\n"
             entry += f'    output_key="{agentOutKey}",\n'
@@ -1121,13 +1134,17 @@ def _agent_instruction(prompt: str, parent_keys: list):
                 gated = True
             entries.append('[' + py_str(cid) + ', ' + py_str(php_strval(t['name'])) + ', ' + py_str(agent) + ']')
         taskKeys = []
+        pass_ = ADKWorkflowNodes.passthroughs(analyzed)
         for p in _l(_d(analyzed.get('parents')).get(did)):
             p = php_strval(p)
-            if WorkflowGraphAnalyzer.typeOf(_d(analyzed.get('byId')).get(p) or {}) == 'start':
-                taskKeys.append('"user_prompt"')
-            elif (p in _d(analyzed.get('agents')) or p in _d(analyzed.get('code')) or p in _d(analyzed.get('playbooks'))
-                  or p in ADKWorkflowNodes.passthroughs(analyzed)):
-                taskKeys.append('"node_' + p + '"')
+            # Start is left out: alone it gives the request, beside others it adds nothing.
+            name = None
+            if p in _d(analyzed.get('agents')) or p in _d(analyzed.get('code')) or p in _d(analyzed.get('playbooks')):
+                name = CompiledRuntimeEmit.displayName(analyzed, p)
+            elif p in pass_:
+                name = '' if pass_[p]['role'] == 'entry' else ADKWorkflowNodes.sourceName(analyzed, p)
+            if name is not None:
+                taskKeys.append('["node_' + p + '", ' + py_str(name) + ']')
         taskKeysPy = '[' + ', '.join(taskKeys) + ']'
         entry = f'# DISPATCHER {did}: the chooser plus its menu. Only the child it names runs;\n'
         entry += '# the others are never scheduled (they are NOT in a layer of their own).\n'
@@ -1234,10 +1251,46 @@ def _agent_instruction(prompt: str, parent_keys: list):
             f'OUTPUT_FOLDER = {folderPy}\n'
             f'NODE_NAMES = {nodeNamesPy}  # node id -> human name (for readable logs)\n'
             f'OUTPUT_IDS = {outputIdsPy}  # the Output nodes: named "Output" in the logs, not timed in the summary\n'
-            + (ADKGenerator._mainBodyWithSteps() if steps else _MAIN_BODY)
-            + (CompiledRuntimeEmit.packageListenBlock() if analyzed.get('package') else
-               _CLI_HEAD + sp + _CLI_MID + outRoot + _CLI_TAIL)
+            + ADKGenerator._runWorkflow(analyzed, steps)
+            + (ADKGenerator._packageCli(analyzed) if analyzed.get('package') else
+               ADKGenerator._cliHead(analyzed, sp) + _CLI_MID + outRoot + _CLI_TAIL)
         )
+
+    @staticmethod
+    def _runWorkflow(analyzed: dict, steps: bool) -> str:
+        """run_workflow(); with a dispatcher, its failure is printed alone (no traceback) and raised unwrapped."""
+        code = ADKGenerator._mainBodyWithSteps() if steps else _MAIN_BODY
+        if not ADKGenerator.menus(analyzed):
+            return code
+        return code.replace('        print("[workflow] ERROR:", flush=True)\n        traceback.print_exc()\n        raise\n',
+                            '        failed = _dispatcher_failure(e)\n'
+                            '        if failed is None:\n'
+                            '            print("[workflow] ERROR:", flush=True)\n'
+                            '            traceback.print_exc()\n'
+                            '            raise\n'
+                            '        print(f"[workflow] ERROR: {failed}", flush=True)   # the dispatcher\'s message: no traceback\n'
+                            '        raise failed from None\n')
+
+    @staticmethod
+    def _cliHead(analyzed: dict, sp: str) -> str:
+        """The script's run line; with a dispatcher, its failure ends the CLI with exit 1 and no traceback."""
+        head = _CLI_HEAD + sp + '))\n'
+        if not ADKGenerator.menus(analyzed):
+            return head
+        run = 'asyncio.run(run_workflow(" ".join(sys.argv[1:]) if len(sys.argv) > 1 else ' + sp + '))'
+        return head.replace(f'    _text = {run}\n',
+                            f'    try:\n        _text = {run}\n    except DispatcherFailed:   # said by run_workflow\n        sys.exit(1)\n')
+
+    @staticmethod
+    def _packageCli(analyzed: dict) -> str:
+        """The package's listener and CLI; with a dispatcher, its failure ends the CLI with exit 1 and no traceback."""
+        cli = CompiledRuntimeEmit.packageListenBlock()
+        if not ADKGenerator.menus(analyzed):
+            return cli
+        anchor = '        except ErrorExitTaken as e:\n'
+        if cli.count(anchor) != 1:
+            raise RuntimeError("ADK: the package CLI's error handling no longer matches")
+        return cli.replace(anchor, '        except DispatcherFailed:   # said by run_workflow\n            sys.exit(1)\n' + anchor)
 
     @staticmethod
     def _mainBodyWithSteps() -> str:
@@ -1461,7 +1514,6 @@ _CLI_HEAD = (
     '    _text = asyncio.run(run_workflow(" ".join(sys.argv[1:]) if len(sys.argv) > 1 else '
 )
 _CLI_MID = (
-    '))\n'
     '    # Honour the Output node\'s storage setting: when ON, persist the final result\n'
     '    # where the app stores it (~/Documents/synergyAI/outputs/workflow/ by default,\n'
     '    # overridable via SYNERGYAI_OUTPUT_ROOT) or the workflow\'s custom folder; when OFF, skip.\n'
