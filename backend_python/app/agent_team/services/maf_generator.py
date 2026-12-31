@@ -426,6 +426,8 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
                            'for script-first skills). A failed step degrades to "skill',
                            'skipped" — it can never destroy the node output.'))
             parts.append(PythonEmitHelpers.skillDepsBlock())   # SKILLS_DIR + _ensure_skill_deps
+            if analyzed.get('package'):
+                parts.append('SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")   # the package\'s own skills/')
             parts.append(cls._withOutputSchemaSkillStep(cls._skillRunnerBlock()) if schemas else cls._skillRunnerBlock())
         if not php_empty(analyzed.get('playbooks')):
             parts.append(b('PLAYBOOK NODES',

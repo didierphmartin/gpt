@@ -406,6 +406,8 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
                                 'MAF target needs is unnecessary here. A failed step degrades',
                                 'to "skill skipped" — it can never destroy the node output.'))
             parts.append(PythonEmitHelpers.skillDepsBlock())
+            if analyzed.get('package'):
+                parts.append('SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")   # the package\'s own skills/')
             parts.append(cls._skillBlock())
         parts.append(banner('PROGRESS REPORTING',
                             'Console liveness: run banner, per-node start/done lines, a 15s',

@@ -532,6 +532,9 @@ PY;
                 'MAF target needs is unnecessary here. A failed step degrades',
                 'to "skill skipped" — it can never destroy the node output.');
             $parts[] = PythonEmitHelpers::skillDepsBlock();
+            if (!empty($analyzed['package'])) {
+                $parts[] = 'SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")   # the package\'s own skills/';
+            }
             $parts[] = self::skillBlock();
         }
         $parts[] = self::banner('PROGRESS REPORTING',

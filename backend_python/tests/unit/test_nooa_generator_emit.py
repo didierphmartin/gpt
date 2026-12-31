@@ -264,3 +264,15 @@ def test_code_node_carries_arg_decls_and_passes_meta():
     assert 'meta=CODE_HARNESS.received_meta(parents)' in code
     assert 'arg_decls=cfg.get("arg_decls")' in code
     assert re.search(r'"arg_decls": \[\s*\{\s*"name": "folder",\s*"required": True\s*\}\s*\]', code)
+
+
+def test_a_package_reads_its_own_skills_folder_and_a_single_file_the_editors():
+    """A package may run on another machine: its last SKILLS_DIR is its own skills/ folder; a single file has none."""
+    own = 'SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")'
+    a = _analyzed()
+    a['agents']['2']['skills'] = [{'dir': 'html'}]
+    single = NOOAGenerator.emitNooa(a)
+    assert own not in single and 'os.path.join(os.path.expanduser("~"), "Documents", "synergyAI", "skills")' in single
+    a['package'] = True
+    code = NOOAGenerator.emitNooa(a)
+    assert code[code.rindex('\nSKILLS_DIR = '):].startswith('\n' + own)

@@ -56,6 +56,22 @@ trait CompiledSkillWheelsTests
         $this->wheelPackage(fn(string $dir): ?string => null);
     }
 
+    /** A package reads its skills from its own skills/ folder, never from the editor's (it may run on another machine). */
+    public function testAPackageReadsItsOwnSkillsFolder(): void
+    {
+        $root = DispatcherDemoFixture::wheelSkillsRoot();
+        foreach (['modular', 'a2a'] as $mode) {
+            $own = 'SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")';
+            $definers = array_filter($this->wheelPackage($root, $mode)['files'], fn(array $f) => str_contains($f['code'], 'SKILLS_DIR = '));
+            $this->assertNotEmpty($definers, $mode);
+            foreach ($definers as $f) {
+                $at = strrpos($f['code'], "\nSKILLS_DIR = ");
+                $this->assertNotFalse($at, $mode . ' ' . $f['path']);
+                $this->assertStringStartsWith("\n" . $own, substr($f['code'], $at), $mode . ' ' . $f['path'] . ': the last SKILLS_DIR wins');
+            }
+        }
+    }
+
     public function testTheProgramInstallsFromTheSkillsOwnWheels(): void
     {
         $code = implode("\n", array_column($this->wheelPackage(DispatcherDemoFixture::wheelSkillsRoot())['files'], 'code'));

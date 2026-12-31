@@ -1175,6 +1175,9 @@ export class NOOAGenerator {
         'MAF target needs is unnecessary here. A failed step degrades',
         'to "skill skipped" — it can never destroy the node output.'));
       parts.push(PythonEmitHelpers.skillDepsBlock());
+      if (!empty(analyzed['package'])) {
+        parts.push('SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")   # the package\'s own skills/');
+      }
       parts.push(NOOAGenerator.skillBlock());
     }
     parts.push(B('PROGRESS REPORTING',

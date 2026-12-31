@@ -666,6 +666,9 @@ def _cli_end(output: str) -> None:
         'for script-first skills). A failed step degrades to "skill',
         'skipped" — it can never destroy the node output.'));
       parts.push(PythonEmitHelpers.skillDepsBlock());   // SKILLS_DIR + _ensure_skill_deps
+      if (!empty(analyzed['package'])) {
+        parts.push('SKILLS_DIR = os.environ.get("SYNERGYAI_SKILLS_DIR") or os.path.join(PACKAGE_DIR, "skills")   # the package\'s own skills/');
+      }
       parts.push(schemas ? MAFGenerator.withOutputSchemaSkillStep(MAFGenerator.skillRunnerBlock()) : MAFGenerator.skillRunnerBlock());
     }
     if (!empty(analyzed['playbooks'])) {
