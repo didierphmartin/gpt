@@ -16699,22 +16699,29 @@ class WorkflowEditor {
                     outputSchema: k === Math.max(n, 1) ? nodeOutputSchema : null,
                 });
 
+                // A dispatcher that did not route: an ordinary failure, as the server's (no branch runs, run failed).
+                const noRoute = (reply = null) => {
+                    const nd = this.nodeExecutionData[dfId];
+                    const names = dispatchTargets.map(t => t.name).join(', ');
+                    nd.output = `Error: dispatcher "${agentLabel}" did not route the request. Expected a route_to call with target in [${names}].`;
+                    nd.success = false;
+                    nd.llmResponse = reply;
+                    nd.inputTokens = tok.in; nd.outputTokens = tok.out;
+                    nd.executionTime = Date.now() - _startedAt;
+                    try { this.stopNodeTimer(dfId); } catch (_) {}
+                    this._wfNodeLog(dfId, 'error', nd.output, 'error');
+                    this.highlightNode(dfId, 'error', dfId, 'agent');
+                    this.updateModalInputOutput(dfId);
+                    return { success: false, output: nd.output, history: stepHistory };
+                };
+
                 if (res.route !== undefined) {
                     const route = res.route;
                     const nd = this.nodeExecutionData[dfId];
                     nd.executionTime = Date.now() - _startedAt;
                     nd.inputTokens = tok.in; nd.outputTokens = tok.out;
                     try { this.stopNodeTimer(dfId); } catch (_) {}
-                    if (!route) {
-                        const names = dispatchTargets.map(t => t.name).join(', ');
-                        nd.output = `Error: dispatcher did not route the request. Expected route_to with target in [${names}].`;
-                        nd.success = false;
-                        this._wfNodeLog(dfId, 'error', nd.output, 'error');
-                        this.highlightNode(dfId, 'error', dfId, 'agent');
-                        this.updateModalInputOutput(dfId);
-                        // unrouted: like the server's, exempt from the failure rule; the branches fan out as before.
-                        return { success: false, output: nd.output, unrouted: true, history: stepHistory };
-                    }
+                    if (!route) return noRoute();
                     // The target receives the dispatcher's ORIGINAL input (+ notes),
                     // not the dispatcher's prose — the batch analog of transferring the caller.
                     nd.output = inputText + (route.notes ? `\n\n## Dispatcher notes\n${route.notes}` : '');
@@ -16770,6 +16777,9 @@ class WorkflowEditor {
                     staged = { ...stagedUpstream, ...(decision.files ? window.NodeOutput.stage(nodeName, decision.files) : {}) };
                     continue;
                 }
+
+                // A dispatcher that ended its turn without calling route_to (a swarm turn may just answer).
+                if (dispatchTargets?.length && !isSwarmTurn) return noRoute(finalText);
 
                 // The last step (or the plain turn) decides the node's output, files and success.
                 const nd = this.nodeExecutionData[dfId];
@@ -21028,9 +21038,7 @@ class WorkflowEditor {
                         // (spec goal A); a failed node passes nothing on and the nodes after it are skipped below.
                         const stopLine = res?.success === false ? null
                             : (window.NodeEnvelope.isStop(res?.output) || window.NodeEnvelope.isStop(this.nodeExecutionData[id]?.llmResponse));
-                        // An LLM dispatcher that did not route (res.unrouted) shows its error but keeps the pre-existing
-                        // fan-out (as GraphWorkflowRunner::failureOf): it does not stop the chain.
-                        const failed = (res?.success === false && !res?.unrouted) || !!stopLine;
+                        const failed = res?.success === false || !!stopLine;
                         this._wfOutputs[id] = res.output;
                         this._wfDeclared[id] = failed ? null : (res.declared || null);
                         // An agent's envelope comes with its result; a playbook passes its text.
@@ -21073,7 +21081,7 @@ class WorkflowEditor {
                         // A decision-model dispatcher that did not route: the run stops
                         // there — none of its branches run (no fan-out). An Output
                         // node cut off by that carries the "did not route" message
-                        // as the run's answer. LLM no-route is unchanged.
+                        // as the run's answer. An LLM no-route is a plain failure (below).
                         if (res?.halt && dispatchTargets?.length) {
                             for (const s of this._wfSkipSet(this._wfDownstreamIds(id, nodes), nodes, id)) {
                                 if (done.has(s) || String(s) === String(id)) continue;
@@ -21085,16 +21093,16 @@ class WorkflowEditor {
                         }
                         // A failed node stops the chain (_wfStopAfter): every node reachable from it is skipped.
                         if (failed) this._wfStopAfter(id, nodes, done, remaining, this._wfFailureSummary(id, nodes, agentName, stopLine || res?.output));
-                        else if (!res?.unrouted && !res?.halt) {
+                        else if (!res?.halt) {
                             // A dispatcher keeps the branch it chose (its node key), replayed when it is reused.
                             await this._wfKeepLastRun(id, nodes, (res?.route && dispatchTargets?.length)
                                 ? { to: [this._wfLastRunKey(String(res.route.id), nodes)], notes: res.route.notes || '' } : undefined);
                         }
-                        try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed && !res?.unrouted }); } catch (_) {}
+                        try { onProgress?.({ type: 'node_complete', node_id: id, agent_name: agentName, success: !failed }); } catch (_) {}
                         // _runNodeAsChatUnit already highlighted the node red on a
                         // soft failure (error/refusal text); reflect it in the run.
-                        if (failed || res?.unrouted) _wfHadError = true;
-                        succeeded = !failed && !res?.unrouted && !res?.halt;
+                        if (failed) _wfHadError = true;
+                        succeeded = !failed && !res?.halt;
                         }
                         }
                         // Why it ran instead of reusing (a run starts its Activity clean, so logged after it).

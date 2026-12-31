@@ -430,26 +430,29 @@ const dispGraph = () => ({
 });
 const byNode = (map) => (b) => { for (const [k, v] of Object.entries(map)) if (b.system_prompt.includes(k)) return typeof v === 'function' ? v(b) : v; throw new Error('unexpected'); };
 
-test('an LLM dispatcher that does not route keeps the fan-out: both branches run, the node shows its error', async () => {
-    const reply = byNode({ INSTR_D: call('r', 'route_to', { target: 'Nobody' }), INSTR_X: done('X ok'), INSTR_Y: done('Y ok') });
+const NO_ROUTE = 'Error: dispatcher "D" did not route the request. Expected a route_to call with target in [X, Y].';
+const stopsBranches = async (dispatcherReply) => {
+    const reply = byNode({ INSTR_D: dispatcherReply, INSTR_X: done('X ok'), INSTR_Y: done('Y ok') });
     const r = recording(makeRunner({ replies: [reply, reply, reply] }));
-    const out = await runGraph(r, dispGraph());
-    assert.ok(r.bodies.some(b => b.system_prompt.includes('INSTR_X')));
-    assert.ok(r.bodies.some(b => b.system_prompt.includes('INSTR_Y')));
-    assert.deepEqual(skippedIn(r), []);
+    const events = [];
+    r.ed.editor = { drawflow: { drawflow: { Home: { data: dispGraph() } } } };
+    const out = await r.ed.executeWorkflowInBrowser('the prompt', { conversation: true, onProgress: (e) => events.push(e) });
+    assert.ok(!r.bodies.some(b => b.system_prompt.includes('INSTR_X')));
+    assert.ok(!r.bodies.some(b => b.system_prompt.includes('INSTR_Y')));
+    assert.deepEqual(skippedIn(r).map(String).sort(), ['3', '4']);
     assert.equal(r.ed.nodeExecutionData['2'].success, false);
-    assert.match(r.ed.nodeExecutionData['2'].output, /did not route/);
+    assert.equal(r.ed.nodeExecutionData['2'].output, NO_ROUTE);
     assert.ok(r.lit.some(([id, state]) => String(id) === '2' && state === 'error'));
-    assert.equal(out.node_outputs['3'], 'X ok');
+    assert.equal(events.find(e => e.type === 'node_complete').success, false);
+    assert.equal(out.success, false);
+};
+
+test('an LLM dispatcher that does not route stops its branches: neither runs, the node and the run fail', async () => {
+    await stopsBranches(call('r', 'route_to', { target: 'Nobody' }));
 });
 
-test('an LLM dispatcher that answers in prose (no route_to call) fans out as before', async () => {
-    const reply = byNode({ INSTR_D: done('I think X or Y.'), INSTR_X: done('X ok'), INSTR_Y: done('Y ok') });
-    const r = recording(makeRunner({ replies: [reply, reply, reply] }));
-    const out = await runGraph(r, dispGraph());
-    assert.deepEqual(skippedIn(r), []);
-    assert.equal(out.node_outputs['3'], 'X ok');
-    assert.equal(out.node_outputs['4'], 'Y ok');
+test('an LLM dispatcher that answers in prose (no route_to call) stops its branches', async () => {
+    await stopsBranches(done('I think X or Y.'));
 });
 
 test('a node run starts without the previous run\'s envelope and reply (route path)', async () => {
