@@ -366,7 +366,7 @@ class NOOAWorkflowSteps:
                 + SET_RECORDER_PY)
 
     @staticmethod
-    def orchestrator(code: str, graph: dict) -> str:
+    def orchestrator(code: str, analyzed: dict, graph: dict) -> str:
         """The A2A orchestrator with the workflow steps: GRAPH gets the entries and exits, the walk runs them itself."""
         pattern = re.compile(r'^GRAPH = .*?(   # the canvas: layers, each node\'s kind and parents)$', re.M | re.S)
         if not pattern.search(code):
@@ -379,6 +379,12 @@ class NOOAWorkflowSteps:
         code = _replace_once(code, 'request = node_request(node, prompt, ', 'request = node_request(node, prompt_for(nid), ',
                              'the A2A request')
         code = _replace_once(code, '    for layer in GRAPH["layers"]:\n', A2A_RUN_NODE_PY, 'the A2A layer loop')
+        # A dispatcher that fails inside a step reaches main() worded as the step's failure: the same line, no traceback.
+        if WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']:
+            code = _replace_once(code, '    except DispatcherFailed as e:\n',
+                                 '    except RuntimeError as e:\n'
+                                 '        if not (isinstance(e, DispatcherFailed) or isinstance(e.__cause__, DispatcherFailed)):\n'
+                                 '            raise\n', 'the A2A main')
         # After the walk: a used workflow that never reached its exit fails the run.
         return _replace_once(code, '            out[nid] = {"source": nodes[nid]["name"], "text": text}\n',
                              '            out[nid] = {"source": nodes[nid]["name"], "text": text}\n'

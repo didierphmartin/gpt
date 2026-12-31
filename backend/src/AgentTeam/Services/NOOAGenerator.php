@@ -162,6 +162,9 @@ class NOOAGenerator
         $steps = NOOAWorkflowSteps::steps($analyzed);
         $runNode = self::schemaNodes($analyzed) !== [] ? self::withOutputSchema(self::A2A_RUN_NODE, 'the A2A run_node')
             : self::A2A_RUN_NODE;
+        if (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] !== []) {
+            $runNode = self::withA2ADispatch($runNode);
+        }
         if (NOOAWorkflowSteps::fillsAnyPrompt($analyzed)) {
             $runNode = NOOAWorkflowSteps::a2aRunNode($runNode);
         }
@@ -420,16 +423,12 @@ PY,
     private const A2A_RUN_NODE = <<<'PY'
 async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on NOOA: an agent's class on the request (then its skills), a dispatcher's
-    choice (its decision model, else the chooser model), a playbook's interpreter."""
+    choice (its decision model, else one forced route_to call), a playbook's interpreter."""
     nid = NODE["id"]
     if NODE["kind"] == "playbook":
         text = await run_playbook_node(PLAYBOOKS[nid], request_text)
         status = "ok" if text.endswith("[playbook run: resolved]") else "failed"
         return {"text": text, "route": "", "notes": "", "status": status}
-    if NODE["kind"] == "dispatcher":
-        chosen, text, _not_classified = await W._route_dispatcher(nid, [("Request", request_text)], request_text,
-                                                                  NODE["menu"])
-        return {"text": text, "route": chosen or "", "notes": "", "status": "ok" if chosen else "unrouted"}
     ad = AGENTS[nid]
     text = str(await ad["cls"]().respond(request_text) or "")
     for skill in ad.get("skills", []):
@@ -437,6 +436,25 @@ async def run_node(request_text: str, trace) -> dict:
     return {"text": text, "route": "", "notes": "", "status": "ok"}
 PY;
 
+    /** The A2A run_node of a workflow with a dispatcher: who chose this node, and a dispatcher's own turn. */
+    private static function withA2ADispatch(string $runNode): string
+    {
+        $anchor = "    if NODE[\"kind\"] == \"playbook\":\n";
+        if (substr_count($runNode, $anchor) !== 1) {
+            throw new \LogicException('NOOA: the A2A run_node no longer matches');
+        }
+        return str_replace($anchor, <<<'PY'
+    routed = ROUTED_BY.get()   # (dispatcher name, its notes) when a dispatcher chose this node
+    ROUTED_WORDS.set("\n\n" + _routed_words(routed[0], NODE["display"], routed[1]) if routed else "")
+    if NODE["kind"] == "dispatcher":
+        try:   # the request is already the dispatcher's task, as the orchestrator words it
+            chosen, text, notes, _not_classified = await W._route_dispatcher(nid, request_text, NODE["menu"])
+        except DispatcherFailed as e:   # the orchestrator fails the run with it
+            return {"text": str(e), "route": "", "notes": "", "status": "error"}
+        return {"text": text, "route": chosen or "", "notes": notes, "status": "ok" if chosen else "unrouted"}
+
+PY . $anchor, $runNode);
+    }
 
     /**
      * The compiled package: the same script, plus the run server that makes it
@@ -574,8 +592,9 @@ PY;
         if (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] !== []) {
             $parts[] = self::banner('DISPATCHER',
                 'run_dispatcher(): a dispatcher node\'s outgoing edges are a MENU,',
-                'not a fan-out. The node names ONE child; only that child runs,',
-                'and it receives the incoming task plus the dispatcher\'s notes.');
+                'not a fan-out. One forced route_to call names ONE child; only that',
+                'child runs, on the dispatcher\'s input plus its notes. No route, or',
+                'a model that fails, fails the run.');
             $parts[] = self::dispatcherBlock();
         }
         if (!empty($analyzed['playbooks'])) {
@@ -627,7 +646,7 @@ PY;
             'dispatcher, a code node with several exits), its choice leads here.',
             'The Output node merges what reached it verbatim (no model pass).');
         $parts[] = self::mainBlock($analyzed, $hasDocs);
-        $parts[] = !empty($analyzed['package']) ? CompiledRuntimeEmit::packageListenBlock(<<<'PY'
+        $parts[] = !empty($analyzed['package']) ? self::packageCli($analyzed, <<<'PY'
 def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): the banner and the liveness heartbeat."""
     Progress.begin(prompt)
@@ -640,6 +659,24 @@ def _cli_end(output: str) -> None:
 
 PY) : self::entryBlock();
         return [array_slice($parts, 0, $workflowFrom), array_slice($parts, $workflowFrom)];
+    }
+
+    /** The package's listener and CLI; with a dispatcher, its failure ends a one-off run like the single file's. */
+    private static function packageCli(array $analyzed, string $cliHooks): string
+    {
+        $cli = CompiledRuntimeEmit::packageListenBlock($cliHooks);
+        if (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] === []) {
+            return $cli;
+        }
+        $anchor = "        except ErrorExitTaken as e:\n";
+        if (substr_count($cli, $anchor) !== 1) {
+            throw new \LogicException("NOOA: the package CLI's error handling no longer matches");
+        }
+        return str_replace($anchor,
+            "        except RuntimeError as e:   # a dispatcher that failed (in a workflow step too): no traceback\n"
+            . "            if not (isinstance(e, DispatcherFailed) or isinstance(e.__cause__, DispatcherFailed)):\n"
+            . "                raise\n"
+            . "            sys.exit(1 if a.quiet else \"\\n=== WORKFLOW STOPPED ===\\n\" + str(e))\n" . $anchor, $cli);
     }
 
     /**
@@ -1366,6 +1403,13 @@ PY . $skillStep;
         foreach (PlaybookEmit::docNodes($analyzed) as $dn) {
             $docById[$dn['id']] = $dn;
         }
+        // The nodes on a dispatcher's menu: their system prompt ends with who sent them the request.
+        $chosen = [];
+        foreach (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] as $menu) {
+            foreach ($menu as $target) {
+                $chosen[(string) $target['id']] = true;
+            }
+        }
         // A schema node's answer type (<Class>Answer) and, with skills, its last step's class (<Class>FinalStep).
         $schemaNodes = self::schemaNodes($analyzed);
         $taken = array_flip(array_values($classNames)) + ['OutputSchema' => true, 'SkillStepAgent' => true];
@@ -1429,6 +1473,7 @@ PY . $skillStep;
                 . ', ' . PythonEmitHelpers::pyStr($model) . ", {$maxT}, {$temp}, {$think})):";
             // NOOA reads the class docstring as a template ({expr} is evaluated, a lone brace crashes) and Python
             // dedents it: the docstring only names the attribute that holds the prompt.
+            $docAt = count($lines);
             if (NOOAWorkflowSteps::fillsPrompt($analyzed, $id)) {
                 array_push($lines, ...NOOAWorkflowSteps::filledPromptLines($prompt));
             } else {
@@ -1436,6 +1481,15 @@ PY . $skillStep;
                 $lines[] = '';
                 $lines[] = '    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).';
                 $lines[] = '    _node_prompt = ' . PythonEmitHelpers::pyStr($prompt);
+            }
+            if (isset($chosen[$id])) {
+                $lines[$docAt] = '    "{self._routed_prompt}"';
+                array_push($lines,
+                    '',
+                    '    # When a dispatcher chose this node, its instructions end with who sent the request.',
+                    '    @property',
+                    '    def _routed_prompt(self) -> str:',
+                    '        return self._node_prompt + ROUTED_WORDS.get()');
             }
             if ($hasMcp && $serverUrls) {
                 $lines[] = '';
@@ -1566,79 +1620,124 @@ PY . $skillStep;
     // -------------------------------------------------------------------------
 
     /**
-     * DISPATCHER node runtime. Semantic twin of LangGraphGenerator's
-     * _run_dispatcher() and of DispatchRouting in the PHP runner: the node
-     * picks exactly ONE downstream agent and only that child runs.
+     * DISPATCHER node runtime: the node picks exactly ONE menu child and only that child runs, as the server's
+     * DispatchRouting has it (the routing words and the route_to tool are its text).
      *
-     * The choice is made by asking the dispatcher's own model for a bare
-     * target name rather than by a forced tool call (LangGraph's mechanism).
-     * NOOA agents expose one primitive here -- `cls().respond(text)` -- with
-     * no tool-choice hook to force, so the menu is put in the prompt and the
-     * reply is validated against it. Same observable behaviour: one child,
-     * notes carried forward, and an explicit failure when the model names
-     * nothing on the menu.
+     * NOOA's Agent loop (respond() under CodeAct) has no tool-choice hook, so the choice is one direct call of the
+     * node's LLM client (make_llm), with route_to as its only tool and tool_choice forcing it (Grok and DeepSeek:
+     * "required"). The reply's text is never read: no route, or a model that fails, fails the run.
      */
     private static function dispatcherBlock(): string
     {
         return <<<'PY'
-        async def run_dispatcher(node_id, parent_texts, request, menu):
-            """Pick ONE child from `menu` ([(child_id, display_name), ...]).
+        import contextvars
+        from typing import Annotated
 
-            Returns (chosen_id | None, text). `text` is this node's output --
-            the incoming task plus the dispatcher's notes -- and becomes the
-            chosen child's parent input, exactly as the other targets do it.
-            """
+        from pydantic import WithJsonSchema, create_model
+        from nooa.unifiedllm.unifiedllm import Tool
+
+        # The routed-request words ending the instructions of the node a dispatcher chose ("" for any other node).
+        ROUTED_WORDS = contextvars.ContextVar("routed_words", default="")
+
+
+        class DispatcherFailed(RuntimeError):
+            """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
+
+
+        def _routed_words(sender: str, name: str, notes: str) -> str:
+            """What the chosen child's instructions end with (the server's routedPrompt)."""
+            return ("## Routed request\n"
+                    f'The dispatcher "{sender}" reviewed this request and routed it to you, "{name}", '
+                    f'because it falls under your responsibility. Handle it yourself as "{name}". '
+                    "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+                    + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+
+
+        def _routing_prompt(names: list) -> str:
+            """The routing rules a dispatcher's instructions end with (the server's DispatchRouting::promptBlock)."""
+            return ("## Routing\n"
+                    "You are a dispatcher. Your only job is to decide which ONE of these agents should handle the request:\n"
+                    + "\n".join(f"  - {n}" for n in names) + "\n"
+                    "Read the request, then call the route_to function with target set to that agent's exact name "
+                    "(optionally add notes). You MUST call route_to — answering in prose does not route the request. "
+                    "Never call it more than once.")
+
+
+        def _route_tool(names: list) -> Tool:
+            """A dispatcher's only tool, over its menu's names (the server's DispatchRouting::toolDefinition). Nothing
+            calls it: the call itself is the choice."""
+            target = {"type": "string", "enum": names,
+                      "description": "Name of the agent to route to. MUST be one of the listed values."}
+            notes = {"type": "string",
+                     "description": "Optional short note for the target agent (what you understood, what to focus on)."}
+            return Tool(
+                name="route_to",
+                description=("REQUIRED tool to hand the request to exactly one downstream agent. "
+                             "Pick the agent whose role matches the request. Available targets: " + ", ".join(names)
+                             + ". The chosen agent receives the original request, plus your notes."),
+                callable=None,
+                parameters_model=create_model("route_to", target=(Annotated[str, WithJsonSchema(target)], ...),
+                                              notes=(Annotated[str, WithJsonSchema(notes)], "")))
+
+
+        def _dispatch_task(parents: list, request: str) -> str:
+            """A dispatcher's input, as the interpreter words it: "Do your job on the following input:" and its parents'
+            outputs under "## <name>", or the request alone when only Start led here. `parents`: (name, text) of those
+            that ran, Start aside; a workflow step's entry has no name."""
+            parts = [(name, text) for name, text in parents if text.strip()]
+            if not any(name for name, _ in parts):
+                return "\n\n".join(text for _, text in parts) or str(request)
+            return "Do your job on the following input:\n\n" + "\n\n".join(
+                f"## {name}\n{text}" if name else text for name, text in parts)
+
+
+        async def _route_turn(ad: dict, instructions: str, task: str, menu: list) -> tuple:
+            """One model turn forced to call route_to: (child id, its notes), or (None, "") when no call names a menu
+            target."""
+            names = [n for _, n in menu]
+            match (ad["provider"] or "").lower():
+                case "grok" | "deepseek":   # they ignore a named function
+                    choice = "required"
+                case _:
+                    choice = {"type": "function", "function": {"name": "route_to"}}
+            llm = make_llm(ad["provider"], ad["model"], ad["max_tokens"], ad["temperature"], ad.get("thinking"))
+            system = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'.\n\n"
+                      + instructions.rstrip() + "\n\n" + _routing_prompt(names))
+            # route_to is the only tool: this turn decides a route, it does not do the work.
+            reply = await llm.acall([{"role": "system", "content": system}, {"role": "user", "content": task}],
+                                    tools=[_route_tool(names)], tool_choice=choice)
+            for call in reply.tool_calls:
+                if call.name != "route_to":
+                    continue
+                try:
+                    args = json.loads(call.arguments or "{}")
+                except ValueError:
+                    continue
+                if not isinstance(args, dict):
+                    continue
+                want = str(args.get("target", "")).strip().lower()
+                chosen = next((c for c, n in menu if n.strip().lower() == want), None)
+                if chosen is not None:
+                    return chosen, str(args.get("notes") or "").strip()
+            return None, ""
+
+
+        async def run_dispatcher(node_id, task, menu):
+            """A dispatcher's LLM choice from `menu` ([(child_id, display_name), ...]): (child id, notes). No call naming
+            a menu target, or a model that fails, raises DispatcherFailed."""
             ad = AGENTS[node_id]
             name = str(ad["name"])
             names = [n for _, n in menu]
-            task = "\n\n".join(t for src, t in parent_texts if t and src != "Start") or str(request)
             Progress.node_start(name, "dispatcher — choosing one of: " + " | ".join(names))
-            ask = "\n".join([
-                "Current date: " + time.strftime("%Y-%m-%d") + ".",
-                "",
-                'Original user request: "' + str(request) + '"',
-                "",
-                "Incoming task:",
-                "",
-                task,
-                "",
-                "You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:",
-                "",
-                *["  - " + n for n in names],
-                "",
-                "Reply with the chosen agent's name ALONE on the first line, copied"
-                " exactly from the list above. Any notes for that agent go on the",
-                "following lines. Do not answer the request yourself.",
-            ])
-            reply = str(await ad["cls"]().respond(ask) or "")
-            lines = [ln.strip() for ln in reply.strip().splitlines()]
-            first = lines[0].strip(' "\'*`#:-').lower() if lines else ""
-            chosen = None
-            for cid, nm in menu:
-                if nm.strip().lower() == first:
-                    chosen = (cid, nm)
-                    break
+            instructions = ad["cls"]()._node_prompt.rstrip() + ROUTED_WORDS.get()   # a chosen dispatcher knows who sent it
+            try:
+                chosen, notes = await _route_turn(ad, instructions, task, menu)
+            except Exception as e:   # no key, a timeout: the run fails with this error
+                raise DispatcherFailed(f"Error: {str(e) or type(e).__name__}") from None
             if chosen is None:
-                # The model wrapped the name in a sentence. Accept the first menu
-                # entry that appears anywhere in the reply before giving up -- a
-                # usable answer buried in prose is still an answer, and refusing
-                # it would end the run over formatting.
-                low = reply.lower()
-                hits = [(low.index(nm.strip().lower()), cid, nm)
-                        for cid, nm in menu if nm.strip().lower() in low]
-                if hits:
-                    _, cid, nm = min(hits)
-                    chosen = (cid, nm)
-            notes = "\n".join(lines[1:]).strip()
-            if chosen is None:
-                msg = (f"Error: dispatcher {name!r} did not route the request. "
-                       f"Expected one of: {', '.join(names)}.")
-                Progress.note(msg)
-                return None, msg
-            Progress.node_done(name, len(reply))
-            Progress.note(f"{name}: routed to {chosen[1]!r}"
-                          + (f" — notes: {notes[:120]!r}" if notes else ""))
-            return chosen[0], task + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+                raise DispatcherFailed(f'Error: dispatcher "{name}" did not route the request. '
+                                       f"Expected a route_to call with target in [{', '.join(names)}].")
+            return chosen, notes
         PY;
     }
 
@@ -1768,17 +1867,20 @@ PY . $skillStep;
         bool $fillsPrompts): string
     {
         $py = <<<'PY'
-async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
-    """(chosen child id | None, this node's text, not_classified): its decision model (Jev...) when its routing
-    names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified;
-    any other failure stops the branch (Error) -- else the model chooser (run_dispatcher)."""
+async def _route_dispatcher(nid: str, task: str, menu: list):
+    """(chosen child id | None, this node's text, its notes, not_classified): its decision model (Jev...) when its
+    routing names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified
+    (no child, the reason as the text) -- else the model's forced route_to call (run_dispatcher). No choice for any
+    other reason raises DispatcherFailed."""
     dec = DECISIONS.get(nid, {})
     key = _decision_mode(dec)
-    if key == "llm":
-        chosen, text = await run_dispatcher(nid, parent_texts, request, [tuple(m) for m in menu])
-        return chosen, text, False
     name = GRAPH["nodes"][nid]["name"]
-    task = "\n\n".join(t for src, t in parent_texts if t and src != "Start") or str(request)
+    if key == "llm":
+        chosen, notes = await run_dispatcher(nid, task, [tuple(m) for m in menu])
+        text = task + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        Progress.node_done(name, len(text))
+        Progress.note(f"{name}: routed to {dict(menu)[chosen]!r}" + (f" — notes: {notes[:120]!r}" if notes else ""))
+        return chosen, text, notes, False
     targets = [{"id": c, "name": n, "description": ""} for c, n in menu]
     router = _decision_router(dec, key)
     Progress.node_start(name, f"dispatcher — {key} chooses one of: " + " | ".join(n for _, n in menu))
@@ -1805,10 +1907,12 @@ async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: li
     if chosen is None:
         msg = (f'{"Not classified" if not_classified else "Error"}: dispatcher "{name}" did not route the request '
                f"({key}: {res.outcome}: {res.reason}).")
+        if not not_classified:
+            raise DispatcherFailed(msg)
         Progress.note(msg)
-        return None, msg, not_classified
+        return None, msg, "", True
     Progress.node_done(name, len(task))
-    return chosen, task, False
+    return chosen, task, "", False
 #--END-DISPATCH--
 
 
@@ -1824,6 +1928,9 @@ async def _run_graph(prompt: str) -> str:
     out = {GRAPH["start"]: ("Start", prompt)}   # node id -> (name, text): the nodes that ran
     routes = {}   # routing node id -> the child ids its choice lets run
     tasks = {}    # dispatcher id -> its own input: what a code branch below it receives
+    #--NOTES--
+    route_notes = {}   # dispatcher id -> the notes of its route
+    #--END-NOTES--
 
     def reached(nid: str) -> bool:
         return any(p in out and (p not in routes or nid in routes[p]) for p in nodes[nid]["parents"])
@@ -1832,6 +1939,10 @@ async def _run_graph(prompt: str) -> str:
         node = nodes[nid]
         name = node["name"]
         parent_texts = [out[p] for p in node["parents"] if p in out]
+        #--ROUTED--
+        ROUTED_WORDS.set(next(("\n\n" + _routed_words(nodes[p]["name"], name, route_notes.get(p, "")) for p in node["parents"]
+                               if p in out and nodes.get(p, {}).get("kind") == "dispatcher" and nid in routes.get(p, ())), ""))
+        #--END-ROUTED--
         match node["kind"]:
             case "agent":
                 _rec_start(nid)
@@ -1853,16 +1964,21 @@ async def _run_graph(prompt: str) -> str:
             #--DISPATCH--
             case "dispatcher":
                 tasks[nid] = "\n\n".join(t for src, t in parent_texts if t and src != "Start") or prompt
+                given = [("" if nodes.get(p, {}).get("kind") == "entry" else out[p][0], out[p][1]) for p in node["parents"]
+                         if p != GRAPH["start"] and p in out and (p not in routes or nid in routes[p])]
                 _rec_node_start(nid, name, "agent")
-                chosen, text, not_classified = await _route_dispatcher(nid, parent_texts, prompt, node["menu"])
+                try:
+                    chosen, text, notes, _ = await _route_dispatcher(nid, _dispatch_task(given, prompt), node["menu"])
+                except DispatcherFailed as e:
+                    _rec_node_complete(nid, name, "agent", success=False, output=str(e), error=str(e))
+                    raise
                 routes[nid] = {chosen} if chosen else set()
-                if not chosen:
-                    _RUN["unrouted"] = text
                 if chosen:
+                    route_notes[nid] = notes
                     _rec_node_complete(nid, name, "agent", output=text, route={"id": chosen, "name": dict(node["menu"])[chosen]})
-                else:
-                    _rec_node_complete(nid, name, "agent", success=not_classified, output=text,
-                                       **({} if not_classified else {"error": text}))
+                else:   # Not classified: the run succeeds, with it as the answer
+                    _RUN["unrouted"] = text
+                    _rec_node_complete(nid, name, "agent", output=text)
             #--END-DISPATCH-CASE--
             #--CODE--
             case "code":
@@ -1951,6 +2067,8 @@ PY;
         $head = strpos($py, '#--END-DISPATCH--');
         $route = substr($py, 0, $head);
         $py = substr($py, $head + strlen("#--END-DISPATCH--\n\n\n"));
+        $py = $cut($py, '    #--NOTES--', '    #--END-NOTES--', $hasDispatch);
+        $py = $cut($py, '        #--ROUTED--', '        #--END-ROUTED--', $hasDispatch);
         $py = $cut($py, '            #--DISPATCH--', '            #--END-DISPATCH-CASE--', $hasDispatch);
         $py = $cut($py, '            #--CODE--', '            #--END-CODE--', $hasCode);
         $py = $cut($py, '    #--ONE-OUTPUT--', '    #--END-ONE-OUTPUT--', !$severalOutputs);

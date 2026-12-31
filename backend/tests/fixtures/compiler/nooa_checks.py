@@ -59,7 +59,7 @@ def run(tree, status: str, options: dict) -> dict:
     transcript = f"# Playbook: PB ({status})\n\n[playbook run: {status}]"
 
     chosen = options.get("route")
-    unrouted = "Error: not routed"
+    unrouted = "Not classified: not routed"
 
     def text_of(nid):
         return options.get("texts", {}).get(nid, "answer of " + nid)
@@ -68,9 +68,9 @@ def run(tree, status: str, options: dict) -> dict:
         ran.append(nid)
         return text_of(nid)
 
-    async def route_dispatcher(nid, parent_texts, request, menu):
+    async def route_dispatcher(nid, task, menu):
         ran.append(nid)
-        return (chosen, "to " + chosen, False) if chosen else (None, unrouted, False)
+        return (chosen, "to " + chosen, "", False) if chosen else (None, unrouted, "", True)
 
     async def run_playbook_node(pb, request):
         ran.append(pb["nid"])
@@ -96,7 +96,8 @@ def run(tree, status: str, options: dict) -> dict:
           "_rec_node_start": lambda *a, **k: None, "_rec_node_complete": lambda *a, **k: None,
           "_pb_request_text": lambda parent_texts, request: request, "run_agent": run_agent,
           "run_playbook_node": run_playbook_node, "_run_remote_node": run_remote_node,
-          "_route_dispatcher": route_dispatcher,
+          "_route_dispatcher": route_dispatcher, "_dispatch_task": lambda parents, request: request,
+          "_routed_words": lambda *a: "", "ROUTED_WORDS": contextvars.ContextVar("routed_words", default=""),
           "_with_documents": lambda prompt: prompt, "build_context": lambda *a: "",
           "node_request": lambda *a: "", "DispatcherFailed": RuntimeError, "ROUTED_BY": contextvars.ContextVar("routed_by")}
     exec(compile(ast.Module(body=[driver], type_ignores=[]), "program", "exec"), ns)

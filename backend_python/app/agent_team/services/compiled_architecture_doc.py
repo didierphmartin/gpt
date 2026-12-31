@@ -79,8 +79,8 @@ class CompiledArchitectureDoc:
                 own = {
                     'make_llm': ['runtime', "Builds the NOOA (UnifiedLLM) client for a node's provider and model; endpoints, key variables and the hard API constraints live here."],
                     'run_agent': ['runtime', "Runs one agent node: its framed input (the request plus each parent's output under its name), its NOOA `Agent` class, then each bound skill as a mandatory step."],
-                    'run_dispatcher': ['runtime', "A dispatcher's chooser: asks the dispatcher's own model for one name from its menu and returns the chosen child with the task plus its notes."],
-                    '_route_dispatcher': ['assembly', 'A dispatcher\'s choice: its decision model (Jev...) when its routing names one -- no model turn; unclear goes to the unclear branch when set, else "Not classified" -- otherwise `run_dispatcher`.'],
+                    'run_dispatcher': ['runtime', 'A dispatcher\'s chooser: one call of the dispatcher\'s own model, forced to call `route_to`, returns the chosen child and its notes. No `route_to` call, or a model error, fails the run.'],
+                    '_route_dispatcher': ['assembly', 'A dispatcher\'s choice: its decision model (Jev...) when its routing names one -- no model turn; unclear goes to the unclear branch when set, else "Not classified"; a decision error fails the run -- otherwise `run_dispatcher`.'],
                     '_run_graph': ['assembly', "The driver: walks `GRAPH` layer by layer; the nodes of a layer that the run reached run together (`asyncio.gather`). A node is reached when a parent ran and, for a routing parent (a dispatcher, a code node with several exits), that parent's choice leads here. The Output merges what reached it."],
                     'Progress': ['runtime', 'Console liveness: the run banner, per-node lines, a heartbeat naming the nodes still running, and the RUN SUMMARY.'],
                     'run_workflow': ['assembly', "One run: the Start's documents converted and placed before the prompt, then `_run_graph`."],

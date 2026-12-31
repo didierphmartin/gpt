@@ -138,7 +138,7 @@ test('testTwoOutputsOnAlternativeBranches', { skip: PY_SKIP }, async () => {
     assert.equal(answer(code, { route: '3' }), 'answer of 3', layout);
     assert.equal(answer(code, { route: '4' }), 'answer of 4', layout);
     assert.equal(answer(code, { route: '3', texts: { '3': '' } }), '', layout);
-    assert.equal(answer(code, {}), 'Error: not routed', layout);
+    assert.equal(answer(code, {}), 'Not classified: not routed', layout);
   }
 });
 

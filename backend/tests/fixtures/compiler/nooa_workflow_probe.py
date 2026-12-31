@@ -5,7 +5,7 @@
 spec: {"prompt": str, "replies": {agent name: str | [str, ...]}, "playbook": "resolved" | "failed"}
   A reply may hold {instructions} (the first line of the system prompt the node sends), {n} (the call's number for
   that name, from 1) and {request} (the text in the input's `Original user request: "..."` line). A dispatcher's
-  reply is the name it routes to.
+  reply is the name it routes to (a route_to call); its turn is recorded with the system prompt's first line.
 Prints {"answer": str | null, "error": str | null, "calls": [{"name", "instructions", "input"}]}.
 
 The program's real modules run; only each node class's respond() (and the playbook interpreter) is replaced. NOOA
@@ -13,6 +13,7 @@ itself is used when the interpreter has it, else the stand-in below (PHPUnit run
 """
 import ast
 import asyncio
+import contextvars
 import importlib.util
 import json
 import os
@@ -52,7 +53,10 @@ def stand_in_nooa() -> None:
     unified = types.ModuleType("nooa.unifiedllm")
     registry = types.ModuleType("nooa.unifiedllm.registry")
     registry.get_llm_client = lambda *a, **k: None
-    sys.modules.update({"nooa": nooa, "nooa.mcp": mcp, "nooa.unifiedllm": unified, "nooa.unifiedllm.registry": registry})
+    client = types.ModuleType("nooa.unifiedllm.unifiedllm")
+    client.Tool = types.SimpleNamespace   # a routing turn's tool: its fields as given
+    sys.modules.update({"nooa": nooa, "nooa.mcp": mcp, "nooa.unifiedllm": unified, "nooa.unifiedllm.registry": registry,
+                        "nooa.unifiedllm.unifiedllm": client})
 
 
 stood_in: set = set()
@@ -106,6 +110,21 @@ class Stubs:
                 return run()
             type.__setattr__(ad["cls"], "respond", respond)   # NOOA refuses a plain assignment
 
+    def routing(self, program) -> None:
+        """A dispatcher's turn is a direct client call: it calls route_to with the dispatcher's reply. The dispatcher
+        is the node whose instructions the system prompt holds after its date line."""
+        def make_llm(provider, model, *args, **kwargs):
+            async def acall(messages, tools=None, **kw):
+                instructions = messages[0]["content"].split("\n\n")[1]
+                name = next(ad["name"] for ad in program.AGENTS.values() if ad["cls"]()._node_prompt == instructions)
+                said = self.reply(name, instructions, messages[1]["content"])
+                call = types.SimpleNamespace(id="1", name="route_to", arguments=json.dumps({"target": said}))
+                return types.SimpleNamespace(content="", tool_calls=[call])
+
+            return types.SimpleNamespace(acall=acall)
+
+        program.make_llm = make_llm
+
     async def playbook(self, pb: dict, request: str) -> str:
         status = self.spec.get("playbook", "resolved")
         self.calls.append({"name": pb.get("display", "playbook"), "instructions": "", "input": request})
@@ -117,6 +136,7 @@ def a2a(folder: str, stubs: Stubs):
     workflow = load(os.path.join(folder, "workflow.py"), "workflow")
     common = sys.modules["common"]
     stubs.agents(workflow.AGENTS)
+    stubs.routing(common)
     stand_in("a2a", "a2a.types", "a2a.client", "a2a.helpers", "a2a.helpers.proto_helpers", "uvicorn")
     orchestrator = load(os.path.join(folder, "orchestrator.py"), "orchestrator")
 
@@ -126,7 +146,8 @@ def a2a(folder: str, stubs: Stubs):
         keep = [n for n in tree.body
                 if (isinstance(n, ast.AsyncFunctionDef) and n.name == "run_node")
                 or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "NODE")]
-        ns = {**{k: getattr(common, k) for k in common.__all__}, "W": workflow, "run_playbook_node": stubs.playbook}
+        ns = {**{k: getattr(common, k) for k in common.__all__}, "W": workflow, "run_playbook_node": stubs.playbook,
+              "ROUTED_BY": contextvars.ContextVar("routed_by", default=None)}
         exec(compile(ast.Module(body=keep, type_ignores=[]), "server", "exec"), ns)
         return await ns["run_node"](request, None)
 
@@ -149,6 +170,7 @@ def main() -> None:
         if os.path.isfile(target):
             program = load(target, "program")
             stubs.agents(program.AGENTS)
+            stubs.routing(program)
             program.run_playbook_node = stubs.playbook
             run = program.run_workflow
         else:
@@ -158,6 +180,7 @@ def main() -> None:
             else:
                 program = load(os.path.join(target, "workflow.py"), "workflow")
                 stubs.agents(program.AGENTS)
+                stubs.routing(sys.modules["common"])
                 program.run_playbook_node = stubs.playbook
                 run = program.run_workflow
         answer = asyncio.run(run(spec.get("prompt", "A-PROMPT")))

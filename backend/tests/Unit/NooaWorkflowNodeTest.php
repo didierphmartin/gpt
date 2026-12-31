@@ -37,7 +37,7 @@ final class NooaWorkflowNodeTest extends TestCase
 
     private static function dispatcher(int $id, string $name): array
     {
-        return self::agent($id, $name, 'Route it.', ['agent_type' => 'dispatcher', 'settings' => ['routing_mode' => 'llm']]);
+        return self::agent($id, $name, "Route it, {$name}.", ['agent_type' => 'dispatcher', 'settings' => ['routing_mode' => 'llm']]);
     }
 
     private static function g(array $nodes, array $links, int $wf = 1): array
@@ -239,6 +239,16 @@ final class NooaWorkflowNodeTest extends TestCase
             [5, 'output', 'Out']], [[1, 2], [2, 3], [2, 4], [3, 5], [4, 5]]);
         $runs = $this->assertAsServer(self::expand($a, [self::b()]), ['d' => 'W', 'Writer' => '{instructions}']);
         self::assertSame('B A-PROMPT', $runs['server']['answer']);
+    }
+
+    public function testADispatcherInBThatDoesNotRouteFailsTheRunNamingB(): void
+    {
+        $b = self::wf(20, 'B', [[1, 'start', 'Start'], self::dispatcher(2, 'd'), self::agent(3, 'b_out'), [4, 'output', 'Out']],
+            [[1, 2], [2, 3], [3, 4]]);
+        $a = self::g([[1, 'start', 'Start'], [2, 'workflow', 'W', ['workflow_id' => 20]], [3, 'output', 'Out']], [[1, 2], [2, 3]]);
+        $runs = $this->assertAsServer(self::expand($a, [$b]), ['d' => 'nobody']);
+        self::assertSame('Workflow "B" failed at "d": dispatcher "d" did not route the request. '
+            . 'Expected a route_to call with target in [b_out].', $runs['server']['error']);
     }
 
     public function testAStopLineInBFailsTheRunNamingB(): void

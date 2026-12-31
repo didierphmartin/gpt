@@ -134,7 +134,7 @@ def test_two_outputs_on_alternative_branches(tmp_path):
         assert _answer(tmp_path, code, {'route': '3'}) == 'answer of 3', layout
         assert _answer(tmp_path, code, {'route': '4'}) == 'answer of 4', layout
         assert _answer(tmp_path, code, {'route': '3', 'texts': {'3': ''}}) == '', layout
-        assert _answer(tmp_path, code, {}) == 'Error: not routed', layout
+        assert _answer(tmp_path, code, {}) == 'Not classified: not routed', layout
 
 
 def _playbook_and_agent(pb: str, b: str, join: bool = False) -> dict:

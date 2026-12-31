@@ -389,6 +389,13 @@ PY, 'the A2A run_node');
     for layer in GRAPH["layers"]:
 
 PY, 'the A2A layer loop');
+        // A dispatcher that fails inside a step reaches main() worded as the step's failure: the same line, no traceback.
+        if (WorkflowGraphAnalyzer::dispatchMenus($analyzed)['menus'] !== []) {
+            $code = self::replaceOnce($code, "    except DispatcherFailed as e:\n",
+                "    except RuntimeError as e:\n"
+                . "        if not (isinstance(e, DispatcherFailed) or isinstance(e.__cause__, DispatcherFailed)):\n"
+                . "            raise\n", "the A2A main");
+        }
         // After the walk: a used workflow that never reached its exit fails the run.
         return self::replaceOnce($code, "            out[nid] = {\"source\": nodes[nid][\"name\"], \"text\": text}\n",
             "            out[nid] = {\"source\": nodes[nid][\"name\"], \"text\": text}\n"

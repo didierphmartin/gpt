@@ -166,6 +166,8 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
         steps = NOOAWorkflowSteps.steps(analyzed)
         runNode = (cls._withOutputSchema(T._class__A2A_RUN_NODE, 'the A2A run_node') if cls._schemaNodes(analyzed)
                    else T._class__A2A_RUN_NODE)
+        if WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']:
+            runNode = cls._withA2ADispatch(runNode)
         if NOOAWorkflowSteps.fillsAnyPrompt(analyzed):
             runNode = NOOAWorkflowSteps.a2aRunNode(runNode)
         runNodes = {k: runNode for k in CompiledA2AEmit.layout(analyzed)}
@@ -183,7 +185,7 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
         startId = php_strval(_first(analyzed.get('startNodeId'), ''))
         outputs = cls._severalOutputs(analyzed, lambda p: p == startId or p in layout or p in steps)
         if steps:
-            pkg['files'] = [{'code': NOOAWorkflowSteps.orchestrator(f['code'], cls._a2aGraph(analyzed, layout)),
+            pkg['files'] = [{'code': NOOAWorkflowSteps.orchestrator(f['code'], analyzed, cls._a2aGraph(analyzed, layout)),
                              **{k: v for k, v in f.items() if k != 'code'}}
                             if f['path'] == 'orchestrator.py' else f for f in pkg['files']]
             pkg['files'] = NOOAWorkflowSteps.withReadme(pkg['files'], analyzed)
@@ -330,6 +332,29 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
             block = block.replace(anchor, with_)
         return block
 
+    @staticmethod
+    def _withA2ADispatch(runNode: str) -> str:
+        """The A2A run_node of a workflow with a dispatcher: who chose this node, and a dispatcher's own turn."""
+        anchor = '    if NODE["kind"] == "playbook":\n'
+        if runNode.count(anchor) != 1:
+            raise RuntimeError('NOOA: the A2A run_node no longer matches')
+        return runNode.replace(anchor, T.withA2ADispatch__ret + anchor)
+
+    @staticmethod
+    def _packageCli(analyzed: dict, cliHooks: str) -> str:
+        """The package's listener and CLI; with a dispatcher, its failure ends a one-off run like the single file's."""
+        cli = CompiledRuntimeEmit.packageListenBlock(cliHooks)
+        if not WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus']:
+            return cli
+        anchor = '        except ErrorExitTaken as e:\n'
+        if cli.count(anchor) != 1:
+            raise RuntimeError("NOOA: the package CLI's error handling no longer matches")
+        return cli.replace(anchor,
+                           '        except RuntimeError as e:   # a dispatcher that failed (in a workflow step too): no traceback\n'
+                           '            if not (isinstance(e, DispatcherFailed) or isinstance(e.__cause__, DispatcherFailed)):\n'
+                           '                raise\n'
+                           '            sys.exit(1 if a.quiet else "\\n=== WORKFLOW STOPPED ===\\n" + str(e))\n' + anchor)
+
     def generatePackage(self, workflowId: int, userId: str | None = None) -> dict:
         """The compiled package: the same script, plus the run server that makes it conversational."""
         wf = self.workflowRepo.findById(workflowId)
@@ -448,8 +473,9 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
         if hasMenus:
             parts.append(banner('DISPATCHER',
                                 'run_dispatcher(): a dispatcher node\'s outgoing edges are a MENU,',
-                                'not a fan-out. The node names ONE child; only that child runs,',
-                                'and it receives the incoming task plus the dispatcher\'s notes.'))
+                                'not a fan-out. One forced route_to call names ONE child; only that',
+                                'child runs, on the dispatcher\'s input plus its notes. No route, or',
+                                'a model that fails, fails the run.'))
             parts.append(T.dispatcherBlock__ret)
         if not php_empty(analyzed.get('playbooks')):
             parts.append(banner('PLAYBOOK NODES',
@@ -494,7 +520,7 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
                             'dispatcher, a code node with several exits), its choice leads here.',
                             'The Output node merges what reached it verbatim (no model pass).'))
         parts.append(cls._mainBlock(analyzed, hasDocs))
-        parts.append(CompiledRuntimeEmit.packageListenBlock(T.nooaParts__ret)
+        parts.append(cls._packageCli(analyzed, T.nooaParts__ret)
                      if not php_empty(analyzed.get('package')) else T.entryBlock__ret)
         return parts[:workflowFrom], parts[workflowFrom:]
 
@@ -718,6 +744,8 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
         catalog = analyzed.get('usedCatalog') or {}
         out = []
         docById = {dn['id']: dn for dn in PlaybookEmit.docNodes(analyzed)}
+        # The nodes on a dispatcher's menu: their system prompt ends with who sent them the request.
+        chosen = {php_strval(t['id']) for menu in WorkflowGraphAnalyzer.dispatchMenus(analyzed)['menus'].values() for t in menu}
         # A schema node's answer type (<Class>Answer) and, with skills, its last step's class (<Class>FinalStep).
         schemaNodes = NOOAGenerator._schemaNodes(analyzed)
         taken = set(classNames.values()) | {'OutputSchema', 'SkillStepAgent'}
@@ -772,6 +800,7 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
                          + f', {maxT}, {temp}, {think})):')
             # NOOA reads the class docstring as a template ({expr} is evaluated, a lone brace crashes) and Python
             # dedents it: the docstring only names the attribute that holds the prompt.
+            docAt = len(lines)
             if NOOAWorkflowSteps.fillsPrompt(analyzed, id_):
                 lines.extend(NOOAWorkflowSteps.filledPromptLines(prompt))
             else:
@@ -779,6 +808,13 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
                 lines.append('')
                 lines.append('    # The system prompt, as written in the node form (the docstring above is how NOOA reads it).')
                 lines.append('    _node_prompt = ' + py_str(prompt))
+            if id_ in chosen:
+                lines[docAt] = '    "{self._routed_prompt}"'
+                lines += ['',
+                          '    # When a dispatcher chose this node, its instructions end with who sent the request.',
+                          '    @property',
+                          '    def _routed_prompt(self) -> str:',
+                          '        return self._node_prompt + ROUTED_WORDS.get()']
             if hasMcp and serverUrls:
                 lines.append('')
                 lines.append('    # MCP server(s) selected for this node (tools via self).')
@@ -1013,6 +1049,8 @@ class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitH
         head = py.index('#--END-DISPATCH--')
         route = py[:head]
         py = py[head + len('#--END-DISPATCH--\n\n\n'):]
+        py = cut(py, '    #--NOTES--', '    #--END-NOTES--', hasDispatch)
+        py = cut(py, '        #--ROUTED--', '        #--END-ROUTED--', hasDispatch)
         py = cut(py, '            #--DISPATCH--', '            #--END-DISPATCH-CASE--', hasDispatch)
         py = cut(py, '            #--CODE--', '            #--END-CODE--', hasCode)
         py = cut(py, '    #--ONE-OUTPUT--', '    #--END-ONE-OUTPUT--', not severalOutputs)

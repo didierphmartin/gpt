@@ -3,7 +3,7 @@
 # ruff: noqa
 # fmt: off
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:197
+# backend/src/AgentTeam/Services/NOOAGenerator.php:260
 withPlaybookFailure__rule = r'''                unrouted = res["text"]
         if res["status"] == "failed":   # a playbook did not resolve
             if nid not in WITH_EXITS:   # without exits, it fails the run
@@ -13,7 +13,7 @@ withPlaybookFailure__rule = r'''                unrouted = res["text"]
         return res["text"]
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:241
+# backend/src/AgentTeam/Services/NOOAGenerator.php:304
 withSeveralOutputs__pick = r'''    answers = []
     for oid, parents in outputs:
         merge = [p for p in parents if p in out and (p not in routes or oid in routes[p])]
@@ -23,7 +23,7 @@ withSeveralOutputs__pick = r'''    answers = []
     return next((a for a in answers if a), "") or unrouted
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:270
+# backend/src/AgentTeam/Services/NOOAGenerator.php:333
 withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     # GitHub Copilot: every model client goes through copilot_bridge.py, in this program folder, started once per run.
     import importlib.util as _importlib_util
@@ -34,7 +34,7 @@ withCopilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     del _importlib_util, _copilot_spec, _copilot_bridge
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:299
+# backend/src/AgentTeam/Services/NOOAGenerator.php:362
 withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n = r'''        base = os.environ.get(env_key.replace("_API_KEY", "_BASE_URL")) or base
         if p == "copilot" and not base:
             # Without a base the client would call OpenAI's own endpoint: a Copilot program never does.
@@ -47,7 +47,7 @@ withCopilotClient____________________________________api_key_os_environ_get_env_
                                   api_key="copilot" if p == "copilot" else os.environ.get(env_key), **kwargs)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:333
+# backend/src/AgentTeam/Services/NOOAGenerator.php:396
 withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_ = r'''        case "copilot":
             # GitHub Copilot: OpenAI-compatible, through the bridge this program started (COPILOT_BASE_URL).
             if not os.environ.get("COPILOT_BASE_URL"):
@@ -61,26 +61,33 @@ withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n______
             raise RuntimeError(
                 f"Unknown provider {provider!r}. Supported:'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:360
+# backend/src/AgentTeam/Services/NOOAGenerator.php:423
 _class__A2A_RUN_NODE = r'''async def run_node(request_text: str, trace) -> dict:
     """Run this server's node on NOOA: an agent's class on the request (then its skills), a dispatcher's
-    choice (its decision model, else the chooser model), a playbook's interpreter."""
+    choice (its decision model, else one forced route_to call), a playbook's interpreter."""
     nid = NODE["id"]
     if NODE["kind"] == "playbook":
         text = await run_playbook_node(PLAYBOOKS[nid], request_text)
         status = "ok" if text.endswith("[playbook run: resolved]") else "failed"
         return {"text": text, "route": "", "notes": "", "status": status}
-    if NODE["kind"] == "dispatcher":
-        chosen, text, _not_classified = await W._route_dispatcher(nid, [("Request", request_text)], request_text,
-                                                                  NODE["menu"])
-        return {"text": text, "route": chosen or "", "notes": "", "status": "ok" if chosen else "unrouted"}
     ad = AGENTS[nid]
     text = str(await ad["cls"]().respond(request_text) or "")
     for skill in ad.get("skills", []):
         text = await run_skill(skill, text, request_text, ad)
     return {"text": text, "route": "", "notes": "", "status": "ok"}'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:557
+# backend/src/AgentTeam/Services/NOOAGenerator.php:446
+withA2ADispatch__ret = r'''    routed = ROUTED_BY.get()   # (dispatcher name, its notes) when a dispatcher chose this node
+    ROUTED_WORDS.set("\n\n" + _routed_words(routed[0], NODE["display"], routed[1]) if routed else "")
+    if NODE["kind"] == "dispatcher":
+        try:   # the request is already the dispatcher's task, as the orchestrator words it
+            chosen, text, notes, _not_classified = await W._route_dispatcher(nid, request_text, NODE["menu"])
+        except DispatcherFailed as e:   # the orchestrator fails the run with it
+            return {"text": str(e), "route": "", "notes": "", "status": "error"}
+        return {"text": text, "route": chosen or "", "notes": notes, "status": "ok" if chosen else "unrouted"}
+'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:649
 nooaParts__ret = r'''def _cli_begin(prompt: str) -> None:
     """Before a one-off CLI run (not --quiet): the banner and the liveness heartbeat."""
     Progress.begin(prompt)
@@ -92,7 +99,7 @@ def _cli_end(output: str) -> None:
     Progress.summary(len(output), None)
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:619
+# backend/src/AgentTeam/Services/NOOAGenerator.php:729
 mlflowTracingBlock__ret = r'''class MlflowTracing:
     """The workflow's "MLflow tracing" setting: with MLFLOW_TRACKING_URI set, this program's agent runs, LLM calls and tool calls go to
     that MLflow server as OpenTelemetry spans, in the experiment MLFLOW_EXPERIMENT_NAME (default: the workflow's
@@ -134,7 +141,7 @@ mlflowTracingBlock__ret = r'''class MlflowTracing:
 
 '''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:666
+# backend/src/AgentTeam/Services/NOOAGenerator.php:776
 dataFlowDoc__ret = r'''NOOA (github.com/NVIDIA-NeMo/labs-OO-Agents) has no graph API -- agents are
 plain Python classes and orchestration is ordinary asyncio code. Every editor
 agent node below is one `class <Node>(Agent, llm=...)`: _node_prompt
@@ -162,7 +169,7 @@ round from the running transcript of tool calls, and that transcript IS
 the node output. Its gates are answered by the host, the console, or
 PLAYBOOK_GATE_MODE (see PLAYBOOK RUNTIME).'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:757
+# backend/src/AgentTeam/Services/NOOAGenerator.php:867
 llmFactoryBlock__ret = r'''# provider -> (env var for the API key, base_url or None for the default)
 # <PREFIX>_BASE_URL in .env overrides the base_url (see make_llm);
 # litellm reads ANTHROPIC_BASE_URL for Claude itself.
@@ -230,7 +237,7 @@ def make_llm(provider, model, max_tokens, temperature, thinking=None):
         return get_llm_client(str(model), api_key=os.environ.get(env_key), **kwargs)
     raise RuntimeError(f"Unknown provider {provider!r} for model {model!r}")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:838
+# backend/src/AgentTeam/Services/NOOAGenerator.php:948
 mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
     """The MCP endpoint for a registered server: the first of _mcp_candidates(live URL)
     that answers 'initialize' with JSON-RPC; the last candidate when none does."""
@@ -248,7 +255,7 @@ mcpEndpointFn__ret = r'''def _mcp_endpoint(server_url: str) -> str:
             pass
     return candidates[-1]'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:893
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1003
 skillBlock__nooaSpecific = r'''
 
 class SkillStepAgent(Agent):
@@ -328,7 +335,7 @@ async def run_skill(skill, prior, request, ad):
         return prior
     return text'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:983
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1093
 progressBlock__ret = r'''class Progress:
     """Console liveness for the whole run (compact ProgressReporter)."""
 
@@ -417,7 +424,7 @@ progressBlock__ret = r'''class Progress:
                   "settings) — the output is printed above.", flush=True)
         print("=" * 74, flush=True)'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1152
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1262
 outputSchemaBlock__ret = r'''    @staticmethod
     async def skill_step(skill, prior, request, ad) -> str:
         """One skill step of a node. Without a schema, or before the last step, it is run_skill. The LAST step of a
@@ -454,7 +461,7 @@ outputSchemaBlock__ret = r'''    @staticmethod
             return produced[-1]
         return answer'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1189
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1299
 outputSchemaBlock__ret_2 = r'''import contextvars
 from typing import Annotated, Any
 
@@ -510,7 +517,7 @@ class OutputSchema:
             return str(await ad["cls"]().respond(prompt) or "")
         return await OutputSchema.answer(ad, ad["cls"]().respond(prompt))'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1446
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1577
 runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         _sd = _skill.get("dir") or "inline"
         Progress.note(f"{name}: running skill {_sd!r}…")
@@ -519,80 +526,131 @@ runnerBlock__ret = r'''    for _skill in ad.get("skills", []):
         Progress.note(f"{name}: skill {_sd!r} done — {len(text)} chars "
                       f"in {time.monotonic() - _ts0:.1f}s")'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1506
-dispatcherBlock__ret = (
-    'async def run_dispatcher(node_id, parent_texts, request, menu):\n'
-    '    """Pick ONE child from `menu` ([(child_id, display_name), ...]).\n'
-    '\n'
-    '    Returns (chosen_id | None, text). `text` is this node\'s output --\n'
-    '    the incoming task plus the dispatcher\'s notes -- and becomes the\n'
-    '    chosen child\'s parent input, exactly as the other targets do it.\n'
-    '    """\n'
-    '    ad = AGENTS[node_id]\n'
-    '    name = str(ad["name"])\n'
-    '    names = [n for _, n in menu]\n'
-    '    task = "\\n\\n".join(t for src, t in parent_texts if t and src != "Start") or str(request)\n'
-    '    Progress.node_start(name, "dispatcher — choosing one of: " + " | ".join(names))\n'
-    '    ask = "\\n".join([\n'
-    '        "Current date: " + time.strftime("%Y-%m-%d") + ".",\n'
-    '        "",\n'
-    '        \'Original user request: "\' + str(request) + \'"\',\n'
-    '        "",\n'
-    '        "Incoming task:",\n'
-    '        "",\n'
-    '        task,\n'
-    '        "",\n'
-    '        "You are a DISPATCHER. Hand this request to EXACTLY ONE of these agents:",\n'
-    '        "",\n'
-    '        *["  - " + n for n in names],\n'
-    '        "",\n'
-    '        "Reply with the chosen agent\'s name ALONE on the first line, copied"\n'
-    '        " exactly from the list above. Any notes for that agent go on the",\n'
-    '        "following lines. Do not answer the request yourself.",\n'
-    '    ])\n'
-    '    reply = str(await ad["cls"]().respond(ask) or "")\n'
-    '    lines = [ln.strip() for ln in reply.strip().splitlines()]\n'
-    '    first = lines[0].strip(\' "\\\'*`#:-\').lower() if lines else ""\n'
-    '    chosen = None\n'
-    '    for cid, nm in menu:\n'
-    '        if nm.strip().lower() == first:\n'
-    '            chosen = (cid, nm)\n'
-    '            break\n'
-    '    if chosen is None:\n'
-    '        # The model wrapped the name in a sentence. Accept the first menu\n'
-    '        # entry that appears anywhere in the reply before giving up -- a\n'
-    '        # usable answer buried in prose is still an answer, and refusing\n'
-    '        # it would end the run over formatting.\n'
-    '        low = reply.lower()\n'
-    '        hits = [(low.index(nm.strip().lower()), cid, nm)\n'
-    '                for cid, nm in menu if nm.strip().lower() in low]\n'
-    '        if hits:\n'
-    '            _, cid, nm = min(hits)\n'
-    '            chosen = (cid, nm)\n'
-    '    notes = "\\n".join(lines[1:]).strip()\n'
-    '    if chosen is None:\n'
-    '        msg = (f"Error: dispatcher {name!r} did not route the request. "\n'
-    '               f"Expected one of: {\', \'.join(names)}.")\n'
-    '        Progress.note(msg)\n'
-    '        return None, msg\n'
-    '    Progress.node_done(name, len(reply))\n'
-    '    Progress.note(f"{name}: routed to {chosen[1]!r}"\n'
-    '                  + (f" — notes: {notes[:120]!r}" if notes else ""))\n'
-    '    return chosen[0], task + (f"\\n\\n## Dispatcher notes\\n{notes}" if notes else "")'
-)
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1632
+dispatcherBlock__ret = r'''import contextvars
+from typing import Annotated
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1686
-driverBlock__py = r'''async def _route_dispatcher(nid: str, parent_texts: list, request: str, menu: list):
-    """(chosen child id | None, this node's text, not_classified): its decision model (Jev...) when its routing
-    names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified;
-    any other failure stops the branch (Error) -- else the model chooser (run_dispatcher)."""
+from pydantic import WithJsonSchema, create_model
+from nooa.unifiedllm.unifiedllm import Tool
+
+# The routed-request words ending the instructions of the node a dispatcher chose ("" for any other node).
+ROUTED_WORDS = contextvars.ContextVar("routed_words", default="")
+
+
+class DispatcherFailed(RuntimeError):
+    """A dispatcher that chose no branch, or whose model or decision model failed: the run fails with its message."""
+
+
+def _routed_words(sender: str, name: str, notes: str) -> str:
+    """What the chosen child's instructions end with (the server's routedPrompt)."""
+    return ("## Routed request\n"
+            f'The dispatcher "{sender}" reviewed this request and routed it to you, "{name}", '
+            f'because it falls under your responsibility. Handle it yourself as "{name}". '
+            "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+            + (f"\nNotes from the dispatcher: {notes}" if notes else ""))
+
+
+def _routing_prompt(names: list) -> str:
+    """The routing rules a dispatcher's instructions end with (the server's DispatchRouting::promptBlock)."""
+    return ("## Routing\n"
+            "You are a dispatcher. Your only job is to decide which ONE of these agents should handle the request:\n"
+            + "\n".join(f"  - {n}" for n in names) + "\n"
+            "Read the request, then call the route_to function with target set to that agent's exact name "
+            "(optionally add notes). You MUST call route_to — answering in prose does not route the request. "
+            "Never call it more than once.")
+
+
+def _route_tool(names: list) -> Tool:
+    """A dispatcher's only tool, over its menu's names (the server's DispatchRouting::toolDefinition). Nothing
+    calls it: the call itself is the choice."""
+    target = {"type": "string", "enum": names,
+              "description": "Name of the agent to route to. MUST be one of the listed values."}
+    notes = {"type": "string",
+             "description": "Optional short note for the target agent (what you understood, what to focus on)."}
+    return Tool(
+        name="route_to",
+        description=("REQUIRED tool to hand the request to exactly one downstream agent. "
+                     "Pick the agent whose role matches the request. Available targets: " + ", ".join(names)
+                     + ". The chosen agent receives the original request, plus your notes."),
+        callable=None,
+        parameters_model=create_model("route_to", target=(Annotated[str, WithJsonSchema(target)], ...),
+                                      notes=(Annotated[str, WithJsonSchema(notes)], "")))
+
+
+def _dispatch_task(parents: list, request: str) -> str:
+    """A dispatcher's input, as the interpreter words it: "Do your job on the following input:" and its parents'
+    outputs under "## <name>", or the request alone when only Start led here. `parents`: (name, text) of those
+    that ran, Start aside; a workflow step's entry has no name."""
+    parts = [(name, text) for name, text in parents if text.strip()]
+    if not any(name for name, _ in parts):
+        return "\n\n".join(text for _, text in parts) or str(request)
+    return "Do your job on the following input:\n\n" + "\n\n".join(
+        f"## {name}\n{text}" if name else text for name, text in parts)
+
+
+async def _route_turn(ad: dict, instructions: str, task: str, menu: list) -> tuple:
+    """One model turn forced to call route_to: (child id, its notes), or (None, "") when no call names a menu
+    target."""
+    names = [n for _, n in menu]
+    match (ad["provider"] or "").lower():
+        case "grok" | "deepseek":   # they ignore a named function
+            choice = "required"
+        case _:
+            choice = {"type": "function", "function": {"name": "route_to"}}
+    llm = make_llm(ad["provider"], ad["model"], ad["max_tokens"], ad["temperature"], ad.get("thinking"))
+    system = (f"Current date: {time.strftime('%Y-%m-%d')}. Treat this as 'now'.\n\n"
+              + instructions.rstrip() + "\n\n" + _routing_prompt(names))
+    # route_to is the only tool: this turn decides a route, it does not do the work.
+    reply = await llm.acall([{"role": "system", "content": system}, {"role": "user", "content": task}],
+                            tools=[_route_tool(names)], tool_choice=choice)
+    for call in reply.tool_calls:
+        if call.name != "route_to":
+            continue
+        try:
+            args = json.loads(call.arguments or "{}")
+        except ValueError:
+            continue
+        if not isinstance(args, dict):
+            continue
+        want = str(args.get("target", "")).strip().lower()
+        chosen = next((c for c, n in menu if n.strip().lower() == want), None)
+        if chosen is not None:
+            return chosen, str(args.get("notes") or "").strip()
+    return None, ""
+
+
+async def run_dispatcher(node_id, task, menu):
+    """A dispatcher's LLM choice from `menu` ([(child_id, display_name), ...]): (child id, notes). No call naming
+    a menu target, or a model that fails, raises DispatcherFailed."""
+    ad = AGENTS[node_id]
+    name = str(ad["name"])
+    names = [n for _, n in menu]
+    Progress.node_start(name, "dispatcher — choosing one of: " + " | ".join(names))
+    instructions = ad["cls"]()._node_prompt.rstrip() + ROUTED_WORDS.get()   # a chosen dispatcher knows who sent it
+    try:
+        chosen, notes = await _route_turn(ad, instructions, task, menu)
+    except Exception as e:   # no key, a timeout: the run fails with this error
+        raise DispatcherFailed(f"Error: {str(e) or type(e).__name__}") from None
+    if chosen is None:
+        raise DispatcherFailed(f'Error: dispatcher "{name}" did not route the request. '
+                               f"Expected a route_to call with target in [{', '.join(names)}].")
+    return chosen, notes'''
+
+# backend/src/AgentTeam/Services/NOOAGenerator.php:1869
+driverBlock__py = r'''async def _route_dispatcher(nid: str, task: str, menu: list):
+    """(chosen child id | None, this node's text, its notes, not_classified): its decision model (Jev...) when its
+    routing names one -- no LLM turn; unclear / low confidence -> the unclear branch when set, else Not classified
+    (no child, the reason as the text) -- else the model's forced route_to call (run_dispatcher). No choice for any
+    other reason raises DispatcherFailed."""
     dec = DECISIONS.get(nid, {})
     key = _decision_mode(dec)
-    if key == "llm":
-        chosen, text = await run_dispatcher(nid, parent_texts, request, [tuple(m) for m in menu])
-        return chosen, text, False
     name = GRAPH["nodes"][nid]["name"]
-    task = "\n\n".join(t for src, t in parent_texts if t and src != "Start") or str(request)
+    if key == "llm":
+        chosen, notes = await run_dispatcher(nid, task, [tuple(m) for m in menu])
+        text = task + (f"\n\n## Dispatcher notes\n{notes}" if notes else "")
+        Progress.node_done(name, len(text))
+        Progress.note(f"{name}: routed to {dict(menu)[chosen]!r}" + (f" — notes: {notes[:120]!r}" if notes else ""))
+        return chosen, text, notes, False
     targets = [{"id": c, "name": n, "description": ""} for c, n in menu]
     router = _decision_router(dec, key)
     Progress.node_start(name, f"dispatcher — {key} chooses one of: " + " | ".join(n for _, n in menu))
@@ -619,10 +677,12 @@ driverBlock__py = r'''async def _route_dispatcher(nid: str, parent_texts: list, 
     if chosen is None:
         msg = (f'{"Not classified" if not_classified else "Error"}: dispatcher "{name}" did not route the request '
                f"({key}: {res.outcome}: {res.reason}).")
+        if not not_classified:
+            raise DispatcherFailed(msg)
         Progress.note(msg)
-        return None, msg, not_classified
+        return None, msg, "", True
     Progress.node_done(name, len(task))
-    return chosen, task, False
+    return chosen, task, "", False
 #--END-DISPATCH--
 
 
@@ -638,6 +698,9 @@ async def _run_graph(prompt: str) -> str:
     out = {GRAPH["start"]: ("Start", prompt)}   # node id -> (name, text): the nodes that ran
     routes = {}   # routing node id -> the child ids its choice lets run
     tasks = {}    # dispatcher id -> its own input: what a code branch below it receives
+    #--NOTES--
+    route_notes = {}   # dispatcher id -> the notes of its route
+    #--END-NOTES--
 
     def reached(nid: str) -> bool:
         return any(p in out and (p not in routes or nid in routes[p]) for p in nodes[nid]["parents"])
@@ -646,6 +709,10 @@ async def _run_graph(prompt: str) -> str:
         node = nodes[nid]
         name = node["name"]
         parent_texts = [out[p] for p in node["parents"] if p in out]
+        #--ROUTED--
+        ROUTED_WORDS.set(next(("\n\n" + _routed_words(nodes[p]["name"], name, route_notes.get(p, "")) for p in node["parents"]
+                               if p in out and nodes.get(p, {}).get("kind") == "dispatcher" and nid in routes.get(p, ())), ""))
+        #--END-ROUTED--
         match node["kind"]:
             case "agent":
                 _rec_start(nid)
@@ -667,16 +734,21 @@ async def _run_graph(prompt: str) -> str:
             #--DISPATCH--
             case "dispatcher":
                 tasks[nid] = "\n\n".join(t for src, t in parent_texts if t and src != "Start") or prompt
+                given = [("" if nodes.get(p, {}).get("kind") == "entry" else out[p][0], out[p][1]) for p in node["parents"]
+                         if p != GRAPH["start"] and p in out and (p not in routes or nid in routes[p])]
                 _rec_node_start(nid, name, "agent")
-                chosen, text, not_classified = await _route_dispatcher(nid, parent_texts, prompt, node["menu"])
+                try:
+                    chosen, text, notes, _ = await _route_dispatcher(nid, _dispatch_task(given, prompt), node["menu"])
+                except DispatcherFailed as e:
+                    _rec_node_complete(nid, name, "agent", success=False, output=str(e), error=str(e))
+                    raise
                 routes[nid] = {chosen} if chosen else set()
-                if not chosen:
-                    _RUN["unrouted"] = text
                 if chosen:
+                    route_notes[nid] = notes
                     _rec_node_complete(nid, name, "agent", output=text, route={"id": chosen, "name": dict(node["menu"])[chosen]})
-                else:
-                    _rec_node_complete(nid, name, "agent", success=not_classified, output=text,
-                                       **({} if not_classified else {"error": text}))
+                else:   # Not classified: the run succeeds, with it as the answer
+                    _RUN["unrouted"] = text
+                    _rec_node_complete(nid, name, "agent", output=text)
             #--END-DISPATCH-CASE--
             #--CODE--
             case "code":
@@ -751,7 +823,7 @@ async def _run_graph(prompt: str) -> str:
     return next((a for a in answers if a), "") or _RUN["unrouted"]
     #--END-SEVERAL-OUTPUTS--'''
 
-# backend/src/AgentTeam/Services/NOOAGenerator.php:1880
+# backend/src/AgentTeam/Services/NOOAGenerator.php:2085
 entryBlock__ret = r'''# ============================== CLI ENTRY =================================
 # Run the workflow from the command line. The prompt is taken from the CLI
 # arguments (space-joined) or falls back to DEFAULT_PROMPT baked from the
@@ -794,7 +866,8 @@ SHA256 = {
     'withCopilotBridgeStart__ret': '5715dd969a3fc61739980c150a5e4ef1add681425d856a3289dd024553271854',
     'withCopilotClient____________________________________api_key_os_environ_get_env_key_____kwargs__n': 'e9287ecf69733c7c7f773beabce0ae985c90ada6cec2ea62d4a4451a7c4266a4',
     'withCopilotPlaybookArm__________case____n____________raise_RuntimeError__n________________f__Unknown_provider__provider_r___Supported_': '0973d3fff1c5ac7af91f22d934945abfebf48acbd868b927558dc47dc095b389',
-    '_class__A2A_RUN_NODE': '1ab306ac03cb586813abcd12abc02a7574c3edb48968380b132129c4553fd27c',
+    '_class__A2A_RUN_NODE': '4f0a928c01035ec852cadfb04dba9e89e139c9ca86a1c4ee4c2943a40f913888',
+    'withA2ADispatch__ret': '04b79b9d3cea7739cecd0e2fcb196eac819afddb6fc5b0add166866834d255c0',
     'nooaParts__ret': 'ab8dc732e8dac10208772742fed0e158058cc2445a08fc3000c70601decdc994',
     'mlflowTracingBlock__ret': '33d635dc381825a47a7a538a976dc13976947b1b01375485e3a7a4d7cdeefa47',
     'dataFlowDoc__ret': '7b82d410cf6203c46c587fe35e7a8e71b22bba980fb548137d7690c07d3a2928',
@@ -805,7 +878,7 @@ SHA256 = {
     'outputSchemaBlock__ret': '9192f175fe883ae18e07fa219c914a59b5f92cc55c469932edf79f78d92d1b20',
     'outputSchemaBlock__ret_2': '7a5bd231a69d0eca18516149d056c2c54032d3714f894fa698766d681bc0c890',
     'runnerBlock__ret': 'cd2f00e0b6eda5604ad7f258ef9b0b9cb7e4fbc1e48bcde3e78bd605bab8874e',
-    'dispatcherBlock__ret': 'c17443150064eacb4aa694b5ada3f6c2f27b20b8e9d0169686d714e87a83f426',
-    'driverBlock__py': 'cf1ea8af31edeb42510c01b5ce5343bd736e6c2fdbce592f259660f95040452a',
+    'dispatcherBlock__ret': 'f3f3994e629f4a79ad2d74bd768836ebef5556ce6d01cd4f74bb2d2125703c7a',
+    'driverBlock__py': 'ac78504664a80c5826f9cf8e1970f77f466928ac4bfc8a2c02915fe9931f3eb6',
     'entryBlock__ret': 'f2f03137a5633a296e6604a1068a7b4ceeefa43c877fe9e325dd4ebfda9ed386',
 }

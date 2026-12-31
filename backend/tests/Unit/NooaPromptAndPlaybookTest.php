@@ -109,7 +109,7 @@ final class NooaPromptAndPlaybookTest extends TestCase
             $this->assertSame('answer of 3', self::answer($code, ['route' => '3']), $layout);
             $this->assertSame('answer of 4', self::answer($code, ['route' => '4']), $layout);
             $this->assertSame('', self::answer($code, ['route' => '3', 'texts' => ['3' => '']]), $layout);
-            $this->assertSame('Error: not routed', self::answer($code, []), $layout);
+            $this->assertSame('Not classified: not routed', self::answer($code, []), $layout);
         }
     }
 
