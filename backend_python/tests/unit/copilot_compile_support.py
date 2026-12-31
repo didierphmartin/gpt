@@ -1,8 +1,8 @@
 """Shared by the Copilot compile tests (ports of backend/tests/Unit/{CopilotCompile,LangGraphCopilot,AdkCopilot,
 MafCopilot,NooaCopilot}Test.php): the relay workflow (Start -> Writer (claude) -> Editor (openai) -> Output) and the
 playbook workflow (Start -> PB (deepseek "fake-pb", one #Request Approval) -> Output) as compiler fixtures
-(tests/fixtures/compiler/copilot/, compiled by PHP through php_compile.php too), compiled in memory; the README
-K-22 mask; the keys-mode snapshot check; and the opt-in E2E plumbing (the fake OpenAI-compatible model,
+(tests/fixtures/compiler/copilot/, compiled by PHP through php_compile.php too), compiled in memory; the keys-mode
+snapshot check; and the opt-in E2E plumbing (the fake OpenAI-compatible model,
 backend/tests/fixtures/fake_mcp_server.py's /chat/completions; no real Copilot is ever called).
 """
 from __future__ import annotations
@@ -78,28 +78,6 @@ def stamp(files: dict) -> dict:
     return {p: _VERSION.sub(r'\g<1>YYYYMMDD', _GENERATED.sub(r'\1', c)) for p, c in files.items()}
 
 
-def without_k22(readme: str) -> str:
-    """PHP's README less "What this workflow does" and the "This folder" heading (README docs, K-22 in
-    docs/backend-parity-tracker.md: not in the Python README yet, before and after Copilot mode alike).
-    COPILOT_README_FULL=1 keeps it whole."""
-    if os.environ.get('COPILOT_README_FULL') == '1':
-        return readme
-    L = readme.split('\n')
-    out = []
-    i = 0
-    while i < len(L):
-        if L[i] == '## What this workflow does':
-            while i < len(L) and L[i] != '## This folder':
-                i += 1
-        if i < len(L) and L[i] == '## This folder' and i + 1 < len(L) and L[i + 1] == '':
-            i += 2
-            continue
-        if i < len(L):
-            out.append(L[i])
-        i += 1
-    return '\n'.join(out)
-
-
 def sha256(s: str) -> str:
     return hashlib.sha256(s.encode('utf-8')).hexdigest()
 
@@ -107,7 +85,7 @@ def sha256(s: str) -> str:
 def assert_keys_snapshot(target: str, form: str, files: dict) -> None:
     """testKeysModeUnchanged's snapshot (backend/tests/fixtures/<target>_keys_before_copilot.json: PHP's sha256 of
     each keys-mode file of the relay workflow, date-normalised, taken before Copilot mode existed). README.md is
-    left out: the Python README lacks "What this workflow does" (K-22), before and after Copilot mode alike."""
+    left out: its snapshot predates "What this workflow does"."""
     want = json.loads((PHP_FIXTURES / f'{target}_keys_before_copilot.json').read_text(encoding='utf-8'))[form]
     got = {p: sha256(c) for p, c in stamp(files).items()}
     assert list(got) == list(want), f'{form}: same files, same order'

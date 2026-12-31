@@ -8,9 +8,8 @@ Two inputs, both compiled by the PHP reference and by the Python port:
 - the analyses of tests/fixtures/compiler/schema_analyzed_cases.json (the PHP *OutputSchemaTest.php shapes, with
   several skill steps per node), through php_emit_analyzed.php: emit*(), packageFiles(), a2aPackage().
 
-Every emitted file must be identical byte for byte, or both must fail with the same message. README.md is left
-out: the compiled README's "What this workflow does" section is not ported to Python yet (it differs for every
-workflow, with or without a schema). Skipped when no PHP binary is available.
+Every emitted file must be identical byte for byte, or both must fail with the same message.
+Skipped when no PHP binary is available.
 """
 from __future__ import annotations
 
@@ -42,10 +41,6 @@ def _utc(monkeypatch):
     monkeypatch.setenv('PHP_TIMEZONE', 'UTC')
 
 
-def _without_readme(files: dict) -> dict:
-    return {k: v for k, v in files.items() if k.rsplit('/', 1)[-1] != 'README.md'}
-
-
 @pytest.mark.parametrize('access', ('keys', 'copilot'))
 @pytest.mark.parametrize('target', cf.TARGETS)
 @pytest.mark.parametrize('path', SCHEMA_WORKFLOWS, ids=[p.stem for p in SCHEMA_WORKFLOWS])
@@ -58,7 +53,7 @@ def test_a_schema_workflow_compiles_to_php_bytes(path, target, access):
     assert list(php) == list(py)
     problems = []
     for mode in php:
-        diff = _first_difference(_without_readme(cf.file_map(php[mode])), _without_readme(cf.file_map(py[mode])))
+        diff = _first_difference(cf.file_map(php[mode]), cf.file_map(py[mode]))
         if diff:
             problems.append(f'[{target} {access} {mode}] {diff}')
     assert not problems, '\n\n'.join(problems)
@@ -95,8 +90,6 @@ def _flat(value, at: str = '') -> dict:
     if isinstance(value, str):
         return {at: cf.normalize(value)}
     if isinstance(value, dict) and 'path' in value and 'code' in value:
-        if value['path'].rsplit('/', 1)[-1] == 'README.md':
-            return {}
         return {f'{at}/{value["path"]}': cf.normalize(value['code'])}
     out = {}
     items = value.items() if isinstance(value, dict) else enumerate(value or [])

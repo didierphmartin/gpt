@@ -458,6 +458,7 @@ class WorkflowController:
             modular = not a2a and (query.get('modular') if query.get('modular') is not None else '0') == '1'
             # Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
             llmAccess = CopilotCompile.mode(self.db, self.config, workflowId, php_intval(userId))
+            gen.withServerSettings((request.get('body') or {}).get('server_settings') or [])   # POST: the README's MCP server settings
             gen.withLlmAccess(llmAccess)
             result = gen.generate(workflowId, php_strval(userId), {'a2a': a2a, 'modular': modular})
             # The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
@@ -578,6 +579,7 @@ class WorkflowController:
             )
             # Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
             llmAccess = CopilotCompile.mode(self.db, self.config, workflowId, php_intval(userId))
+            gen.withServerSettings((request.get('body') or {}).get('server_settings') or [])   # POST: the README's MCP server settings
             gen.withLlmAccess(llmAccess)
             if mode == 'a2a':
                 result = gen.generateA2A(workflowId, php_strval(userId))

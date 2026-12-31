@@ -3,10 +3,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   array_unique, basename, copy, entries, explode, has, implode, isEmptyArr, is_array, keysOf, mb_check_encoding_utf8,
-  pathExtension, preg_replace, preg_split, sortStrings, strtolower, strtoupper, strval, trim, truthy, values, empty,
+  pathExtension, preg_replace, preg_split, sortStrings, strtolower, strtoupper, strval, trim, truthy, values, empty, oarr,
 } from './php';
 import { CopilotCompile } from './CopilotCompile';
-import { EnvVars, PackageDocs } from './PackageDocs';
+import { EnvVars, PackageDocs, ReadmeAbout } from './PackageDocs';
+import { GraphAnalyzer } from './GraphAnalyzer';
 import { PythonEmitHelpers } from './PythonEmitHelpers';
 import { PythonRequirements } from './PythonRequirements';
 import { StartDocumentStore } from './StartDocumentStore';
@@ -587,6 +588,35 @@ export class LangGraphPackage {
     return o;
   }
 
+  /**
+   * PackageDocs.head's about: the workflow's Description, its steps (the names, models, tools and MCP servers
+   * the compile resolved) and the MCP server settings the editor sent.
+   */
+  private static about(facts: any): ReadmeAbout {
+    const nodes: any = oarr();
+    for (const [nid, ad] of entries<any>(facts['agentData'] ?? [])) {
+      nodes[nid] = { name: ad['display'], provider: ad['provider'], model: ad['model'], tools: ad['tool_names'] ?? [], skills: ad['skills'] ?? [] };
+    }
+    for (const [nid, pd] of entries<any>(facts['playbookData'] ?? [])) {
+      nodes[nid] = { name: pd['display'], provider: pd['provider'], model: pd['model'], tools: [], skills: [] };
+    }
+    for (const [nid, cd] of entries<any>(facts['codeData'] ?? [])) {
+      nodes[nid] = { name: cd['display'], provider: '', model: '', tools: values<any>(cd['mcp_servers'] ?? []).map((s: any) => `${s}.*`), skills: [] };
+    }
+    const extra: any = oarr();
+    for (const [nid, targets] of entries<any>(facts['dispatchTargets'] ?? [])) {
+      extra[nid] = { dispatch: values<any>(targets).map((t: any) => t['name']) };
+    }
+    const wf = facts['workflow'] ?? null;
+    return {
+      description: typeof wf?.getDescription === 'function' ? strval(wf.getDescription() ?? '') : '',
+      // The two ends of a used workflow are not steps of their own.
+      steps: GraphAnalyzer.docNodes(facts['byId'] ?? [], facts['order'] ?? [], facts['edges'] ?? [], nodes, extra)
+        .filter((s: any) => s['type'] !== 'passthrough'),
+      servers: facts['serverSettings'] ?? [],
+    };
+  }
+
   /** README.md: what the folder is, install, configure, the run modes, files written, run server, service, code nodes. */
   private static readme(facts: any, layout: string, folder: string, entry: string): string {
     const name = strval(facts['wfName']);
@@ -608,7 +638,7 @@ export class LangGraphPackage {
           : ['A LangGraph program compiled from the SynergyAI workflow editor, with each node in a file of its own',
             '(`agents/`). It runs on its own: no database, no SynergyAI server. Everything it needs is in this folder.'];
     if (layout !== 'modular') intro.push(...PackageDocs.editorSkillsNote(skills));
-    const L = PackageDocs.head(name, intro, folder, LangGraphPackage.envVariables(facts));
+    const L = PackageDocs.head(name, intro, folder, LangGraphPackage.envVariables(facts), LangGraphPackage.about(facts));
     const used = [...new Set(values<any>(facts['workflowSteps']).map((step: any) => step['workflow']))];
     if (used.length) {
         L.push('## Workflows compiled in', '');

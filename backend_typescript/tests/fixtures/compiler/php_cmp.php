@@ -57,7 +57,7 @@ function cmp_repos(array $fx): array
     return [$wfRepo, $graphRepo, $agentRepo];
 }
 
-/** ADKGenerator::analyzeWorkflow(), step by step (its body, lines 63-97), so the pre-analyzeRuntime array is seen too. */
+/** ADKGenerator::analyzeWorkflow(), step by step (its body), so the pre-analyzeRuntime array is seen too. */
 function cmp_analyzed(string $path): array
 {
     $fx = json_decode((string) file_get_contents($path), true);
@@ -67,6 +67,10 @@ function cmp_analyzed(string $path): array
     $uid = isset($fx['user_id']) ? (string) $fx['user_id'] : null;
     $analyzer = new WorkflowGraphAnalyzer($pdo, $wfRepo, $graphRepo, $agentRepo);
     $analyzed = $analyzer->analyze($wid, $uid);
+    $wf = $wfRepo->findById($wid);
+    $analyzed['mlflowTracing'] = $wf !== null && $wf->isMlflowTracing();
+    $analyzed['workflow']['description'] = $wf !== null ? $wf->getDescription() : '';
+    $analyzed['serverSettings'] = [];
     $defaults = [];
     foreach ($pdo->query("SELECT provider_key, model FROM system_llm_settings WHERE enabled = 1") as $row) {
         if (!empty($row['model'])) {

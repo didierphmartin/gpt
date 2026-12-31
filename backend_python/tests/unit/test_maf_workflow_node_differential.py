@@ -1,6 +1,5 @@
 """Differential test: a workflow with Workflow nodes (already expanded) compiles to PHP's bytes for MAF, in every
-code structure. The normalisation is the Generated: stamp and the README's opening sections, which only PHP
-writes (parity K-22)."""
+code structure. The normalisation is the Generated: stamp."""
 from __future__ import annotations
 
 import re
@@ -21,8 +20,6 @@ def _comparable(files: dict) -> dict:
     for name, code in files.items():
         if isinstance(code, str):
             code = re.sub(r'Generated:.*', 'Generated:', code)
-            if name.endswith('README.md'):
-                code = re.sub(r'\A(# [^\n]*\n\n).*?(?=## Requirements)', r'\1', code, flags=re.DOTALL)
         out[name] = code
     return out
 

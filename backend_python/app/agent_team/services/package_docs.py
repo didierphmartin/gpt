@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 
+from app.agent_team.services.compiler_php import array_values
 from app.agent_team.services.copilot_compile import CopilotCompile
+from app.support.phpcompat import php_empty, php_strval, php_trim
 
 
 class PackageDocs:
@@ -66,10 +68,18 @@ class PackageDocs:
         return '\n'.join(L) + '\n'
 
     @staticmethod
-    def head(name: str, intro: list, folder: str, vars: dict) -> list:
+    def head(name: str, intro: list, folder: str, vars: dict, about: dict | None = None) -> list:
         """The README from its title through "Configure": what the folder is, what it needs, how to get into
-        it, install the packages and fill in .env. intro: the opening paragraph, one line per entry."""
-        L = [f'# {name}', '', *(PackageDocs._reachingTheModels() if vars.get('copilot') else []), *intro, '']
+        it, install the packages, fill in .env, and the MCP servers' own settings. intro: the opening paragraph, one
+        line per entry. about: {'description': the workflow's Description, 'steps': WorkflowGraphAnalyzer.docNodes
+        rows in run order, 'servers': the editor's server settings (serverSettings())}."""
+        about = about or {}
+        L = [f'# {name}', '', *(PackageDocs._reachingTheModels() if vars.get('copilot') else []),
+             *PackageDocs.about(php_strval(about.get('description')), array_values(about.get('steps')))]
+        L.append('## This folder')
+        L.append('')
+        L.extend(intro)
+        L.append('')
         L.append('## Requirements')
         L.append('')
         L.append('- Python 3.11 or newer (`copilot_bridge.py` needs it). Check with `python3 --version`'
@@ -151,6 +161,7 @@ class PackageDocs:
         L.append('variable already set in the environment wins over `.env`.')
         L.append('')
         L.extend(PackageDocs.mcpServers(vars['mcp']))
+        L.extend(PackageDocs.serverSettings(array_values(about.get('servers'))))
         return L
 
     @staticmethod
@@ -181,14 +192,108 @@ class PackageDocs:
         ]
 
     @staticmethod
+    def about(description: str, steps: list) -> list:
+        """"What this workflow does", the README's first section: the workflow's Description, then the steps it
+        runs (Start and Output left out). steps: WorkflowGraphAnalyzer.docNodes rows, in run order."""
+        L = ['## What this workflow does', '']
+        d = php_trim(description.replace('\r', ''))
+        if d != '':
+            L.extend(d.split('\n'))
+        else:
+            L.append('This workflow has no description yet: write one in the Description field of the workflow in the')
+            L.append('editor, then compile again.')
+        L.append('')
+        rows = [s for s in steps if (s.get('type') or '') not in ('start', 'output')]
+        if rows:
+            L.append('From its Start node, it runs these steps in order:')
+            L.append('')
+            for i, s in enumerate(rows):
+                L.append(f'{i + 1}. ' + PackageDocs._stepLine(s))
+            L.append('')
+        return L
+
+    @staticmethod
+    def _stepLine(s: dict) -> str:
+        """One step of "What this workflow does": **name** -- its kind, model, tools or servers, where it routes."""
+        type_ = php_strval(s.get('type'))
+        dispatch = [php_strval(t) for t in array_values(s.get('dispatch'))]
+        match type_:
+            case 'code':
+                kind = 'code node'
+            case 'playbook':
+                kind = 'playbook'
+            case _:
+                kind = 'dispatcher' if dispatch else 'agent'
+        bits = [kind]
+        model = php_trim(php_strval(s.get('provider')) + ' ' + php_strval(s.get('model')))
+        if model != '':
+            bits.append(model)
+        tools = [t for t in map(php_strval, array_values(s.get('tools'))) if t not in ('', '0')]
+        if tools:
+            bits.append('MCP servers: ' + ', '.join(re.sub(r'\.\*$', '', t) for t in tools) if type_ == 'code'
+                        else 'tools: ' + ', '.join(tools))
+        if dispatch:
+            bits.append('routes to one of: ' + ', '.join(dispatch))
+        title = php_strval((s.get('playbook') or {}).get('title'))
+        if title != '':
+            bits.append(f'runs "{title}"')
+        return '**' + PackageDocs._inline(php_strval(s.get('name'))) + '** -- ' + PackageDocs._inline('; '.join(bits)) + '.'
+
+    @staticmethod
+    def serverSettings(servers: list) -> list:
+        """"MCP server settings": the private settings each MCP server reads where it runs, and the nodes that use
+        it. The editor reads them at compile time and sends them; a secret travels as its name only. None sent: no
+        section. servers: CompiledServerSettings.cleanServerSettings() shape."""
+        if not servers:
+            return []
+        L = ['## MCP server settings', '']
+        L.append('These MCP servers read private settings of their own; the program does not. In SynergyAI, enter them in')
+        L.append('the **Server settings** tab of the node that uses the server. Where a server runs on its own, they go in')
+        L.append("that server's `.env`. A secret is never written here: enter your own.")
+        L.append('')
+        for srv in servers:
+            L.append('### ' + PackageDocs._inline(php_strval(srv.get('name'))))
+            L.append('')
+            nodes = [n for n in map(php_strval, array_values(srv.get('nodes'))) if n not in ('', '0')]
+            if nodes:
+                L.append('Used by: ' + ', '.join('**' + PackageDocs._inline(n) + '**' for n in nodes) + '.')
+                L.append('')
+            fields = [f for f in array_values(srv.get('fields')) if isinstance(f, dict) and f.get('name') not in (None, '')]
+            if not fields:
+                L.append('This server declares no settings.')
+                L.append('')
+                continue
+            L.append('| Setting | What it is | Required | Value when compiled |')
+            L.append('|---|---|---|---|')
+            for f in fields:
+                if not php_empty(f.get('secret')):
+                    value = '*secret: enter your own*'
+                elif php_strval(f.get('value')) != '':
+                    value = '`' + php_strval(f['value']).replace('`', "'") + '`'
+                else:
+                    value = '*not set yet*'
+                L.append('| `' + php_strval(f['name']) + '` | ' + PackageDocs._cell(php_strval(f.get('label'))) + ' | '
+                         + ('**yes**' if not php_empty(f.get('required')) else 'no') + ' | ' + PackageDocs._cell(value) + ' |')
+            L.append('')
+        return L
+
+    @staticmethod
+    def _inline(s: str) -> str:
+        """User text on one Markdown line: no line breaks (PCRE's \\s is ASCII only)."""
+        return php_trim(re.sub(r'[ \t\n\x0b\f\r]+', ' ', s))
+
+    @staticmethod
+    def _cell(s: str) -> str:
+        """User text in a Markdown table cell: one line, no column break."""
+        return PackageDocs._inline(s).replace('|', '\\|')
+
+    @staticmethod
     def mcpServers(mcp: dict) -> list:
         """"MCP servers": the servers are not in this folder -- separate services the program calls over HTTP --
         each one's compiled-in address, the variable that points the program at a moved server (no recompile),
         and the one that carries its connection key. No server: no section. (PackageDocs.php mcpServers.)"""
         if not mcp:
             return []
-        def cell(t: str) -> str:
-            return ' '.join(t.split()).replace('|', '\\|')
         L = ['## MCP servers', '']
         L.append('The MCP servers are not part of this folder: they are separate services, and the program calls them')
         L.append('over HTTP. Each must be running and reachable from where the program runs.')
@@ -198,7 +303,7 @@ class PackageDocs:
         for url, slug in mcp.items():
             up = str(slug).upper()
             u = str(url).replace('`', "'").replace('|', '\\|')
-            L.append(f'| {cell(str(slug))} | `{u}` | `MCP_URL_{up}` | `MCP_HEADERS_{up}` |')
+            L.append(f'| {PackageDocs._cell(str(slug))} | `{u}` | `MCP_URL_{up}` | `MCP_HEADERS_{up}` |')
         L.append('')
         first = str(next(iter(mcp.values()))).upper()
         L.append('**A server moved** (another host, port or container): set its `MCP_URL_<SERVER>` in `.env` to the')

@@ -11,14 +11,15 @@ export class WorkflowView {
     private readonly outputStorageEnabled: boolean,
     private readonly outputFolder: string | null,
     private readonly orchestration: string,
+    private readonly description: string = '',
   ) {}
 
   /** From the TypeScript Workflow record (WorkflowRepository.findById). */
-  static fromModel(w: { id: number | null; name: string; outputStorageEnabled: any; outputFolder: string | null; orchestration: string }): WorkflowView {
-    return new WorkflowView(w.id, w.name ?? '', !!w.outputStorageEnabled, w.outputFolder ?? null, w.orchestration ?? 'workflow');
+  static fromModel(w: { id: number | null; name: string; outputStorageEnabled: any; outputFolder: string | null; orchestration: string; description?: string | null }): WorkflowView {
+    return new WorkflowView(w.id, w.name ?? '', !!w.outputStorageEnabled, w.outputFolder ?? null, w.orchestration ?? 'workflow', w.description ?? '');
   }
 
-  /** From {id, name, output_storage_enabled, output_folder, orchestration} (a record, e.g. the PHP harness's facts). */
+  /** From {id, name, description, output_storage_enabled, output_folder, orchestration} (a record, e.g. the PHP harness's facts). */
   static fromRecord(r: any): WorkflowView {
     const o = String(r?.orchestration ?? 'workflow');
     return new WorkflowView(
@@ -27,6 +28,7 @@ export class WorkflowView {
       !!r?.output_storage_enabled,
       r?.output_folder ?? null,
       o === 'workflow' || o === 'swarm' ? o : 'workflow',
+      String(r?.description ?? ''),
     );
   }
 
@@ -36,6 +38,10 @@ export class WorkflowView {
 
   getName(): string {
     return this.name;
+  }
+
+  getDescription(): string {
+    return this.description;
   }
 
   isOutputStorageEnabled(): boolean {

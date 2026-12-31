@@ -25,6 +25,7 @@ from app.agent_team.services.compiled_package import CompiledPackage
 from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
 from app.agent_team.services.compiler_php import PhpObj, json_encode, json_to_python, obj, py_literal, py_str
 from app.agent_team.services.compiler_text import nooa_generator as T
+from app.agent_team.services.compiled_server_settings import CompiledServerSettings
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.nooa_workflow_steps import NOOAWorkflowSteps
@@ -70,7 +71,7 @@ def _filename(analyzed: dict) -> str:
     return _name_slug(php_strval(analyzed['workflow']['name'])).lower() + '_nooa.py'
 
 
-class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompile)
+class NOOAGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitHub Copilot (CopilotCompile)
     """The package's framework requirements (CompiledPackage adds the MCP client, .env and the run server)."""
     FRAMEWORK = ['nooa[mcp]', 'mcp']
     # The compile target, as CompiledPackage reads it.
@@ -114,6 +115,9 @@ class NOOAGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompi
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
         WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
+        # The README's first section and its MCP server settings (PackageDocs.head's about).
+        analyzed['workflow']['description'] = wfForArch.getDescription() if wfForArch else ''
+        analyzed['serverSettings'] = self._serverSettings
 
         # Platform default model per provider (system_llm_settings): the analyzer does NOT alias
         # 'anthropic'->'claude' or 'google'->'gemini', so a node saved with the alias provider stays empty.

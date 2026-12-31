@@ -22,6 +22,7 @@ from app.agent_team.services.compiler_php import (
 )
 from app.agent_team.services.compiler_text import lang_graph_generator as T
 from app.agent_team.services.compiler_text.llm_factory_lines import LLM_FACTORY_LINES
+from app.agent_team.services.compiled_server_settings import CompiledServerSettings
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.dispatch_routing import DispatchRouting
 from app.agent_team.services.jev_router import JevRouter
@@ -77,7 +78,7 @@ def _byte_sorted(items: list) -> list:
 SEP = '# ' + '=' * 62
 
 
-class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
+class LangGraphGenerator(CompiledLlmAccess, CompiledServerSettings, LangGraphLayouts):
     def __init__(self, db, workflowRepo, graphRepo, agentRepo, skillsRoot: str | None = None, startDocuments=None):
         self.db = db
         self.workflowRepo = workflowRepo
@@ -916,7 +917,7 @@ class LangGraphGenerator(CompiledLlmAccess, LangGraphLayouts):
             'dispatchTargets': dispatchTargets, 'routedBy': routedBy, 'agentData': agentData, 'playbookData': playbookData,
             'publishedPlaybooks': publishedPlaybooks, 'publishedSkipped': publishedSkipped, 'codeData': codeData,
             'codeSlugs': codeSlugs, 'serverSlugs': serverSlugs, 'usedCatalog': usedCatalog, 'usedServers': usedServers,
-            'missing': missing, 'edgeList': edgeList, 'orchestration': orchestration, 'defaultCron': defaultCron,
+            'missing': missing, 'edgeList': edgeList, 'orchestration': orchestration, 'serverSettings': self._serverSettings, 'defaultCron': defaultCron,
             'defaultWatch': defaultWatch, 'startMode': startMode, 'triggerNodeId': triggerNodeId, 'workExit': workExit,
             'startOptionLabel': startOptionLabel, 'flowPlan': flowPlan, 'workflowSteps': self._workflowSteps(order, byId),
         })

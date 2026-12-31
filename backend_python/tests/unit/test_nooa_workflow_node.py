@@ -1,8 +1,7 @@
 """NOOA and Workflow nodes: the Python compiler emits PHP's bytes for an expanded graph (a used workflow twice and
 nested, a shared agent name, a dispatcher, Start documents, a code node), in the three layouts. What the program does
 is tested on the PHP side (backend/tests/Unit/NooaWorkflowNodeTest.php). The fixtures are the TypeScript suite's
-(expanded graphs, as getGraph returns them). PHP alone writes the README's "What this workflow does" and "This folder"
-(K-22)."""
+(expanded graphs, as getGraph returns them)."""
 from __future__ import annotations
 
 import re
@@ -20,11 +19,6 @@ PATHS = [FIXTURES / 'nooa_workflow_steps.json', FIXTURES / 'nooa_workflow_steps_
 
 def _comparable(result: dict) -> dict:
     files = cf.file_map(result)
-    for name in [n for n in files if n.endswith('README.md')]:
-        text = files[name]
-        found = re.search(r'## Workflows compiled in\n[\s\S]*?\n\n(?=## )', text)
-        section = found.group(0) if found else ''
-        files[name] = section + text[text.index('## Requirements\n'):].replace(section, '')
     return {name: cf.normalize(str(text)) for name, text in files.items()}
 
 

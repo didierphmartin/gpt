@@ -1,5 +1,5 @@
 import { CopilotCompile } from './CopilotCompile';
-import { count, entries, keysOf, strtolower, strtoupper, strval, trim, preg_replace } from './php';
+import { count, entries, keysOf, strtolower, strtoupper, strval, trim, preg_replace, values, empty as phpEmpty } from './php';
 
 /**
  * The text an exported folder explains itself with, shared by every compile target: .env.example, and the
@@ -14,6 +14,9 @@ import { count, entries, keysOf, strtolower, strtoupper, strval, trim, preg_repl
  * its models through GitHub Copilot (CopilotCompile), absent or false else.
  */
 export type EnvVars = { keys: Map<string, string[]>; decision: Map<string, string>; mcp: any; model: string | null; copilot?: boolean };
+
+/** head()'s about: the workflow's Description, its steps and the editor's server settings. */
+export type ReadmeAbout = { description?: string; steps?: any; servers?: any };
 
 export class PackageDocs {
   /** Where the editor keeps skills: a single file reads them from there (SYNERGYAI_SKILLS_DIR overrides). */
@@ -74,10 +77,17 @@ export class PackageDocs {
 
   /**
    * The README from its title through "Configure": what the folder is, what it needs, how to get into it,
-   * install the packages and fill in .env. intro: the opening paragraph, one line per entry.
+   * install the packages, fill in .env, and the MCP servers' own settings. intro: the opening paragraph, one line
+   * per entry. about: the workflow's Description, its steps (GraphAnalyzer.docNodes rows in run order) and the
+   * editor's server settings (serverSettings()).
    */
-  static head(name: string, intro: string[], folder: string, vars: EnvVars): string[] {
-    const L: string[] = [`# ${name}`, '', ...(vars.copilot ? PackageDocs.reachingTheModels() : []), ...intro, ''];
+  static head(name: string, intro: string[], folder: string, vars: EnvVars, about: ReadmeAbout = {}): string[] {
+    const L: string[] = [`# ${name}`, '', ...(vars.copilot ? PackageDocs.reachingTheModels() : []),
+      ...PackageDocs.about(strval(about.description ?? ''), values(about.steps ?? []))];
+    L.push('## This folder');
+    L.push('');
+    L.push(...intro);
+    L.push('');
     L.push('## Requirements');
     L.push('');
     L.push(vars.copilot
@@ -164,6 +174,7 @@ export class PackageDocs {
     L.push('variable already set in the environment wins over `.env`.');
     L.push('');
     L.push(...PackageDocs.mcpServers(vars.mcp));
+    L.push(...PackageDocs.serverSettings(values(about.servers ?? [])));
     return L;
   }
 
@@ -197,6 +208,99 @@ export class PackageDocs {
   }
 
   /**
+   * "What this workflow does", the README's first section: the workflow's Description, then the steps it runs
+   * (Start and Output left out). steps: GraphAnalyzer.docNodes rows, in run order. (PackageDocs.php about.)
+   */
+  static about(description: string, steps: any[]): string[] {
+    const L = ['## What this workflow does', ''];
+    const d = trim(description.replace(/\r/g, ''));
+    if (d !== '') {
+      L.push(...d.split('\n'));
+    } else {
+      L.push('This workflow has no description yet: write one in the Description field of the workflow in the');
+      L.push('editor, then compile again.');
+    }
+    L.push('');
+    const rows = steps.filter((s: any) => !['start', 'output'].includes(s['type'] ?? ''));
+    if (rows.length > 0) {
+      L.push('From its Start node, it runs these steps in order:');
+      L.push('');
+      rows.forEach((s: any, i: number) => L.push(`${i + 1}. ` + PackageDocs.stepLine(s)));
+      L.push('');
+    }
+    return L;
+  }
+
+  /** One step of "What this workflow does": **name** -- its kind, model, tools or servers, where it routes. */
+  private static stepLine(s: any): string {
+    const type = strval(s['type'] ?? '');
+    const dispatch = values<any>(s['dispatch'] ?? []).map((t) => strval(t));
+    const kind = type === 'code' ? 'code node' : type === 'playbook' ? 'playbook' : dispatch.length ? 'dispatcher' : 'agent';
+    const bits = [kind];
+    const model = trim(strval(s['provider'] ?? '') + ' ' + strval(s['model'] ?? ''));
+    if (model !== '') bits.push(model);
+    const tools = values<any>(s['tools'] ?? []).map((t) => strval(t)).filter((t) => t !== '' && t !== '0');
+    if (tools.length) {
+      bits.push(type === 'code'
+        ? 'MCP servers: ' + tools.map((t) => t.replace(/\.\*$/, '')).join(', ')
+        : 'tools: ' + tools.join(', '));
+    }
+    if (dispatch.length) bits.push('routes to one of: ' + dispatch.join(', '));
+    const title = strval(s['playbook']?.['title'] ?? '');
+    if (title !== '') bits.push('runs "' + title + '"');
+    return '**' + PackageDocs.inline(strval(s['name'] ?? '')) + '** -- ' + PackageDocs.inline(bits.join('; ')) + '.';
+  }
+
+  /**
+   * "MCP server settings": the private settings each MCP server reads where it runs, and the nodes that use it.
+   * The editor reads them at compile time and sends them; a secret travels as its name only. None sent: no section.
+   * servers: CompiledServerSettings.clean() shape.
+   */
+  static serverSettings(servers: any[]): string[] {
+    if (servers.length === 0) return [];
+    const L = ['## MCP server settings', ''];
+    L.push('These MCP servers read private settings of their own; the program does not. In SynergyAI, enter them in');
+    L.push('the **Server settings** tab of the node that uses the server. Where a server runs on its own, they go in');
+    L.push('that server\'s `.env`. A secret is never written here: enter your own.');
+    L.push('');
+    for (const srv of servers) {
+      L.push('### ' + PackageDocs.inline(strval(srv['name'] ?? '')));
+      L.push('');
+      const nodes = values<any>(srv['nodes'] ?? []).map((n) => strval(n)).filter((n) => n !== '' && n !== '0');
+      if (nodes.length) {
+        L.push('Used by: ' + nodes.map((n) => '**' + PackageDocs.inline(n) + '**').join(', ') + '.');
+        L.push('');
+      }
+      const fields = values<any>(srv['fields'] ?? []).filter((f) => f !== null && typeof f === 'object' && (f['name'] ?? '') !== '');
+      if (fields.length === 0) {
+        L.push('This server declares no settings.');
+        L.push('');
+        continue;
+      }
+      L.push('| Setting | What it is | Required | Value when compiled |');
+      L.push('|---|---|---|---|');
+      for (const f of fields) {
+        const value = !phpEmpty(f['secret']) ? '*secret: enter your own*'
+          : (strval(f['value'] ?? '') !== '' ? '`' + strval(f['value']).replace(/`/g, "'") + '`' : '*not set yet*');
+        L.push('| `' + strval(f['name']) + '` | ' + PackageDocs.cell(strval(f['label'] ?? '')) + ' | '
+          + (!phpEmpty(f['required']) ? '**yes**' : 'no') + ' | ' + PackageDocs.cell(value) + ' |');
+      }
+      L.push('');
+    }
+    return L;
+  }
+
+  /** User text on one Markdown line: no line breaks (PCRE's \s is ASCII only). */
+  private static inline(s: string): string {
+    return trim(s.replace(/[ \t\n\v\f\r]+/g, ' '));
+  }
+
+  /** User text in a Markdown table cell: one line, no column break. */
+  private static cell(s: string): string {
+    return PackageDocs.inline(s).replace(/\|/g, '\\|');
+  }
+
+  /**
    * "MCP servers": the servers are not in this folder -- separate services the program calls over HTTP --
    * each one's compiled-in address, the variable that points the program at a moved server (no recompile),
    * and the one that carries its connection key. No server: no section. (PackageDocs.php mcpServers.)
@@ -204,7 +308,6 @@ export class PackageDocs {
   static mcpServers(mcp: EnvVars['mcp']): string[] {
     const rows = entries(mcp);
     if (rows.length === 0) return [];
-    const cell = (t: string) => t.replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
     const L = ['## MCP servers', ''];
     L.push('The MCP servers are not part of this folder: they are separate services, and the program calls them');
     L.push('over HTTP. Each must be running and reachable from where the program runs.');
@@ -213,7 +316,7 @@ export class PackageDocs {
     L.push('|---|---|---|---|');
     for (const [url, slug] of rows) {
       const up = strtoupper(strval(slug));
-      L.push(`| ${cell(strval(slug))} | \`${String(url).replace(/`/g, "'").replace(/\|/g, '\\|')}\` | \`MCP_URL_${up}\` | \`MCP_HEADERS_${up}\` |`);
+      L.push(`| ${PackageDocs.cell(strval(slug))} | \`${String(url).replace(/`/g, "'").replace(/\|/g, '\\|')}\` | \`MCP_URL_${up}\` | \`MCP_HEADERS_${up}\` |`);
     }
     L.push('');
     const first = strtoupper(strval(rows[0][1]));

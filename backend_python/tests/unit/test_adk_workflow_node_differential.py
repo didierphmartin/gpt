@@ -1,7 +1,5 @@
 """Differential test: Workflow nodes compiled to ADK by Python and by PHP give the same bytes, in every code
 structure (fixtures/compiler/adk_workflow/, already expanded graphs).
-
-README.md is compared without its "What this workflow does" section (and the "This folder" heading after it), which the Python port does not write yet.
 """
 from __future__ import annotations
 

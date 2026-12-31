@@ -420,9 +420,7 @@ export class NOOAWorkflowSteps {
       + 'This workflow uses ' + (names.length > 1 ? 'other workflows as steps' : 'another workflow as a step')
       + `: ${quoted}. ` + (names.length > 1 ? 'Each is' : 'It is') + ' compiled into this program as it was when the\n'
       + `program was compiled. To pick up later changes to ${quoted}, compile "${host}" again.\n\n`;
-    // Before PHP's "This folder"; this backend's README does not have that section yet (K-22).
-    const next = readme.includes('## This folder\n') ? '## This folder\n' : '## Requirements\n';
-    return replaceOnce(readme, next, section + next, `the README's ${next.trim()}`);
+    return replaceOnce(readme, '## This folder\n', section + '## This folder\n', "the README's This folder");
   }
 
   /** files ({path, code}) with the README above. */

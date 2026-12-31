@@ -648,7 +648,7 @@ router.post('/api/v1/workflows/:id(\\d+)/run-stream', (req: Request, res: Respon
 
 // Generate Python (protected). Raw handler — the ?download=1 response streams a Python body with
 // custom headers, which the JSON handle() wrapper can't do. JSON shape otherwise.
-// POST carries the editor's server_settings for the README (PHP renders them; this backend: parity tracker).
+// POST carries the editor's server_settings for the README.
 const generatePythonRoute = async (req: Request, res: Response) => {
   try {
     const result = await workflows.generatePython(buildCtx(req));

@@ -17,6 +17,7 @@ from app.agent_team.services.compiled_package import CompiledPackage
 from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
 from app.agent_team.services.compiler_php import json_encode, json_to_python, obj, py_literal, py_str
 from app.agent_team.services.compiler_text import maf_generator as T
+from app.agent_team.services.compiled_server_settings import CompiledServerSettings
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.lang_graph_package import LangGraphPackage
 from app.agent_team.services.maf_workflow_node_emit import MAFWorkflowNodeEmit
@@ -59,7 +60,7 @@ def _filename(analyzed: dict) -> str:
     return _safe_name(php_strval(analyzed['workflow']['name'])).lower() + '_maf.py'
 
 
-class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompile)
+class MAFGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitHub Copilot (CopilotCompile)
     """The package's framework requirements (CompiledPackage adds the MCP client, .env and the run server)."""
     FRAMEWORK = ['agent-framework']
     # The compile target, as CompiledPackage reads it.
@@ -98,6 +99,9 @@ class MAFGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
         WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
+        # The README's first section and its MCP server settings (PackageDocs.head's about).
+        analyzed['workflow']['description'] = wfForArch.getDescription() if wfForArch else ''
+        analyzed['serverSettings'] = self._serverSettings
 
         # Platform default model per provider (system_llm_settings): an empty form model means the default.
         defaults: dict = {}

@@ -4,11 +4,6 @@
  * files, A2A) with withLlmAccess('copilot'), by backend/'s generators (php_compile.php targets <fixture> copilot)
  * and by src/AgentTeam/'s. Every generated file must be byte-identical (generation stamps masked), or both must
  * refuse with the same message.
- *
- * One known gap is masked, not hidden: PHP's README has "What this workflow does" and the "This folder" heading
- * (README docs, merged 35b75f2d; the TypeScript port is K-22 in docs/backend-parity-tracker.md). Those lines are
- * cut from PHP's README before the comparison -- everything else in it, the Copilot sections included, is compared
- * byte for byte. COPILOT_README_FULL=1 compares the README whole.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileMap, maskStamps, phpSkipReason, phpTargets } from './support/phpCompiler';
 import { MODES, TARGETS, fixtureTargetCompile } from './support/compilerFixture';
-import { firstDiff, withoutK22 } from './support/copilotCompile';
+import { firstDiff } from './support/copilotCompile';
 
 const BRIDGE = readFileSync(path.resolve(__dirname, '../../frontend/assets/py/copilot_bridge.py'), 'utf8');
 
@@ -42,7 +37,7 @@ for (const name of FIXTURES) {
           const g = fileMap(ts.result);
           assert.deepEqual(Object.keys(g), Object.keys(w), 'same files, same order');
           for (const p of Object.keys(w)) {
-            const b = maskStamps(p.endsWith('README.md') ? withoutK22(w[p]) : w[p]);
+            const b = maskStamps(w[p]);
             const a = maskStamps(g[p]);
             if (a !== b) assert.fail(`${p} differs from PHP: ${firstDiff(a, b)}`);
           }
@@ -59,7 +54,7 @@ for (const name of FIXTURES) {
 /**
  * Keys mode (review recommendation 2): the same fixtures for a user on provider keys -- PHP's default compile
  * (php_compile.php targets <fixture> keys) against TypeScript's through an explicit withLlmAccess('keys'), as
- * WorkflowController calls it. Byte-identical (the same K-22 README cut), and no Copilot trace.
+ * WorkflowController calls it. Byte-identical, and no Copilot trace.
  */
 for (const name of FIXTURES) {
   test(`keys compile parity: ${name}`, { skip: skip || false }, async (t) => {
@@ -79,7 +74,7 @@ for (const name of FIXTURES) {
           const g = fileMap(ts.result);
           assert.deepEqual(Object.keys(g), Object.keys(w), 'same files, same order');
           for (const p of Object.keys(w)) {
-            const b = maskStamps(p.endsWith('README.md') ? withoutK22(w[p]) : w[p]);
+            const b = maskStamps(w[p]);
             const a = maskStamps(g[p]);
             if (a !== b) assert.fail(`${p} differs from PHP: ${firstDiff(a, b)}`);
             assert.ok(!/COPILOT_BASE_URL|copilot_bridge/.test(g[p] ?? ''), `${p}: no Copilot trace in a keys compile`);

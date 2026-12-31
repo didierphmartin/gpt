@@ -19,6 +19,7 @@ from app.agent_team.services.package_docs import PackageDocs
 from app.agent_team.services.playbook_emit import PlaybookEmit
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
 from app.agent_team.services.python_requirements import PythonRequirements
+from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
 from app.support.phpcompat import php_strval
 
 
@@ -175,7 +176,11 @@ class CompiledPackage:
                      '(`agents/`). It runs on its own: no database, no SynergyAI server. Everything it needs is in this folder.']
         if layout == 'single':
             intro += PackageDocs.editorSkillsNote(skills)
-        L = PackageDocs.head(name, intro, folder, cls.envVariables(analyzed))
+        L = PackageDocs.head(name, intro, folder, cls.envVariables(analyzed), {
+            'description': php_strval(analyzed['workflow'].get('description')),
+            'steps': WorkflowGraphAnalyzer.docNodesFromAnalyzed(analyzed),
+            'servers': analyzed.get('serverSettings') or [],
+        })
         L.append('## Run')
         L.append('')
         L.append('Run these from the folder, with the environment active.')

@@ -13,8 +13,7 @@ for (const fixture of ['workflow_nodes/maf_workflow_node', 'workflow_nodes/maf_w
     const php = phpTargets(fixture).maf;
     for (const mode of MODES) {
       const got: any = await fixtureTargetCompile(fixture, 'maf', mode);
-      const stamp = (s: any) => String(s ?? '').replace(/Generated:.*/g, 'Generated:')   // the header's compile time
-        .replace(/^(# [^\n]*\n\n)[^]*?(?=## Requirements)/, '$1');   // the README's opening sections only PHP writes (parity K-22)
+      const stamp = (s: any) => String(s ?? '').replace(/Generated:.*/g, 'Generated:')   // the header's compile time;
       const want = php[mode];
       assert.equal(got.ok, want.ok, `${mode}: ${got.error ?? want.error}`);
       if (!want.ok) {

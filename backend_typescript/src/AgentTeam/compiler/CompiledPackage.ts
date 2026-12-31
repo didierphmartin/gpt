@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { count, empty, entries, has, is_array, isEmptyArr, preg_replace, strtolower, strval, values } from './php';
 import { CompiledA2AEmit } from './CompiledA2AEmit';
 import { CopilotCompile } from './CopilotCompile';
+import { GraphAnalyzer } from './GraphAnalyzer';
 import { LangGraphPackage, SkillsRoot } from './LangGraphPackage';
 import { EnvVars, PackageDocs } from './PackageDocs';
 import { PlaybookEmit } from './PlaybookEmit';
@@ -194,7 +195,11 @@ export class CompiledPackage
                 : [`A ${title} program compiled from the SynergyAI workflow editor, with each node in a file of its own`,
                     '(`agents/`). It runs on its own: no database, no SynergyAI server. Everything it needs is in this folder.'];
         if (layout === 'single') intro.push(...PackageDocs.editorSkillsNote(skills));
-        const L = PackageDocs.head(name, intro, folder, CompiledPackage.envVariables(analyzed));
+        const L = PackageDocs.head(name, intro, folder, CompiledPackage.envVariables(analyzed), {
+            description: strval(analyzed['workflow']['description'] ?? ''),
+            steps: GraphAnalyzer.docNodesFromAnalyzed(analyzed),
+            servers: analyzed['serverSettings'] ?? [],
+        });
         L.push('## Run');
         L.push('');
         L.push('Run these from the folder, with the environment active.');

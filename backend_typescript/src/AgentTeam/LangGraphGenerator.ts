@@ -1,3 +1,4 @@
+import { CompiledServerSettings, type ServerSetting } from './compiler/CompiledServerSettings';
 import { sql } from 'kysely';
 import { db } from '../db/pools';
 import {
@@ -74,6 +75,13 @@ export class LangGraphGenerator {
   private startDocuments: any;
   /** Keys or GitHub Copilot (CopilotCompile): 'keys' (the default) or 'copilot', set before generate(). */
   private llmAccess: string = 'keys';
+  private serverSettings: ServerSetting[] = [];   // the README's "MCP server settings" (PackageDocs)
+
+  /** The server settings the README documents (CompiledServerSettings.clean() shape). */
+  withServerSettings(servers: unknown): this {
+    this.serverSettings = CompiledServerSettings.clean(servers);
+    return this;
+  }
 
   constructor(
     workflowRepo: LangGraphRepositories['workflowRepo'],
@@ -1256,7 +1264,7 @@ export class LangGraphGenerator {
             workflow, workflowId, userId, wfName, safeName, gdata, byId, order, edges,
             startPrompt, startDocuments, providerDefaults, serverRegistry, toolCatalog, availableById,
             dispatchTargets, routedBy, agentData, playbookData, publishedPlaybooks, publishedSkipped, codeData, codeSlugs, serverSlugs, usedCatalog, usedServers, missing, edgeList,
-            orchestration, defaultCron, defaultWatch, startMode, triggerNodeId, workExit, startOptionLabel,
+            orchestration, serverSettings: this.serverSettings, defaultCron, defaultWatch, startMode, triggerNodeId, workExit, startOptionLabel,
             flowPlan, workflowSteps: LangGraphGenerator.workflowSteps(order, byId),
         });
     }

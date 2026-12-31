@@ -1,3 +1,4 @@
+import { CompiledServerSettings, type ServerSetting } from './compiler/CompiledServerSettings';
 import { sql } from 'kysely';
 import { db } from '../db/pools';
 import {
@@ -83,6 +84,13 @@ export class MAFGenerator {
 
   /** Keys or GitHub Copilot (CopilotCompile): 'keys' (the default) or 'copilot', set before generate*(). */
   private llmAccess: string = 'keys';
+  private serverSettings: ServerSetting[] = [];   // the README's "MCP server settings" (PackageDocs)
+
+  /** The server settings the README documents (CompiledServerSettings.clean() shape). */
+  withServerSettings(servers: unknown): this {
+    this.serverSettings = CompiledServerSettings.clean(servers);
+    return this;
+  }
 
   /**
    * How the compiled program reaches the models (PHP trait CompiledLlmAccess): 'keys' (the providers' API keys,
@@ -134,6 +142,9 @@ export class MAFGenerator {
     const analyzer = new GraphAnalyzer(this.workflowRepo, this.graphRepo, this.agentRepo);
     const analyzed: any = await analyzer.analyze(workflowId, userId);
     GraphAnalyzer.refuseLoops(analyzed, loopTarget);
+    // The README's first section and its MCP server settings (PackageDocs.head's about).
+    analyzed['workflow']['description'] = wfForArch ? strval(wfField(wfForArch, 'getDescription', 'description') ?? '') : '';
+    analyzed['serverSettings'] = this.serverSettings;
 
     // Platform default model per provider (system_llm_settings) — a node
     // whose form leaves the model empty means "use the platform default",

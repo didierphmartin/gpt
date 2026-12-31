@@ -290,6 +290,7 @@ export class WorkflowController {
       const modular = !a2a && (q.modular ?? '0') === '1';
       // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
       const llmAccess = await CopilotCompile.mode(workflowId, phpIntval(userId));
+      gen.withServerSettings(ctx.body?.server_settings ?? []);   // POST: the editor's MCP server settings for the README
       gen.withLlmAccess(llmAccess);
       const result: any = await gen.generate(workflowId, String(userId), { a2a, modular });
       // The editor writes COPILOT_GITHUB_TOKEN instead of provider keys into a Copilot package's .env.
@@ -414,6 +415,7 @@ export class WorkflowController {
       );
       // Keys or GitHub Copilot: the choice of the user whose keys the package gets (the robot's for a robot workflow).
       const llmAccess = await CopilotCompile.mode(workflowId, phpIntval(userId));
+      gen.withServerSettings(ctx.body?.server_settings ?? []);   // POST: the README's MCP server settings
       gen.withLlmAccess(llmAccess);
       const result: any = mode === 'a2a' ? await gen.generateA2A(workflowId, String(userId))
         : mode === 'modular' ? await gen.generatePackage(workflowId, String(userId))

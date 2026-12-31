@@ -14,12 +14,15 @@ import os
 import re
 
 from app.agent_team.services.code_node_emit import CodeNodeEmit
+from app.agent_team.services.compiler_php import array_values
 from app.agent_team.services.copilot_compile import CopilotCompile
 from app.agent_team.services.lang_graph_runtime import CODE_HARNESS_PATH
 from app.agent_team.services.package_docs import PackageDocs
 from app.agent_team.services.python_emit_helpers import PythonEmitHelpers
 from app.agent_team.services.python_requirements import PythonRequirements
 from app.agent_team.services.start_document_store import StartDocumentStore
+from app.agent_team.services.workflow_graph_analyzer import WorkflowGraphAnalyzer
+from app.support.phpcompat import php_strval
 
 
 # PHP trim()'s default characters
@@ -523,6 +526,31 @@ class LangGraphPackage:
             o.append(['First port of the agent servers, one per agent in order (default: 8701)', 'A2A_BASE_PORT=8701'])
         return o
 
+    @staticmethod
+    def _about(facts: dict) -> dict:
+        """PackageDocs.head's about: the workflow's Description, its steps (the names, models, tools and MCP servers
+        the compile resolved) and the MCP server settings the editor sent."""
+        nodes: dict = {}
+        for nid, ad in (facts.get('agentData') or {}).items():
+            nodes[nid] = {'name': ad['display'], 'provider': ad['provider'], 'model': ad['model'],
+                          'tools': ad.get('tool_names') or [], 'skills': ad.get('skills') or []}
+        for nid, pd in (facts.get('playbookData') or {}).items():
+            nodes[nid] = {'name': pd['display'], 'provider': pd['provider'], 'model': pd['model'], 'tools': [], 'skills': []}
+        for nid, cd in (facts.get('codeData') or {}).items():
+            nodes[nid] = {'name': cd['display'], 'provider': '', 'model': '',
+                          'tools': [f'{slg}.*' for slg in array_values(cd.get('mcp_servers'))], 'skills': []}
+        extra = {nid: {'dispatch': [t['name'] for t in array_values(targets)]}
+                 for nid, targets in (facts.get('dispatchTargets') or {}).items()}
+        wf = facts.get('workflow')
+        rows = WorkflowGraphAnalyzer.docNodes(facts.get('byId') or {}, array_values(facts.get('order')),
+                                              array_values(facts.get('edges')), nodes, extra)
+        return {
+            'description': php_strval(wf.getDescription()) if hasattr(wf, 'getDescription') else '',
+            # The two ends of a used workflow are not steps of their own.
+            'steps': [s for s in rows if s['type'] != 'passthrough'],
+            'servers': facts.get('serverSettings') or [],
+        }
+
     @classmethod
     def _readme(cls, facts: dict, layout: str, folder: str, entry: str) -> str:
         """README.md: what the folder is, install, configure, the run modes, files written, run server, service, code nodes."""
@@ -545,7 +573,7 @@ class LangGraphPackage:
                      '(`agents/`). It runs on its own: no database, no SynergyAI server. Everything it needs is in this folder.']
         if layout != 'modular':
             intro += PackageDocs.editorSkillsNote(skills)
-        L = PackageDocs.head(name, intro, folder, cls.envVariables(facts))
+        L = PackageDocs.head(name, intro, folder, cls.envVariables(facts), cls._about(facts))
         used = list(dict.fromkeys(step['workflow'] for step in (facts.get('workflowSteps') or {}).values()))
         if used:
             L += ['## Workflows compiled in', '']

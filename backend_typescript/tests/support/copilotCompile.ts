@@ -178,29 +178,6 @@ export function bridgeStub(base: string): string {
     + `    return '${base}'\n`;
 }
 
-/**
- * PHP's README without the sections the TypeScript port does not write yet: "What this workflow does" and the
- * "This folder" heading (README docs, merged 35b75f2d; K-22 in docs/backend-parity-tracker.md). Everything else in
- * it, the Copilot sections included, stays. COPILOT_README_FULL=1 keeps the README whole.
- */
-export function withoutK22(readme: string): string {
-  if (process.env.COPILOT_README_FULL === '1') return readme;
-  const L = readme.split('\n');
-  const out: string[] = [];
-  for (let i = 0; i < L.length; i++) {
-    if (L[i] === '## What this workflow does') {
-      while (i < L.length && L[i] !== '## This folder') i++;
-    }
-    if (L[i] === '## This folder' && L[i + 1] === '') {
-      i++;
-      continue;
-    }
-    out.push(L[i]);
-  }
-  return out.join('\n');
-}
-
-
 /** Where two texts first differ: line number and both lines. */
 export function firstDiff(got: string, want: string): string {
   const g = got.split('\n');
@@ -214,13 +191,13 @@ export function firstDiff(got: string, want: string): string {
 }
 
 
-/** A PHP and a TypeScript file map compared byte for byte (stamps masked, PHP's README without K-22): '' or the first difference. */
+/** A PHP and a TypeScript file map compared byte for byte (stamps masked): '' or the first difference. */
 export function sameAsPhp(got: Record<string, string>, want: Record<string, string>, mask: (s: string) => string): string {
   if (JSON.stringify(Object.keys(got)) !== JSON.stringify(Object.keys(want))) {
     return `files differ: TS ${JSON.stringify(Object.keys(got))} PHP ${JSON.stringify(Object.keys(want))}`;
   }
   for (const p of Object.keys(want)) {
-    const b = mask(p.endsWith('README.md') ? withoutK22(want[p]) : want[p]);
+    const b = mask(want[p]);
     const a = mask(got[p]);
     if (a !== b) return `${p} differs from PHP: ${firstDiff(a, b)}`;
   }
@@ -230,7 +207,7 @@ export function sameAsPhp(got: Record<string, string>, want: Record<string, stri
 /**
  * testKeysModeUnchanged's snapshot check (backend/tests/fixtures/<target>_keys_before_copilot.json: PHP's sha256 of
  * each keys-mode file, taken before Copilot mode existed). Two kinds of file are not checked against a hash:
- * README.md (the TypeScript README lacks "What this workflow does", K-22, before and after Copilot mode alike) and a
+ * README.md (its snapshot predates "What this workflow does") and a
  * file that bakes the compile date (A2A's WORKFLOW_VERSION = "<id>-<Ymd>": its hash holds the day the snapshot was
  * taken, in PHP's timezone). A dated file is compared with PHP's own keys output of today instead, byte for byte.
  * Returns the file names checked each way.

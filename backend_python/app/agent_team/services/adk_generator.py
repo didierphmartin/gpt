@@ -21,6 +21,7 @@ from app.agent_team.services.compiled_runtime_emit import CompiledRuntimeEmit
 from app.agent_team.services.compiler_php import PhpObj, array_values, j, json_encode, json_to_python, obj, py_literal, py_str, var_export_float
 from app.agent_team.services.compiler_text import adk_generator as T
 from app.agent_team.services.compiler_text import python_emit_helpers as T_PEH
+from app.agent_team.services.compiled_server_settings import CompiledServerSettings
 from app.agent_team.services.copilot_compile import CompiledLlmAccess, CopilotCompile
 from app.agent_team.services.dispatcher_decision_facts import DispatcherDecisionFacts
 from app.agent_team.services.lang_graph_package import LangGraphPackage
@@ -97,7 +98,7 @@ class ADKPackage:
         return CompiledPackage.codePath(analyzed, nid)
 
 
-class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompile)
+class ADKGenerator(CompiledLlmAccess, CompiledServerSettings):   # keys or GitHub Copilot (CopilotCompile)
     def __init__(self, db, workflowRepo, graphRepo, agentRepo, skillsRoot: str | None = None, startDocuments=None):
         self.db = db
         self.workflowRepo = workflowRepo
@@ -130,6 +131,9 @@ class ADKGenerator(CompiledLlmAccess):   # keys or GitHub Copilot (CopilotCompil
         analyzer = WorkflowGraphAnalyzer(self.db, self.workflowRepo, self.graphRepo, self.agentRepo)
         analyzed = analyzer.analyze(workflowId, userId)
         WorkflowGraphAnalyzer.refuseLoops(analyzed, loopTarget)
+        # The README's first section and its MCP server settings (PackageDocs.head's about).
+        analyzed['workflow']['description'] = wfForArch.getDescription() if wfForArch else ''
+        analyzed['serverSettings'] = self._serverSettings
 
         # Platform default model per provider (system_llm_settings): an empty node/agent model means
         # "use the platform default", resolved at generation time.

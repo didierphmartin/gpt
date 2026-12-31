@@ -2,7 +2,7 @@
  * NOOA and Workflow nodes: the TypeScript compiler emits PHP's bytes for an expanded graph (a used workflow twice and
  * nested, a shared agent name, a dispatcher, Start documents, a code node), in the three layouts. What the program does
  * is tested on the PHP side (backend/tests/Unit/NooaWorkflowNodeTest.php). The fixtures are expanded graphs, as
- * getGraph returns them. PHP alone writes the README's "What this workflow does" and "This folder" (K-22).
+ * getGraph returns them.
  */
 import './support/fakeDb';
 import { test } from 'node:test';
@@ -14,17 +14,12 @@ import * as path from 'node:path';
 
 const PHP_SKIP = phpSkipReason() || undefined;
 
-/** {path: content} of a compile, the README without the parts only PHP writes yet; {error} for a refusal. */
+/** {path: content} of a compile; {error} for a refusal. */
 function files(r: any): Record<string, string> {
   if (!r.ok) return { error: r.error };
   const out: Record<string, string> = { code: r.result.code ?? '' };
   for (const f of [...(r.result.package_files ?? []), ...(r.result.files ?? [])]) {
-    let text: string = f.code;
-    if (f.path === 'README.md') {
-      const section = /## Workflows compiled in\n[\s\S]*?\n\n(?=## )/.exec(text)?.[0] ?? '';
-      text = section + text.slice(text.indexOf('## Requirements\n')).replace(section, '');
-    }
-    out[f.path] = maskStamps(text);
+    out[f.path] = maskStamps(f.code);
   }
   return out;
 }

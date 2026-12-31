@@ -437,9 +437,7 @@ class NOOAWorkflowSteps:
                    + f': {quoted}. ' + ('Each is' if len(names) > 1 else 'It is')
                    + ' compiled into this program as it was when the\n'
                    f'program was compiled. To pick up later changes to {quoted}, compile "{host}" again.\n\n')
-        # Before PHP's "This folder"; this backend's README does not have that section yet (K-22).
-        nxt = '## This folder\n' if '## This folder\n' in readme else '## Requirements\n'
-        return _replace_once(readme, nxt, section + nxt, f"the README's {nxt.strip(_TRIM)}")
+        return _replace_once(readme, '## This folder\n', section + '## This folder\n', "the README's This folder")
 
     @staticmethod
     def withReadme(files: list, analyzed: dict) -> list:

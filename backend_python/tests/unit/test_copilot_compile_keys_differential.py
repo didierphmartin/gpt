@@ -5,10 +5,6 @@ target (LangGraph, Google ADK, Microsoft Agent Framework, NVIDIA NOOA) for a use
 explicit withLlmAccess('keys'), as WorkflowController does for a keys user. Same files in the same order, every file
 byte-identical (the wall clock normalised), or the same refusal message; and no Copilot trace in a keys compile.
 
-The same known gap as the Copilot differential is masked, not hidden: PHP's README "What this workflow does" and
-"This folder" heading (K-22 in docs/backend-parity-tracker.md) are cut from PHP's README before the comparison.
-COPILOT_README_FULL=1 compares the README whole.
-
 Skipped, with the reason, when no PHP binary is available (PHP_BIN, XAMPP's, or `php` on PATH).
 """
 from __future__ import annotations
@@ -16,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from tests.unit import compiler_fixtures as cf
-from tests.unit.copilot_compile_support import PLAYBOOK, RELAY, without_k22
+from tests.unit.copilot_compile_support import PLAYBOOK, RELAY
 from tests.unit.test_lang_graph_compiler_differential import _first_difference
 
 pytestmark = pytest.mark.skipif(cf.php_binary() is None,
@@ -36,10 +32,6 @@ def _php(target: str) -> dict:
 @pytest.fixture(autouse=True)
 def _utc(monkeypatch):
     monkeypatch.setenv('PHP_TIMEZONE', 'UTC')   # php_compile.php compiles in UTC
-
-
-def _masked(files: dict) -> dict:
-    return {p: (without_k22(c) if p.endswith('README.md') and c is not None else c) for p, c in files.items()}
 
 
 def _python_keys(fx: dict, target: str) -> dict:
@@ -70,7 +62,7 @@ def test_keys_compile_emits_php_bytes(target, path):
     assert list(php) == list(py)
     problems = []
     for mode in php:
-        want, got = _masked(cf.file_map(php[mode])), cf.file_map(py[mode])
+        want, got = cf.file_map(php[mode]), cf.file_map(py[mode])
         diff = _first_difference(want, got)
         if diff:
             problems.append(f'[{target} {mode}] {diff}')
