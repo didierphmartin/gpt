@@ -121,4 +121,24 @@ class WorkflowGraphAnalyzerTest extends TestCase
         $graph = ['nodes' => [['id' => 1, 'node_type' => 'agent']], 'edges' => []];
         $this->assertSame($graph, WorkflowGraphAnalyzer::reachableGraph($graph));
     }
+
+    public function testADispatchersMenuOffersNoPlaybook(): void
+    {
+        $agent = ['type' => 'agent', 'agent_type' => 'dispatcher', 'agent_name' => 'D'];
+        $a = WorkflowGraphAnalyzer::analyzeGraph([
+            'nodes' => [
+                ['id' => '1', 'type' => 'start', 'config' => ['type' => 'start']],
+                ['id' => '2', 'type' => 'agent', 'config' => $agent],
+                ['id' => '3', 'type' => 'agent', 'config' => ['type' => 'agent', 'agent_name' => 'A']],
+                ['id' => '4', 'type' => 'playbook', 'config' => ['type' => 'playbook', 'name' => 'P']],
+                ['id' => '5', 'type' => 'code', 'config' => ['type' => 'code', 'name' => 'C']],
+            ],
+            'edges' => [['from' => '1', 'to' => '2'], ['from' => '2', 'to' => '3'], ['from' => '2', 'to' => '4'], ['from' => '2', 'to' => '5']],
+        ]);
+        $m = WorkflowGraphAnalyzer::dispatchMenus($a);
+        $this->assertSame(['A', 'C'], array_column($m['menus']['2'], 'name'));
+        $this->assertSame(['3', '5'], array_map('strval', array_keys($m['routedBy'])));
+        $docs = array_column(WorkflowGraphAnalyzer::docNodesFromAnalyzed($a), null, 'id');
+        $this->assertCount(2, $docs['2']['dispatch']);
+    }
 }

@@ -441,8 +441,8 @@ class WorkflowGraphAnalyzer:
         """Each dispatcher's menu and who owns each menu child.
 
         A dispatcher (an agent / agent-template node whose agent_type is 'dispatcher') routes to ONE of its
-        agent, playbook or code children (in edge order); a child of another kind a dispatcher points at (an
-        Output node, say) stays an ordinary edge and always runs.
+        agent, code or Workflow-entry children (in edge order), as DispatchRouting::targets has it; a playbook
+        is not a choice. A dispatcher's child that is not on the menu never runs.
 
         Returns {'menus': {dispatcher id: [{id, name}, ...]}, 'routedBy': {child id: dispatcher id}}.
         """
@@ -469,7 +469,7 @@ class WorkflowGraphAnalyzer:
                 isEntry = (isinstance(child, dict) and WorkflowGraphAnalyzer.typeOf(child) == 'passthrough'
                            and isinstance(child.get('config'), dict) and child['config'].get('role') == 'entry')
                 if not isinstance(child, dict) or (not isEntry and WorkflowGraphAnalyzer.typeOf(child)
-                                                   not in ('agent', 'agent-template', 'playbook', 'code')):
+                                                   not in ('agent', 'agent-template', 'code')):
                     continue
                 targets.append({'id': to, 'name': WorkflowGraphAnalyzer._displayNameOf(child, analyzed, to)})
                 routedBy[to] = nid
@@ -630,7 +630,7 @@ class WorkflowGraphAnalyzer:
                 d['dispatch'] = list(dispatch_raw.values()) if isinstance(dispatch_raw, dict) else list(dispatch_raw)
             elif t in ('agent', 'agent-template') and php_strval(c.get('agent_type')) == 'dispatcher':
                 filtered = [ch for ch in (children.get(id_) or [])
-                            if WorkflowGraphAnalyzer.typeOf(byId.get(ch) or {}) in ('agent', 'agent-template', 'playbook', 'code')
+                            if WorkflowGraphAnalyzer.typeOf(byId.get(ch) or {}) in ('agent', 'agent-template', 'code')
                             or (WorkflowGraphAnalyzer.typeOf(byId.get(ch) or {}) == 'passthrough'
                                 and ((byId.get(ch) or {}).get('config') or {}).get('role') == 'entry')]
                 d['dispatch'] = [nameOf(ch) for ch in filtered]

@@ -152,7 +152,7 @@ test('typeOf: node_type, then type, then config.type; an empty value falls throu
   assert.equal(GraphAnalyzer.typeOf({}), 'agent');
 });
 
-test('dispatchMenus: menu in edge order, only agent/playbook/code children; routedBy', () => {
+test('dispatchMenus: menu in edge order, only agent/code children, no playbook; routedBy', () => {
   const analyzed = GraphAnalyzer.analyzeGraph({
     nodes: [
       { id: '1', node_type: 'start' },
@@ -160,11 +160,14 @@ test('dispatchMenus: menu in edge order, only agent/playbook/code children; rout
       { id: '5', node_type: 'playbook', config: { name: 'PB' } },
       { id: '3', node_type: 'agent', config: { label: 'Labelled' } },
       { id: '4', node_type: 'output' },
+      { id: '6', node_type: 'code', config: { name: 'C' } },
     ],
-    edges: [{ from: '1', to: '2' }, { from: '2', to: '5' }, { from: '2', to: '3' }, { from: '2', to: '4' }],
+    edges: [{ from: '1', to: '2' }, { from: '2', to: '5' }, { from: '2', to: '3' }, { from: '2', to: '4' }, { from: '2', to: '6' }],
   });
   const m = GraphAnalyzer.dispatchMenus(analyzed);
-  assert.equal(jsonU(m), '{"menus":{"2":[{"id":"5","name":"PB"},{"id":"3","name":"Labelled"}]},"routedBy":{"5":"2","3":"2"}}');
+  assert.equal(jsonU(m), '{"menus":{"2":[{"id":"3","name":"Labelled"},{"id":"6","name":"C"}]},"routedBy":{"3":"2","6":"2"}}');
+  const d = GraphAnalyzer.docNodesFromAnalyzed(analyzed).find((n: any) => n.id === '2');
+  assert.equal(d.dispatch.length, 2);
 });
 
 test('docNodes: one descriptor per node, playbook title and extra overrides', () => {

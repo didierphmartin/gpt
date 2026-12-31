@@ -498,9 +498,9 @@ class WorkflowGraphAnalyzer
      * rather than three times over, each subtly differently.
      *
      * Menu order is EDGE order, matching what the canvas draws. Only
-     * agent/agent-template/playbook children are menu entries; anything else
-     * a dispatcher points at (an Output node, say) stays an ordinary edge and
-     * always runs.
+     * agent/agent-template/code children and Workflow entries are menu entries, as in
+     * DispatchRouting::targets; a playbook is not a choice. A dispatcher's child that is not on the
+     * menu never runs.
      *
      * @return array{menus: array<string, list<array{id: string, name: string}>>, routedBy: array<string, string>}
      *         menus:    dispatcher node id => its menu, in edge order
@@ -532,7 +532,7 @@ class WorkflowGraphAnalyzer
                 $child = $byId[$to] ?? null;
                 // A Workflow node is a branch too: its entry (WorkflowNodeGraph), as DispatchRouting has it.
                 $isEntry = is_array($child) && self::typeOf($child) === 'passthrough' && ($child['config']['role'] ?? '') === 'entry';
-                if (!is_array($child) || (!$isEntry && !in_array(self::typeOf($child), ['agent', 'agent-template', 'playbook', 'code'], true))) {
+                if (!is_array($child) || (!$isEntry && !in_array(self::typeOf($child), ['agent', 'agent-template', 'code'], true))) {
                     continue;
                 }
                 $targets[] = ['id' => $to, 'name' => self::displayNameOf($child, $analyzed, $to)];
@@ -624,7 +624,7 @@ class WorkflowGraphAnalyzer
                 $d['dispatch'] = array_values($x['dispatch']);
             } elseif (in_array($t, ['agent', 'agent-template'], true) && (string) ($c['agent_type'] ?? '') === 'dispatcher') {
                 $d['dispatch'] = array_map($nameOf, array_values(array_filter($children[$id] ?? [],
-                    fn($ch) => in_array(self::typeOf($byId[$ch] ?? []), ['agent', 'agent-template', 'playbook', 'code'], true)
+                    fn($ch) => in_array(self::typeOf($byId[$ch] ?? []), ['agent', 'agent-template', 'code'], true)
                         || (self::typeOf($byId[$ch] ?? []) === 'passthrough' && ($byId[$ch]['config']['role'] ?? '') === 'entry'))));
             }
             if ($t === 'playbook') {

@@ -155,3 +155,22 @@ def test_normalising_drops_bad_entries_and_duplicates():
 
 def test_analyzed_agents_keep_the_compilers_shape_without_order():
     assert WorkflowGraphAnalyzer.compilerSkills({'bound_skill': {'dir_name': 'docx'}}) == [{'dir': 'docx'}]
+
+
+def test_a_dispatchers_menu_offers_no_playbook():
+    """PHP testADispatchersMenuOffersNoPlaybook."""
+    a = WorkflowGraphAnalyzer.analyzeGraph({
+        'nodes': [
+            {'id': '1', 'type': 'start', 'config': {'type': 'start'}},
+            {'id': '2', 'type': 'agent', 'config': {'type': 'agent', 'agent_type': 'dispatcher', 'agent_name': 'D'}},
+            {'id': '3', 'type': 'agent', 'config': {'type': 'agent', 'agent_name': 'A'}},
+            {'id': '4', 'type': 'playbook', 'config': {'type': 'playbook', 'name': 'P'}},
+            {'id': '5', 'type': 'code', 'config': {'type': 'code', 'name': 'C'}},
+        ],
+        'edges': [{'from': '1', 'to': '2'}, {'from': '2', 'to': '3'}, {'from': '2', 'to': '4'}, {'from': '2', 'to': '5'}],
+    })
+    m = WorkflowGraphAnalyzer.dispatchMenus(a)
+    assert [t['name'] for t in m['menus']['2']] == ['A', 'C']
+    assert list(m['routedBy']) == ['3', '5']
+    docs = {d['id']: d for d in WorkflowGraphAnalyzer.docNodesFromAnalyzed(a)}
+    assert len(docs['2']['dispatch']) == 2
