@@ -44,6 +44,13 @@ class Node(ABC):
         """The catalog tools this node names, looked up once (run_skill_script is a local, non-MCP tool)."""
         return TOOLS.tools_for(self.cfg.get("tool_names", []))
 
+    def _system(self) -> str | None:
+        """The node's system prompt; when a dispatcher routed the request here, ending with who sent it and its notes."""
+        system, routed = self.cfg.get("system_prompt"), ROUTED_BY.get()
+        if routed is None:
+            return system
+        return (system or "").rstrip() + "\n\n" + routed_prompt(self.display, *routed)
+
     @staticmethod
     def _messages(system: str | None, human: str) -> list:
         """The turn a node sends: its dated system prompt (when it has one) and the request."""
@@ -83,7 +90,7 @@ class AgentNode(Node):
         npass = NODE_PASS.get()
         tools = list(self.tools) + ([npass.tool] if npass is not None else [])
         # The handoff rule, last: only what pass_on passes reaches the next node.
-        system = (c.get("system_prompt") or "") + "\n\n" + INSTRUCTION_LINE if npass is not None else c.get("system_prompt")
+        system = (self._system() or "") + "\n\n" + INSTRUCTION_LINE if npass is not None else self._system()
         await trace(f"{self.display!r} -- {len(self.tools)} tools (provider={c.get('provider', '?')}, model={c.get('model', '?')})")
         await trace(f"inputs: system={len(c.get('system_prompt') or '')} chars, context={len(request)} chars")
         # Per-agent LLM. Each agent uses the provider/model
@@ -213,13 +220,13 @@ class DispatcherNode(Node):
             case key:
                 await trace(f"{self.display!r} -- dispatcher -- {key} chooses one of: " + " | ".join(t["name"] for t in self.dispatcher.targets))
         await trace(f"inputs: system={len(c.get('system_prompt') or '')} chars, context={len(request)} chars")
-        decision = await self.dispatcher.route(request, self._messages(c.get("system_prompt"), request), lambda: self.llm)
+        decision = await self.dispatcher.route(request, self._messages(self._system(), request), lambda: self.llm)
         return asdict(decision)
 
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:256
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:263
 nodeClassesBlock__playbook = r'''# A playbook key: PlaybookStore::isValidKey()'s rule (lowercase words joined by single hyphens, at most 64).
 PLAYBOOK_KEY_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PHP_TRIM = " \t\n\r\0\x0b"   # the characters PHP's trim() strips, so the parent text decodes as on the server
@@ -330,7 +337,7 @@ class PlaybookNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:367
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:374
 nodeClassesBlock__code = r'''class CodeNode(Node):
     """A code node: the node's own Python run(input, call_tool) -- deterministic, no model.
 
@@ -404,7 +411,7 @@ nodeClassesBlock__code = r'''class CodeNode(Node):
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:441
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:448
 nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     """The kinds of node make_node() builds; a node entry's "kind" holds one of these values.
 
@@ -415,7 +422,7 @@ nodeClassesBlock__kindHead = r'''class NodeKind(str, Enum):
     DISPATCHER = "dispatcher"
     PLAYBOOK = "playbook"'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:452
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:459
 nodeClassesBlock__makeHead = r'''
 
 def make_node(cfg: dict) -> Node:
@@ -428,22 +435,22 @@ def make_node(cfg: dict) -> Node:
             return DispatcherNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:465
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:472
 nodeClassesBlock__playbookArm = r'''        case NodeKind.PLAYBOOK:
             return PlaybookNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:470
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:477
 nodeClassesBlock__codeArm = r'''        case NodeKind.CODE:
             return CodeNode(cfg)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:475
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:482
 nodeClassesBlock__factoryTail = r'''        case _:
             raise ValueError(f"unknown node kind: {cfg['kind']!r}")
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:515
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:522
 outputSchemaClass__ret = r'''# ==============================================================
 # OUTPUT SCHEMA
 # A node with an output schema ends with a JSON answer that follows it. The agent factory forces it
@@ -484,7 +491,7 @@ class OutputSchema:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:611
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:618
 decisionHead__ret = r'''@dataclass(frozen=True)
 class DecisionResult:
     """What a decision adapter's route() found for one request: an outcome and the evidence behind it.
@@ -504,7 +511,7 @@ class DecisionResult:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:640
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:647
 adapterBlock__typesafe = r'''# TypeSafe Jev (twin of JevRouter.php). A System One model: it answers a closed
 # question with one of the options supplied -- never a value outside them.
 
@@ -630,7 +637,7 @@ class JevRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:766
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:773
 adapterBlock__openai = r'''# OpenAI Decisions API, GPT-6 Luna (twin of OpenAIDecisionRouter.php). Answers a
 # closed question with one of the values supplied -- never a value outside them.
 
@@ -750,8 +757,18 @@ class OpenAIDecisionRouter:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:901
-dispatcherClasses__ret = r'''@dataclass(frozen=True)
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:908
+dispatcherClasses__ret = r'''def routed_prompt(target: str, sender: str, notes: str) -> str:
+    """What the chosen branch's instructions end with (twin of DispatchRouting::routedPrompt)."""
+    n = notes.strip()
+    return ("## Routed request\n"
+            f"The dispatcher \"{sender}\" reviewed this request and routed it to you, \"{target}\", "
+            f"because it falls under your responsibility. Handle it yourself as \"{target}\". "
+            "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+            + (f"\nNotes from the dispatcher: {n}" if n else ""))
+
+
+@dataclass(frozen=True)
 class RouteDecision:
     """A dispatcher's answer: the text its child receives, the chosen child's id and the notes.
 
@@ -893,9 +910,14 @@ class Dispatcher:
     async def _via_llm(self, task: str, msgs: list, make_llm) -> RouteDecision:
         """The model only: one forced route_to call over the menu."""
         nid = self.cfg["id"]
-        llm = make_llm().bind_tools([self._route_tool()], tool_choice="any")
         t0 = time.monotonic()
-        resp = await llm.ainvoke(msgs)
+        try:
+            llm = make_llm().bind_tools([self._route_tool()], tool_choice="any")
+            resp = await llm.ainvoke(msgs)
+        except Exception as e:   # no key, a timeout, a missing package: the run fails with this error
+            msg = f"Error: {str(e) or type(e).__name__}"
+            node_print(f"[node] [{nid}] ⚠ {self.display!r} {msg}")
+            return RouteDecision(text=msg, route="", notes="", status="unrouted")
         dt = time.monotonic() - t0
         chosen, notes = None, ""
         for call in getattr(resp, "tool_calls", None) or []:
@@ -910,8 +932,8 @@ class Dispatcher:
             if chosen:
                 break
         if chosen is None:
-            msg = (f"Error: dispatcher {self.display!r} did not route the request. "
-                   f"Expected route_to with one of: {', '.join(self.names)}.")
+            msg = (f'Error: dispatcher "{self.display}" did not route the request. '
+                   f"Expected a route_to call with target in [{', '.join(self.names)}].")
             node_print(f"[node] [{nid}] ⚠ {msg}")
             return RouteDecision(text=msg, route="", notes="", status="unrouted")
         node_print(f"[node] [{nid}] {self.display!r} routed to {chosen['name']!r} ({dt:.1f}s)"
@@ -921,7 +943,7 @@ class Dispatcher:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1114
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1136
 runRecordBlock__ret = r'''# ==============================================================
 # RUN RECORDS
 # Every run's events, in the format the SynergyAI server writes
@@ -1074,7 +1096,7 @@ NODE_OUT = RUN_OUT      # node_print() (the node runtime's [tool] / [run_skill_s
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1277
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1299
 liveFeedBlock__ret = r'''# ==============================================================
 # LIVE FEED (api.py's GET /live)
 # What a live view has not been sent yet of this program's runs, with the
@@ -1175,7 +1197,7 @@ def _live_finished(events: list[dict]) -> bool:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1388
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1410
 consoleBlock__ret = r'''# ==============================================================
 # CONSOLE VIEW
 # One run's progress as lines (the live overlay's texts), printed when
@@ -1259,7 +1281,7 @@ class ConsoleView:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1480
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1502
 runContextBlock__ret = r'''import contextvars
 
 # Per run, not per process: WorkflowGraph.run() sets them for the run's own task (and the
@@ -1269,9 +1291,11 @@ runContextBlock__ret = r'''import contextvars
 #   PLAYBOOK_JOB_TEXT  the first parent's text of the playbook node being run: a "from
 #                      input" node reads its job JSON there (PHP's parents[0])
 RUN_GATE_MODE: contextvars.ContextVar = contextvars.ContextVar("RUN_GATE_MODE", default="")
-PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB_TEXT", default=None)'''
+PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB_TEXT", default=None)
+# (dispatcher name, its notes) while a node that dispatcher chose is being run, else None.
+ROUTED_BY: contextvars.ContextVar = contextvars.ContextVar("ROUTED_BY", default=None)'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1505
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1529
 workflowGraphBlock__ret = r'''# ==============================================================
 # WORKFLOW GRAPH
 # WorkflowGraph builds the LangGraph and executes it on Flow.
@@ -1420,18 +1444,56 @@ class WorkflowGraph:
                                "files": stage_for_code(self.scratch_dir, name, sender, loop, self.contents.get(sender), taken)}
         return json.dumps(request, ensure_ascii=False)
 
+    def _is_request(self, nid: str) -> bool:
+        """nid's text is the request itself (a Start), so a dispatcher reads it without a label."""
+        return self.node_types.get(nid) == "start"
+
+    def _sizes(self, parents: list[str], envelopes: dict) -> dict:
+        """Per parent, {file name: byte size} of the files it passed on."""
+        return {p: {f["name"]: len((self.contents.get(p) or {}).get(f["ref"]) or b"") for f in (envelopes[p] or {}).get("files") or []}
+                for p in parents}
+
+    def _dispatcher_request(self, nid: str, state: dict) -> str:
+        """A dispatcher's task: "Do your job on the following input:" and its parents' texts under "## <name>",
+        or the user prompt alone when its only parent is Start."""
+        outs = state.get("node_outputs", {})
+        parents = self._live_parents(nid, outs)
+        if all(self.node_types.get(p) == "start" for p in parents):
+            return "\n\n".join(outs[p]["text"] for p in parents) or state.get("user_prompt", "")
+        envelopes = {p: self.flow.envelope_of(p) for p in parents}
+        sizes = self._sizes(parents, envelopes)
+        parts = []
+        for p in parents:
+            name, env = outs[p]["source"], envelopes[p]
+            if env is not None and carries_parts(env):
+                parts.append(input_block(name, env, sizes[p]))
+                continue
+            text = env.get("text", "") if env is not None else outs[p].get("text", "")
+            if text:
+                parts.append(text if self._is_request(p) else f"## {name}\n{text}")
+        context = "\n\n".join(parts)
+        return f"Do your job on the following input:\n\n{context}" if context else state.get("user_prompt", "")
+
+    def _routed_by(self, nid: str, state: dict) -> tuple[str, str] | None:
+        """(dispatcher name, its notes) when a parent dispatcher chose nid, else None."""
+        outs, routes = state.get("node_outputs", {}), state.get("routes", {})
+        for p in self.parents(nid):
+            if (self.agents.get(p) or {}).get("dispatch") and routes.get(p) == nid and p in outs:
+                return outs[p]["source"], outs[p].get("notes", "")
+        return None
+
     def _request_for(self, nid: str, state: dict) -> str:
-        """What a node receives: a playbook gets its parents' texts joined, an agent the labelled context."""
+        """What a node receives: a playbook gets its parents' texts joined, a dispatcher its task, an agent the labelled context."""
         outs = state.get("node_outputs", {})
         if self.agents[nid]["kind"] == "code":
             return self._code_request(nid, state)
         if self.agents[nid]["kind"] == "playbook":
             return "\n\n".join(outs[p]["text"] for p in self._live_parents(nid, outs)) or state.get("user_prompt", "")
+        if self.agents[nid].get("dispatch"):
+            return self._dispatcher_request(nid, state)
         parents = self._live_parents(nid, outs)
         envelopes = {p: self.flow.envelope_of(p) for p in parents}
-        sizes = {p: {f["name"]: len((self.contents.get(p) or {}).get(f["ref"]) or b"") for f in (envelopes[p] or {}).get("files") or []}
-                 for p in parents}
-        return build_context(state.get("user_prompt", ""), parents, outs, envelopes, sizes)
+        return build_context(state.get("user_prompt", ""), parents, outs, envelopes, self._sizes(parents, envelopes))
 
     def _pass_for(self, nid: str, state: dict):
         """The context of an agent pass (agent_pass): the envelopes its parents passed on, their files and data
@@ -1463,6 +1525,7 @@ class WorkflowGraph:
             first = next((outs[p]["text"] for p in self._code_parents(nid, outs) if outs[p].get("text")), None)
             token = PLAYBOOK_JOB_TEXT.set(first if ad.get("kind") == "playbook" else None)
             npass = self._pass_for(nid, state)
+            routed = ROUTED_BY.set(self._routed_by(nid, state))
             try:
                 if npass is None:
                     out = await self.run_node(nid, request)
@@ -1473,7 +1536,13 @@ class WorkflowGraph:
                 self.recorder.node_complete(nid, ad["display"], self.node_types.get(nid, ""), success=False, error=f"{type(e).__name__}: {e}")
                 raise
             finally:
+                ROUTED_BY.reset(routed)
                 PLAYBOOK_JOB_TEXT.reset(token)
+            # A dispatcher that could not choose (no route_to call, the model or decision model failed) fails
+            # the run. "Not classified" is a normal ending instead: the message is the answer.
+            if ad.get("dispatch") and out.get("status") == "unrouted" and out["text"].startswith("Error:"):
+                self.recorder.node_complete(nid, ad["display"], self.node_types.get(nid, ""), success=False, error=out["text"])
+                raise RuntimeError(out["text"])
             self.ran.append(nid)
             route_info = None
             if ad.get("dispatch"):
@@ -1486,6 +1555,8 @@ class WorkflowGraph:
             envelope = out["envelope"] if out.get("envelope") is not None else {"text": out["text"]}
             entry = {"source": ad["display"], "text": out["text"]}
             entry |= {k: envelope[k] for k in ("data", "files") if k in envelope}
+            if ad.get("dispatch"):
+                entry["notes"] = out.get("notes", "")
             result = {"node_outputs": {nid: entry}}
             chosen_ids = None   # every child
             if self._routes_by_exit(ad):
@@ -1650,7 +1721,7 @@ class WorkflowGraph:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1889
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1960
 nodePromptBlock__ret = r'''import contextvars
 
 # The "original user request" of the node being run: the run's prompt, or -- for a node of a workflow used
@@ -1663,7 +1734,7 @@ def with_user_prompt(system: str) -> str:
     return system if prompt is None else system.replace("[user_prompt]", prompt)
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:1911
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:1982
 workflowStepsBlock__ret = r'''# ==============================================================
 # WORKFLOWS USED AS STEPS
 # A Workflow node of the editor is compiled in as: its entry -> a copy of that workflow's nodes -> its exit.
@@ -1693,6 +1764,10 @@ class NestedWorkflowGraph(WorkflowGraph):
             return emit(type, **{**fields, **tags.get(fields.get("node_id"), {})})
 
         recorder.emit, recorder._tagged = tagged, True
+
+    def _is_request(self, nid: str) -> bool:
+        """A used workflow's entry passes on the request it received, as its Start would."""
+        return (self.steps.get(nid) or {}).get("role") == "entry" or super()._is_request(nid)
 
     def _prompt_for(self, nid: str, state: dict) -> str:
         """What `nid` sees as the original user request: what its workflow's entry received, else the run's prompt."""
@@ -1775,7 +1850,7 @@ class NestedWorkflowGraph(WorkflowGraph):
         return output
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2041
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2116
 cronBlock__ret = r'''# ==============================================================
 # CRON LOOP (--cron)
 # CronExpression has the server scheduler's rules (CronExpression.php): 5
@@ -2184,7 +2259,7 @@ def run_cron(expr: str, run_once: Callable[[], str], *, drains: bool, max_runs: 
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2466
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2541
 watchBlock__ret = r'''# ==============================================================
 # WATCH LOOP (--watch)
 # Instead of a timer, an MCP tool decides when to run: the loop calls the
@@ -2387,7 +2462,7 @@ def run_watch(trigger: WatchTrigger, run_once: Callable[[], str], *, drains: boo
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2681
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2756
 listenerBlock__ret = r'''# ==============================================================
 # MODE AND LISTENER
 # choose_mode(): one run, --cron or --watch, from the flags and the
@@ -2499,7 +2574,7 @@ class Listener:
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2802
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2877
 outputBlock__block = r'''# ==============================================================
 # OUTPUT STORAGE + RUN SUMMARY
 # ==============================================================
@@ -2552,12 +2627,12 @@ def print_run_summary(output: str, saved: str | None, started: float | None, dur
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2902
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:2977
 copilotBridgeStart__ret = r'''if not os.environ.get("COPILOT_BASE_URL"):
     import copilot_bridge  # GitHub Copilot bridge, copied into this folder
     os.environ["COPILOT_BASE_URL"] = copilot_bridge.start_background()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2935
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3010
 withCopilotArm__ret = r'''
 
 
@@ -2576,7 +2651,7 @@ def _copilot(model, temperature, max_tokens):
         max_tokens=max_tokens,
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:2958
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3033
 keysLlmFactoryBlock__ret = r'''def _make_llm(provider: str, model: str, temperature: float = 0.7, max_tokens: int = 4096, thinking=None):
     """Build a LangChain chat model for the given provider/model.
 
@@ -2727,7 +2802,7 @@ def _glm(model, temperature, max_tokens):
         model_kwargs={"extra_body": {"thinking": {"type": "disabled"}}},
     )'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3121
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3196
 documentConverterBlock__ret = r'''class DocumentConverter:
     """Read a file and return its contents as Markdown.
 
@@ -2869,7 +2944,7 @@ documentConverterBlock__ret = r'''class DocumentConverter:
 DOCUMENTS = DocumentConverter()
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3280
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3355
 mcpClientBlock__ret = r'''class McpClient:
     """The MCP client: calls a tool on an MCP server and returns its text.
 
@@ -3150,7 +3225,7 @@ mcpClientBlock__ret = r'''class McpClient:
 
 MCP = McpClient()'''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3574
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3649
 toolCatalogBlock__ret = r'''class ToolCatalog:
     """The workflow's tools, built once and shared: each node takes its own by name.
 
@@ -3268,7 +3343,7 @@ TOOLS = ToolCatalog(TOOL_CATALOG)
 
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:3710
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:3785
 skillRuntimeBlock__block = (
     '# ---------------------------------------------------------------------------\n'
     '# Local run_skill_script — execute a folder-backed skill\'s Python script as a\n'
@@ -3925,7 +4000,7 @@ skillRuntimeBlock__block = (
     ')\n'
 )
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4428
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4503
 runEventsBlock__ret = r'''# ==============================================================
 # EVENT SINK + GATE RENDEZVOUS
 # Inert until a host installs a sink (see api.py). With no sink the
@@ -4011,7 +4086,7 @@ emit_event = EVENTS.emit
 resolve_gate = EVENTS.resolve_gate
 '''
 
-# backend/src/AgentTeam/Services/LangGraphRuntime.php:4533
+# backend/src/AgentTeam/Services/LangGraphRuntime.php:4608
 playbookBlock__ret = r'''# ---------------------------------------------------------------------------
 # PLAYBOOK RUNTIME
 #
@@ -4388,7 +4463,7 @@ class PlaybookToolset:
 '''
 
 SHA256 = {
-    'nodeClassesBlock__base': 'fd98525ca2b3eada73efd5445a7dfbd8eb051a683605a0232e6502b2b6b8b507',
+    'nodeClassesBlock__base': 'dc176771413338fef882d4eb0c6195314176a525e985ae82af050f3b64b08ba8',
     'nodeClassesBlock__playbook': '4dd24607041d142b7c933fabb1337efd1f004c1a81c91fcc6fedcd49d38f432d',
     'nodeClassesBlock__code': 'a7ebf76528f3b80fa764fab83e6b8ce9fe9c6e4235d5cb3a0349ce4ee67c63d2',
     'nodeClassesBlock__kindHead': '034a871993030807a49db48d6ab68d257edbb5f2b9f323e33948221d067e3d93',
@@ -4400,14 +4475,14 @@ SHA256 = {
     'decisionHead__ret': '96a1f4c1973f28900757654c0f260fd2f48db347c0b2c25ca33df625b35a430d',
     'adapterBlock__typesafe': '069e0bccf242c69a280860f2df26dc4366fa1cce965402d1bc2f6cc56facc098',
     'adapterBlock__openai': '6cb660e917a6c8b1af0d0b0acc06255277bf028b6a30a22f3701991acc33109f',
-    'dispatcherClasses__ret': '165a94077abee4f947703fb9babaed872f8a732ce322d1b51c30ac20e715ac95',
+    'dispatcherClasses__ret': 'b578ca9473d88e536be684c62910295aec8a5f53265a5d5000ff4b253a561b6b',
     'runRecordBlock__ret': '77c8a83da065e9fc38b0e6ee3830defc49487c866f3c7d5a085d1f4fa55d4378',
     'liveFeedBlock__ret': '81bf61f892170e9be559157db1d3ed86cf2a0c3ae30798d9231af35d28fa3d8d',
     'consoleBlock__ret': '0e12aa6fd8948369ae87d7cbfc2a3e2a280d71965ad5d28c7d6edb5f64ab317a',
-    'runContextBlock__ret': '58506519d6f91cf8c1c643f14f06d7e05c81dfc52bd2376199c0f386978e286b',
-    'workflowGraphBlock__ret': 'feb59331d7f1ae6c8ff6698d2b9d10d7c58b99dd8e1ee41b226a4e5f98595e8b',
+    'runContextBlock__ret': '5852d209294b2bb69da556af5bedae1582d822dba8e11271626060ca95875797',
+    'workflowGraphBlock__ret': '4960cc1ae497875b7ca727407fa165a02fb0743b6fbcfe01f3ce73b433823deb',
     'nodePromptBlock__ret': '865bcb8eecf44f336951ddfa16f72cb523abb05448d7e0c4578ef706d514e27d',
-    'workflowStepsBlock__ret': 'edcb24efa26ec6f182d8004a77a20e8d8f60bcf5cc102d54e6e1aa5b08fa9817',
+    'workflowStepsBlock__ret': 'e58add71dfb23719d7dbb24843f7e40f385c2a5e5672b7ac771e7bd223a84002',
     'cronBlock__ret': '3b4c34bbf9865b13632b93b63369e4a52c1ab18e72eed54b0f0f128edae59404',
     'watchBlock__ret': 'fe47665d2279f1a6986609e4a1ccdaeeab2c4f7d0dcc8257be22db6f081317e5',
     'listenerBlock__ret': 'e04b8b86d60663fbdab396fcfdff78c3ec8910d7dbf4121c6fbf0c35cc57a1c8',

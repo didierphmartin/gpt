@@ -952,9 +952,9 @@ class LangGraphGenerator
         }
 
         // Dispatcher agents: their fan-out is a MENU, not a parallel fan-out
-        // (DispatchRouting). Resolve each dispatcher's targets (agent/playbook
-        // children, edge order) and which child is routed-to by whom BEFORE the
-        // per-node loops, so a child's prompt can carry the routed fragment.
+        // (DispatchRouting). Resolve each dispatcher's targets (agent/code
+        // children and Workflow entries, edge order; a playbook is not a choice)
+        // BEFORE the per-node loops.
         $agentTypeCache = [];
         $agentTypeOf = function (array $node) use (&$agentTypeCache): string {
             $cfg = is_array($node['config'] ?? null) ? $node['config'] : [];
@@ -978,7 +978,6 @@ class LangGraphGenerator
             return $agentTypeCache[$aid];
         };
         $dispatchTargets = []; // dispatcher nid => [['id' => child nid, 'name' => display], …]
-        $routedBy = [];        // child nid => dispatcher display name
         foreach ($order as $nid) {
             $node = $byId[$nid];
             if (!in_array(self::nodeType($node), ['agent', 'agent-template'], true) || $agentTypeOf($node) !== 'dispatcher') {
@@ -993,7 +992,7 @@ class LangGraphGenerator
                 $child = $byId[$childId] ?? null;
                 // A Workflow node is a branch too: its entry carries its name (DispatchRouting::targets).
                 $isEntry = $child && self::nodeType($child) === 'passthrough' && ($child['config']['role'] ?? '') === 'entry';
-                if (!$child || (!$isEntry && !in_array(self::nodeType($child), ['agent', 'agent-template', 'playbook', 'code'], true))) {
+                if (!$child || (!$isEntry && !in_array(self::nodeType($child), ['agent', 'agent-template', 'code'], true))) {
                     continue;
                 }
                 // 'description' is what Jev reads as the option's criterion
@@ -1003,7 +1002,6 @@ class LangGraphGenerator
                 // name alone there. Emitting the child's role here would make the
                 // compiled script route differently from the interpreter.
                 $targets[] = ['id' => $childId, 'name' => self::displayName($child), 'description' => ''];
-                $routedBy[$childId] = self::displayName($node);
             }
             if ($targets !== []) {
                 $dispatchTargets[$nid] = $targets;
@@ -1165,17 +1163,14 @@ class LangGraphGenerator
             }
 
             // Dispatcher routing (twin of GraphWorkflowRunner): the dispatcher's
-            // prompt lists its menu and demands route_to; a routed-to child is
-            // told it was chosen so it handles the request instead of re-routing.
+            // prompt lists its menu and demands route_to. A routed-to child is told
+            // so at run time (routed_prompt), with the dispatcher's notes.
             if ($systemPrompt === '') {
                 $systemPrompt = DispatchRouting::defaultInstructions(self::displayName($node), (string) ($cfg['description'] ?? ''), $wfName);
             }
             $dispatch = $dispatchTargets[$nid] ?? [];
             if ($dispatch !== []) {
                 $systemPrompt = rtrim($systemPrompt) . "\n\n" . DispatchRouting::promptBlock($dispatch);
-            }
-            if (isset($routedBy[$nid])) {
-                $systemPrompt = rtrim($systemPrompt) . "\n\n" . DispatchRouting::routedPrompt(self::displayName($node), $routedBy[$nid], '');
             }
 
             // Per-agent sampling/limits saved by the editor under `settings`.
@@ -1445,7 +1440,7 @@ class LangGraphGenerator
         $workflowSteps = self::workflowSteps($order, $byId);
         return $this->withLlmAccessApplied(compact('workflow', 'workflowId', 'userId', 'wfName', 'safeName', 'gdata', 'byId', 'order', 'edges',
             'startPrompt', 'startDocuments', 'providerDefaults', 'serverRegistry', 'toolCatalog', 'availableById',
-            'dispatchTargets', 'routedBy', 'agentData', 'playbookData', 'publishedPlaybooks', 'publishedSkipped', 'codeData', 'codeSlugs', 'serverSlugs', 'usedCatalog', 'usedServers', 'missing', 'edgeList',
+            'dispatchTargets', 'agentData', 'playbookData', 'publishedPlaybooks', 'publishedSkipped', 'codeData', 'codeSlugs', 'serverSlugs', 'usedCatalog', 'usedServers', 'missing', 'edgeList',
             'orchestration', 'mlflowTracing', 'serverSettings', 'defaultCron', 'defaultWatch', 'startMode', 'triggerNodeId', 'workExit', 'startOptionLabel',
             'flowPlan', 'workflowSteps'));
     }
@@ -2042,7 +2037,13 @@ TXT;
     /** Supervisor, remote node runner, gate handler, graph wiring, CLI entry. */
     private static function a2aOrchestratorBlock(): string
     {
-        return self::a2aRemoteBlock() . "\n" . <<<'PY'
+        // A dispatcher's child is told who routed the request to it (a data part its server reads).
+        $remote = self::replaced(self::a2aRemoteBlock(), "        pending = req\n",
+            "        routed = ROUTED_BY.get()\n"
+            . "        if routed is not None:\n"
+            . "            req.message.parts.append(new_data_part({\"routed_from\": routed[0], \"notes\": routed[1]}))\n"
+            . "        pending = req\n");
+        return $remote . "\n" . <<<'PY'
 # ==============================================================
 # MAIN EXECUTION -- the LangGraph state graph over A2A tasks
 # ==============================================================
@@ -2475,8 +2476,8 @@ PY;
         $L[] = LangGraphRuntime::runEventsBlock();
         $L[] = LangGraphRuntime::dispatcherBlock(self::decisionProtocolsUsed($facts['agentData'] ?? []));
         $L[] = self::datetimeInjectorBlock();
+        $L[] = LangGraphRuntime::runContextBlock();
         if ($isPlaybook) {
-            $L[] = LangGraphRuntime::runContextBlock();
             $L[] = LangGraphRuntime::playbookBlock();
         }
         $hasSteps = $facts['workflowSteps'] !== [];
@@ -2497,7 +2498,14 @@ PY;
         $L[] = 'run_node = make_node(NODE).run';
         $L[] = '';
         $L[] = '';
-        $L[] = !$hasSteps ? self::a2aAgentServerBlock() : self::replaced(self::a2aAgentServerBlock(),
+        // The orchestrator sends who routed the request here as a data part. The server block is shared with
+        // the other targets' A2A layouts, so the lines are added to this target's copy only.
+        $server = self::replaced(self::a2aAgentServerBlock(),
+            "            request_text = context.get_user_input()\n",
+            "            request_text = context.get_user_input()\n"
+            . "            routed = next((p for p in get_data_parts(context.message.parts) if isinstance(p, dict) and \"routed_from\" in p), None)\n"
+            . "            ROUTED_BY.set((str(routed[\"routed_from\"]), str(routed.get(\"notes\", \"\"))) if routed else None)   # copied into the run's task below\n");
+        $L[] = !$hasSteps ? $server : self::replaced($server,
             "            request_text = context.get_user_input()\n",
             "            request_text = context.get_user_input()\n"
             . "            for part in get_data_parts(context.message.parts):   # the node's \"original user request\"\n"

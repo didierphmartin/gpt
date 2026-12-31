@@ -289,7 +289,13 @@ class LangGraphLayouts:
     @classmethod
     def _a2aOrchestratorBlock(cls) -> str:
         """Supervisor, remote node runner, gate handler, graph wiring, CLI entry."""
-        return cls.a2aRemoteBlock() + '\n' + T.a2aOrchestratorBlock__ret
+        # A dispatcher's child is told who routed the request to it (a data part its server reads).
+        remote = cls._replaced(cls.a2aRemoteBlock(), "        pending = req\n",
+                               "        routed = ROUTED_BY.get()\n"
+                               "        if routed is not None:\n"
+                               "            req.message.parts.append(new_data_part({\"routed_from\": routed[0], \"notes\": routed[1]}))\n"
+                               "        pending = req\n")
+        return remote + '\n' + T.a2aOrchestratorBlock__ret
 
     @staticmethod
     def a2aRemoteBlock() -> str:
@@ -386,8 +392,8 @@ class LangGraphLayouts:
         L.append(LangGraphRuntime.runEventsBlock())
         L.append(LangGraphRuntime.dispatcherBlock(self._decisionProtocolsUsed(facts.get('agentData') or {})))
         L.append(self._datetimeInjectorBlock())
+        L.append(LangGraphRuntime.runContextBlock())
         if isPlaybook:
-            L.append(LangGraphRuntime.runContextBlock())
             L.append(LangGraphRuntime.playbookBlock())
         hasSteps = bool(facts['workflowSteps'])
         if hasSteps:
@@ -402,8 +408,16 @@ class LangGraphLayouts:
         L += self._nodeDefinitionLines(facts, nid, kind, entry['display'], d, isPlaybook).split('\n')
         L += ['', '# The executor below runs this node through run_node(request_text, trace).',
               'run_node = make_node(NODE).run', '', '']
-        L.append(self.a2aAgentServerBlock() if not hasSteps else self._replaced(
+        # The orchestrator sends who routed the request here as a data part. The server block is shared with
+        # the other targets' A2A layouts, so the lines are added to this target's copy only.
+        server = self._replaced(
             self.a2aAgentServerBlock(),
+            "            request_text = context.get_user_input()\n",
+            "            request_text = context.get_user_input()\n"
+            "            routed = next((p for p in get_data_parts(context.message.parts) if isinstance(p, dict) and \"routed_from\" in p), None)\n"
+            "            ROUTED_BY.set((str(routed[\"routed_from\"]), str(routed.get(\"notes\", \"\"))) if routed else None)   # copied into the run's task below\n")
+        L.append(server if not hasSteps else self._replaced(
+            server,
             "            request_text = context.get_user_input()\n",
             "            request_text = context.get_user_input()\n"
             "            for part in get_data_parts(context.message.parts):   # the node's \"original user request\"\n"

@@ -178,4 +178,5 @@ def main():
             print("RESULT " + json.dumps({"texts": texts, "initialize": calls["initialize"]}))
 
 
-main()
+if __name__ == "__main__":
+    main()

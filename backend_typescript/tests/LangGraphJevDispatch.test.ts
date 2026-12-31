@@ -310,7 +310,7 @@ test('testEmittedRuntimeRoutesOrStops', async (t) => {
     const r = execPy('python3', [path.join(PHP_FIXTURES, 'jev_dispatch_harness.py'), base + '.py', base + '_nodes.py'], { env });
     rmSync(dir, { recursive: true, force: true });
     assert.equal(r.rc, 0, `${mode}: ${r.out.join('\n')}`);
-    assert.equal(r.out[r.out.length - 1], 'OK 29 cases', mode);
+    assert.equal(r.out[r.out.length - 1], 'OK 31 cases', mode);
   }
 });
 

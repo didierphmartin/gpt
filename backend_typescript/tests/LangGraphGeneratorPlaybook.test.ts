@@ -330,9 +330,9 @@ test('testDispatcherAgentGetsRouteMenuAndConditionalEdge', async () => {
   assert.ok(code.includes('"dispatch": [{"id": "3", "name": "IT claims", "description": ""}, {"id": "4", "name": "Human resources", "description": ""}]'));
   assert.ok(code.includes('## Routing'), 'dispatcher prompt carries the routing block');
   assert.ok(code.includes('  - IT claims'));
-  assert.ok(code.includes('## Routed request'), 'children carry the routed-to fragment');
-  assert.equal(substrCount(code, '## Routed request'), 2, 'both menu children are routed-to');
-  assert.ok(code.includes('The dispatcher "techBuddy" reviewed this request'));
+  // A routed child is told at run time, with the dispatcher's notes: nothing is baked into its prompt.
+  assert.ok(code.includes('def routed_prompt(target: str, sender: str, notes: str) -> str:'));
+  assert.ok(!code.includes('The dispatcher "techBuddy" reviewed this request'));
   assert.ok(code.includes('chosen_ids = [] if route == END else [route]'));   // only the chosen child runs
   assert.ok(code.includes('"route_to"'));
   assert.ok(code.includes('routes: Annotated[dict[str, str], _merge]'));

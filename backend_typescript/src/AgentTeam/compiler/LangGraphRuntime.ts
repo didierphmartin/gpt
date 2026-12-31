@@ -74,6 +74,13 @@ class Node(ABC):
         """The catalog tools this node names, looked up once (run_skill_script is a local, non-MCP tool)."""
         return TOOLS.tools_for(self.cfg.get("tool_names", []))
 
+    def _system(self) -> str | None:
+        """The node's system prompt; when a dispatcher routed the request here, ending with who sent it and its notes."""
+        system, routed = self.cfg.get("system_prompt"), ROUTED_BY.get()
+        if routed is None:
+            return system
+        return (system or "").rstrip() + "\\n\\n" + routed_prompt(self.display, *routed)
+
     @staticmethod
     def _messages(system: str | None, human: str) -> list:
         """The turn a node sends: its dated system prompt (when it has one) and the request."""
@@ -113,7 +120,7 @@ class AgentNode(Node):
         npass = NODE_PASS.get()
         tools = list(self.tools) + ([npass.tool] if npass is not None else [])
         # The handoff rule, last: only what pass_on passes reaches the next node.
-        system = (c.get("system_prompt") or "") + "\\n\\n" + INSTRUCTION_LINE if npass is not None else c.get("system_prompt")
+        system = (self._system() or "") + "\\n\\n" + INSTRUCTION_LINE if npass is not None else self._system()
         await trace(f"{self.display!r} -- {len(self.tools)} tools (provider={c.get('provider', '?')}, model={c.get('model', '?')})")
         await trace(f"inputs: system={len(c.get('system_prompt') or '')} chars, context={len(request)} chars")
         # Per-agent LLM. Each agent uses the provider/model
@@ -243,7 +250,7 @@ class DispatcherNode(Node):
             case key:
                 await trace(f"{self.display!r} -- dispatcher -- {key} chooses one of: " + " | ".join(t["name"] for t in self.dispatcher.targets))
         await trace(f"inputs: system={len(c.get('system_prompt') or '')} chars, context={len(request)} chars")
-        decision = await self.dispatcher.route(request, self._messages(c.get("system_prompt"), request), lambda: self.llm)
+        decision = await self.dispatcher.route(request, self._messages(self._system(), request), lambda: self.llm)
         return asdict(decision)
 
 
@@ -861,7 +868,17 @@ class OpenAIDecisionRouter:
 
     /** RouteDecision and Dispatcher: the mode choice and both routing paths. */
     private static dispatcherClasses(): string {
-        return `@dataclass(frozen=True)
+        return `def routed_prompt(target: str, sender: str, notes: str) -> str:
+    """What the chosen branch's instructions end with (twin of DispatchRouting::routedPrompt)."""
+    n = notes.strip()
+    return ("## Routed request\\n"
+            f"The dispatcher \\"{sender}\\" reviewed this request and routed it to you, \\"{target}\\", "
+            f"because it falls under your responsibility. Handle it yourself as \\"{target}\\". "
+            "Do not redirect the requester to another department or agent, and do not ask who should handle it."
+            + (f"\\nNotes from the dispatcher: {n}" if n else ""))
+
+
+@dataclass(frozen=True)
 class RouteDecision:
     """A dispatcher's answer: the text its child receives, the chosen child's id and the notes.
 
@@ -1003,9 +1020,14 @@ class Dispatcher:
     async def _via_llm(self, task: str, msgs: list, make_llm) -> RouteDecision:
         """The model only: one forced route_to call over the menu."""
         nid = self.cfg["id"]
-        llm = make_llm().bind_tools([self._route_tool()], tool_choice="any")
         t0 = time.monotonic()
-        resp = await llm.ainvoke(msgs)
+        try:
+            llm = make_llm().bind_tools([self._route_tool()], tool_choice="any")
+            resp = await llm.ainvoke(msgs)
+        except Exception as e:   # no key, a timeout, a missing package: the run fails with this error
+            msg = f"Error: {str(e) or type(e).__name__}"
+            node_print(f"[node] [{nid}] ⚠ {self.display!r} {msg}")
+            return RouteDecision(text=msg, route="", notes="", status="unrouted")
         dt = time.monotonic() - t0
         chosen, notes = None, ""
         for call in getattr(resp, "tool_calls", None) or []:
@@ -1020,8 +1042,8 @@ class Dispatcher:
             if chosen:
                 break
         if chosen is None:
-            msg = (f"Error: dispatcher {self.display!r} did not route the request. "
-                   f"Expected route_to with one of: {', '.join(self.names)}.")
+            msg = (f'Error: dispatcher "{self.display}" did not route the request. '
+                   f"Expected a route_to call with target in [{', '.join(self.names)}].")
             node_print(f"[node] [{nid}] ⚠ {msg}")
             return RouteDecision(text=msg, route="", notes="", status="unrouted")
         node_print(f"[node] [{nid}] {self.display!r} routed to {chosen['name']!r} ({dt:.1f}s)"
@@ -1439,7 +1461,9 @@ class ConsoleView:
 #   PLAYBOOK_JOB_TEXT  the first parent's text of the playbook node being run: a "from
 #                      input" node reads its job JSON there (PHP's parents[0])
 RUN_GATE_MODE: contextvars.ContextVar = contextvars.ContextVar("RUN_GATE_MODE", default="")
-PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB_TEXT", default=None)`;
+PLAYBOOK_JOB_TEXT: contextvars.ContextVar = contextvars.ContextVar("PLAYBOOK_JOB_TEXT", default=None)
+# (dispatcher name, its notes) while a node that dispatcher chose is being run, else None.
+ROUTED_BY: contextvars.ContextVar = contextvars.ContextVar("ROUTED_BY", default=None)`;
     }
 
     /**
@@ -1599,18 +1623,56 @@ class WorkflowGraph:
                                "files": stage_for_code(self.scratch_dir, name, sender, loop, self.contents.get(sender), taken)}
         return json.dumps(request, ensure_ascii=False)
 
+    def _is_request(self, nid: str) -> bool:
+        """nid's text is the request itself (a Start), so a dispatcher reads it without a label."""
+        return self.node_types.get(nid) == "start"
+
+    def _sizes(self, parents: list[str], envelopes: dict) -> dict:
+        """Per parent, {file name: byte size} of the files it passed on."""
+        return {p: {f["name"]: len((self.contents.get(p) or {}).get(f["ref"]) or b"") for f in (envelopes[p] or {}).get("files") or []}
+                for p in parents}
+
+    def _dispatcher_request(self, nid: str, state: dict) -> str:
+        """A dispatcher's task: "Do your job on the following input:" and its parents' texts under "## <name>",
+        or the user prompt alone when its only parent is Start."""
+        outs = state.get("node_outputs", {})
+        parents = self._live_parents(nid, outs)
+        if all(self.node_types.get(p) == "start" for p in parents):
+            return "\\n\\n".join(outs[p]["text"] for p in parents) or state.get("user_prompt", "")
+        envelopes = {p: self.flow.envelope_of(p) for p in parents}
+        sizes = self._sizes(parents, envelopes)
+        parts = []
+        for p in parents:
+            name, env = outs[p]["source"], envelopes[p]
+            if env is not None and carries_parts(env):
+                parts.append(input_block(name, env, sizes[p]))
+                continue
+            text = env.get("text", "") if env is not None else outs[p].get("text", "")
+            if text:
+                parts.append(text if self._is_request(p) else f"## {name}\\n{text}")
+        context = "\\n\\n".join(parts)
+        return f"Do your job on the following input:\\n\\n{context}" if context else state.get("user_prompt", "")
+
+    def _routed_by(self, nid: str, state: dict) -> tuple[str, str] | None:
+        """(dispatcher name, its notes) when a parent dispatcher chose nid, else None."""
+        outs, routes = state.get("node_outputs", {}), state.get("routes", {})
+        for p in self.parents(nid):
+            if (self.agents.get(p) or {}).get("dispatch") and routes.get(p) == nid and p in outs:
+                return outs[p]["source"], outs[p].get("notes", "")
+        return None
+
     def _request_for(self, nid: str, state: dict) -> str:
-        """What a node receives: a playbook gets its parents' texts joined, an agent the labelled context."""
+        """What a node receives: a playbook gets its parents' texts joined, a dispatcher its task, an agent the labelled context."""
         outs = state.get("node_outputs", {})
         if self.agents[nid]["kind"] == "code":
             return self._code_request(nid, state)
         if self.agents[nid]["kind"] == "playbook":
             return "\\n\\n".join(outs[p]["text"] for p in self._live_parents(nid, outs)) or state.get("user_prompt", "")
+        if self.agents[nid].get("dispatch"):
+            return self._dispatcher_request(nid, state)
         parents = self._live_parents(nid, outs)
         envelopes = {p: self.flow.envelope_of(p) for p in parents}
-        sizes = {p: {f["name"]: len((self.contents.get(p) or {}).get(f["ref"]) or b"") for f in (envelopes[p] or {}).get("files") or []}
-                 for p in parents}
-        return build_context(state.get("user_prompt", ""), parents, outs, envelopes, sizes)
+        return build_context(state.get("user_prompt", ""), parents, outs, envelopes, self._sizes(parents, envelopes))
 
     def _pass_for(self, nid: str, state: dict):
         """The context of an agent pass (agent_pass): the envelopes its parents passed on, their files and data
@@ -1642,6 +1704,7 @@ class WorkflowGraph:
             first = next((outs[p]["text"] for p in self._code_parents(nid, outs) if outs[p].get("text")), None)
             token = PLAYBOOK_JOB_TEXT.set(first if ad.get("kind") == "playbook" else None)
             npass = self._pass_for(nid, state)
+            routed = ROUTED_BY.set(self._routed_by(nid, state))
             try:
                 if npass is None:
                     out = await self.run_node(nid, request)
@@ -1652,7 +1715,13 @@ class WorkflowGraph:
                 self.recorder.node_complete(nid, ad["display"], self.node_types.get(nid, ""), success=False, error=f"{type(e).__name__}: {e}")
                 raise
             finally:
+                ROUTED_BY.reset(routed)
                 PLAYBOOK_JOB_TEXT.reset(token)
+            # A dispatcher that could not choose (no route_to call, the model or decision model failed) fails
+            # the run. "Not classified" is a normal ending instead: the message is the answer.
+            if ad.get("dispatch") and out.get("status") == "unrouted" and out["text"].startswith("Error:"):
+                self.recorder.node_complete(nid, ad["display"], self.node_types.get(nid, ""), success=False, error=out["text"])
+                raise RuntimeError(out["text"])
             self.ran.append(nid)
             route_info = None
             if ad.get("dispatch"):
@@ -1665,6 +1734,8 @@ class WorkflowGraph:
             envelope = out["envelope"] if out.get("envelope") is not None else {"text": out["text"]}
             entry = {"source": ad["display"], "text": out["text"]}
             entry |= {k: envelope[k] for k in ("data", "files") if k in envelope}
+            if ad.get("dispatch"):
+                entry["notes"] = out.get("notes", "")
             result = {"node_outputs": {nid: entry}}
             chosen_ids = None   # every child
             if self._routes_by_exit(ad):
@@ -1880,6 +1951,10 @@ class NestedWorkflowGraph(WorkflowGraph):
             return emit(type, **{**fields, **tags.get(fields.get("node_id"), {})})
 
         recorder.emit, recorder._tagged = tagged, True
+
+    def _is_request(self, nid: str) -> bool:
+        """A used workflow's entry passes on the request it received, as its Start would."""
+        return (self.steps.get(nid) or {}).get("role") == "entry" or super()._is_request(nid)
 
     def _prompt_for(self, nid: str, state: dict) -> str:
         """What \`nid\` sees as the original user request: what its workflow's entry received, else the run's prompt."""

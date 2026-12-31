@@ -13,6 +13,7 @@ through make_node(...).run(), the way every mode runs a dispatcher node.
 Exits 0 and prints "OK <n> cases" when every case passes; otherwise raises.
 """
 import asyncio
+import contextvars
 import io
 import json
 import os
@@ -90,6 +91,7 @@ def namespace():
           "ABC": ABC, "abstractmethod": abstractmethod, "cached_property": cached_property, "Enum": Enum,
           "SystemMessage": lambda content: content, "HumanMessage": lambda content: content,
           "AIMessage": FakeResp, "inject_datetime": lambda s: s,
+          "ROUTED_BY": contextvars.ContextVar("ROUTED_BY", default=None),   # the runtime's run context
           "node_print": lambda line: print(line, flush=True)}   # the runtime's node_print with no RUN_OUT
     exec(compile(BLOCK, "dispatch_block", "exec"), ns)
     return ns
@@ -437,6 +439,30 @@ def kind_llm_mode():
     assert out["notes"] == "from the model", out
 
 
+class ProseLLM(FakeLLM):
+    """A model that names a branch in prose and never calls route_to."""
+    async def ainvoke(self, msgs):
+        self.calls += 1
+        return FakeResp([])
+
+
+class BrokenLLM(FakeLLM):
+    async def ainvoke(self, msgs):
+        raise TimeoutError("the model did not answer")
+
+
+def llm_does_not_route(llm, msg):
+    ns = namespace()
+    set_env()
+    d = ns["Dispatcher"]({"id": "2", "display": "techBuddy", "dispatch": TARGETS, "routing_mode": "llm"})
+    with redirect_stdout(io.StringIO()):
+        out = asdict(asyncio.run(d.route("My laptop will not boot", [], lambda: llm)))
+    assert out == {"text": msg, "route": "", "notes": "", "status": "unrouted"}, out
+
+
+case(lambda: llm_does_not_route(ProseLLM(), 'Error: dispatcher "techBuddy" did not route the request. '
+                                'Expected a route_to call with target in [IT claims, Human resources].'))
+case(lambda: llm_does_not_route(BrokenLLM(), "Error: the model did not answer"))
 case(routed)
 # Unset with a key = Jev only: a decline never falls back to the model.
 case(lambda: jev_not_routed("unclear: the request names no branch", body=answer("unclear", 1.0), routing_mode=""))

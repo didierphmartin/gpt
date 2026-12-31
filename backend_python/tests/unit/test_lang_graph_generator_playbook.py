@@ -272,9 +272,9 @@ def test_dispatcher_agent_gets_route_menu_and_conditional_edge():
             '{"id": "4", "name": "Human resources", "description": ""}]') in code
     assert '## Routing' in code, 'dispatcher prompt carries the routing block'
     assert '  - IT claims' in code
-    assert '## Routed request' in code, 'children carry the routed-to fragment'
-    assert code.count('## Routed request') == 2, 'both menu children are routed-to'
-    assert 'The dispatcher "techBuddy" reviewed this request' in code
+    # A routed child is told at run time, with the dispatcher's notes: nothing is baked into its prompt.
+    assert 'def routed_prompt(target: str, sender: str, notes: str) -> str:' in code
+    assert 'The dispatcher "techBuddy" reviewed this request' not in code
     assert 'chosen_ids = [] if route == END else [route]' in code   # only the chosen child runs
     assert '"route_to"' in code
     assert 'routes: Annotated[dict[str, str], _merge]' in code

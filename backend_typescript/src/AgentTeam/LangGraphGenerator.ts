@@ -856,7 +856,6 @@ export class LangGraphGenerator {
             return agentTypeCache.get(aid)!;
         };
         const dispatchTargets: any = oarr(); // dispatcher nid => [{id: child nid, name: display, description}, …]
-        const routedBy: any = oarr();        // child nid => dispatcher display name
         for (const nid of order) {
             const node = byId[nid];
             if (!in_array(LangGraphGenerator.nodeType(node), ['agent', 'agent-template'], true) || (await agentTypeOf(node)) !== 'dispatcher') {
@@ -871,7 +870,7 @@ export class LangGraphGenerator {
                 const child = byId[childId] ?? null;
                 // A Workflow node is a branch too: its entry carries its name (DispatchRouting::targets).
                 const isEntry = !!child && LangGraphGenerator.nodeType(child) === 'passthrough' && child['config']?.['role'] === 'entry';
-                if (!child || (!isEntry && !in_array(LangGraphGenerator.nodeType(child), ['agent', 'agent-template', 'playbook', 'code'], true))) {
+                if (!child || (!isEntry && !in_array(LangGraphGenerator.nodeType(child), ['agent', 'agent-template', 'code'], true))) {
                     continue;
                 }
                 // 'description' is what Jev reads as the option's criterion
@@ -881,7 +880,6 @@ export class LangGraphGenerator {
                 // name alone there. Emitting the child's role here would make the
                 // compiled script route differently from the interpreter.
                 targets.push({ id: childId, name: LangGraphGenerator.displayName(child), description: '' });
-                routedBy[childId] = LangGraphGenerator.displayName(node);
             }
             if (targets.length !== 0) {
                 dispatchTargets[nid] = targets;
@@ -1010,9 +1008,6 @@ export class LangGraphGenerator {
             const dispatch: any[] = dispatchTargets[nid] ?? [];
             if (dispatch.length !== 0) {
                 systemPrompt = rtrim(systemPrompt) + '\n\n' + DispatchRouting.promptBlock(dispatch as any);
-            }
-            if (has(routedBy, nid)) {
-                systemPrompt = rtrim(systemPrompt) + '\n\n' + DispatchRouting.routedPrompt(LangGraphGenerator.displayName(node), routedBy[nid], '');
             }
 
             // Per-agent sampling/limits saved by the editor under `settings`.
@@ -1263,7 +1258,7 @@ export class LangGraphGenerator {
         return this.withLlmAccessApplied({
             workflow, workflowId, userId, wfName, safeName, gdata, byId, order, edges,
             startPrompt, startDocuments, providerDefaults, serverRegistry, toolCatalog, availableById,
-            dispatchTargets, routedBy, agentData, playbookData, publishedPlaybooks, publishedSkipped, codeData, codeSlugs, serverSlugs, usedCatalog, usedServers, missing, edgeList,
+            dispatchTargets, agentData, playbookData, publishedPlaybooks, publishedSkipped, codeData, codeSlugs, serverSlugs, usedCatalog, usedServers, missing, edgeList,
             orchestration, serverSettings: this.serverSettings, defaultCron, defaultWatch, startMode, triggerNodeId, workExit, startOptionLabel,
             flowPlan, workflowSteps: LangGraphGenerator.workflowSteps(order, byId),
         });
@@ -1861,7 +1856,13 @@ child runs. Start and Output nodes are local (no LLM).`;
 
     /** Supervisor, remote node runner, gate handler, graph wiring, CLI entry. */
     private static a2aOrchestratorBlock(): string {
-        return LangGraphGenerator.a2aRemoteBlock() + '\n' + `# ==============================================================
+        // A dispatcher's child is told who routed the request to it (a data part its server reads).
+        const remote = LangGraphGenerator.replaced(LangGraphGenerator.a2aRemoteBlock(), '        pending = req\n',
+            '        routed = ROUTED_BY.get()\n'
+            + '        if routed is not None:\n'
+            + '            req.message.parts.append(new_data_part({"routed_from": routed[0], "notes": routed[1]}))\n'
+            + '        pending = req\n');
+        return remote + '\n' + `# ==============================================================
 # MAIN EXECUTION -- the LangGraph state graph over A2A tasks
 # ==============================================================
 NODE_DURATIONS = {}   # display name -> seconds of A2A round trip (RUN SUMMARY)
@@ -2288,8 +2289,8 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         L.push(LangGraphRuntime.runEventsBlock());
         L.push(LangGraphRuntime.dispatcherBlock(LangGraphGenerator.decisionProtocolsUsed(facts['agentData'] ?? [])));
         L.push(LangGraphGenerator.datetimeInjectorBlock());
+        L.push(LangGraphRuntime.runContextBlock());
         if (isPlaybook) {
-            L.push(LangGraphRuntime.runContextBlock());
             L.push(LangGraphRuntime.playbookBlock());
         }
         const hasSteps = !isEmptyArr(facts['workflowSteps']);
@@ -2308,8 +2309,15 @@ async def _run_remote_node(nid: str, request_text: str) -> dict:
         L.push('run_node = make_node(NODE).run');
         L.push('');
         L.push('');
-        L.push(!hasSteps ? LangGraphGenerator.a2aAgentServerBlock() : LangGraphGenerator.replaced(
-            LangGraphGenerator.a2aAgentServerBlock(), '            request_text = context.get_user_input()\n',
+        // The orchestrator sends who routed the request here as a data part. The server block is shared with
+        // the other targets' A2A layouts, so the lines are added to this target's copy only.
+        const server = LangGraphGenerator.replaced(LangGraphGenerator.a2aAgentServerBlock(),
+            '            request_text = context.get_user_input()\n',
+            '            request_text = context.get_user_input()\n'
+            + '            routed = next((p for p in get_data_parts(context.message.parts) if isinstance(p, dict) and "routed_from" in p), None)\n'
+            + '            ROUTED_BY.set((str(routed["routed_from"]), str(routed.get("notes", ""))) if routed else None)   # copied into the run\'s task below\n');
+        L.push(!hasSteps ? server : LangGraphGenerator.replaced(
+            server, '            request_text = context.get_user_input()\n',
             '            request_text = context.get_user_input()\n            for part in get_data_parts(context.message.parts):   # the node\'s "original user request"\n                if isinstance(part, dict) and "user_prompt" in part:\n                    NODE_USER_PROMPT.set(str(part["user_prompt"]))   # copied into the run\'s task below\n'));
         L.push('WORKFLOW_NAME = ' + PythonEmitHelpers.pyStr(wfName));
         L.push('WORKFLOW_VERSION = ' + PythonEmitHelpers.pyStr(LangGraphGenerator.a2aVersion(facts)));

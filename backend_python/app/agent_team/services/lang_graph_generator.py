@@ -641,7 +641,6 @@ class LangGraphGenerator(CompiledLlmAccess, CompiledServerSettings, LangGraphLay
             return agentTypeCache[aid]
 
         dispatchTargets: dict = {}   # dispatcher nid => [{id, name, description}, ...]
-        routedBy: dict = {}          # child nid => dispatcher display name
         for nid in order:
             node = byId[nid]
             if self._nodeType(node) not in ('agent', 'agent-template') or agentTypeOf(node) != 'dispatcher':
@@ -654,11 +653,10 @@ class LangGraphGenerator(CompiledLlmAccess, CompiledServerSettings, LangGraphLay
                 child = byId.get(childId)
                 # A Workflow node is a branch too: its entry carries its name (DispatchRouting::targets).
                 isEntry = bool(child) and self._nodeType(child) == 'passthrough' and (child.get('config') or {}).get('role') == 'entry'
-                if not child or (not isEntry and self._nodeType(child) not in ('agent', 'agent-template', 'playbook', 'code')):
+                if not child or (not isEntry and self._nodeType(child) not in ('agent', 'agent-template', 'code')):
                     continue
                 # 'description' stays EMPTY on purpose: the interpreter judges every option by its name alone.
                 targets.append({'id': childId, 'name': self._displayName(child), 'description': ''})
-                routedBy[childId] = self._displayName(node)
             if targets:
                 dispatchTargets[nid] = targets
 
@@ -741,9 +739,6 @@ class LangGraphGenerator(CompiledLlmAccess, CompiledServerSettings, LangGraphLay
             dispatch = dispatchTargets.get(nid, [])
             if dispatch:
                 systemPrompt = systemPrompt.rstrip(_PHP_TRIM) + '\n\n' + DispatchRouting.promptBlock(dispatch)
-            if nid in routedBy:
-                systemPrompt = (systemPrompt.rstrip(_PHP_TRIM) + '\n\n'
-                                + DispatchRouting.routedPrompt(self._displayName(node), routedBy[nid], ''))
 
             cfgSettings = cfg.get('settings') if isinstance(cfg.get('settings'), dict) else {}
             agentTemperature = php_floatval(_first(cfgSettings.get('temperature'), 0.7))
@@ -914,7 +909,7 @@ class LangGraphGenerator(CompiledLlmAccess, CompiledServerSettings, LangGraphLay
             'gdata': gdata, 'byId': byId, 'order': order, 'edges': edges,
             'startPrompt': startPrompt, 'startDocuments': startDocuments, 'providerDefaults': providerDefaults,
             'serverRegistry': serverRegistry, 'toolCatalog': toolCatalog, 'availableById': availableById,
-            'dispatchTargets': dispatchTargets, 'routedBy': routedBy, 'agentData': agentData, 'playbookData': playbookData,
+            'dispatchTargets': dispatchTargets, 'agentData': agentData, 'playbookData': playbookData,
             'publishedPlaybooks': publishedPlaybooks, 'publishedSkipped': publishedSkipped, 'codeData': codeData,
             'codeSlugs': codeSlugs, 'serverSlugs': serverSlugs, 'usedCatalog': usedCatalog, 'usedServers': usedServers,
             'missing': missing, 'edgeList': edgeList, 'orchestration': orchestration, 'serverSettings': self._serverSettings, 'defaultCron': defaultCron,

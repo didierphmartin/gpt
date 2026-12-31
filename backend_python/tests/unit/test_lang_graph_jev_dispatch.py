@@ -256,7 +256,7 @@ def test_emitted_runtime_routes_or_stops():
                            capture_output=True, text=True, env=env)
         out = [line for line in (r.stdout + r.stderr).split('\n') if line != '']
         assert r.returncode == 0, f'{mode}: ' + '\n'.join(out)
-        assert out[-1] == 'OK 29 cases', mode
+        assert out[-1] == 'OK 31 cases', mode
 
 
 def test_each_dispatcher_carries_its_provider_and_env_names():
