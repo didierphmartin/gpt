@@ -285,11 +285,12 @@ test('a lower floor lets a divided answer route', async () => {
  * agent nodes answered by a stub model ('branch answer'), so their presence in node_outputs is proof
  * they ran. The dispatcher's own model calls go to the model passed in.
  */
-async function runWorkflow(settings: Record<string, any> | null, globalKey: string, queue: any[], dispatcherModel: any) {
+async function runWorkflow(settings: Record<string, any> | null, globalKey: string, queue: any[], dispatcherModel: any,
+  parallel: 'start' | 'node' | null = null) {
   // The branches run ("Disable execution" is removed): their model is a stub; the dispatcher's is the given one.
   const model = {
     ...dispatcherModel,
-    run: async (agent: any, ...rest: any[]) => (['Billing', 'Sales'].includes(agent?.name)
+    run: async (agent: any, ...rest: any[]) => (['Billing', 'Sales', 'Other', 'Pre'].includes(agent?.name)
       ? { success: true, text: 'branch answer', usage: { input_tokens: 1, output_tokens: 1 } }
       : dispatcherModel.run(agent, ...rest)),
   };
@@ -311,6 +312,17 @@ async function runWorkflow(settings: Record<string, any> | null, globalKey: stri
     { from_node_id: 10, to_node_id: 1 }, { from_node_id: 1, to_node_id: 2 }, { from_node_id: 1, to_node_id: 3 },
     { from_node_id: 2, to_node_id: 4 }, { from_node_id: 3, to_node_id: 4 },
   ];
+  // A second agent beside the dispatcher: fed by Start ('start'), or by a node both share ('node').
+  if (parallel !== null) {
+    nodes.push(child(5, 'Other'));
+    if (parallel === 'node') {
+      nodes.push(child(6, 'Pre'));
+      edges[0] = { from_node_id: 10, to_node_id: 6 };
+      edges.push({ from_node_id: 6, to_node_id: 1 }, { from_node_id: 6, to_node_id: 5 });
+    } else {
+      edges.push({ from_node_id: 10, to_node_id: 5 });
+    }
+  }
   // The guest package (userId 0) enables Jev; the jev row holds the global key.
   const t = decisionTables({
     packages: { guest: { providers: { jev: { enabled: true } } } },
@@ -333,16 +345,18 @@ const declines: Array<[string, string, any[], string]> = [
 for (const [label, key, queue, why] of declines) {
   test(`a jev-only dispatcher that does not route stops its branches (${label})`, async () => {
     const out = await runWorkflow({ routing_mode: 'jev' }, key, queue, agentRunner(false));
-    // A request no branch fits ends normally; a missing key is an error.
+    // A request no branch fits ends normally; a missing key is an error that fails the run.
     const notClassified = why.startsWith('unclear');
     const message = `${notClassified ? 'Not classified' : 'Error'}: dispatcher "Router" did not route the request (jev: ${why}).`;
-    assert.equal(out.success, true, out.error);
-    assert.ok(!(2 in out.node_outputs), 'Billing must not run');
-    assert.ok(!(3 in out.node_outputs), 'Sales must not run');
-    assert.ok(!(4 in out.node_outputs), 'nothing downstream of the branches runs');
-    assert.equal(out.node_outputs[1].success, notClassified);
-    assert.equal(out.node_outputs[1].output, message);
-    assert.equal(out.output, message, 'the run ends with the did-not-route result');
+    const outputs = out.node_outputs ?? out.partial_outputs;
+    assert.equal(out.success, notClassified, out.error);
+    assert.ok(!(2 in outputs), 'Billing must not run');
+    assert.ok(!(3 in outputs), 'Sales must not run');
+    assert.ok(!(4 in outputs), 'nothing downstream of the branches runs');
+    assert.equal(outputs[1].success, notClassified);
+    assert.equal(outputs[1].output, message);
+    if (notClassified) assert.equal(out.output, message, 'the run ends with the did-not-route result');
+    else assert.ok(out.error.includes(`did not route the request (jev: ${why})`), out.error);
   });
 }
 
@@ -360,15 +374,39 @@ test('a routed dispatcher runs only the chosen branch, and the run ends at the O
   assert.equal(out.output, 'branch answer');
 });
 
-test("an LLM dispatcher that does not route keeps today's fan-out", async () => {
-  const model = {
-    run: async () => ({ success: true, text: 'Some prose, no route_to.', usage: { input_tokens: 10, output_tokens: 5 } }),
+test('a decision error fails the run', async () => {
+  const out = await runWorkflow({ routing_mode: 'jev' }, 'global-jev-key', [{ status: 500, body: '' }], agentRunner(false));
+  assert.equal(out.success, false);
+  assert.ok(out.partial_outputs[1].output.startsWith('Error: dispatcher "Router" did not route the request (jev: '));
+  assert.ok(out.error.includes('Router'));
+  for (const id of [2, 3, 4]) assert.ok(!(id in out.partial_outputs), 'no branch may run');
+});
+
+for (const parallel of [null, 'start', 'node'] as const) {
+  test(`an LLM dispatcher that does not route stops the run (${parallel ?? 'alone'})`, async () => {
+    const model = {
+      run: async () => ({ success: true, text: 'Some prose, no route_to.', usage: { input_tokens: 10, output_tokens: 5 } }),
+    };
+    const out = await runWorkflow({ routing_mode: 'llm' }, '', [], model, parallel);
+    assert.equal(out.success, false);
+    assert.ok(out.error.includes('Router'), out.error);
+    assert.ok(out.error.includes('did not route the request. Expected a route_to call with target in ['), out.error);
+    assert.ok(out.partial_outputs[1].output.startsWith('Error: dispatcher "Router" did not route'));
+    for (const id of [2, 3, 4]) assert.ok(!(id in out.partial_outputs), 'no branch may run');
+  });
+}
+
+test('a saved dispatcher with a menu stays out of a parallel round', async () => {
+  const { runner } = makeRunner('', '', agentRunner(false), []);
+  const nodes = {
+    1: { id: 1, node_type: 'agent', agent_id: 7, config: {} },
+    2: { id: 2, node_type: 'agent', agent_id: null, config: {} },
+    3: { id: 3, node_type: 'agent', agent_id: null, config: {} },
   };
-  const out = await runWorkflow({ routing_mode: 'llm' }, '', [], model);
-  assert.equal(out.node_outputs[1].success, false);
-  assert.ok(out.node_outputs[1].output.includes('did not route the request. Expected a route_to call'));
-  assert.equal(out.node_outputs[2].output, 'branch answer', 'Billing still runs (unchanged)');
-  assert.equal(out.node_outputs[3].output, 'branch answer', 'Sales still runs (unchanged)');
+  runner.graphNodes = nodes;
+  runner.agentRepository = { findById: async () => ({ agentType: 'dispatcher' }) };
+  const round = await runner.findAgentNodesInList([1, 2], nodes, [{ from_node_id: 1, to_node_id: 3 }], []);
+  assert.deepEqual(round, [nodes[2]]);
 });
 
 // ── Usage recording ──────────────────────────────────────────────────────────

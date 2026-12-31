@@ -651,7 +651,16 @@ def test_can_execute_node_requires_all_incoming_executed():
 def test_find_agent_nodes_in_list_skips_executed_and_non_agent():
     runner, _, _ = _make_runner([], [])
     nodes = {1: _node(1, 'agent'), 2: _node(2, 'output'), 3: _node(3, 'agent')}
-    assert runner._findAgentNodesInList([1, 2, 3], nodes, executedNodes=[3]) == [nodes[1]]
+    assert runner._findAgentNodesInList([1, 2, 3], nodes, [], executedNodes=[3]) == [nodes[1]]
+
+
+def test_a_saved_dispatcher_with_a_menu_stays_out_of_a_parallel_round():
+    runner, _, _ = _make_runner([], [])
+    nodes = {1: {**_node(1, 'agent'), 'agent_id': 7}, 2: _node(2, 'agent'), 3: _node(3, 'agent')}
+    runner.graphNodes = nodes
+    runner.agentRepository = type('Repo', (), {'findById': lambda self, i: type(
+        'Saved', (), {'getAgentType': lambda self: 'dispatcher'})()})()
+    assert runner._findAgentNodesInList([1, 2], nodes, [_edge(1, 3)], []) == [nodes[2]]
 
 
 # ---------------------------------------------------------------------------

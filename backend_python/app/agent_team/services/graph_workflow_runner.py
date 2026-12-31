@@ -547,7 +547,7 @@ class GraphWorkflowRunner:
             error_log("[GraphWorkflowRunner] Starting traversal with queue: " + php_json_encode(queue))
 
             # Check for parallel execution right after Start node
-            startParallelAgents = self._findAgentNodesInList(queue, nodes, executedNodes)
+            startParallelAgents = self._findAgentNodesInList(queue, nodes, edges, executedNodes)
             if len(startParallelAgents) > 1:
                 error_log(
                     f"[GraphWorkflowRunner] Detected {len(startParallelAgents)} parallel agents "
@@ -558,9 +558,9 @@ class GraphWorkflowRunner:
                     startParallelAgents, userId, userPrompt, edges, executedNodes
                 )
 
-                # Start's other children (code, playbook, a Workflow node's entry) still run, as after any other
-                # node -- dropped, a node merging them waited forever.
-                startOthers = [i for i in queue if _coalesce((nodes.get(i) or {}).get('node_type'), '') != 'agent']
+                # Start's other children (code, playbook, a Workflow node's entry, a dispatcher) still run, as after
+                # any other node -- dropped, a node merging them waited forever.
+                startOthers = queue
                 queue = []
                 error_log(f"[GraphWorkflowRunner] Storing {len(parallelResults)} parallel results")
                 for nodeId, result in parallelResults.items():
@@ -727,7 +727,7 @@ class GraphWorkflowRunner:
 
                 # Check for parallel execution opportunity
                 nextNodeIds = self._getNextNodeIds(currentNodeId, edges)
-                parallelAgents = self._findAgentNodesInList(nextNodeIds, nodes, executedNodes)
+                parallelAgents = self._findAgentNodesInList(nextNodeIds, nodes, edges, executedNodes)
 
                 if len(parallelAgents) > 1:
                     error_log(
@@ -753,11 +753,9 @@ class GraphWorkflowRunner:
                             if nextId not in queue and nextId not in executedNodes:
                                 queue.append(nextId)
 
-                    # Queue any non-agent nodes from the original next nodes
+                    # Queue the next nodes that were not part of the round (non-agents, dispatchers)
                     for nextId in nextNodeIds:
-                        nextNode = nodes.get(nextId)
-                        if (nextNode and nextNode.get('node_type') != 'agent'
-                                and nextId not in executedNodes and nextId not in queue):
+                        if nodes.get(nextId) and nextId not in executedNodes and nextId not in queue:
                             queue.append(nextId)
 
                     self._ensureDbConnection()
@@ -938,8 +936,8 @@ class GraphWorkflowRunner:
     def _failureOf(self, node: dict, output: dict) -> str | None:
         """"<name> failed: <error line>" when the node failed (success false, or an agent reply ending in a STOP:
         line); else None."""
-        # A dispatcher that did not route has its own handling (haltUnrouted / the LLM-mode fan-out).
-        if not php_empty(output.get('halt_branches')) or not php_empty(output.get('unrouted')):
+        # A request a decision model could not classify ends normally (haltUnrouted); any other halt is a failure.
+        if not php_empty(output.get('halt_branches')) and not php_empty(output.get('success')):
             return None
         failed = (not php_bool(output['success'])) if 'success' in output else (_coalesce(output.get('type'), '') == 'error')
         text = output.get('output') if isinstance(output.get('output'), str) else None
@@ -1025,10 +1023,10 @@ class GraphWorkflowRunner:
         return True
 
     def _haltUnrouted(self, nodeId: int, output: dict, edges: list, executedNodes: list) -> bool:
-        """Decision-model dispatcher that did not route ('halt_branches'): mark every branch -- and
+        """Decision-model dispatcher that could not classify ('halt_branches'): mark every branch -- and
         everything reachable solely through them -- as done without running it, so no child agent or
-        model is called. Only a decision-provider mode sets the flag; an LLM dispatcher that does not
-        route keeps its historical behaviour. Returns False (and touches nothing) otherwise."""
+        model is called. A dispatcher that failed (no route_to call, a decision error) never gets here:
+        it is a failed node (_failureOf). Returns False (and touches nothing) otherwise."""
         if php_empty(output.get('halt_branches')):
             return False
         branches = self._getNextNodeIds(nodeId, edges)
@@ -1464,7 +1462,7 @@ class GraphWorkflowRunner:
                         f'Error: dispatcher "{agent.getName()}" did not route the request. '
                         f'Expected a route_to call with target in [{names}].'
                     ),
-                    'success': False, 'unrouted': True, 'usage': result.get('usage'), 'provider': agent.getProvider(),
+                    'success': False, 'usage': result.get('usage'), 'provider': agent.getProvider(),
                 }
             self._nodeLog(
                 node, 'info', 'routing',
@@ -2214,7 +2212,7 @@ class GraphWorkflowRunner:
         except Exception as e:  # noqa: BLE001 -- mirrors PHP catch (\PDOException $e)
             error_log(f"[GraphWorkflowRunner] DB connection check failed: {e}")
 
-    def _findAgentNodesInList(self, nodeIds: list, nodes: dict, executedNodes: list) -> list:
+    def _findAgentNodesInList(self, nodeIds: list, nodes: dict, edges: list, executedNodes: list) -> list:
         """Find agent nodes from a list of node IDs — implicit-parallelism
         detection (PHP 1735-1752)."""
         agentNodes = []
@@ -2222,9 +2220,19 @@ class GraphWorkflowRunner:
             if nodeId in executedNodes:
                 continue
             node = nodes.get(nodeId)
-            if node and node.get('node_type') == 'agent':
+            # A dispatcher runs alone: only that path asks it to route and reads its choice.
+            if node and node.get('node_type') == 'agent' and not self._routes(node, edges):
                 agentNodes.append(node)
         return agentNodes
+
+    def _routes(self, node: dict, edges: list) -> bool:
+        """A dispatcher with a menu (without one it is a plain agent, and the agent is not looked up)."""
+        if not DispatchRouting.targets(php_intval(node.get('id')), edges, self.graphNodes):
+            return False
+        if not php_empty(node.get('agent_id')):
+            agent = self.agentRepository.findById(node['agent_id'])
+            return bool(agent) and agent.getAgentType() == 'dispatcher'
+        return (node.get('config') or {}).get('agent_type') == 'dispatcher'
 
     # ─── Parallel execution / client-tool bridge (parallel) ─────────────────
 

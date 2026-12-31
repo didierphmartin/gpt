@@ -351,7 +351,7 @@ def test_a_lower_floor_lets_a_divided_answer_route():
 
 # ── Run level: what happens to the branches ────────────────────────────
 
-def run_workflow(settings, globalKey, jevQueue, agentRunner):
+def run_workflow(settings, globalKey, jevQueue, agentRunner, parallel=None):
     """A whole run() over Start -> Router (dispatcher) -> Billing | Sales -> Output. The children are
     disabled nodes: if the traversal reaches them they record the 'disabled node' sentinel (and never
     call a model), so their presence in node_outputs is proof they ran."""
@@ -376,6 +376,15 @@ def run_workflow(settings, globalKey, jevQueue, agentRunner):
         {'from_node_id': 2, 'to_node_id': 4},
         {'from_node_id': 3, 'to_node_id': 4},
     ]
+    # A second agent beside the dispatcher: fed by Start ('start'), or by a node both share ('node').
+    if parallel is not None:
+        nodes.append(child(5, 'Other'))
+        if parallel == 'node':
+            nodes.append(child(6, 'Pre'))
+            edges[0] = {'from_node_id': 10, 'to_node_id': 6}
+            edges += [{'from_node_id': 6, 'to_node_id': 1}, {'from_node_id': 6, 'to_node_id': 5}]
+        else:
+            edges.append({'from_node_id': 10, 'to_node_id': 5})
     # The package lookup (userId 0 resolves to the guest package) enables Jev.
     db = _FakeDb('', globalKey, packagesOnlyJev=True)
     runner = RoutingModeTestRunner(db, object(), agentRunner, _Graph(nodes, edges), {'auth': {'jwt_secret': SECRET}})
@@ -393,15 +402,28 @@ def run_workflow(settings, globalKey, jevQueue, agentRunner):
 ], ids=['unclear', 'no key'])
 def test_a_jev_only_dispatcher_that_does_not_route_stops_its_branches(key, queue, why):
     out = run_workflow({'routing_mode': 'jev'}, key, queue, _AgentRunner(False))
-    # A request no branch fits ends normally; a missing key is an error.
+    # A request no branch fits ends normally; a missing key is an error that fails the run.
     notClassified = why.startswith('unclear')
     message = ('Not classified' if notClassified else 'Error') + f': dispatcher "Router" did not route the request (jev: {why}).'
-    assert 2 not in out['node_outputs'], 'Billing must not run'
-    assert 3 not in out['node_outputs'], 'Sales must not run'
-    assert 4 not in out['node_outputs'], 'nothing downstream of the branches runs'
-    assert out['node_outputs'][1]['success'] is notClassified
-    assert out['node_outputs'][1]['output'] == message
-    assert out['output'] == message, 'the run ends with the did-not-route result'
+    outputs = out['node_outputs'] if 'node_outputs' in out else out['partial_outputs']
+    assert out['success'] is notClassified
+    assert 2 not in outputs, 'Billing must not run'
+    assert 3 not in outputs, 'Sales must not run'
+    assert 4 not in outputs, 'nothing downstream of the branches runs'
+    assert outputs[1]['success'] is notClassified
+    assert outputs[1]['output'] == message
+    if notClassified:
+        assert out['output'] == message, 'the run ends with the did-not-route result'
+    else:
+        assert f'did not route the request (jev: {why})' in out['error']
+
+
+def test_a_decision_error_fails_the_run():
+    out = run_workflow({'routing_mode': 'jev'}, 'global-jev-key', [json_response(500, {})], _AgentRunner(False))
+    assert out['success'] is False
+    assert out['partial_outputs'][1]['output'].startswith('Error: dispatcher "Router" did not route the request (jev: ')
+    assert 'Router' in out['error']
+    assert not {2, 3, 4} & set(out['partial_outputs']), 'no branch may run'
 
 
 def test_an_unset_dispatcher_that_jev_does_not_route_stops_its_branches():
@@ -413,16 +435,16 @@ def test_an_unset_dispatcher_that_jev_does_not_route_stops_its_branches():
     assert out['output'] == message
 
 
-def test_an_llm_dispatcher_that_does_not_route_keeps_todays_fan_out():
-    """Scope pin: an LLM-mode dispatcher whose model does not call route_to keeps today's behaviour,
-    which fans out to every branch."""
+@pytest.mark.parametrize('parallel', [None, 'start', 'node'], ids=['alone', 'from start', 'after a node'])
+def test_an_llm_dispatcher_that_does_not_route_stops_the_run(parallel):
     model = _AgentRunner(True, {'success': True, 'text': 'Some prose, no route_to.',
                                 'usage': {'input_tokens': 10, 'output_tokens': 5}})
-    out = run_workflow({'routing_mode': 'llm'}, '', [], model)
-    assert out['node_outputs'][1]['success'] is False
-    assert 'did not route the request. Expected a route_to call' in out['node_outputs'][1]['output']
-    assert out['node_outputs'][2]['output'] == 'disabled node', 'Billing still runs (unchanged)'
-    assert out['node_outputs'][3]['output'] == 'disabled node', 'Sales still runs (unchanged)'
+    out = run_workflow({'routing_mode': 'llm'}, '', [], model, parallel)
+    assert out['success'] is False
+    assert 'Router' in out['error']
+    assert 'did not route the request. Expected a route_to call with target in [' in out['error']
+    assert out['partial_outputs'][1]['output'].startswith('Error: dispatcher "Router" did not route')
+    assert not {2, 3, 4} & set(out['partial_outputs']), 'no branch may run'
 
 
 # ── Usage recording ────────────────────────────────────────────────────

@@ -531,7 +531,7 @@ export class GraphWorkflowRunner {
       let thrownMessage: string | null = null; // the raw message of the first node that threw (callers read 'error')
 
       // Implicit parallelism right after Start.
-      const startParallelAgents = this.findAgentNodesInList(queue, nodes, executedNodes);
+      const startParallelAgents = await this.findAgentNodesInList(queue, nodes, edges, executedNodes);
       if (startParallelAgents.length > 1) {
         const parallelResults = await this.executeAgentsInParallel(
           startParallelAgents,
@@ -540,9 +540,9 @@ export class GraphWorkflowRunner {
           edges,
           executedNodes
         );
-        // Start's other children (code, playbook, a Workflow node's entry) still run, as after any other node --
-        // dropped, a node merging them waited forever.
-        const startOthers = queue.filter((id) => (nodes[id]?.node_type ?? '') !== 'agent');
+        // Start's other children (code, playbook, a Workflow node's entry, a dispatcher) still run, as after any
+        // other node -- dropped, a node merging them waited forever.
+        const startOthers = queue;
         queue = [];
         for (const nodeId of Object.keys(parallelResults).map(Number)) {
           const result = (this.nodeOutputs[nodeId] = this.answeredBy(parallelResults[nodeId]));
@@ -687,7 +687,7 @@ export class GraphWorkflowRunner {
 
         // Implicit parallelism: multiple outgoing edges to agent nodes.
         let nextNodeIds = this.getNextNodeIds(currentNodeId, edges);
-        const parallelAgents = this.findAgentNodesInList(nextNodeIds, nodes, executedNodes);
+        const parallelAgents = await this.findAgentNodesInList(nextNodeIds, nodes, edges, executedNodes);
 
         if (parallelAgents.length > 1) {
           const parallelResults = await this.executeAgentsInParallel(
@@ -711,16 +711,9 @@ export class GraphWorkflowRunner {
               if (!queue.includes(nextId) && !executedNodes.includes(nextId)) queue.push(nextId);
             }
           }
+          // Queue the next nodes that were not part of the round (non-agents, dispatchers).
           for (const nextId of nextNodeIds) {
-            const nextNode = nodes[nextId] ?? null;
-            if (
-              nextNode &&
-              nextNode.node_type !== 'agent' &&
-              !executedNodes.includes(nextId) &&
-              !queue.includes(nextId)
-            ) {
-              queue.push(nextId);
-            }
+            if ((nodes[nextId] ?? null) && !executedNodes.includes(nextId) && !queue.includes(nextId)) queue.push(nextId);
           }
           continue;
         }
@@ -919,10 +912,10 @@ export class GraphWorkflowRunner {
   }
 
   /**
-   * Decision-model dispatcher that did not route ('halt_branches'): mark every branch -- and
+   * Decision-model dispatcher that could not classify ('halt_branches'): mark every branch -- and
    * everything reachable solely through them -- as done without running it, so no child agent or
-   * model is called. Only a decision-provider mode sets the flag; an LLM dispatcher that does not
-   * route keeps its historical behaviour. Returns false (and touches nothing) otherwise.
+   * model is called. A dispatcher that failed (no route_to call, a decision error) never gets here:
+   * it is a failed node (failureOf). Returns false (and touches nothing) otherwise.
    */
   private haltUnrouted(nodeId: number, output: any, edges: any[], executedNodes: number[]): boolean {
     if (phpEmpty(output?.halt_branches)) return false;
@@ -954,8 +947,8 @@ export class GraphWorkflowRunner {
    * 'Workflow "<B>" failed at "<name>": <error line>' for a node of a workflow used as a step; else null.
    */
   private failureOf(node: any, output: any): string | null {
-    // A dispatcher that did not route has its own handling (haltUnrouted / the LLM-mode fan-out).
-    if (!phpEmpty(output?.halt_branches) || !phpEmpty(output?.unrouted)) return null;
+    // A request a decision model could not classify ends normally (haltUnrouted); any other halt is a failure.
+    if (!phpEmpty(output?.halt_branches) && !phpEmpty(output?.success)) return null;
     const failed = Object.prototype.hasOwnProperty.call(output, 'success') ? !output.success : (output.type ?? '') === 'error';
     const text = typeof output.output === 'string' ? output.output : null;
     const stop = (node.node_type ?? '') === 'agent' ? GraphWorkflowRunner.stopLine(text) : null;
@@ -1034,14 +1027,24 @@ export class GraphWorkflowRunner {
     return true;
   }
 
-  private findAgentNodesInList(nodeIds: number[], nodes: Record<number, any>, executedNodes: number[]): any[] {
+  private async findAgentNodesInList(nodeIds: number[], nodes: Record<number, any>, edges: any[], executedNodes: number[]): Promise<any[]> {
     const agentNodes: any[] = [];
     for (const nodeId of nodeIds) {
       if (executedNodes.includes(nodeId)) continue;
       const node = nodes[nodeId] ?? null;
-      if (node && node.node_type === 'agent') agentNodes.push(node);
+      // A dispatcher runs alone: only that path asks it to route and reads its choice.
+      if (node && node.node_type === 'agent' && !(await this.routes(node, edges))) agentNodes.push(node);
     }
     return agentNodes;
+  }
+
+  /** A dispatcher with a menu (without one it is a plain agent, and the agent is not looked up). */
+  private async routes(node: any, edges: any[]): Promise<boolean> {
+    if (DispatchRouting.targets(phpIntval(node.id), edges, this.graphNodes).length === 0) return false;
+    const type = !phpEmpty(node.agent_id)
+      ? (await this.agentRepository.findById(node.agent_id))?.agentType
+      : node.config?.agent_type;
+    return type === 'dispatcher';
   }
 
   // ========================================================================
@@ -1501,7 +1504,7 @@ export class GraphWorkflowRunner {
         return {
           type: 'agent', agent_id: agentId, agent_name: agent.name, input: task,
           output: `Error: dispatcher "${agent.name}" did not route the request. Expected a route_to call with target in [${names}].`,
-          success: false, unrouted: true, usage: result.usage ?? null, provider: agent.provider,
+          success: false, usage: result.usage ?? null, provider: agent.provider,
         };
       }
       this.nodeLog(node, 'info', 'routing', `routed to ${route.name}` + (route.notes !== '' ? ` — ${route.notes}` : ''));

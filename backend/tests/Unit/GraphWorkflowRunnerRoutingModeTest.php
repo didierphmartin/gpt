@@ -403,7 +403,8 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
      * so their presence
      * in node_outputs is proof they ran.
      */
-    private function runWorkflow(?array $settings, string $globalKey, array $jevQueue, AgentRunner $agentRunner): array
+    private function runWorkflow(?array $settings, string $globalKey, array $jevQueue, AgentRunner $agentRunner,
+                                 ?string $parallel = null): array
     {
         $pdo = Mockery::mock(\PDO::class);
         $pdo->shouldReceive('prepare')->andReturnUsing(function (string $sql) use ($globalKey) {
@@ -446,6 +447,17 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
             ['from_node_id' => 2, 'to_node_id' => 4],
             ['from_node_id' => 3, 'to_node_id' => 4],
         ];
+        // A second agent beside the dispatcher: fed by Start ('start'), or by a node both share ('node').
+        if ($parallel !== null) {
+            $nodes[] = $child(5, 'Other');
+            if ($parallel === 'node') {
+                $nodes[] = $child(6, 'Pre');
+                $edges[0] = ['from_node_id' => 10, 'to_node_id' => 6];
+                array_push($edges, ['from_node_id' => 6, 'to_node_id' => 1], ['from_node_id' => 6, 'to_node_id' => 5]);
+            } else {
+                $edges[] = ['from_node_id' => 10, 'to_node_id' => 5];
+            }
+        }
         $graph = Mockery::mock(\AgentTeam\Services\WorkflowGraphRepository::class);
         $graph->shouldReceive('findStartNode')->andReturn($nodes[0]);
         $graph->shouldReceive('getGraph')->andReturn(['nodes' => $nodes, 'edges' => $edges]);
@@ -490,16 +502,38 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
         } finally {
             $this->cleanRunsDir();
         }
-        // A request no branch fits ends normally; a missing key is an error.
+        // A request no branch fits ends normally; a missing key is an error that fails the run.
         $notClassified = str_starts_with($why, 'unclear');
         $message = ($notClassified ? 'Not classified' : 'Error') . ": dispatcher \"Router\" did not route the request (jev: {$why}).";
+        $outputs = $out['node_outputs'] ?? $out['partial_outputs'];
 
-        $this->assertArrayNotHasKey(2, $out['node_outputs'], 'Billing must not run');
-        $this->assertArrayNotHasKey(3, $out['node_outputs'], 'Sales must not run');
-        $this->assertArrayNotHasKey(4, $out['node_outputs'], 'nothing downstream of the branches runs');
-        $this->assertSame($notClassified, $out['node_outputs'][1]['success']);
-        $this->assertSame($message, $out['node_outputs'][1]['output']);
-        $this->assertSame($message, $out['output'], 'the run ends with the did-not-route result');
+        $this->assertArrayNotHasKey(2, $outputs, 'Billing must not run');
+        $this->assertArrayNotHasKey(3, $outputs, 'Sales must not run');
+        $this->assertArrayNotHasKey(4, $outputs, 'nothing downstream of the branches runs');
+        $this->assertSame($notClassified, $out['success']);
+        $this->assertSame($notClassified, $outputs[1]['success']);
+        $this->assertSame($message, $outputs[1]['output']);
+        if ($notClassified) {
+            $this->assertSame($message, $out['output'], 'the run ends with the did-not-route result');
+        } else {
+            $this->assertStringContainsString("did not route the request (jev: {$why})", $out['error']);
+        }
+    }
+
+    public function testADecisionErrorFailsTheRun(): void
+    {
+        try {
+            $out = $this->runWorkflow(['routing_mode' => 'jev'], 'global-jev-key', [new Response(500)], $this->agentRunner(false));
+        } finally {
+            $this->cleanRunsDir();
+        }
+
+        $this->assertFalse($out['success']);
+        $this->assertStringStartsWith('Error: dispatcher "Router" did not route the request (jev: ', $out['partial_outputs'][1]['output']);
+        $this->assertStringContainsString('Router', $out['error']);
+        foreach ([2, 3, 4] as $id) {
+            $this->assertArrayNotHasKey($id, $out['partial_outputs'], 'no branch may run');
+        }
     }
 
     /** An unset dispatcher on a plan with Jev is Jev only: a decline stops its branches too. */
@@ -517,33 +551,54 @@ final class GraphWorkflowRunnerRoutingModeTest extends TestCase
         $this->assertSame($message, $out['output']);
     }
 
-    /**
-     * Scope pin: an LLM-mode dispatcher whose model does not call route_to
-     * keeps today's behaviour, which fans out to every branch.
-     */
-    public function testAnLlmDispatcherThatDoesNotRouteKeepsTodaysFanOut(): void
+    /** @return array<string, array{0: ?string}> */
+    public static function rounds(): array
     {
+        return ['alone' => [null], 'beside an agent from Start' => ['start'], 'beside an agent after a node' => ['node']];
+    }
+
+    /** @dataProvider rounds */
+    public function testAnLlmDispatcherThatDoesNotRouteStopsTheRun(?string $parallel): void
+    {
+        $asked = [];
         $model = Mockery::mock(AgentRunner::class);
-        // The branches now run ("Disable execution" is removed); their concurrent round is stubbed to a plain answer.
-        $tools = Mockery::mock(\Quantis\AIPortfolioAssistant\Services\ToolsManager::class);
-        $tools->shouldReceive('getToolDefinitions')->andReturn([]);
-        $model->shouldReceive('getToolsManager')->andReturn($tools);
-        $executor = Mockery::mock(\AgentTeam\Services\ParallelAgentExecutor::class);
-        $executor->shouldReceive('runConcurrentRound')->andReturnUsing(
-            fn (array $states) => array_map(fn () => ['success' => true, 'parsed' => ['text' => 'branch answer', 'tool_calls' => [], 'usage' => []]], $states));
-        $model->shouldReceive('createParallelExecutor')->andReturn($executor);
-        $model->shouldReceive('run')->once()->andReturn(['success' => true, 'text' => 'Some prose, no route_to.',
-            'usage' => ['input_tokens' => 10, 'output_tokens' => 5]]);
+        $model->shouldReceive('run')->andReturnUsing(function ($agent) use (&$asked) {
+            $asked[] = $agent->getName();
+            return ['success' => true, 'text' => 'Some prose, no route_to.', 'usage' => ['input_tokens' => 10, 'output_tokens' => 5]];
+        });
         try {
-            $out = $this->runWorkflow(['routing_mode' => 'llm'], '', [], $model);
+            $out = $this->runWorkflow(['routing_mode' => 'llm'], '', [], $model, $parallel);
         } finally {
             $this->cleanRunsDir();
         }
 
-        $this->assertFalse($out['node_outputs'][1]['success']);
-        $this->assertStringContainsString('did not route the request. Expected a route_to call', $out['node_outputs'][1]['output']);
-        $this->assertSame('branch answer', $out['node_outputs'][2]['output'], 'Billing still runs (unchanged)');
-        $this->assertSame('branch answer', $out['node_outputs'][3]['output'], 'Sales still runs (unchanged)');
+        $this->assertNotContains('Billing', $asked);
+        $this->assertNotContains('Sales', $asked);
+        $this->assertFalse($out['success']);
+        $this->assertStringContainsString('Router', $out['error']);
+        $this->assertStringContainsString('did not route the request. Expected a route_to call with target in [', $out['error']);
+        $this->assertStringStartsWith('Error: dispatcher "Router" did not route', $out['partial_outputs'][1]['output']);
+        foreach ([2, 3, 4] as $id) {
+            $this->assertArrayNotHasKey($id, $out['partial_outputs'], 'no branch may run');
+        }
+    }
+
+    public function testASavedDispatcherWithAMenuStaysOutOfAParallelRound(): void
+    {
+        $runner = $this->makeRunner('', '', $this->agentRunner(false), []);
+        $agents = Mockery::mock(\AgentTeam\Services\AgentRepository::class);
+        $agents->shouldReceive('findById')->with(7)->andReturn(new \AgentTeam\Models\Agent(['agent_type' => 'dispatcher']));
+        $p = new \ReflectionProperty(GraphWorkflowRunner::class, 'agentRepository');
+        $p->setAccessible(true);
+        $p->setValue($runner, $agents);
+        $nodes = [1 => ['id' => 1, 'node_type' => 'agent', 'agent_id' => 7, 'config' => []],
+                  2 => ['id' => 2, 'node_type' => 'agent', 'agent_id' => null, 'config' => []]];
+        $m = new \ReflectionMethod(GraphWorkflowRunner::class, 'findAgentNodesInList');
+        $m->setAccessible(true);
+
+        $round = $m->invoke($runner, [1, 2], $nodes, [['from_node_id' => 1, 'to_node_id' => 3]], []);
+
+        $this->assertSame([$nodes[2]], $round);
     }
 
     // ── Usage recording ────────────────────────────────────────────────────

@@ -441,7 +441,7 @@ class GraphWorkflowRunner
             error_log("[GraphWorkflowRunner] Starting traversal with queue: " . json_encode($queue));
 
             // Check for parallel execution right after Start node
-            $startParallelAgents = $this->findAgentNodesInList($queue, $nodes, $executedNodes);
+            $startParallelAgents = $this->findAgentNodesInList($queue, $nodes, $edges, $executedNodes);
             if (count($startParallelAgents) > 1) {
                 error_log("[GraphWorkflowRunner] Detected " . count($startParallelAgents) . " parallel agents from Start node (implicit parallelism)");
 
@@ -454,9 +454,9 @@ class GraphWorkflowRunner
                     $executedNodes
                 );
 
-                // Store results and mark as executed; Start's other children (code, playbook, a Workflow node's entry)
-                // still run, as after any other node -- dropped, a node merging them waited forever.
-                $startOthers = array_values(array_filter($queue, fn($id) => ($nodes[$id]['node_type'] ?? '') !== 'agent'));
+                // Store results and mark as executed; Start's other children (code, playbook, a Workflow node's entry,
+                // a dispatcher) still run, as after any other node -- dropped, a node merging them waited forever.
+                $startOthers = $queue;
                 $queue = []; // Clear queue, we'll re-populate with next nodes
                 error_log("[GraphWorkflowRunner] Storing " . count($parallelResults) . " parallel results");
                 foreach ($parallelResults as $nodeId => $result) {
@@ -637,7 +637,7 @@ class GraphWorkflowRunner
                 // Check for parallel execution opportunity
                 // NEW: Detect parallelism from multiple outgoing edges to agent nodes (not just from 'parallel' node)
                 $nextNodeIds = $this->getNextNodeIds($currentNodeId, $edges);
-                $parallelAgents = $this->findAgentNodesInList($nextNodeIds, $nodes, $executedNodes);
+                $parallelAgents = $this->findAgentNodesInList($nextNodeIds, $nodes, $edges, $executedNodes);
 
                 if (count($parallelAgents) > 1) {
                     error_log("[GraphWorkflowRunner] Detected " . count($parallelAgents) . " parallel agents from node {$currentNodeId} (implicit parallelism)");
@@ -670,10 +670,9 @@ class GraphWorkflowRunner
                         }
                     }
 
-                    // Queue any non-agent nodes from the original next nodes
+                    // Queue the next nodes that were not part of the round (non-agents, dispatchers)
                     foreach ($nextNodeIds as $nextId) {
-                        $nextNode = $nodes[$nextId] ?? null;
-                        if ($nextNode && $nextNode['node_type'] !== 'agent' && !in_array($nextId, $executedNodes) && !in_array($nextId, $queue)) {
+                        if (isset($nodes[$nextId]) && !in_array($nextId, $executedNodes) && !in_array($nextId, $queue)) {
                             $queue[] = $nextId;
                         }
                     }
@@ -856,8 +855,8 @@ class GraphWorkflowRunner
      */
     private function failureOf(array $node, array $output): ?string
     {
-        // A dispatcher that did not route has its own handling (haltUnrouted / the LLM-mode fan-out).
-        if (!empty($output['halt_branches']) || !empty($output['unrouted'])) return null;
+        // A request a decision model could not classify ends normally (haltUnrouted); any other halt is a failure.
+        if (!empty($output['halt_branches']) && !empty($output['success'])) return null;
         $failed = array_key_exists('success', $output) ? !$output['success'] : (($output['type'] ?? '') === 'error');
         $text = is_string($output['output'] ?? null) ? $output['output'] : null;
         $stop = ($node['node_type'] ?? '') === 'agent' ? self::stopLine($text) : null;
@@ -951,11 +950,11 @@ class GraphWorkflowRunner
     }
 
     /**
-     * Decision-model dispatcher that did not route ('halt_branches'): mark every
-     * branch -- and everything reachable solely through them -- as done
-     * without running it, so no child agent or model is called. Only a
-     * decision-provider mode sets the flag; an LLM dispatcher that does not route keeps its
-     * historical behaviour. Returns false (and touches nothing) otherwise.
+     * Decision-model dispatcher that could not classify ('halt_branches'): mark
+     * every branch -- and everything reachable solely through them -- as done
+     * without running it, so no child agent or model is called. A dispatcher that
+     * failed (no route_to call, a decision error) never gets here: it is a failed
+     * node (failureOf). Returns false (and touches nothing) otherwise.
      */
     private function haltUnrouted(int $nodeId, array $output, array $edges, array &$executedNodes): bool
     {
@@ -1502,7 +1501,7 @@ class GraphWorkflowRunner
                 return [
                     'type' => 'agent', 'agent_id' => $agentId, 'agent_name' => $agent->getName(), 'input' => $task,
                     'output' => "Error: dispatcher \"{$agent->getName()}\" did not route the request. Expected a route_to call with target in [{$names}].",
-                    'success' => false, 'unrouted' => true, 'usage' => $result['usage'] ?? null, 'provider' => $agent->getProvider(),
+                    'success' => false, 'usage' => $result['usage'] ?? null, 'provider' => $agent->getProvider(),
                 ];
             }
             $this->nodeLog($node, 'info', 'routing', "routed to {$route['name']}" . ($route['notes'] !== '' ? " — {$route['notes']}" : ''));
@@ -2417,7 +2416,7 @@ class GraphWorkflowRunner
      * Find agent nodes from a list of node IDs
      * Used for implicit parallelism detection - when a node has multiple outgoing edges to agents
      */
-    private function findAgentNodesInList(array $nodeIds, array $nodes, array $executedNodes): array
+    private function findAgentNodesInList(array $nodeIds, array $nodes, array $edges, array $executedNodes): array
     {
         $agentNodes = [];
 
@@ -2428,12 +2427,23 @@ class GraphWorkflowRunner
             }
 
             $node = $nodes[$nodeId] ?? null;
-            if ($node && $node['node_type'] === 'agent') {
+            // A dispatcher runs alone: only that path asks it to route and reads its choice.
+            if ($node && $node['node_type'] === 'agent' && !$this->routes($node, $edges)) {
                 $agentNodes[] = $node;
             }
         }
 
         return $agentNodes;
+    }
+
+    /** A dispatcher with a menu (without one it is a plain agent, and the agent is not looked up). */
+    private function routes(array $node, array $edges): bool
+    {
+        if (DispatchRouting::targets((int) $node['id'], $edges, $this->graphNodes) === []) return false;
+        $type = !empty($node['agent_id'])
+            ? $this->agentRepository->findById($node['agent_id'])?->getAgentType()
+            : ($node['config']['agent_type'] ?? null);
+        return $type === 'dispatcher';
     }
 
     /**
