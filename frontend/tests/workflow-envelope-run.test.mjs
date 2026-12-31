@@ -384,6 +384,13 @@ test('a code node taking an unwired exit still ends the branch: not a failure, n
     assert.equal(out.success, true);
 });
 
+test('a swarm turn that answers without handing off succeeds, though it holds handoff targets', async () => {
+    const { ed } = makeRunner({ replies: [done('Here is your answer.')] });
+    const res = await ed._runNodeAsChatUnit(node(undefined), 'hi', { handoffStyle: 'swarm', dispatchTargets: [{ id: '7', name: 'Billing' }] });
+    assert.equal(res.success, true, res.output);
+    assert.equal(res.output, 'Here is your answer.');
+});
+
 test('the Input tab model says plainly when a sender passed nothing', async () => {
     const r = makeRunner({ replies: [call('p', 'pass_on', {}), done('A reply'), done('B done')] });
     await runGraph(r, graph({}));

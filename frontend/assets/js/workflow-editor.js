@@ -16677,6 +16677,12 @@ class WorkflowEditor {
             this.updateModalInputOutput(dfId);
             return { success: false, output, history: stepHistory };
         };
+        // A dispatcher that did not route: an ordinary failure, as the server's (no branch runs, run failed).
+        const noRoute = (reply = null) => {
+            this.nodeExecutionData[dfId].llmResponse = reply;
+            const names = dispatchTargets.map(t => t.name).join(', ');
+            return failNode(`Error: dispatcher "${agentLabel}" did not route the request. Expected a route_to call with target in [${names}].`);
+        };
         const n = steps.length;
         let current = null;             // the step running now: {k, dir} (names a step error)
         try {
@@ -16698,22 +16704,6 @@ class WorkflowEditor {
                     // The node's output schema shapes its final answer: the last step only.
                     outputSchema: k === Math.max(n, 1) ? nodeOutputSchema : null,
                 });
-
-                // A dispatcher that did not route: an ordinary failure, as the server's (no branch runs, run failed).
-                const noRoute = (reply = null) => {
-                    const nd = this.nodeExecutionData[dfId];
-                    const names = dispatchTargets.map(t => t.name).join(', ');
-                    nd.output = `Error: dispatcher "${agentLabel}" did not route the request. Expected a route_to call with target in [${names}].`;
-                    nd.success = false;
-                    nd.llmResponse = reply;
-                    nd.inputTokens = tok.in; nd.outputTokens = tok.out;
-                    nd.executionTime = Date.now() - _startedAt;
-                    try { this.stopNodeTimer(dfId); } catch (_) {}
-                    this._wfNodeLog(dfId, 'error', nd.output, 'error');
-                    this.highlightNode(dfId, 'error', dfId, 'agent');
-                    this.updateModalInputOutput(dfId);
-                    return { success: false, output: nd.output, history: stepHistory };
-                };
 
                 if (res.route !== undefined) {
                     const route = res.route;
