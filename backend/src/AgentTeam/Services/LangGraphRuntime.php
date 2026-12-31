@@ -1686,10 +1686,10 @@ class WorkflowGraph:
 
     def _dispatcher_request(self, nid: str, state: dict) -> str:
         """A dispatcher's task: "Do your job on the following input:" and its parents' texts under "## <name>",
-        or the user prompt alone when its only parent is Start."""
+        or the request alone when it comes only from a Start or a used workflow's entry."""
         outs = state.get("node_outputs", {})
         parents = self._live_parents(nid, outs)
-        if all(self.node_types.get(p) == "start" for p in parents):
+        if all(self._is_request(p) for p in parents):
             return "\n\n".join(outs[p]["text"] for p in parents) or state.get("user_prompt", "")
         envelopes = {p: self.flow.envelope_of(p) for p in parents}
         sizes = self._sizes(parents, envelopes)

@@ -1455,10 +1455,10 @@ class WorkflowGraph:
 
     def _dispatcher_request(self, nid: str, state: dict) -> str:
         """A dispatcher's task: "Do your job on the following input:" and its parents' texts under "## <name>",
-        or the user prompt alone when its only parent is Start."""
+        or the request alone when it comes only from a Start or a used workflow's entry."""
         outs = state.get("node_outputs", {})
         parents = self._live_parents(nid, outs)
-        if all(self.node_types.get(p) == "start" for p in parents):
+        if all(self._is_request(p) for p in parents):
             return "\n\n".join(outs[p]["text"] for p in parents) or state.get("user_prompt", "")
         envelopes = {p: self.flow.envelope_of(p) for p in parents}
         sizes = self._sizes(parents, envelopes)
@@ -4480,7 +4480,7 @@ SHA256 = {
     'liveFeedBlock__ret': '81bf61f892170e9be559157db1d3ed86cf2a0c3ae30798d9231af35d28fa3d8d',
     'consoleBlock__ret': '0e12aa6fd8948369ae87d7cbfc2a3e2a280d71965ad5d28c7d6edb5f64ab317a',
     'runContextBlock__ret': '5852d209294b2bb69da556af5bedae1582d822dba8e11271626060ca95875797',
-    'workflowGraphBlock__ret': '4960cc1ae497875b7ca727407fa165a02fb0743b6fbcfe01f3ce73b433823deb',
+    'workflowGraphBlock__ret': '2f17e231637d27ec601f9efe4259fb82b7e9b68d0c4b555c60015ffd4cac8110',
     'nodePromptBlock__ret': '865bcb8eecf44f336951ddfa16f72cb523abb05448d7e0c4578ef706d514e27d',
     'workflowStepsBlock__ret': 'e58add71dfb23719d7dbb24843f7e40f385c2a5e5672b7ac771e7bd223a84002',
     'cronBlock__ret': '3b4c34bbf9865b13632b93b63369e4a52c1ab18e72eed54b0f0f128edae59404',

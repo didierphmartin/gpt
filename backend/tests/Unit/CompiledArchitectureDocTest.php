@@ -47,6 +47,18 @@ class CompiledArchitectureDocTest extends TestCase
     }
 
     /** @dataProvider cases */
+    public function testItDescribesTheForcedRouteToDispatcher(string $cls, string $mode): void
+    {
+        if ($mode === 'a2a') {
+            self::markTestSkipped('the A2A run flow describes the node servers instead');
+        }
+        $doc = (string) self::compile($cls, $mode)['architecture'];
+        self::assertStringContainsString('one model turn forced to call `route_to`', $doc);
+        self::assertStringNotContainsString('chooser model turn', $doc);
+        self::assertStringNotContainsString("the dispatcher's message is the answer", $doc);
+    }
+
+    /** @dataProvider cases */
     public function testItDescribesOnlyWhatTheCodeDefines(string $cls, string $mode): void
     {
         $r = self::compile($cls, $mode);

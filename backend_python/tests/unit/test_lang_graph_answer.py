@@ -67,6 +67,6 @@ def test_when_the_first_outputs_branch_is_not_taken_the_output_that_ran_answers(
 
 
 @pytest.mark.parametrize('form', FORMS)
-def test_two_dispatchers_that_do_not_route_leave_the_first_message(tmp_path, form):
+def test_two_dispatchers_that_do_not_classify_leave_the_first_message(tmp_path, form):
     graph = _graph({2: 'Triage', 3: 'Sorter', 4: 'Alice', 5: 'Bob', 6: 'Carol', 7: 'Dan'}, [8, 9], '1>2 1>3 2>4 2>5 3>6 3>7 4>8 5>8 6>9 7>9')
-    assert _answer(tmp_path, graph, form) == 'from Triage'
+    assert _answer(tmp_path, graph, form) == 'Not classified: dispatcher "Triage" did not route the request.'

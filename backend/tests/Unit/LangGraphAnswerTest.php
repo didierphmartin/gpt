@@ -110,9 +110,9 @@ class LangGraphAnswerTest extends TestCase
     }
 
     /** @dataProvider forms */
-    public function testTwoDispatchersThatDoNotRouteInTheSameStepLeaveTheFirstMessage(string $form): void
+    public function testTwoDispatchersThatDoNotClassifyInTheSameStepLeaveTheFirstMessage(string $form): void
     {
         $g = self::graph([2 => 'Triage', 3 => 'Sorter', 4 => 'Alice', 5 => 'Bob', 6 => 'Carol', 7 => 'Dan'], [8, 9], '1>2 1>3 2>4 2>5 3>6 3>7 4>8 5>8 6>9 7>9');
-        self::assertSame('from Triage', $this->answer($g, $form));
+        self::assertSame('Not classified: dispatcher "Triage" did not route the request.', $this->answer($g, $form));
     }
 }

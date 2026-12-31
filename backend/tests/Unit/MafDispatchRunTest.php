@@ -77,7 +77,7 @@ class MafDispatchRunTest extends TestCase
     }
 
     /** @return array{int, string, list<array>} exit code, console output, the stub's log */
-    private function program(array $analyzed, string $form, array $env): array
+    private function program(array $analyzed, string $form, array $env, string $args = ''): array
     {
         $py = getenv('MAF_TEST_PYTHON') ?: self::VENV;
         if (!is_executable($py)) {
@@ -104,7 +104,7 @@ class MafDispatchRunTest extends TestCase
         $set = implode(' ', array_map(fn($k, $v) => $k . '=' . escapeshellarg($v), array_keys($env), $env));
         $entry = $form === 'a2a' ? 'orchestrator.py' : 'workflow.py';
         exec('cd ' . escapeshellarg($dir) . " && env {$set} " . escapeshellarg($py) . " {$entry} "
-            . escapeshellarg(self::PROMPT) . ' < /dev/null 2>&1', $out, $rc);
+            . escapeshellarg(self::PROMPT) . " {$args} < /dev/null 2>&1", $out, $rc);
         $log = is_file("$dir/stub.jsonl") ? array_map(fn($l) => json_decode($l, true), file("$dir/stub.jsonl")) : [];
         exec('rm -rf ' . escapeshellarg($dir));
         return [$rc, implode("\n", $out), $log];
@@ -244,6 +244,51 @@ class MafDispatchRunTest extends TestCase
         self::assertSame(0, $rc, $out);
         self::assertSame("Do your job on the following input:\n\n## Alpha\na summary",
             array_values(array_filter($log, fn($l) => isset($l['jev'])))[0]['jev']);
+    }
+
+    /** Start -> [workflow B: its entry -> techBuddy -> IT claims | Human resources -> its exit] -> Output */
+    private static function nested(string $mode): array
+    {
+        $a = self::desk($mode);
+        $graph = ['1' => ['id' => '1', 'type' => 'start', 'config' => ['type' => 'start']]];
+        $step = fn(string $id, string $role) => ['id' => $id, 'type' => 'passthrough', 'node_type' => 'passthrough', 'config' => ['type' => 'passthrough',
+            'role' => $role, 'name' => 'W', 'workflow_name' => 'B', 'entry_id' => '6', 'documents' => [], 'host_id' => 8, 'path' => []]];
+        $a['byId']['6'] = $step('6', 'entry');
+        $a['byId']['7'] = $step('7', 'exit');
+        unset($a['byId']['5'], $a['playbooks']['5']);
+        foreach (['2', '3', '4'] as $id) {
+            $a['byId'][$id]['config'] += ['workflow_name' => 'B', 'prompt_from' => '6', 'host_id' => 8, 'path' => []];
+        }
+        $links = [['1', '6'], ['6', '2'], ['2', '3'], ['2', '4'], ['3', '7'], ['4', '7'], ['7', '9']];
+        $a['edges'] = array_map(fn($l) => ['from' => $l[0], 'to' => $l[1]], $links);
+        $a['parents'] = ['6' => ['1'], '2' => ['6'], '3' => ['2'], '4' => ['2'], '7' => ['3', '4'], '9' => ['7']];
+        $a['layers'] = [['1'], ['6'], ['2'], ['3', '4'], ['7'], ['9']];
+        $a['order'] = array_merge(...$a['layers']);
+        return $a;
+    }
+
+    /** @dataProvider forms */
+    public function testADispatcherThatFailsInsideAWorkflowStepEndsWithTheSameBanner(string $form): void
+    {
+        [$rc, $out] = $this->program(self::nested('llm'), $form, ['STUB_REPLY' => json_encode(['## Routing' => 'IT claims handles this.'])]);
+        self::assertSame(1, $rc, $out);
+        if ($form !== 'a2a') {   // the orchestrator there is the shared one, with its own error line
+            self::assertStringContainsString('=== WORKFLOW STOPPED ===', $out);
+        }
+        self::assertStringContainsString('Workflow "B" failed at "techBuddy": dispatcher "techBuddy" did not route the request.', $out);
+        self::assertStringNotContainsString('Traceback', $out);
+    }
+
+    public function testAQuietPackageRunFailsWithoutTheBanner(): void
+    {
+        [$rc, $out] = $this->program(self::desk(), 'modular', ['STUB_RAISE' => 'no key here'], '--quiet');
+        self::assertSame(1, $rc, $out);
+        self::assertStringNotContainsString('WORKFLOW STOPPED', $out);
+        self::assertStringNotContainsString('Traceback', $out);
+        [$rc, $out] = $this->program(self::nested('llm'), 'modular', ['STUB_RAISE' => 'no key here'], '--quiet');
+        self::assertSame(1, $rc, $out);
+        self::assertStringNotContainsString('WORKFLOW STOPPED', $out);
+        self::assertStringNotContainsString('Traceback', $out);
     }
 
     /** A dispatcher beside another node of its layer: the failure comes out of a superstep with two executors. */

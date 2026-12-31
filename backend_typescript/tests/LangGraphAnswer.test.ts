@@ -66,8 +66,8 @@ for (const form of ['single', 'modular', 'a2a']) {
     assert.equal(await answer(g, form, 'Alice'), 'from Alice');
     assert.equal(await answer(g, form, 'Bob'), 'from Bob');
   });
-  t('two dispatchers that do not route leave the first message', async () => {
+  t('two dispatchers that do not classify leave the first message', async () => {
     const g = graph([[2, 'Triage'], [3, 'Sorter'], [4, 'Alice'], [5, 'Bob'], [6, 'Carol'], [7, 'Dan']], [8, 9], '1>2 1>3 2>4 2>5 3>6 3>7 4>8 5>8 6>9 7>9');
-    assert.equal(await answer(g, form), 'from Triage');
+    assert.equal(await answer(g, form), 'Not classified: dispatcher "Triage" did not route the request.');
   });
 }

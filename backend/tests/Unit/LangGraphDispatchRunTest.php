@@ -7,6 +7,7 @@ use AgentTeam\Models\Workflow;
 use AgentTeam\Services\AgentRepository;
 use AgentTeam\Services\DispatchRouting;
 use AgentTeam\Services\LangGraphGenerator;
+use AgentTeam\Services\WorkflowNodeGraph;
 use AgentTeam\Services\WorkflowGraphRepository;
 use AgentTeam\Services\WorkflowRepository;
 
@@ -196,6 +197,28 @@ class LangGraphDispatchRunTest extends TestCase
         self::assertSame(0, $rc, $out);
         self::assertSame("Do your job on the following input:\n\n## Alpha\na summary",
             array_values(array_filter($log, fn($l) => isset($l['jev'])))[0]['jev']['state']['request']);
+    }
+
+    /** Start -> [workflow B: its entry -> techBuddy -> IT claims | Human resources -> its exit] -> Output */
+    private static function nested(): array
+    {
+        $agent = function (int $id, string $name, string $type = 'standard', array $settings = []): array {
+            return [$id, 'agent', $name, self::agent((string) $id, $name, $type, $settings)['config'] + []];
+        };
+        $b = WorkflowNodeGraphTest::wf(20, 'B', WorkflowNodeGraphTest::g([[1, 'start', 'Start'],
+            $agent(2, 'techBuddy', 'dispatcher', ['routing_mode' => 'jev']), $agent(3, 'IT claims'), $agent(4, 'Human resources'),
+            [5, 'output', 'Out']], [[1, 2], [2, 3], [2, 4], [3, 5], [4, 5]], 20));
+        $a = WorkflowNodeGraphTest::g([[1, 'start', 'Start', ['prompt' => self::PROMPT]], [2, 'workflow', 'W', ['workflow_id' => 20]],
+            [3, 'output', 'Out']], [[1, 2], [2, 3]]);
+        return WorkflowNodeGraph::expand($a, ['id' => 1, 'name' => 'A', 'user_id' => 7], WorkflowNodeGraphTest::loader([$b]));
+    }
+
+    /** @dataProvider forms */
+    public function testAfterAWorkflowEntryTheDecisionModelReadsTheRequestAlone(string $form): void
+    {
+        [$rc, $out, $log] = $this->program(self::nested(), $form, ['STUB_JEV' => 'IT claims']);
+        self::assertSame(0, $rc, $out);
+        self::assertSame(self::PROMPT, array_values(array_filter($log, fn($l) => isset($l['jev'])))[0]['jev']['state']['request']);
     }
 
     /** @dataProvider forms */

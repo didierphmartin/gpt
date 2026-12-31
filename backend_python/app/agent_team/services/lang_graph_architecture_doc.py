@@ -413,8 +413,9 @@ class LangGraphArchitectureDoc:
             steps.append('A dispatcher node (`DispatcherNode`) asks its `Dispatcher`, which routes with a decision model (' + adapterList + ') or '
                          + 'with one forced `route_to` model call, never both (' + '; '.join(modes) + '). The chosen '
                          + "child's id comes back as `route`; `Flow` skips the other children, so only that child runs. When "
-                         + 'nothing is chosen (the decision model unclear or below its confidence floor, no key, an error), the run stops there '
-                         + "and the dispatcher's message is the result.")
+                         + 'the decision model finds no branch (unclear, or below its confidence floor), the run goes to the unclear branch '
+                         + 'when one is set, else stops there with "Not classified" as the answer. No `route_to` call, or a model or '
+                         + 'decision model error, fails the run.')
         if hasPb:
             steps.append('A playbook node (`PlaybookNode`) runs the playbook with a `PlaybookRun` and its `PlaybookToolset`; '
                          + 'human gates are asked on the console, answered by `PLAYBOOK_GATE_MODE`, or sent to the watching run '

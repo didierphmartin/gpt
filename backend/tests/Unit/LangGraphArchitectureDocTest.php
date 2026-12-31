@@ -53,6 +53,15 @@ class LangGraphArchitectureDocTest extends TestCase
         }
     }
 
+    public function testItSaysWhenADispatcherStopsOrFails(): void
+    {
+        foreach (['single', 'modular'] as $mode) {
+            $doc = $this->generate('dispatcher_demo', $mode)['architecture'];
+            $this->assertStringContainsString('No `route_to` call, or a model or decision model error, fails the run.', $doc, $mode);
+            $this->assertStringNotContainsString("the dispatcher's message is the result", $doc, $mode);
+        }
+    }
+
     public function testDocHasBothDiagramsAndEverySection(): void
     {
         foreach (['single', 'modular', 'a2a'] as $mode) {

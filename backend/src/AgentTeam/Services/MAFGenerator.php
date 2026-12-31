@@ -757,8 +757,10 @@ PY) : self::entryBlock();
             return $cli;
         }
         $anchor = "        except ErrorExitTaken as e:\n";
-        return self::editedOnce($cli, [$anchor => "        except DispatcherFailed as e:   # its message, no traceback\n"
-            . "            sys.exit(\"\\n=== WORKFLOW STOPPED ===\\n\" + str(e))\n" . $anchor], "the package CLI's error handling");
+        return self::editedOnce($cli, [$anchor => "        except RuntimeError as e:   # a dispatcher that failed (in a workflow step too): no traceback\n"
+            . "            if not (isinstance(e, DispatcherFailed) or isinstance(e.__cause__, DispatcherFailed)):\n"
+            . "                raise\n"
+            . "            sys.exit(1 if a.quiet else \"\\n=== WORKFLOW STOPPED ===\\n\" + str(e))\n" . $anchor], "the package CLI's error handling");
     }
 
     /**

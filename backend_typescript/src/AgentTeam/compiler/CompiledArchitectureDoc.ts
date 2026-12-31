@@ -359,9 +359,7 @@ export class CompiledArchitectureDoc
                 steps.push('A code node runs its Python under `CODE_HARNESS`; with several exits, the exit it took decides which children run (the others are skipped, with everything that only follows them).');
             }
             if (count(GraphAnalyzer.dispatchMenus(analyzed)['menus']) > 0) {
-                steps.push(target === 'adk' || target === 'maf'
-                    ? 'A dispatcher chooses one child: through its decision model when its routing names one (no model turn; unclear goes to the unclear branch when set, else "Not classified", which is then the answer), else through one model turn forced to call `route_to`. Only the chosen child runs; a code branch receives the dispatcher\'s own input. No `route_to` call, or a model or decision model error, fails the run.'
-                    : 'A dispatcher chooses one child: through its decision model when its routing names one (no model turn; unclear goes to the unclear branch when set, else "Not classified"), else through one chooser model turn. Only the chosen child runs; a code branch receives the dispatcher\'s own input. When nothing is chosen, the dispatcher\'s message is the answer.');
+                steps.push('A dispatcher chooses one child: through its decision model when its routing names one (no model turn; unclear goes to the unclear branch when set, else "Not classified", which is then the answer), else through one model turn forced to call `route_to`. Only the chosen child runs; a code branch receives the dispatcher\'s own input. No `route_to` call, or a model or decision model error, fails the run.');
             }
             if (truthy(analyzed['playbooks'] ?? null)) {
                 steps.push('A playbook node runs the playbook interpreter; its human gates are asked on the console, answered by `PLAYBOOK_GATE_MODE`, or sent to the watching run server. Its output is the transcript.');
