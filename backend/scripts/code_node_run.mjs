@@ -30,7 +30,9 @@
  *   The MCP headers live only in the worker's isolate.
  * Not covered today, for code that gets past layer 1:
  * - network egress: Node 22's permission model has no network control, so such code can open connections from the
- *   server's network position (localhost services, the DB host, a cloud metadata address), not the editor's;
+ *   server's network position (localhost services, the DB host, a cloud metadata address), not the editor's.
+ *   Accepted by decision (2026-12-30): code-node authors are signed-in users who can already call their MCP tools,
+ *   and no file, program or secret is reachable even then;
  * - forging its own node's result (writing its own JSON on stdout): it changes only what this node reports;
  * - process.umask of its own process.
  */
