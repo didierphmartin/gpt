@@ -271,8 +271,9 @@ class StartupTasksRunner {
         lines.push(...(playbooks.length
             ? playbooks.map(p => `- ${tick(p.pkey)}${p.title ? ` — ${oneLine(p.title)}` : ''}`)
             : ['_No saved playbooks._']));
-        // A workflow step names one of the user's own workflows: the robot's rows would be refused.
-        const own = workflows.filter(w => !w.is_robot);
+        // A workflow step names one of the user's own workflows (the robot's rows would be refused), and the
+        // engine runs neither a swarm nor a voice workflow as a step.
+        const own = workflows.filter(w => !w.is_robot && w.orchestration !== 'swarm' && w.runtime_mode !== 'realtime');
         lines.push('', '## Workflows', '', '> For `{"kind": "workflow", "workflow": "<name>"}`.', '');
         lines.push(...(own.length
             ? own.map(w => {

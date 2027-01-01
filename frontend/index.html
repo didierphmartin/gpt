@@ -2210,7 +2210,7 @@
          - On resumed sessions (no fresh-login flag) the splash hides
            immediately so the empty overlay never flashes.
          - On fresh logins the splash stays visible until StartupTasksRunner.
-           runAll() (in assets/js/startup-tasks.js?v=20270101-catalog-workflows) finishes its tasks and
+           runAll() (in assets/js/startup-tasks.js?v=20270101-catalog-step-kinds) finishes its tasks and
            fades it out. The outer 10s setTimeout below is a safety net:
            if runAll never fires (stale-cached auth.js, network failure
            before authVerified, etc.) the user shouldn't be stuck on the
@@ -4407,7 +4407,7 @@
     <!-- Config and app scripts -->
     <!-- StartupTasksRunner must load before auth.js so window.startupTasks
          exists by the time checkAuth() succeeds and runAll() is invoked. -->
-    <script src="assets/js/startup-tasks.js?v=20270101-catalog-workflows"></script>
+    <script src="assets/js/startup-tasks.js?v=20270101-catalog-step-kinds"></script>
     <script src="assets/js/account-store.js?v=20260529-account-store"></script>
     <script src="assets/js/auth.js?v=20261115-guests"></script>
     <script src="assets/js/config.js?v=20261026-nokeys"></script>

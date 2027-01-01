@@ -50,6 +50,15 @@ test("the robot's workflows are left out: a step can only name the user's own", 
     assert.equal(workflowsSection(only), HEAD + '_No saved workflows._\n');
 });
 
+test('swarm and voice workflows are left out: the engine refuses them as a step', () => {
+    const md = load()._formatComponentsCatalog([], [], [
+        { name: 'Plain', orchestration: 'workflow', runtime_mode: 'batch' },
+        { name: 'A swarm', orchestration: 'swarm', runtime_mode: 'batch' },
+        { name: 'A voice one', orchestration: 'workflow', runtime_mode: 'realtime' },
+    ]);
+    assert.equal(workflowsSection(md), HEAD + '- `Plain`\n');
+});
+
 // The whole refresh, with the server and the skill files faked.
 async function refresh(workflowsAnswer) {
     const written = {};
