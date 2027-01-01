@@ -196,11 +196,12 @@ class StartupTasksRunner {
         const userId = ctx.user?.id ?? '';
         const q = userId !== '' ? `?user_id=${encodeURIComponent(userId)}` : '';
 
-        const [serversRes, toolsRes, componentsRes, playbooksRes] = await Promise.all([
+        const [serversRes, toolsRes, componentsRes, playbooksRes, workflowsRes] = await Promise.all([
             fetch(`${ctx.apiBase}/mcp/servers${q}`, { headers }).then(r => r.json()).catch(() => ({})),
             fetch(`${ctx.apiBase}/mcp/servers/all-tools${q}`, { headers }).then(r => r.json()).catch(() => ({})),
             fetch(`${ctx.apiBase}/code-components`, { headers }).then(r => r.json()).catch(() => ({})),
             fetch(`${ctx.apiBase}/playbooks`, { headers }).then(r => r.json()).catch(() => ({})),
+            fetch(`${ctx.apiBase}/workflows`, { headers }).then(r => r.json()).catch(() => ({})),
         ]);
 
         const servers = Array.isArray(serversRes?.servers) ? serversRes.servers : [];
@@ -229,17 +230,18 @@ class StartupTasksRunner {
         const skillsMd = this._formatSkillsCatalog(fsSkills);
         await this._writeIfChanged('workflow-compile', 'references/skills-catalog.md', skillsMd);
 
-        // Components and playbooks: the app resolves them by exact name when a compiled workflow is saved
+        // Components, playbooks and workflows: the app resolves them by exact name when a compiled workflow is saved
         // (422 on an unknown one), so the skill copies names from here. A failed fetch keeps the old file.
-        if (componentsRes?.success && playbooksRes?.success) {
-            const componentsMd = this._formatComponentsCatalog(componentsRes.data || [], playbooksRes.data || []);
+        if (componentsRes?.success && playbooksRes?.success && workflowsRes?.success) {
+            const componentsMd = this._formatComponentsCatalog(componentsRes.data || [], playbooksRes.data || [],
+                workflowsRes.data || []);
             await this._writeIfChanged('workflow-compile', 'references/components-catalog.md', componentsMd);
         }
     }
 
     // Parsed by workflow-compile/scripts/compile.py (load_components_catalog): keep the "## " headings and the
     // "- `name` (shown as "label") — exits: `a`, `b`." item shape.
-    _formatComponentsCatalog(components, playbooks) {
+    _formatComponentsCatalog(components, playbooks, workflows = []) {
         const tick = (v) => '`' + String(v).replace(/`/g, "'") + '`';
         const oneLine = (v) => String(v || '').replace(/\s+/g, ' ').trim();
         const item = (c, label) => {
@@ -269,6 +271,15 @@ class StartupTasksRunner {
         lines.push(...(playbooks.length
             ? playbooks.map(p => `- ${tick(p.pkey)}${p.title ? ` — ${oneLine(p.title)}` : ''}`)
             : ['_No saved playbooks._']));
+        // A workflow step names one of the user's own workflows: the robot's rows would be refused.
+        const own = workflows.filter(w => !w.is_robot);
+        lines.push('', '## Workflows', '', '> For `{"kind": "workflow", "workflow": "<name>"}`.', '');
+        lines.push(...(own.length
+            ? own.map(w => {
+                const desc = oneLine(w.description);
+                return `- ${tick(w.name)}${desc ? ` — ${desc}` : ''}`;
+            })
+            : ['_No saved workflows._']));
         return lines.join('\n') + '\n';
     }
 
