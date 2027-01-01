@@ -64,4 +64,20 @@ final class WorkflowControllerRefsTest extends TestCase
         $this->assertSame('output_2', $this->db->query('SELECT from_port FROM workflow_edges')->fetchColumn());
         $this->assertSame(1, (int) $this->db->query('SELECT COUNT(*) FROM agent_workflows')->fetchColumn());
     }
+
+    public function testSavingAWorkflowThatUsesItselfIsRefusedOnCreateAndUpdate(): void
+    {
+        $uses = fn (string $ref) => [['id' => '1', 'node_type' => 'workflow', 'config' => ['workflow_ref' => $ref]]];
+        $r = $this->create($uses('Reset'));
+        $this->assertSame(["workflow 'Reset' cannot use itself"], $r['missing'] ?? null);
+
+        $this->assertSame(201, $this->create([])['status_code']);
+        $id = (int) $this->db->query('SELECT id FROM agent_workflows')->fetchColumn();
+        $update = fn (array $body) => $this->ctl->update(['user_id' => 3, 'params' => ['id' => $id], 'body' => $body]);
+        // the stored name when the request has none, else the request's
+        $r = $update(['definition' => ['nodes' => $uses('Reset'), 'edges' => []]]);
+        $this->assertSame(["workflow 'Reset' cannot use itself"], $r['missing'] ?? null);
+        $r = $update(['name' => 'Renamed', 'definition' => ['nodes' => $uses('Renamed'), 'edges' => []]]);
+        $this->assertSame(["workflow 'Renamed' cannot use itself"], $r['missing'] ?? null);
+    }
 }

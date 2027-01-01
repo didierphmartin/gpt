@@ -269,7 +269,7 @@ class WorkflowController
             try {
                 $resolved = (new \AgentTeam\Services\WorkflowRefResolver($this->db))
                     ->resolve((int) $userId, $graphData['nodes'] ?? $graphData['steps'] ?? [], $graphData['edges'] ?? [],
-                        $this->ownership()->robotFor((int) $userId));
+                        $this->ownership()->robotFor((int) $userId), (string) $body['name']);
             } catch (\AgentTeam\Services\UnresolvedRefsException $e) {
                 return ['success' => false, 'error' => 'unknown references', 'error_code' => 'unknown_references', 'missing' => $e->missing, 'status_code' => 422];
             }
@@ -804,7 +804,7 @@ class WorkflowController
                 $edges = $graphData['edges'] ?? [];
                 $owner = $workflow->getUserId();
                 $refs = new \AgentTeam\Services\WorkflowRefResolver($this->db);
-                $resolved = $refs->resolve($owner, $nodes, $edges, $this->ownership()->linkRobotFor($owner));
+                $resolved = $refs->resolve($owner, $nodes, $edges, $this->ownership()->linkRobotFor($owner), $workflow->getName());
                 if ($owner === $this->ownership()->robotId()) {
                     $foreign = $refs->foreignToRobot($owner, $resolved['nodes']);
                     if ($foreign !== []) {

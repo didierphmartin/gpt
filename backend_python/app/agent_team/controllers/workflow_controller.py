@@ -335,7 +335,8 @@ class WorkflowController:
             nodes, edges = self._graphParts(body)
             try:
                 resolved = WorkflowRefResolver(self.db).resolve(php_intval(userId), nodes, edges,
-                                                                  self._ownership().robotFor(php_intval(userId)))
+                                                                  self._ownership().robotFor(php_intval(userId)),
+                                                                  php_strval(body['name']))
             except UnresolvedRefsException as e:
                 return {'success': False, 'error': 'unknown references', 'error_code': 'unknown_references', 'missing': e.missing, 'status_code': 422}
 
@@ -733,7 +734,7 @@ class WorkflowController:
 
                 owner = workflow.getUserId()
                 refs = WorkflowRefResolver(self.db)
-                resolved = refs.resolve(owner, nodes, edges, self._ownership().linkRobotFor(owner))
+                resolved = refs.resolve(owner, nodes, edges, self._ownership().linkRobotFor(owner), workflow.getName())
                 if owner == self._ownership().robotId():
                     foreign = refs.foreignToRobot(owner, resolved['nodes'])
                     if foreign:

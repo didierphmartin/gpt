@@ -107,6 +107,56 @@ def test_a_graph_without_refs_is_unchanged(r):
     assert r.resolve(3, nodes, edges) == {'nodes': nodes, 'edges': edges}
 
 
+# ---------------------------------------------------------------- workflow_ref
+
+# name collates NOCASE/RTRIM here as MySQL's does not distinguish case or trailing spaces.
+def workflows(r, rows, collate='NOCASE'):
+    r.test_db.execute('DROP TABLE agent_workflows')
+    r.test_db.execute(f'CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE {collate}, updated_at TEXT)')
+    for row in rows:
+        r.test_db.execute('INSERT INTO agent_workflows (id, user_id, name, updated_at) VALUES (?, ?, ?, ?)', list(row))
+
+
+def uses(ref, key='config') -> list:
+    return [{'id': 'w', 'node_type': 'workflow', key: {'workflow_ref': ref}}]
+
+
+def test_workflow_ref_becomes_the_owners_id(r):
+    workflows(r, [(7, 9, 'Report', '2026-03-01'), (8, 3, 'Report', '2026-01-01')])
+    for key in ('config', 'data'):
+        assert r.resolve(3, uses('Report', key), [], 9)['nodes'][0][key] == {'workflow_id': 8}
+
+
+def test_workflow_ref_falls_back_to_the_robots_row(r):
+    workflows(r, [(7, 9, 'Report', '2026-03-01'), (8, 4, 'Report', '2026-04-01')])
+    assert r.resolve(3, uses('Report'), [], 9)['nodes'][0]['config']['workflow_id'] == 7
+    assert missing(r, uses('Report')) == ["workflow 'Report'"]
+
+
+def test_two_rows_with_the_name_take_the_most_recently_updated(r):
+    workflows(r, [(1, 3, 'Report', '2026-01-01'), (2, 3, 'Report', '2026-05-01'), (3, 3, 'Report', '2026-02-01')])
+    assert r.resolve(3, uses('Report'), [])['nodes'][0]['config']['workflow_id'] == 2
+
+
+@pytest.mark.parametrize('collate,ref', [('NOCASE', 'report'), ('RTRIM', 'Report ')])
+def test_workflow_name_must_match_exactly(r, collate, ref):
+    workflows(r, [(1, 3, 'Report', '2026-01-01')], collate)
+    assert missing(r, uses(ref)) == [f"workflow '{ref}'"]
+
+
+def test_unknown_workflow_is_listed_with_the_other_names(r):
+    workflows(r, [])
+    assert missing(r, [{'id': '1', 'config': {'playbook_ref': 'nope'}}, uses('Ghost')[0]]) == ["playbook 'nope'", "workflow 'Ghost'"]
+
+
+@pytest.mark.parametrize('rows', [[(1, 3, 'Report', '2026-01-01')], []])
+def test_a_workflow_cannot_use_itself(r, rows):
+    workflows(r, rows)
+    with pytest.raises(UnresolvedRefsException) as e:
+        r.resolve(3, uses('Report'), [], None, 'Report')
+    assert e.value.missing == ["workflow 'Report' cannot use itself"]
+
+
 # ---------------------------------------------------------------- WorkflowController
 
 @pytest.fixture
@@ -149,3 +199,22 @@ def test_valid_named_graph_creates_the_workflow_with_resolved_ids(ctl):
     assert 'playbook_ref' not in cfg
     assert ctl.db.fetch_column('SELECT from_port FROM workflow_edges')[0] == 'output_2'
     assert ctl.db.fetch_column('SELECT COUNT(*) FROM agent_workflows')[0] == 1
+
+
+def test_saving_a_workflow_that_uses_itself_is_refused_on_create_and_update(ctl):
+    def self_use(ref):
+        return [{'id': '1', 'node_type': 'workflow', 'config': {'workflow_ref': ref}}]
+
+    assert create(ctl, self_use('Reset')).get('missing') == ["workflow 'Reset' cannot use itself"]
+
+    assert create(ctl, [])['status_code'] == 201
+    wid = ctl.db.fetch_column('SELECT id FROM agent_workflows')[0]
+
+    def update(body):
+        return ctl.update({'user_id': 3, 'body': body}, wid)
+
+    # the stored name when the request has none, else the request's
+    r = update({'definition': {'nodes': self_use('Reset'), 'edges': []}})
+    assert r.get('missing') == ["workflow 'Reset' cannot use itself"], r
+    r = update({'name': 'Renamed', 'definition': {'nodes': self_use('Renamed'), 'edges': []}})
+    assert r.get('missing') == ["workflow 'Renamed' cannot use itself"], r

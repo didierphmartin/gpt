@@ -121,4 +121,71 @@ final class WorkflowRefResolverTest extends TestCase
         $edges = [['from' => '1', 'to' => '2', 'from_port' => 'output_2']];
         $this->assertSame(['nodes' => $nodes, 'edges' => $edges], $this->r->resolve(3, $nodes, $edges));
     }
+
+    // name collates NOCASE/RTRIM here as MySQL's does not distinguish case or trailing spaces.
+    private function workflows(array $rows, string $collate = 'NOCASE'): void
+    {
+        $this->db->exec('DROP TABLE agent_workflows');
+        $this->db->exec("CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE $collate, updated_at TEXT)");
+        $st = $this->db->prepare('INSERT INTO agent_workflows (id, user_id, name, updated_at) VALUES (?, ?, ?, ?)');
+        foreach ($rows as $row) {
+            $st->execute($row);
+        }
+    }
+
+    private function uses(string $ref, string $key = 'config'): array
+    {
+        return [['id' => 'w', 'node_type' => 'workflow', $key => ['workflow_ref' => $ref]]];
+    }
+
+    public function testWorkflowRefBecomesTheOwnersId(): void
+    {
+        $this->workflows([[7, 9, 'Report', '2026-03-01'], [8, 3, 'Report', '2026-01-01']]);
+        foreach (['config', 'data'] as $key) {
+            $cfg = $this->r->resolve(3, $this->uses('Report', $key), [], 9)['nodes'][0][$key];
+            $this->assertSame(['workflow_id' => 8], $cfg);
+        }
+    }
+
+    public function testWorkflowRefFallsBackToTheRobotsRow(): void
+    {
+        $this->workflows([[7, 9, 'Report', '2026-03-01'], [8, 4, 'Report', '2026-04-01']]);
+        $this->assertSame(7, $this->r->resolve(3, $this->uses('Report'), [], 9)['nodes'][0]['config']['workflow_id']);
+        $this->assertSame(["workflow 'Report'"], $this->missing($this->uses('Report')));
+    }
+
+    public function testTwoRowsWithTheNameTakeTheMostRecentlyUpdated(): void
+    {
+        $this->workflows([[1, 3, 'Report', '2026-01-01'], [2, 3, 'Report', '2026-05-01'], [3, 3, 'Report', '2026-02-01']]);
+        $this->assertSame(2, $this->r->resolve(3, $this->uses('Report'), [])['nodes'][0]['config']['workflow_id']);
+    }
+
+    public function testWorkflowNameMustMatchExactly(): void
+    {
+        foreach (['NOCASE' => 'report', 'RTRIM' => 'Report '] as $collate => $ref) {
+            $this->workflows([[1, 3, 'Report', '2026-01-01']], $collate);
+            $this->assertSame(["workflow '$ref'"], $this->missing($this->uses($ref)));
+        }
+    }
+
+    public function testUnknownWorkflowIsListedWithTheOtherNames(): void
+    {
+        $this->workflows([]);
+        $this->assertSame(["playbook 'nope'", "workflow 'Ghost'"],
+            $this->missing([['id' => '1', 'config' => ['playbook_ref' => 'nope']], $this->uses('Ghost')[0]]));
+    }
+
+    public function testAWorkflowCannotUseItself(): void
+    {
+        // refused whether or not a saved row already has the name
+        foreach ([[[1, 3, 'Report', '2026-01-01']], []] as $rows) {
+            $this->workflows($rows);
+            try {
+                $this->r->resolve(3, $this->uses('Report'), [], null, 'Report');
+                $this->fail('expected UnresolvedRefsException');
+            } catch (UnresolvedRefsException $e) {
+                $this->assertSame(["workflow 'Report' cannot use itself"], $e->missing);
+            }
+        }
+    }
 }

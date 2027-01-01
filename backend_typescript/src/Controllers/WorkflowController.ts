@@ -190,7 +190,7 @@ export class WorkflowController {
       const graphData = body.definition ?? body.graph ?? {};
       try {
         resolved = await new WorkflowRefResolver().resolve(userId, graphData.nodes ?? graphData.steps ?? [], graphData.edges ?? [],
-          await this.ownership().robotFor(userId));
+          await this.ownership().robotFor(userId), phpStr(body.name));
       } catch (e: any) {
         if (!(e instanceof UnresolvedRefsException)) throw e;
         return { success: false, error: 'unknown references', error_code: 'unknown_references', missing: e.missing, status_code: 422 };
@@ -558,7 +558,7 @@ export class WorkflowController {
         const owner = workflow.userId as number;
         const own = this.ownership();
         const refs = new WorkflowRefResolver();
-        resolved = await refs.resolve(owner, nodes, edges, await own.linkRobotFor(owner));
+        resolved = await refs.resolve(owner, nodes, edges, await own.linkRobotFor(owner), workflow.name);
         if (owner === (await own.robotId())) {
           const foreign = await refs.foreignToRobot(owner, resolved.nodes);
           if (foreign.length > 0) throw new UnresolvedRefsException(foreign);
