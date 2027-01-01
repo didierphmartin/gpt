@@ -126,7 +126,7 @@ final class WorkflowRefResolverTest extends TestCase
     private function workflows(array $rows, string $collate = 'NOCASE'): void
     {
         $this->db->exec('DROP TABLE agent_workflows');
-        $this->db->exec("CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE $collate, updated_at TEXT)");
+        $this->db->exec("CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE $collate, updated_at TEXT, kind TEXT NOT NULL DEFAULT 'workflow')");
         $st = $this->db->prepare('INSERT INTO agent_workflows (id, user_id, name, updated_at) VALUES (?, ?, ?, ?)');
         foreach ($rows as $row) {
             $st->execute($row);
@@ -147,10 +147,21 @@ final class WorkflowRefResolverTest extends TestCase
         }
     }
 
-    public function testWorkflowRefFallsBackToTheRobotsRow(): void
+    public function testTheRobotsWorkflowIsNotUsed(): void
     {
-        $this->workflows([[7, 9, 'Report', '2026-03-01'], [8, 4, 'Report', '2026-04-01']]);
-        $this->assertSame(7, $this->r->resolve(3, $this->uses('Report'), [], 9)['nodes'][0]['config']['workflow_id']);
+        $this->workflows([[7, 9, 'Report', '2026-03-01']]);
+        try {
+            $this->r->resolve(3, $this->uses('Report'), [], 9);
+            $this->fail('expected UnresolvedRefsException');
+        } catch (UnresolvedRefsException $e) {
+            $this->assertSame(["workflow 'Report'"], $e->missing);
+        }
+    }
+
+    public function testATwinWithTheNameIsNotUsed(): void
+    {
+        $this->workflows([[1, 3, 'Report', '2026-01-01']]);
+        $this->db->exec("UPDATE agent_workflows SET kind = 'twin'");
         $this->assertSame(["workflow 'Report'"], $this->missing($this->uses('Report')));
     }
 
@@ -186,6 +197,17 @@ final class WorkflowRefResolverTest extends TestCase
             } catch (UnresolvedRefsException $e) {
                 $this->assertSame(["workflow 'Report' cannot use itself"], $e->missing);
             }
+        }
+    }
+
+    public function testARenamedWorkflowCannotUseItselfByItsOldName(): void
+    {
+        $this->workflows([[1, 3, 'A', '2026-01-01']]);
+        try {
+            $this->r->resolve(3, $this->uses('A'), [], null, 'B', 1);
+            $this->fail('expected UnresolvedRefsException');
+        } catch (UnresolvedRefsException $e) {
+            $this->assertSame(["workflow 'A' cannot use itself"], $e->missing);
         }
     }
 }

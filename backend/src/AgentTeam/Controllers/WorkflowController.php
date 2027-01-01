@@ -804,7 +804,7 @@ class WorkflowController
                 $edges = $graphData['edges'] ?? [];
                 $owner = $workflow->getUserId();
                 $refs = new \AgentTeam\Services\WorkflowRefResolver($this->db);
-                $resolved = $refs->resolve($owner, $nodes, $edges, $this->ownership()->linkRobotFor($owner), $workflow->getName());
+                $resolved = $refs->resolve($owner, $nodes, $edges, $this->ownership()->linkRobotFor($owner), $workflow->getName(), (int) $workflowId);
                 if ($owner === $this->ownership()->robotId()) {
                     $foreign = $refs->foreignToRobot($owner, $resolved['nodes']);
                     if ($foreign !== []) {

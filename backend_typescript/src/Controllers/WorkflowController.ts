@@ -558,7 +558,7 @@ export class WorkflowController {
         const owner = workflow.userId as number;
         const own = this.ownership();
         const refs = new WorkflowRefResolver();
-        resolved = await refs.resolve(owner, nodes, edges, await own.linkRobotFor(owner), workflow.name);
+        resolved = await refs.resolve(owner, nodes, edges, await own.linkRobotFor(owner), workflow.name, Number(workflowId));
         if (owner === (await own.robotId())) {
           const foreign = await refs.foreignToRobot(owner, resolved.nodes);
           if (foreign.length > 0) throw new UnresolvedRefsException(foreign);

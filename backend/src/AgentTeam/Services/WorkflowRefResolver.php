@@ -8,7 +8,8 @@ use Quantis\AIPortfolioAssistant\CodeComponent\CodeComponentStore;
 /**
  * Turns the names a compiled workflow graph uses (playbook_ref = pkey, code_component_ref / start_option_ref =
  * component name, workflow_ref = saved workflow name, edge from_port_name = exit name) into the ids and ports the graph repository stores.
- * Resolution is against the workflow owner's own rows, then the robot's (shared with robot-permitted users).
+ * Resolution is against the workflow owner's own rows, then the robot's (shared with robot-permitted users);
+ * a workflow_ref only against the owner's own, which is all a workflow step may run.
  */
 final class WorkflowRefResolver
 {
@@ -19,11 +20,11 @@ final class WorkflowRefResolver
     }
 
     /**
-     * $savingName is the name of the workflow being saved, which no node of it may use.
+     * $savingName and $savingId are those of the workflow being saved, which no node of it may use.
      * @return array{nodes: array, edges: array}
      * @throws UnresolvedRefsException listing every name that did not resolve
      */
-    public function resolve(int $userId, array $nodes, array $edges, ?int $robotId = null, ?string $savingName = null): array
+    public function resolve(int $userId, array $nodes, array $edges, ?int $robotId = null, ?string $savingName = null, ?int $savingId = null): array
     {
         $missing = [];
         $exitsByNode = [];   // node id => list of exit names the node's out-edges are named against
@@ -71,9 +72,11 @@ final class WorkflowRefResolver
             }
             if (isset($cfg['workflow_ref'])) {
                 $ref = (string) $cfg['workflow_ref'];
-                if ($ref === $savingName) {
+                $wid = $this->workflowId($userId, $ref);
+                // by name (not saved yet) and by id (a rename: the stored row still has the old name)
+                if ($ref === $savingName || ($wid !== null && $wid === $savingId)) {
                     $missing[] = "workflow '$ref' cannot use itself";
-                } elseif (($wid = $this->workflowId($userId, $ref, $robotId)) === null) {
+                } elseif ($wid === null) {
                     $missing[] = "workflow '$ref'";
                 } else {
                     $cfg['workflow_id'] = $wid;
@@ -159,16 +162,15 @@ final class WorkflowRefResolver
         return null;
     }
 
-    private function workflowId(int $userId, string $name, ?int $robotId): ?int
+    private function workflowId(int $userId, string $name): ?int
     {
-        $st = $this->db->prepare('SELECT id, name FROM agent_workflows WHERE user_id = ? AND name = ? ORDER BY updated_at DESC, id DESC');
-        foreach ($robotId === null ? [$userId] : [$userId, $robotId] as $owner) {
-            $st->execute([$owner, $name]);
-            foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                // exact only: the column's collation also matches another case or trailing spaces
-                if ((string) $row['name'] === $name) {
-                    return (int) $row['id'];
-                }
+        $st = $this->db->prepare("SELECT id, name FROM agent_workflows WHERE user_id = ? AND name = ? AND kind = 'workflow'
+            ORDER BY updated_at DESC, id DESC");
+        $st->execute([$userId, $name]);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            // exact only: the column's collation also matches another case or trailing spaces
+            if ((string) $row['name'] === $name) {
+                return (int) $row['id'];
             }
         }
         return null;

@@ -2,7 +2,8 @@
 
 Turns the names a compiled workflow graph uses (playbook_ref = pkey, code_component_ref / start_option_ref =
 component name, workflow_ref = saved workflow name, edge from_port_name = exit name) into the ids and ports the graph repository stores.
-Resolution is against the workflow owner's own rows, then the robot's (shared with robot-permitted users).
+Resolution is against the workflow owner's own rows, then the robot's (shared with robot-permitted users);
+a workflow_ref only against the owner's own, which is all a workflow step may run.
 """
 from __future__ import annotations
 
@@ -27,9 +28,10 @@ class WorkflowRefResolver:
     def __init__(self, db):
         self.db = db
 
-    def resolve(self, userId: int, nodes, edges, robotId: int | None = None, savingName: str | None = None) -> dict:
+    def resolve(self, userId: int, nodes, edges, robotId: int | None = None, savingName: str | None = None,
+                savingId: int | None = None) -> dict:
         """{nodes, edges} with the names replaced; raises UnresolvedRefsException listing every name that did not resolve.
-        savingName is the name of the workflow being saved, which no node of it may use."""
+        savingName and savingId are those of the workflow being saved, which no node of it may use."""
         nodes = [dict(n) if isinstance(n, dict) else n for n in self._items(nodes)]
         edges = [dict(e) if isinstance(e, dict) else e for e in self._items(edges)]
         missing: list[str] = []
@@ -74,14 +76,14 @@ class WorkflowRefResolver:
                 cfg.pop('start_option_ref', None)
             if cfg.get('workflow_ref') is not None:
                 ref = php_strval(cfg['workflow_ref'])
-                if ref == savingName:
+                wid = self._workflowId(userId, ref)
+                # by name (not saved yet) and by id (a rename: the stored row still has the old name)
+                if ref == savingName or (wid is not None and wid == savingId):
                     missing.append(f"workflow '{ref}' cannot use itself")
+                elif wid is None:
+                    missing.append(f"workflow '{ref}'")
                 else:
-                    wid = self._workflowId(userId, ref, robotId)
-                    if wid is None:
-                        missing.append(f"workflow '{ref}'")
-                    else:
-                        cfg['workflow_id'] = wid
+                    cfg['workflow_id'] = wid
                 cfg.pop('workflow_ref', None)
             nodes[i][key] = cfg
 
@@ -157,14 +159,13 @@ class WorkflowRefResolver:
                 return php_intval(col[0])
         return None
 
-    def _workflowId(self, userId: int, name: str, robotId: int | None = None) -> int | None:
-        for owner in ([userId] if robotId is None else [userId, robotId]):
-            rows = self.db.fetch_all('SELECT id, name FROM agent_workflows WHERE user_id = ? AND name = ?'
-                                     ' ORDER BY updated_at DESC, id DESC', [owner, name])
-            for row in rows:
-                # exact only: the column's collation also matches another case or trailing spaces
-                if php_strval(row['name']) == name:
-                    return php_intval(row['id'])
+    def _workflowId(self, userId: int, name: str) -> int | None:
+        rows = self.db.fetch_all("SELECT id, name FROM agent_workflows WHERE user_id = ? AND name = ? AND kind = 'workflow'"
+                                 ' ORDER BY updated_at DESC, id DESC', [userId, name])
+        for row in rows:
+            # exact only: the column's collation also matches another case or trailing spaces
+            if php_strval(row['name']) == name:
+                return php_intval(row['id'])
         return None
 
     def _component(self, userId: int, name: str, robotId: int | None = None) -> dict | None:

@@ -734,7 +734,8 @@ class WorkflowController:
 
                 owner = workflow.getUserId()
                 refs = WorkflowRefResolver(self.db)
-                resolved = refs.resolve(owner, nodes, edges, self._ownership().linkRobotFor(owner), workflow.getName())
+                resolved = refs.resolve(owner, nodes, edges, self._ownership().linkRobotFor(owner), workflow.getName(),
+                                        php_intval(workflowId))
                 if owner == self._ownership().robotId():
                     foreign = refs.foreignToRobot(owner, resolved['nodes'])
                     if foreign:

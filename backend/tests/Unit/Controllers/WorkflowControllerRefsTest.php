@@ -80,4 +80,23 @@ final class WorkflowControllerRefsTest extends TestCase
         $r = $update(['name' => 'Renamed', 'definition' => ['nodes' => $uses('Renamed'), 'edges' => []]]);
         $this->assertSame(["workflow 'Renamed' cannot use itself"], $r['missing'] ?? null);
     }
+
+    public function testAWorkflowRefIsSavedAsTheWorkflowId(): void
+    {
+        $this->db->exec("INSERT INTO agent_workflows (id, user_id, name) VALUES (40, 3, 'Child')");
+        $r = $this->create([['id' => '1', 'node_type' => 'workflow', 'config' => ['workflow_ref' => 'Child']]]);
+        $this->assertSame(201, $r['status_code'], json_encode($r));
+        $cfg = json_decode((string) $this->db->query('SELECT config FROM workflow_nodes')->fetchColumn(), true);
+        $this->assertSame(40, $cfg['workflow_id']);
+        $this->assertArrayNotHasKey('workflow_ref', $cfg);
+    }
+
+    public function testRenamingCannotUseTheOldName(): void
+    {
+        $this->assertSame(201, $this->create([])['status_code']);
+        $id = (int) $this->db->query('SELECT id FROM agent_workflows')->fetchColumn();
+        $r = $this->ctl->update(['user_id' => 3, 'params' => ['id' => $id], 'body' => ['name' => 'Renamed',
+            'definition' => ['nodes' => [['id' => '1', 'node_type' => 'workflow', 'config' => ['workflow_ref' => 'Reset']]], 'edges' => []]]]);
+        $this->assertSame(["workflow 'Reset' cannot use itself"], $r['missing'] ?? null);
+    }
 }

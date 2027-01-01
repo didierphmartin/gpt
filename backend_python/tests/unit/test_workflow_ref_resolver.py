@@ -112,7 +112,7 @@ def test_a_graph_without_refs_is_unchanged(r):
 # name collates NOCASE/RTRIM here as MySQL's does not distinguish case or trailing spaces.
 def workflows(r, rows, collate='NOCASE'):
     r.test_db.execute('DROP TABLE agent_workflows')
-    r.test_db.execute(f'CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE {collate}, updated_at TEXT)')
+    r.test_db.execute(f'CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE {collate}, updated_at TEXT, kind TEXT NOT NULL DEFAULT \'workflow\')')
     for row in rows:
         r.test_db.execute('INSERT INTO agent_workflows (id, user_id, name, updated_at) VALUES (?, ?, ?, ?)', list(row))
 
@@ -127,10 +127,24 @@ def test_workflow_ref_becomes_the_owners_id(r):
         assert r.resolve(3, uses('Report', key), [], 9)['nodes'][0][key] == {'workflow_id': 8}
 
 
-def test_workflow_ref_falls_back_to_the_robots_row(r):
-    workflows(r, [(7, 9, 'Report', '2026-03-01'), (8, 4, 'Report', '2026-04-01')])
-    assert r.resolve(3, uses('Report'), [], 9)['nodes'][0]['config']['workflow_id'] == 7
+def test_the_robots_workflow_is_not_used(r):
+    workflows(r, [(7, 9, 'Report', '2026-03-01')])
+    with pytest.raises(UnresolvedRefsException) as e:
+        r.resolve(3, uses('Report'), [], 9)
+    assert e.value.missing == ["workflow 'Report'"]
+
+
+def test_a_twin_with_the_name_is_not_used(r):
+    workflows(r, [(1, 3, 'Report', '2026-01-01')])
+    r.test_db.execute("UPDATE agent_workflows SET kind = 'twin'")
     assert missing(r, uses('Report')) == ["workflow 'Report'"]
+
+
+def test_a_renamed_workflow_cannot_use_itself_by_its_old_name(r):
+    workflows(r, [(1, 3, 'A', '2026-01-01')])
+    with pytest.raises(UnresolvedRefsException) as e:
+        r.resolve(3, uses('A'), [], None, 'B', 1)
+    assert e.value.missing == ["workflow 'A' cannot use itself"]
 
 
 def test_two_rows_with_the_name_take_the_most_recently_updated(r):
@@ -218,3 +232,20 @@ def test_saving_a_workflow_that_uses_itself_is_refused_on_create_and_update(ctl)
     assert r.get('missing') == ["workflow 'Reset' cannot use itself"], r
     r = update({'name': 'Renamed', 'definition': {'nodes': self_use('Renamed'), 'edges': []}})
     assert r.get('missing') == ["workflow 'Renamed' cannot use itself"], r
+
+
+def test_a_workflow_ref_is_saved_as_the_workflow_id(ctl):
+    ctl.db.execute("INSERT INTO agent_workflows (id, user_id, name) VALUES (40, 3, 'Child')")
+    r = create(ctl, [{'id': '1', 'node_type': 'workflow', 'config': {'workflow_ref': 'Child'}}])
+    assert r['status_code'] == 201, r
+    cfg = json.loads(ctl.db.fetch_column('SELECT config FROM workflow_nodes')[0])
+    assert cfg['workflow_id'] == 40
+    assert 'workflow_ref' not in cfg
+
+
+def test_renaming_cannot_use_the_old_name(ctl):
+    assert create(ctl, [])['status_code'] == 201
+    wid = ctl.db.fetch_column('SELECT id FROM agent_workflows')[0]
+    r = ctl.update({'user_id': 3, 'body': {'name': 'Renamed', 'definition': {
+        'nodes': [{'id': '1', 'node_type': 'workflow', 'config': {'workflow_ref': 'Reset'}}], 'edges': []}}}, wid)
+    assert r.get('missing') == ["workflow 'Reset' cannot use itself"], r

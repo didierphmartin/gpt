@@ -98,7 +98,7 @@ test("another user's playbook is not used; a graph without refs is unchanged", a
 // name collates NOCASE/RTRIM here as MySQL's does not distinguish case or trailing spaces.
 function workflows(rows: [number, number, string, string][], collate = 'NOCASE'): void {
   d.exec('DROP TABLE agent_workflows');
-  d.exec(`CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE ${collate}, updated_at TEXT)`);
+  d.exec(`CREATE TABLE agent_workflows (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT COLLATE ${collate}, updated_at TEXT, kind TEXT NOT NULL DEFAULT 'workflow')`);
   const st = d.prepare('INSERT INTO agent_workflows (id, user_id, name, updated_at) VALUES (?, ?, ?, ?)');
   for (const row of rows) st.run(...row);
 }
@@ -111,10 +111,22 @@ test("a workflow ref becomes the owner's id", async () => {
   }
 });
 
-test("a workflow ref falls back to the robot's row", async () => {
-  workflows([[7, 9, 'Report', '2026-03-01'], [8, 4, 'Report', '2026-04-01']]);
-  assert.equal((await r.resolve(3, uses('Report'), [], 9)).nodes[0].config.workflow_id, 7);
+test("the robot's workflow is not used", async () => {
+  workflows([[7, 9, 'Report', '2026-03-01']]);
+  await assert.rejects(r.resolve(3, uses('Report'), [], 9),
+    (e: any) => e instanceof UnresolvedRefsException && e.missing.join('|') === "workflow 'Report'");
+});
+
+test('a twin with the name is not used', async () => {
+  workflows([[1, 3, 'Report', '2026-01-01']]);
+  d.exec("UPDATE agent_workflows SET kind = 'twin'");
   assert.deepEqual(await missing(uses('Report')), ["workflow 'Report'"]);
+});
+
+test('a renamed workflow cannot use itself by its old name', async () => {
+  workflows([[1, 3, 'A', '2026-01-01']]);
+  await assert.rejects(r.resolve(3, uses('A'), [], null, 'B', 1),
+    (e: any) => e instanceof UnresolvedRefsException && e.missing.join('|') === "workflow 'A' cannot use itself");
 });
 
 test('two rows with the name take the most recently updated', async () => {
@@ -201,4 +213,23 @@ test('saving a workflow that uses itself is refused on create and update', async
   assert.deepEqual((await update({ definition: { nodes: self('Reset'), edges: [] } })).missing, ["workflow 'Reset' cannot use itself"]);
   assert.deepEqual((await update({ name: 'Renamed', definition: { nodes: self('Renamed'), edges: [] } })).missing,
     ["workflow 'Renamed' cannot use itself"]);
+});
+
+test('a workflow ref is saved as the workflow id', async () => {
+  controllerDb();
+  d.exec("INSERT INTO agent_workflows (id, user_id, name) VALUES (40, 3, 'Child')");
+  const res = await create([{ id: '1', node_type: 'workflow', config: { workflow_ref: 'Child' } }]);
+  assert.equal(res.status_code, 201, JSON.stringify(res));
+  const cfg = JSON.parse((d.prepare('SELECT config FROM workflow_nodes').get() as any).config);
+  assert.equal(cfg.workflow_id, 40);
+  assert.ok(!('workflow_ref' in cfg));
+});
+
+test('renaming cannot use the old name', async () => {
+  controllerDb();
+  assert.equal((await create([])).status_code, 201);
+  const id = Number((d.prepare('SELECT id FROM agent_workflows').get() as any).id);
+  const res = await new WorkflowController().update(ctx({ name: 'Renamed',
+    definition: { nodes: [{ id: '1', node_type: 'workflow', config: { workflow_ref: 'Reset' } }], edges: [] } }, id));
+  assert.deepEqual(res.missing, ["workflow 'Reset' cannot use itself"]);
 });

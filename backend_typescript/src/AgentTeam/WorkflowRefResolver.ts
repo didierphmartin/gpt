@@ -18,15 +18,16 @@ const str = (v: any) => (v === true ? '1' : v === false || v === null || v === u
 /**
  * Turns the names a compiled workflow graph uses (playbook_ref = pkey, code_component_ref / start_option_ref =
  * component name, workflow_ref = saved workflow name, edge from_port_name = exit name) into the ids and ports the graph repository stores.
- * Resolution is against the workflow owner's own rows, then the robot's (shared with robot-permitted users). Mirrors backend/src/AgentTeam/Services/WorkflowRefResolver.php.
+ * Resolution is against the workflow owner's own rows, then the robot's (shared with robot-permitted users);
+ * a workflow_ref only against the owner's own, which is all a workflow step may run. Mirrors backend/src/AgentTeam/Services/WorkflowRefResolver.php.
  */
 export class WorkflowRefResolver {
   /**
    * Throws UnresolvedRefsException listing every name that did not resolve.
-   * savingName is the name of the workflow being saved, which no node of it may use.
+   * savingName and savingId are those of the workflow being saved, which no node of it may use.
    */
   async resolve(userId: number, nodes: any[], edges: any[], robotId: number | null = null,
-    savingName: string | null = null): Promise<{ nodes: any[]; edges: any[] }> {
+    savingName: string | null = null, savingId: number | null = null): Promise<{ nodes: any[]; edges: any[] }> {
     const missing: string[] = [];
     const exitsByNode: Record<string, string[]> = {}; // node id => exit names its out-edges are named against
     nodes = Array.isArray(nodes) ? [...nodes] : Object.values(nodes ?? {});
@@ -72,12 +73,14 @@ export class WorkflowRefResolver {
       }
       if (isset(cfg, 'workflow_ref')) {
         const ref = str(cfg.workflow_ref);
-        if (ref === savingName) {
+        const wid = await this.workflowId(userId, ref);
+        // by name (not saved yet) and by id (a rename: the stored row still has the old name)
+        if (ref === savingName || (wid !== null && wid === savingId)) {
           missing.push(`workflow '${ref}' cannot use itself`);
+        } else if (wid === null) {
+          missing.push(`workflow '${ref}'`);
         } else {
-          const wid = await this.workflowId(userId, ref, robotId);
-          if (wid === null) missing.push(`workflow '${ref}'`);
-          else cfg.workflow_id = wid;
+          cfg.workflow_id = wid;
         }
         delete cfg.workflow_ref;
       }
@@ -148,14 +151,12 @@ export class WorkflowRefResolver {
     return null;
   }
 
-  private async workflowId(userId: number, name: string, robotId: number | null): Promise<number | null> {
-    for (const owner of robotId === null ? [userId] : [userId, robotId]) {
-      const rows = (await sql<any>`SELECT id, name FROM agent_workflows WHERE user_id = ${owner} AND name = ${name} ORDER BY updated_at DESC, id DESC`.execute(db)).rows;
-      // exact only: the column's collation also matches another case or trailing spaces
-      const r = rows.find((row: any) => String(row.name) === name);
-      if (r) return Number(r.id);
-    }
-    return null;
+  private async workflowId(userId: number, name: string): Promise<number | null> {
+    const rows = (await sql<any>`SELECT id, name FROM agent_workflows WHERE user_id = ${userId} AND name = ${name} AND kind = 'workflow'
+        ORDER BY updated_at DESC, id DESC`.execute(db)).rows;
+    // exact only: the column's collation also matches another case or trailing spaces
+    const r = rows.find((row: any) => String(row.name) === name);
+    return r ? Number(r.id) : null;
   }
 
   private async component(userId: number, name: string, robotId: number | null): Promise<{ id: number; exits: string[] } | null> {
